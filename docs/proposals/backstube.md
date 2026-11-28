@@ -177,6 +177,7 @@ Host-lokal je Backlog unter `<BACKE_HOME>/loop/<backlog>/config.jsonc` (§3.9). 
   "slots": ["bs-w1", "bs-w2", "bs-w3"],
   "reviewer": "bs-review",
   "triage": null,                     // Stufe 3: "bs-triage"
+  "triage_targets": { "relief_min": 0.3, "veto_max": 0.1 },  // Zielwerte für backe loop stats (§2.10.3)
   "questions": "interactive",         // interactive (Stufe 1) | issues (ab Stufe 2, Pflicht für acp)
   "human": "spw",                     // Empfänger von Entscheidungen
   "gates": {
@@ -230,7 +231,8 @@ Deklariert in `backlog.jsonc` (BK §2.24), alle unter dem Präfix `backstube.`:
 | `backstube.gate` | enum `none`, `plan` | überschreibt `gates.plan` für dieses Issue | Mensch |
 | `backstube.skip` | boolean | Issue nicht anfassen | Mensch |
 | `backstube.asked_by` | string | ab Stufe 2: Issue, dessen Arbeit die Frage gestellt hat | Worker |
-| `backstube.route` | enum `answered`, `escalated`, `invalid` | Stufe 3: Ergebnis der Triage | Triage |
+| `backstube.route` | enum `answered`, `escalated`, `invalid` | Stufe 3: Ergebnis der Triage | Triage; Backstube beim Veto |
+| `backstube.vetoed` | boolean | Stufe 3: Der Mensch hat die Antwort der Triage verworfen; bleibt gesetzt, was auch danach mit der Frage geschieht (§2.10.3) | Backstube |
 
 `backstube.workflow`, `backstube.phase` und `backstube.harness` sind bewusst `string` statt `enum`: Welche Workflows und Harnesses es gibt, steht in der Host-Config, nicht im Backlog (§3.10). Die Backstube prüft die Werte beim Dispatch; ein unbekannter Wert führt zu `on_hold` mit Begründung. Den Branch trägt das eingebaute Feld `repos` (`webapp@backstube/bk-7f3k2`), nach dem Merge den Merge-Commit (`webapp@3e1f9a2`, wie in BK §2.25). `kind` (`question`, `decision`) folgt der Konvention aus BK §2.25 und wird nicht als Enum deklariert, weil die Audit-Skills `kind` mit eigenen Werten belegen.
 
@@ -718,6 +720,7 @@ Alle `tick_s` Sekunden:
    7. **Timeout:** `status: running` länger als `phase_timeout_min`. Bei `acp` → Prozessgruppe beenden, `status: stalled`, `attempts + 1`. Bei `remote-control` → nur `status: stalled`; die Session bleibt am Leben, denn in Stufe 1 lässt sich ein Hänger nicht von einem Menschen unterscheiden, der noch nicht geantwortet hat. `backe loop status` zeigt das Issue an, der Mensch entscheidet.
    8. **Neustart der Backstube:** Ein Issue gehört einem Slot und steht auf `running`, `runs` kennt aber keine lebende Zeile dafür → per Session-Name (`bs-<id>-<phase>`) in der Runtime suchen und übernehmen, sonst gilt Punkt 3.
    9. **Merge-Job abgebrochen:** Ein Job steht auf `running` ohne lebenden Ausführungsstrang → zurück auf `pending` (§2.6.3, Wiederaufnahme).
+   10. **Veto:** Eine Frage mit `backstube.route` `answered` steht nicht mehr auf `done`, eine mit `invalid` nicht mehr auf `rejected` → Veto buchen (§2.10.3). Die Frage bekommt in diesem Tick keine Triage-Session.
 3. **Dispatch.** Erst fertig machen, dann neu anfangen:
    1. Issues in Arbeit, deren Phase `done` oder `failed` (mit Restbudget) ist und die keine Session haben → nächste bzw. dieselbe Phase im selben Slot starten. Hat die nächste Phase `role: reviewer`, übernimmt `bs-review`, sofern frei. Ist die nächste Phase `merge`, wird ein Job in `merge_jobs` eingestellt. Liegt ein gültiges `split.json` vor, beginnt stattdessen der Split (§2.5.5).
    2. Freie Slots → `backe next --claim --as <slot>` je `watch`-Eintrag in Reihenfolge, gefiltert um `backstube.skip` und um Issues auf Phase `close`; in Einträgen mit `level: top` Sub-Issues aufgeteilter Issues nach §2.5.5; Workflow, Harness und Skills (§2.5.6) bestimmen, Arbeitsverzeichnis vorbereiten (§2.5.3), Phase aus `backstube.phase` starten. Ein Issue, dessen Workflow `cwd: repo` verlangt, wartet, solange im selben Repo schon eine solche Session läuft.
@@ -766,6 +769,14 @@ sequenceDiagram
   end
   L->>B: Issue ist unblockable, resume
   L->>W: dieselbe Phase neu starten
+  opt Stufe 3: Veto, auch Tage später
+    M->>B: reopen einer Triage-Antwort
+    L->>B: Batch: vetoed, decision an human, Arbeits-Issue blocked
+    B-->>M: Benachrichtigung
+    M->>B: Antwort, decision.chosen, done
+    Note over B,T: Präzedenzfall, die Triage liest ihn als erste Quelle
+    L->>B: resume, sonst Nacharbeit laut Antwort
+  end
   W->>B: Zwischenstand und Antworten lesen
 ```
 
@@ -813,7 +824,21 @@ Eine selbst gemeldete Konfidenz des Modells ist als Schwelle schwach. Die harten
 
 **Nur Menschen setzen Regeln.** `kind: decision` mit State `done` gilt als Präzedenzfall, eine Triage-Antwort nie. Die Triage kann damit nicht auf ihren eigenen Fehlern aufbauen (§3.7).
 
-**Veto.** Jede Triage-Antwort ist abfragbar (`backe issue list --prop kind=question --prop backstube.route=answered`). Öffnet der Mensch eine solche Frage wieder (`backe issue reopen`), behandelt die Backstube sie als neu gestellt: Ist das Arbeits-Issue aus `backstube.asked_by` noch nicht `done`, geht es zurück auf `blocked` mit `blocked_by` auf die Frage. Ist es schon `done`, legt die Backstube eine Entscheidung »Nacharbeit nach Veto« an den Menschen an. Die Veto-Quote ist die Kennzahl, an der sich die Regeln der Triage messen lassen müssen.
+**Veto.** Jede Triage-Antwort ist abfragbar (`backe issue list --prop kind=question --prop backstube.route=answered`, ebenso mit `invalid`). Öffnet der Mensch eine solche Frage wieder (`backe issue reopen`), erkennt die Backstube das im nächsten Tick an der Route, die nicht mehr zum State passt (§2.9.3, Punkt 2.10), und bucht das Veto in einem Batch:
+
+- `backstube.vetoed: true` an der Frage. Die Property bleibt stehen, wenn die Route danach wechselt; damit ist jedes Veto zählbar, ohne Git-History und ohne `state.db`.
+- Die Frage geht direkt an den Menschen und nie wieder an die Triage: `kind: decision`, Assignee `human`, `backstube.route: escalated`. Der Kommentar mit der verworfenen Antwort bleibt als Kontext stehen.
+- Ist das Arbeits-Issue aus `backstube.asked_by` noch nicht `done`, geht es zurück auf `blocked` mit `blocked_by` auf die Entscheidung. Ist es schon `done`, nennt die Entscheidung im Body das Arbeits-Issue als »Nacharbeit nach Veto«; welche Nacharbeit nötig ist, beantwortet der Mensch mit derselben Entscheidung.
+
+**Lernen über die Regelbasis.** Die Antwort des Menschen auf ein Veto ist eine `kind: decision` mit State `done` und damit ein Präzedenzfall, den die Triage als erste Quelle liest. Jedes Veto korrigiert so die Regeln, nach denen die Triage antwortet, und nicht die Triage selbst. Ein eigenes Lern-Log gibt es nicht: Fragen, Routen, Vetos und Antworten stehen schon im Backlog, und dort überleben sie jeden Verlust der `state.db`.
+
+**Kennzahlen.** `backe loop stats` (§2.13) zählt sie aus dem Backlog, je Zeitraum nach Anlagedatum der Frage und wahlweise je Projekt:
+
+- **Fragen:** alle Issues mit `backstube.asked_by`, aufgeteilt nach Route und Vetos.
+- **Entlastungsquote:** Anteil der Fragen, die ohne den Menschen erledigt sind, also `answered` oder `invalid` ohne `backstube.vetoed`.
+- **Veto-Quote:** Anteil der Vetos an allen Fragen, die die Triage selbst erledigt hat (`answered`, `invalid` oder `backstube.vetoed`).
+
+`triage_targets` in der Config (§2.3) setzt die Zielwerte: `relief_min` für die Entlastungsquote, `veto_max` für die Veto-Quote. Die Vorgaben sind ein Startpunkt, die Werte legt der Mensch fest. `stats` markiert eine verfehlte Zielmarke; das Verhalten der Backstube ändert sich dadurch nicht, denn die Abhilfe sind Regeln, also Entscheidungen des Menschen.
 
 ### 2.11 Harness-Runtime
 
@@ -878,6 +903,7 @@ Die Backstube selbst ruft den Service-Layer im Prozess auf (§3.3); MCP ist die 
 | `backe loop tick` | genau ein Durchlauf, für Tests und Cron |
 | `backe loop plan` | Trockenlauf: die Aktionen des nächsten Ticks samt auslösender Regel, ohne sie auszuführen |
 | `backe loop status` | Slots, Sessions, Harnesses, Phasen, Runden, Links, Queues, `stalled`- und eskalierte Issues; mit `--format json` das Lesemodell aus §2.14 |
+| `backe loop stats [--since <dauer>] [-p <projekt>]` | Kennzahlen der Triage aus dem Backlog: Fragen je Route, Vetos, Entlastungs- und Veto-Quote gegen `triage_targets` (§2.10.3); mit `--format json` dieselben Zahlen |
 | `backe loop log <id>` | Journal eines Issues: welche Regel welche Aktion ausgelöst hat, mit Ergebnis (§2.9.2) |
 | `backe loop kick <id> [--workflow <w>] [--phase <p>] [--harness <h>]` | Phase von Hand starten oder zurücksetzen; `attempts`, `round` und Fingerprint-Historie auf 0 |
 | `backe loop queue [--repo <name>]` | Merge-Queues: wartende Jobs, laufender Job mit `baseSha`, letzter Merge |
@@ -1021,18 +1047,20 @@ Bei »Subagents oder inline?« ist die Empfehlung des Skills eine gute Antwort: 
 - **CI als Verify** über Status-Checks des Code-Hosts, zusätzlich zu oder statt der lokalen `verify`-Kommandos.
 - **Container je Worktree** für Integrationstests mit Diensten (§4.1, Sandboxing).
 - `watch`-Liste ins Backlog, sobald es mehr als einen Host gibt (§3.9).
+- **Regelvorschläge der Triage:** Beantwortet der Mensch eskalierte Fragen derselben Art wiederholt gleich, schlägt die Triage eine Konvention für Kontextdatei oder Proposal des Repos vor, als `kind: decision` an den Menschen; übernommen wird sie nur mit seiner Antwort (§3.7). Bedingung: Unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich.
 
 ## 5. Tests
 
 - **Reconcile tabellengetrieben:** jede Regel aus §2.9.3 als Fall `Snapshot → Aktionen`, inklusive Neustart der Backstube mitten in jeder Phase und Widerspruch zwischen Backlog und Datenbank.
 - **Workflows und Arbeitsverzeichnis tabellengetrieben:** Auflösung von Workflow, Harness (Issue, Phase, global) und Phase, Rücksprung bei »changes«, Wechsel des Workflows, `intake` mit allen drei Ergebnissen; Prozessfragen (Wert am Issue, `recommended` mit und ohne Empfehlung, `fixed`, `ask`, unbekannter Wert), Skills aus `skills_from` samt Default und Vererbung beim Split; Auflösung von Haupt-Repo, Modus, `backstube.dir`, `local_files` und `add_dirs`, inklusive fehlender lokaler Pfade und `repo: none`.
 - **Split tabellengetrieben:** Prüfung des Manifests (doppelte Keys, unbekannte Abhängigkeit, Zyklus, fehlender Plan, zu viele Teile, genau ein Teil), Kette als Default bei Plansätzen, Batch für Teile und Parent, `close` mit allen Teilen `done` und mit einem Teil `cancelled`, Dispatch in `watch`-Einträgen mit `level: top`.
+- **Kennzahlen der Triage tabellengetrieben:** Fragen mit jeder Route, Veto nach `answered` und nach `invalid`, ein Veto, dessen Frage danach eine neue Route bekommt, Fragen ohne Route aus Stufe 2, Zeitraum und Projektfilter, Zielwerte erreicht und verfehlt.
 - **Circuit Breaker tabellengetrieben:** Normalisierung der Fingerprints (gleiche Fehler mit anderen Zeitstempeln, Zeilennummern und Pfaden ergeben denselben Hash, verschiedene Fehler verschiedene), Wiederholung, Oszillation A → B → A, jede Rundengrenze.
 - **Engine gegen echtes SQLite:** Absturz nach jedem `started` im Journal (simuliert durch einen Test-Hook, der die Aktion abbricht) und Wiederaufnahme ohne doppelte Wirkung; zweite Instanz wird abgewiesen; verlorene Datenbank wird aus Backlog und Fake-Runtime rekonstruiert, Rundenzähler und Budget bleiben.
 - **Merge-Queue gegen echte Git-Repos** (lokaler Bare-Remote): Konflikt → `integrate` → erneutes Review → Merge; rotes Verify mit Feedback-Anhang; Timeout im Verify; abgelehnter Push durch einen parallelen Push von Hand; CAS per `update-ref` ohne Remote und Verweigerung bei ausgechecktem Ziel-Branch; Pfad-Gate; Abbruch des Jobs nach dem Veröffentlichen und Wiederaufnahme ohne Doppel-Commit; Reset des Merge-Worktrees erhält `keep`-Verzeichnisse; `prepare` nur bei geändertem Lockfile; `revert` mit und ohne abhängige Issues.
 - **ACP-Runtime gegen einen Fake-Agent:** ein kleiner ACP-Server im Test, der Session-Anlage, Prompts, Permission-Anfragen, Lebenszeichen und ein Turn-Ende ohne Abschluss skriptgesteuert liefert; Prozessgruppe samt Kindprozess wird beim `kill` und vom Reaper beendet.
 - **Property-Based** (fast-check, wie in `backe`): Für beliebige Snapshots gibt es nie zwei Sessions für dasselbe Issue, nie mehr Sessions als Slots, nie mehr Verify-Läufe als `verify_concurrency`, je Queue höchstens einen laufenden Job, je Repo höchstens eine Session im Modus `repo`; jedes Issue eines Slots auf `in_progress` hat danach eine lebende Session oder eine Recovery-Aktion; jedes `done`-Issue mit Code-Workflow hat einen Commit im Ziel-Branch, der vom Ziel-Branch aus erreichbar ist; kein Issue bekommt nach einer erkannten Oszillation eine weitere `integrate`-Runde; kein Sub-Issue eines Plansatzes startet, bevor der Doku-Job seines Parents gemergt ist, und keines vor seinen Abhängigkeiten.
-- **E2E gegen echtes `backe`** mit lokalem Hub (BK §2.16.1) und einer Fake-Runtime, deren Worker die `backe`-Writes des Vertrags skriptgesteuert ausführen: ein Issue durch alle Phasen bis in den Ziel-Branch, zwei abhängige Issues in Folge, ein Plansatz mit drei Plänen als Kette bis `close`, eine Rückweisung im Review, ein Absturz, eine Eskalation nach Oszillation, eine Rückfrage (Stufe 2), ein Veto (Stufe 3).
+- **E2E gegen echtes `backe`** mit lokalem Hub (BK §2.16.1) und einer Fake-Runtime, deren Worker die `backe`-Writes des Vertrags skriptgesteuert ausführen: ein Issue durch alle Phasen bis in den Ziel-Branch, zwei abhängige Issues in Folge, ein Plansatz mit drei Plänen als Kette bis `close`, eine Rückweisung im Review, ein Absturz, eine Eskalation nach Oszillation, eine Rückfrage (Stufe 2), ein Veto (Stufe 3) bis zur Entscheidung beim Menschen, ohne dass die Triage die Frage ein zweites Mal sieht.
 - **Skill-Vertrag:** ein Sandbox-Repo mit einem kleinen Issue, das ein echter Claude-Code-Worker bearbeitet, je einmal über `remote-control` und `acp`. Nightly und manuell, nicht in der CI: zu teuer und nicht deterministisch.
 
 ## 6. Umsetzung in Schritten
@@ -1041,5 +1069,5 @@ Bei »Subagents oder inline?« ist die Empfehlung des Skills eine gute Antwort: 
 | --- | --- | --- |
 | **F1 — MVP** | Config, `doctor`, Identitäten, SQLite-Engine mit Journal und Wiederaufnahme, Reconcile und Dispatch, Reaper, Runtime `remote-control`, Skill `backstube-worker` mit `questions: interactive`, Workflows `superpowers` (samt Plansatz-Split und `close`, §2.5.5), `direct` und `task`, Arbeitsverzeichnis nach §2.5.3 samt `local_files` und Vertrauensfreigabe, Merge-Worktree und Merge-Queue mit `verify`, Squash, CAS und Ziel `default`, Phase `integrate` mit Feedback-Objekt und Circuit Breaker, Pfad-Gates, Port-Variablen und Verify-Semaphor, `pause` und `revert`, `status`, `log`, `plan`, `queue` und `workflows`, Lesemodell und Tab Loop in `backe ui` (UI §2.18) | Ein Sprint mit mindestens drei Issues, davon eines per `depends_on` abhängig und zwei mit Überschneidung in denselben Dateien, landet vollständig im Ziel-Branch, ohne einen einzigen Merge von Hand; der Mensch hat dafür nur am Handy Fragen beantwortet und den Lauf im Tab Loop live verfolgt. Ein `direct`-Issue kommt ohne Spec und Plan in den Ziel-Branch; eine `task`-Session nutzt einen repo-lokalen Skill und einen Projekt-MCP-Server. Ein Spec mit drei aufeinander aufbauenden Plänen landet als Doku-Commit und drei Squash-Commits in dieser Reihenfolge im Ziel-Branch, danach ist der Parent `done`. Ein absichtlich unlösbarer Konflikt eskaliert spätestens nach `integrate_rounds` Runden, ein wiederholter Fehler schon in der zweiten. Ein Neustart der Backstube mitten im Merge-Job erzeugt keinen Doppel-Commit |
 | **F2 — Fragen als Issues, ACP** | `questions: issues`, Batch-Protokoll, Wiedereinstieg, Runtime `acp` mit Claude Code als Referenz-Harness (§2.11.2), Phase `intake` mit `backstube-intake`, Benachrichtigung nach §4.1 | Eine Rückfrage blockiert nur ihr Issue, nicht ihren Slot, und die Antwort steht als Entscheidung im Backlog. Ein Issue läuft über ACP ohne Terminal und ohne Rückfrage im Session-Kanal durch alle Phasen bis in den Ziel-Branch |
-| **F3 — Triage** | `bs-triage`, Quellen, Pflicht-Eskalation, Veto, Veto-Quote | Über zwei Wochen Betrieb landen messbar weniger Fragen beim Menschen, bei einer Veto-Quote, die der Mensch akzeptiert |
+| **F3 — Triage** | `bs-triage`, Quellen, Pflicht-Eskalation, Veto mit `backstube.vetoed` und Entscheidung an den Menschen, `backe loop stats` mit `triage_targets` | Nach zwei Wochen Betrieb erreicht `backe loop stats --since 14d` beide Zielwerte aus `triage_targets`: Die Triage erledigt mindestens `relief_min` der Fragen ohne den Menschen, und höchstens `veto_max` ihrer Antworten fallen per Veto. Jede Antwort des Menschen auf ein Veto steht als Entscheidung im Backlog |
 | **F4 — Rundum** | Ziel `sprint` mit `gates.sprint`, `merge.via: github-pr`, Batch-Merges, CI als Verify, Container je Worktree, weitere Harnesses, Kosten je Issue, mehrere Hosts nach BK-Lease | je Punkt aus §4.2 |

@@ -28,17 +28,18 @@ Spec im Entwurf, offene Entscheidungen in BS §4.1; Umsetzung nach BS §6. Der T
 
 ## Später — mit Bedingung
 
-| Vorhaben                                                    | Wenn                                                                            | Proposal      |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------- |
-| Custom Git-Merge-Driver für Issue-Dateien                   | mehr als ein Replay-Konflikt pro 100 Sync-Runden im Realbetrieb                 | BK §4.2       |
-| Volltext-Index                                              | `issue list -q` über 1 s bei 10⁴ Issues                                         | BK §4.2       |
-| Graph-Patch und Statusabfrage beschleunigen                 | messbar langsam bei 10⁴ Issues                                                  | BK §4.2       |
-| `issue.link` zeichnet den Repo-Namen auf                    | Replay-Konflikte im Realbetrieb zeigen die Abweichung                           | BK §4.2       |
-| Serverseitiges Paging und Filtern in der UI                 | Ziel für `GET /state` aus UI §2.17 gerissen                                     | UI §3.4, §4.3 |
-| `SharedWorker` für eine Event-Verbindung aller Browser-Tabs | Grenze von sechs Verbindungen je Origin stört im Betrieb                        | UI §3.1, §4.3 |
-| Frontend als eigenes Paket `@spearwolf/backe-ui`            | `dist/ui/` vergrößert den Tarball um mehr als 3 MiB (Pack-Smoke-Test bricht ab) | UI §3.9       |
-| Lease in `backe`                                            | ein zweiter Host im Betrieb                                                     | BS §4.2       |
-| Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert              | BS §4.2       |
+| Vorhaben                                                    | Wenn                                                                                        | Proposal      |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------- |
+| Custom Git-Merge-Driver für Issue-Dateien                   | mehr als ein Replay-Konflikt pro 100 Sync-Runden im Realbetrieb                             | BK §4.2       |
+| Volltext-Index                                              | `issue list -q` über 1 s bei 10⁴ Issues                                                     | BK §4.2       |
+| Graph-Patch und Statusabfrage beschleunigen                 | messbar langsam bei 10⁴ Issues                                                              | BK §4.2       |
+| `issue.link` zeichnet den Repo-Namen auf                    | Replay-Konflikte im Realbetrieb zeigen die Abweichung                                       | BK §4.2       |
+| Serverseitiges Paging und Filtern in der UI                 | Ziel für `GET /state` aus UI §2.17 gerissen                                                 | UI §3.4, §4.3 |
+| `SharedWorker` für eine Event-Verbindung aller Browser-Tabs | Grenze von sechs Verbindungen je Origin stört im Betrieb                                    | UI §3.1, §4.3 |
+| Frontend als eigenes Paket `@spearwolf/backe-ui`            | `dist/ui/` vergrößert den Tarball um mehr als 3 MiB (Pack-Smoke-Test bricht ab)             | UI §3.9       |
+| Lease in `backe`                                            | ein zweiter Host im Betrieb                                                                 | BS §4.2       |
+| Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert                          | BS §4.2       |
+| Regelvorschläge der Triage                                  | unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich | BS §4.2       |
 
 ## Später — ohne Bedingung
 
