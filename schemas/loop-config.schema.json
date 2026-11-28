@@ -259,7 +259,10 @@
             }
           },
           "worktrees": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false

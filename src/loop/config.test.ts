@@ -121,6 +121,27 @@ test('a syntax error names file and line', async () => {
   expect(error.message).toMatch(/config\.jsonc:\d+:/);
 });
 
+test('the repo entry from the spec example parses verbatim', async () => {
+  const config = await readLoopConfig(
+    await write(`{
+  "human": "spw",
+  "repos": {
+    "webapp": {
+      "local_files": ["CLAUDE.local.md", ".claude/settings.local.json"],
+      "prepare": { "run": ["pnpm install --frozen-lockfile"], "when_changed": ["pnpm-lock.yaml"] },
+      "verify": ["pnpm lint", "pnpm test"],  // Pflicht für Auto-Merge
+      "keep": ["node_modules", ".cache"],    // bleibt liegen
+      "add_dirs": [],
+      "sources": {},                         // Ablage des Projekt-Harness
+      "worktrees": null                      // eigener Ort
+    }
+  }
+}`),
+  );
+  expect(config?.repos.webapp?.verify).toEqual(['pnpm lint', 'pnpm test']);
+  expect(config?.repos.webapp?.worktrees).toBeNull();
+});
+
 test('a workflow needs at least one phase and a valid state_after', () => {
   const ok = (w: unknown) => LoopConfigSchema.safeParse({ human: 'spw', workflows: { w } }).success;
   expect(ok({ repo: 'none', cwd: 'scratch', phases: [] })).toBe(false);
