@@ -25,14 +25,21 @@ const RESULTS: Record<StepStatus, { icon: LucideIcon; label: () => string }> = {
   skipped: { icon: SkipForward, label: () => m.resultSkipped },
 };
 
-/** Die Phase eines Eintrags: aus seiner Nutzlast, sonst die des Laufs. */
+/**
+ * Die Phase eines Eintrags. Der Executor legt die ganze Aktion als Nutzlast ab: `start_phase` und
+ * `restart` tragen sie im Plan (`plan.phase.name`), das Ergebnis von `start_phase` nennt nur den
+ * Lauf (`{run, handle}`). Sonst gilt der Lauf des Eintrags.
+ */
 function phaseOf(entry: JournalEvent, loop: LoopStore): string {
   const payload = entry.payload;
+  let run = entry.run;
   if (typeof payload === 'object' && payload !== null) {
-    const phase = (payload as { phase?: unknown }).phase;
-    if (typeof phase === 'string') return phase;
+    const p = payload as { plan?: { phase?: { name?: unknown } }; run?: unknown };
+    const name = p.plan?.phase?.name;
+    if (typeof name === 'string') return name;
+    if (typeof p.run === 'string') run = p.run;
   }
-  return entry.run === null ? '' : (loop.runs.server(entry.run)?.phase ?? '');
+  return run === null ? '' : (loop.runs.server(run)?.phase ?? '');
 }
 
 function Row({

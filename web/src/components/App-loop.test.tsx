@@ -1,7 +1,7 @@
 import { act, screen } from '@testing-library/react';
 import { m as app } from '../app/app.messages.ts';
 import { preload } from '../test/chunks.ts';
-import { registerCreateHarness, setup } from '../test/create-issue.tsx';
+import { json, registerCreateHarness, setup } from '../test/create-issue.tsx';
 import { loopState } from '../test/loop-view.tsx';
 import { m } from '../views/loop.messages.ts';
 
@@ -37,4 +37,18 @@ test('opening the route without a loop shows the not-found page, not a blank one
   await setup('/b/acme/loop');
   expect(screen.getByRole('heading', { name: app.notFound })).toBeTruthy();
   expect(loopTab()).toBeNull();
+});
+
+test('a direct visit asks GET /loop once and shows the view on 200', async () => {
+  let asked = 0;
+  await setup('/b/acme/loop', {
+    answer: (call) => {
+      if (call.url !== '/api/b/acme/loop') return undefined;
+      asked++;
+      return json(loopState());
+    },
+  });
+  expect(await screen.findByRole('region', { name: m.statusLine })).toBeTruthy();
+  expect(asked).toBe(1);
+  expect(loopTab()).toBeTruthy();
 });

@@ -1,4 +1,4 @@
-import type { ErrorJson, LoopJournalPageJson } from '@backe/ui/api.ts';
+import type { ErrorJson, LoopJournalPageJson, LoopJson } from '@backe/ui/api.ts';
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -87,6 +87,11 @@ export function putBytes<T>(path: string, bytes: Blob, fetchFn: Fetch = defaultF
     { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes },
     fetchFn,
   );
+}
+
+/** `GET /api/b/<b>/loop`: der Loop-Zustand; 404 `not_found`, wenn das Backlog keinen Loop hat. */
+export function loopState(backlog: string, fetchFn: Fetch = defaultFetch): Promise<LoopJson> {
+  return getJson<LoopJson>(`/api/b/${encodeURIComponent(backlog)}/loop`, fetchFn);
 }
 
 /** `GET /api/b/<b>/loop/journal`: neueste zuerst; `before` = nur Einträge mit kleinerer ID. */

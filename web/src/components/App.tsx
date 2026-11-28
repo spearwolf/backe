@@ -20,6 +20,7 @@ import { TabModel } from '../app/tabs.ts';
 import type { Theme } from '../app/theme.ts';
 import { type UiAccess, UiContext } from '../app/ui-context.tsx';
 import type { UiPrefs } from '../app/ui-prefs.ts';
+import { type ApiError, asApiError } from '../data/api-client.ts';
 import type { ConnectionDeps } from '../data/connection.ts';
 import type { LoopStore } from '../data/loop-store.ts';
 import { openSession, type Session } from '../data/session.ts';
@@ -86,14 +87,38 @@ function LoopRoute({ backlog, loop }: { backlog: string; loop: LoopStore }) {
   const store = useStore();
   const present = useSignal(loop.present);
   const loaded = useSignal(store.loaded);
-  if (!present) return loaded ? <Notice>{m.notFound}</Notice> : <Loading />;
-  return (
-    <ChunkBoundary key="loop" className="p-4">
-      <Suspense fallback={<Loading />}>
-        <LoopView backlog={backlog} loop={loop} />
-      </Suspense>
-    </ChunkBoundary>
-  );
+  // Bis das erste Ereignis `loop` da ist, fragt die Route den Zustand einmal selbst ab.
+  const [probe, setProbe] = useState<'idle' | 'absent' | ApiError>('idle');
+  const probing = loaded && !present && probe === 'idle';
+  useEffect(() => {
+    if (!probing) return;
+    let live = true;
+    loop.probe().then(
+      (found) => live && found === false && setProbe('absent'),
+      (cause) => live && setProbe(asApiError(cause)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [probing, loop]);
+  if (present) {
+    return (
+      <ChunkBoundary key="loop" className="p-4">
+        <Suspense fallback={<Loading />}>
+          <LoopView backlog={backlog} loop={loop} />
+        </Suspense>
+      </ChunkBoundary>
+    );
+  }
+  if (probe === 'absent') return <Notice>{m.notFound}</Notice>;
+  if (probe !== 'idle') {
+    return (
+      <div className="max-w-xl p-4">
+        <ErrorAlert title={m.loadFailed} message={probe.message} hint={probe.hint} />
+      </div>
+    );
+  }
+  return <Loading />;
 }
 
 function View({ route, loop, me, onClose, settingsShown }: ViewProps) {

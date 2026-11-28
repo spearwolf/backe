@@ -1,7 +1,7 @@
 import type { JournalEvent, LoopState } from '@backe/loop/read-model-types.ts';
 import type { LoopJson } from '@backe/ui/api.ts';
 import { batch, createSignal, type Signal, SignalGroup } from '@spearwolf/signalize';
-import { type Fetch, loopJournal } from './api-client.ts';
+import { ApiError, type Fetch, loopJournal, loopState } from './api-client.ts';
 import { EntityTable } from './store.ts';
 
 /** Höchstens so viele Journal-Einträge hält der Client; ältere kommen über `loadMore`. */
@@ -119,6 +119,22 @@ export class LoopStore {
     }
     table.remove(gone);
     table.upsert(changed);
+  }
+
+  /**
+   * Fragt den Loop-Zustand einmal ab, für eine Route, die vor dem ersten Ereignis `loop` geöffnet
+   * wird: 200 wird angewendet (`true`), 404 heißt, das Backlog hat keinen Loop (`false`); jeder
+   * andere Fehler wird geworfen.
+   */
+  async probe(): Promise<boolean> {
+    try {
+      const state = await loopState(this.#backlog, this.#fetch);
+      this.apply(state);
+      return true;
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 404) return false;
+      throw cause;
+    }
   }
 
   /** Ein neuer Stand aus dem Ereignis `loop`; alles in einem Batch. */

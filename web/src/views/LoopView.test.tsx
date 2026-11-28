@@ -222,17 +222,39 @@ const journal = () =>
         .map((c) => c.textContent),
     );
 
+// Nutzlasten in der Form des Executors: die Aktion, mit snake_case-Keys vom Lesemodell.
+const plan = {
+  workflow: 'default',
+  workflow_source: 'config',
+  phase: { name: 'spec' },
+  harness: 'claude',
+};
+const startAction = {
+  kind: 'start_phase',
+  issue: tid(1),
+  slot: 'bs-w1',
+  plan,
+  reset_attempts: true,
+  bump_round: false,
+  rule: '2.8',
+};
+
 test('the journal shows newest first with time, action, issue, phase, rule and result', () => {
   view({
-    state: loopState(),
+    state: slotState(),
     journal: [
-      entry(1, { issue: tid(1), action: 'spawn', payload: { phase: 'spec' } }),
-      entry(2, { issue: tid(2), action: 'verify', status: 'failed', rule: 'Merge 4' }),
+      entry(1, { issue: tid(1), action: 'start_phase', status: 'started', payload: startAction }),
+      entry(2, { issue: tid(1), action: 'start_phase', payload: { run: 'r1', handle: 'h' } }),
+      entry(3, { issue: tid(1), action: 'kill', run: 'r1', status: 'failed', rule: 'Merge 4' }),
+      entry(4, { issue: tid(2), action: 'sync_slot' }),
     ],
   });
+  const time = (id: number) => formatTime(entry(id).created_at);
   expect(journal()).toEqual([
-    [formatTime(entry(2).created_at), 'verify', tid(2), '', 'Merge 4', m.resultFailed],
-    [formatTime(entry(1).created_at), 'spawn', tid(1), 'spec', 'Dispatch 3.2', m.resultSucceeded],
+    [time(4), 'sync_slot', tid(2), '', 'Dispatch 3.2', m.resultSucceeded],
+    [time(3), 'kill', tid(1), 'build', 'Merge 4', m.resultFailed],
+    [time(2), 'start_phase', tid(1), 'build', 'Dispatch 3.2', m.resultSucceeded],
+    [time(1), 'start_phase', tid(1), 'spec', 'Dispatch 3.2', m.resultStarted],
   ]);
 });
 
