@@ -1,0 +1,353 @@
+import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import type { ResolvedContext } from '../context/resolve.ts';
+import { createIssue, moveIssue } from '../services/issues.ts';
+import { syncNow } from '../services/sync.ts';
+import {
+  insertFailure,
+  insertMergeJob,
+  insertRun,
+  kvSet,
+  setOrderState,
+  updateMergeJob,
+  updateRun,
+} from './db/tables.ts';
+import { startEngine } from './engine.ts';
+import { readJournalPage, readLoopState } from './read-model.ts';
+
+const noSpawn = { sleep: async () => {}, spawn: () => {} };
+/** Die Instanz-Prüfung ohne Boot-Grenze: Die Testuhr liegt vor dem echten Boot. */
+const lock = { bootTime: 0 };
+
+let f: LoopFixture;
+let owner: ResolvedContext;
+let backlog: string;
+
+beforeEach(async () => {
+  f = await loopFixture({ slots: ['bs-w1'], script: () => ({ kind: 'hang' }) });
+  owner = await f.b.context();
+  backlog = owner.backlog.value as string;
+});
+
+/** Der Owner pusht, die genannten Rollen holen den Stand, der Owner holt ihre Writes. */
+async function syncAll(...roles: string[]): Promise<void> {
+  await syncNow(owner, noSpawn);
+  for (const role of roles) await syncNow(await f.as(role), noSpawn);
+  await syncNow(owner, noSpawn);
+}
+
+const read = () => readLoopState({ homes: f.b.homes, backlog, ctx: owner, lock });
+
+/** Ein Issue, das die Backstube als Entscheidung angelegt hat (`creator: backstube`). */
+async function backstubeDecision(): Promise<string> {
+  await syncAll('backstube');
+  const { id } = await createIssue(await f.as('backstube'), {
+    title: 'decision',
+    state: 'todo',
+    props: ['kind=decision'],
+  });
+  await syncAll('backstube');
+  return id as string;
+}
+
+describe('readLoopState', () => {
+  test('is undefined without config.jsonc', async () => {
+    expect(await readLoopState({ homes: f.b.homes, backlog: 'elsewhere', ctx: owner })).toBe(
+      undefined,
+    );
+  });
+
+  test('without state.db yields empty lists and creates no file', async () => {
+    f.db.close();
+    for (const suffix of ['', '-wal', '-shm']) await rm(f.paths.stateDb + suffix, { force: true });
+    await f.issue({ title: 'x', assignee: 'bs-w1', state: 'in_progress' });
+    await syncAll();
+
+    const state = await read();
+
+    expect(existsSync(f.paths.stateDb)).toBe(false);
+    expect(state).toMatchObject({
+      instance: { running: false, host: null, pid: null, last_tick: null },
+      paused: { all: false, repos: [] },
+      orders: [],
+      runs: [],
+      rounds: [],
+      queues: [],
+    });
+    expect(state?.slots).toEqual([
+      { handle: 'bs-w1', role: 'slot' },
+      { handle: 'bs-review', role: 'reviewer' },
+    ]);
+    expect(state?.scope).toHaveLength(1);
+  });
+
+  test('orders count open and settled issues over their scope from the backlog', async () => {
+    const parent = await f.issue({ title: 'parent', state: 'todo' });
+    const a = await createIssue(owner, { title: 'a', parent, state: 'todo' });
+    const b = await createIssue(owner, { title: 'b', parent, state: 'todo' });
+    const c = await createIssue(owner, { title: 'c', parent, state: 'todo' });
+    await moveIssue(owner, b.id as string, { to: 'done' });
+    await moveIssue(owner, c.id as string, { to: 'cancelled' });
+    expect(a.id).toBeDefined();
+    const id = f.order('issue', parent);
+    const finished = f.order('issue', b.id as string);
+    setOrderState(f.db, finished, 'done');
+    await syncAll();
+
+    const state = await read();
+
+    expect(state?.orders).toEqual([
+      { id, kind: 'issue', ref: parent, state: 'active', open: 2, done: 2 },
+      { id: finished, kind: 'issue', ref: b.id, state: 'done', open: 0, done: 1 },
+    ]);
+    // Der Umfang des aktiven Auftrags umfasst auch erledigte und abgebrochene Issues.
+    expect(state?.scope).toEqual([parent, a.id, b.id, c.id].sort());
+  });
+
+  test('scope adds issues assigned to a role', async () => {
+    const mine = await f.issue({ title: 'mine', assignee: 'bs-review', state: 'review' });
+    await f.issue({ title: 'foreign', state: 'todo' });
+    await syncAll();
+
+    expect((await read())?.scope).toEqual([mine]);
+  });
+
+  test('escalated: blocked on an open decision created by backstube', async () => {
+    const decision = await backstubeDecision();
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'escalated' }),
+    ]);
+  });
+
+  test('decision: blocked on an open decision of someone else', async () => {
+    const decision = await f.issue({ title: 'decision', state: 'todo', props: ['kind=decision'] });
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'decision' }),
+    ]);
+  });
+
+  test('a blocker that is not a decision, or already done, raises nothing', async () => {
+    const plain = await f.issue({ title: 'plain', state: 'todo' });
+    const answered = await f.issue({ title: 'answered', state: 'todo', props: ['kind=decision'] });
+    const a = await f.issue({ title: 'a', state: 'todo', assignee: 'bs-w1' });
+    const b = await f.issue({ title: 'b', state: 'todo', assignee: 'bs-w1' });
+    await moveIssue(owner, a, { to: 'blocked', blockedBy: [plain] });
+    await moveIssue(owner, b, { to: 'blocked', blockedBy: [answered] });
+    await moveIssue(owner, answered, { to: 'done' });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([]);
+  });
+
+  test('stalled: backstube.status is stalled', async () => {
+    const id = await f.issue({
+      title: 's',
+      state: 'in_progress',
+      assignee: 'bs-w1',
+      props: ['backstube.status=stalled'],
+    });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'stalled' }),
+    ]);
+  });
+
+  test('on_hold: a held issue in scope', async () => {
+    const id = await f.issue({ title: 'h', state: 'todo', assignee: 'bs-w1' });
+    await moveIssue(owner, id, { to: 'on_hold' });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'on_hold' }),
+    ]);
+  });
+
+  test('a settled issue in scope raises no attention', async () => {
+    const id = await f.issue({
+      title: 'd',
+      state: 'todo',
+      assignee: 'bs-w1',
+      props: ['backstube.status=stalled'],
+    });
+    await moveIssue(owner, id, { to: 'cancelled' });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([]);
+  });
+
+  test('slots, runs and rounds come from state.db', async () => {
+    const id = await f.issue({ title: 'w', state: 'in_progress', assignee: 'bs-w1' });
+    const outside = await f.issue({ title: 'outside', state: 'todo' });
+    await syncAll();
+    const base = {
+      slot: 'bs-w1',
+      harness: 'fake',
+      cwd: '/x',
+      started_at: '2026-06-01T10:00:00.000Z',
+      heartbeat_at: '2026-06-01T10:00:00.000Z',
+    };
+    const old = insertRun(f.db, {
+      ...base,
+      issue_id: id,
+      phase: 'build',
+      handle: 'h1',
+      status: 'running',
+    });
+    updateRun(f.db, old.id, { status: 'done', ended_at: '2026-06-01T10:05:00.000Z' });
+    const live = insertRun(f.db, {
+      ...base,
+      issue_id: id,
+      phase: 'review',
+      handle: 'h2',
+      status: 'running',
+      started_at: '2026-06-01T10:06:00.000Z',
+    });
+    insertRun(f.db, { ...base, issue_id: outside, phase: 'build', handle: 'h3', status: 'done' });
+    insertFailure(f.db, {
+      issue_id: id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'fp',
+      feedback: 'fix it',
+    });
+    insertFailure(f.db, { issue_id: id, round: 2, kind: 'verify_failed', fingerprint: 'fq' });
+    insertFailure(f.db, { issue_id: outside, round: 1, kind: 'conflict', fingerprint: 'zz' });
+
+    const state = await read();
+
+    expect(state?.slots[0]).toEqual({
+      handle: 'bs-w1',
+      role: 'slot',
+      issue: id,
+      phase: 'review',
+      run: live.id,
+    });
+    expect(state?.runs.map((r) => r.id)).toEqual([old.id, live.id]);
+    expect(state?.runs[0]).toMatchObject({ status: 'done', ended_at: '2026-06-01T10:05:00.000Z' });
+    expect(state?.runs[1]).not.toHaveProperty('ended_at');
+    expect(state?.rounds).toEqual([
+      expect.objectContaining({ issue: id, round: 1, kind: 'conflict', feedback: 'fix it' }),
+      expect.objectContaining({ issue: id, round: 2, kind: 'verify_failed' }),
+    ]);
+    expect(state?.rounds[1]).not.toHaveProperty('feedback');
+  });
+
+  test('queues group merge jobs by repo and target', async () => {
+    const id = await f.issue({ title: 'w', state: 'in_progress', assignee: 'bs-w1' });
+    await syncAll();
+    const job = (repo: string, target: string) =>
+      insertMergeJob(f.db, { issue_id: id, repo, target, branch: 'b' });
+    const merged = job('app', 'main');
+    updateMergeJob(
+      f.db,
+      merged.id,
+      { status: 'merged', new_sha: 'abc' },
+      new Date('2026-06-01T10:00:00Z'),
+    );
+    const running = job('app', 'main');
+    updateMergeJob(f.db, running.id, {
+      status: 'running',
+      step: 'verify',
+      base_sha: 'b0',
+      started_at: '2026-06-01T11:00:00.000Z',
+      verify_started_at: '2026-06-01T11:01:00.000Z',
+    });
+    const pending = job('app', 'main');
+    const other = job('lib', 'dev');
+    kvSet(f.db, 'paused', JSON.stringify({ all: false, repos: ['lib'] }));
+
+    const state = await read();
+
+    expect(state?.paused).toEqual({ all: false, repos: ['lib'] });
+    expect(state?.queues).toEqual([
+      {
+        repo: 'app',
+        target: 'main',
+        paused: false,
+        running: {
+          issue: id,
+          kind: 'issue',
+          step: 'verify',
+          base_sha: 'b0',
+          started_at: '2026-06-01T11:00:00.000Z',
+          verify_started_at: '2026-06-01T11:01:00.000Z',
+        },
+        pending: [pending.id],
+        last_merge: { issue: id, new_sha: 'abc', updated_at: '2026-06-01T10:00:00.000Z' },
+      },
+      { repo: 'lib', target: 'dev', paused: true, pending: [other.id] },
+    ]);
+  });
+
+  test('a running tick and a reader report the same last_tick and instance', async () => {
+    const clock = Date.parse('2026-06-01T10:00:00.000Z');
+    await syncNow(owner, noSpawn);
+    const engine = await startEngine({
+      homes: f.b.homes,
+      env: f.b.env,
+      backlog,
+      runtimes: { acp: f.runtime },
+      now: () => new Date(clock),
+      lock,
+      sync: noSpawn,
+    });
+    try {
+      await engine.tick();
+
+      const state = await read();
+
+      expect(state?.instance).toEqual({
+        running: true,
+        host: expect.any(String),
+        pid: process.pid,
+        last_tick: '2026-06-01T10:00:00.000Z',
+      });
+    } finally {
+      await engine.stop();
+    }
+  });
+});
+
+describe('readJournalPage', () => {
+  test('is empty without state.db', () => {
+    expect(readJournalPage({ homes: f.b.homes, backlog: 'elsewhere' })).toEqual({ events: [] });
+  });
+
+  test('pages newest first with next_before and filters by issue', async () => {
+    const insert = (issue: string | null) =>
+      f.db
+        .prepare(
+          "INSERT INTO step_events (tick, issue_id, action, rule, status, created_at) VALUES (1, ?, 'a', '2.1', 'succeeded', '2026-06-01T10:00:00.000Z')",
+        )
+        .run(issue);
+    insert('x');
+    insert('y');
+    insert('x');
+
+    const first = readJournalPage({ homes: f.b.homes, backlog, limit: 2 });
+    expect(first.events.map((e) => e.id)).toEqual([3, 2]);
+    expect(first.next_before).toBe(2);
+    expect(first.events[0]).toHaveProperty('issue_id', 'x');
+
+    const second = readJournalPage({
+      homes: f.b.homes,
+      backlog,
+      limit: 2,
+      before: first.next_before,
+    });
+    expect(second).toEqual({ events: [expect.objectContaining({ id: 1 })] });
+
+    const filtered = readJournalPage({ homes: f.b.homes, backlog, issue: 'x' });
+    expect(filtered.events.map((e) => e.id)).toEqual([3, 1]);
+  });
+});

@@ -58,7 +58,7 @@ export type SnapshotDeps = {
 };
 
 /** `paused` aus `kv`: `{ all, repos }`; fehlt der Key oder ist er kaputt, ist nichts pausiert. */
-function readPaused(db: DatabaseSync): LoopSnapshot['paused'] {
+export function readPaused(db: DatabaseSync): LoopSnapshot['paused'] {
   const raw = kvGet(db, 'paused');
   if (raw === undefined) return { all: false, repos: [] };
   try {
@@ -80,7 +80,7 @@ function readPaused(db: DatabaseSync): LoopSnapshot['paused'] {
  * Sprint und Projekt filtert `listIssues` über alle States; ein Issue-Auftrag läuft in-memory
  * breitenweise über die `parent`-Beziehung aus `all`, auch durch erledigte Zwischenebenen.
  */
-async function orderScope(
+export async function orderScope(
   ctx: ResolvedContext,
   order: OrderRow,
   all: Map<string, Issue>,

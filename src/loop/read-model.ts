@@ -1,0 +1,319 @@
+/**
+ * Lesemodell der Backstube (`backstube.md §2.14`): der einzige Ort, der weiß, was das Schema von
+ * `state.db` bedeutet. `backe loop status --format json` und der Tab Loop lesen nur dies.
+ * Alles hier liest: `state.db` über eine lesende Verbindung, das Backlog über die Arbeitskopie
+ * des übergebenen Kontexts; nichts wird angelegt oder geschrieben.
+ */
+import { existsSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import type { LockOptions } from '../context/lock.ts';
+import type { Homes } from '../context/paths.ts';
+import type { ResolvedContext } from '../context/resolve.ts';
+import type { Issue } from '../core/schemas.ts';
+import { openSnapshot } from '../services/read.ts';
+import { type LoopConfig, readLoopConfig } from './config.ts';
+import { openStateDbReadOnly } from './db/open.ts';
+import {
+  type FailureKind,
+  type FailureRow,
+  kvGet,
+  listFailures,
+  listMergeJobs,
+  listOrders,
+  listRuns,
+  type MergeJobKind,
+  type OrderKind,
+  type OrderState,
+  type RunRow,
+  type RunStatus,
+  type StepEventRow,
+} from './db/tables.ts';
+import { instanceStatus } from './instance.ts';
+import { readJournal } from './journal.ts';
+import { loopPaths } from './paths.ts';
+import { roles } from './rules/shared.ts';
+import { orderScope, readPaused } from './snapshot.ts';
+import { backstubeView } from './workflows.ts';
+
+export type AttentionKind = 'escalated' | 'stalled' | 'decision' | 'merge_approval' | 'on_hold';
+
+export type LoopState = {
+  instance: { running: boolean; host: string | null; pid: number | null; last_tick: string | null };
+  paused: { all: boolean; repos: string[] };
+  orders: {
+    id: number;
+    kind: OrderKind;
+    ref: string;
+    state: OrderState;
+    open: number;
+    done: number;
+  }[];
+  scope: string[];
+  slots: {
+    handle: string;
+    role: 'slot' | 'reviewer' | 'triage';
+    issue?: string;
+    phase?: string;
+    run?: string;
+  }[];
+  runs: {
+    id: string;
+    issue: string;
+    phase: string;
+    slot: string;
+    harness: string | null;
+    status: RunStatus;
+    started_at: string;
+    heartbeat_at: string;
+    ended_at?: string;
+  }[];
+  rounds: {
+    issue: string;
+    round: number;
+    kind: FailureKind;
+    fingerprint: string;
+    feedback?: string;
+    created_at: string;
+  }[];
+  queues: {
+    repo: string;
+    target: string;
+    paused: boolean;
+    running?: {
+      issue: string;
+      kind: MergeJobKind;
+      step: string | null;
+      base_sha: string | null;
+      started_at: string | null;
+      verify_started_at?: string;
+    };
+    pending: number[];
+    last_merge?: { issue: string; new_sha: string | null; updated_at: string };
+  }[];
+  attention: { issue: string; kind: AttentionKind; reason: string }[];
+};
+
+export type ReadModelInput = {
+  homes: Homes;
+  backlog: string;
+  ctx: ResolvedContext;
+  lock?: LockOptions;
+};
+
+const SETTLED = ['done', 'cancelled', 'rejected'];
+
+const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
+
+/** `attention` eines Issues im Umfang; `reason` ist ein fester englischer Datentext, nicht lokalisiert. */
+function attentionOf(issue: Issue, all: Map<string, Issue>): LoopState['attention'] {
+  const id = issue.id as string;
+  const out: LoopState['attention'] = [];
+  for (const blockerId of issue.blocked_by ?? []) {
+    const blocker = all.get(blockerId);
+    if (blocker === undefined || settled(blocker) || blocker.props?.kind !== 'decision') continue;
+    out.push(
+      blocker.creator === 'backstube'
+        ? {
+            issue: id,
+            kind: 'escalated',
+            reason: `Waiting for decision ${blockerId} from the Backstube`,
+          }
+        : { issue: id, kind: 'decision', reason: `Waiting for decision ${blockerId}` },
+    );
+  }
+  if (backstubeView(issue).status === 'stalled') {
+    out.push({ issue: id, kind: 'stalled', reason: 'The phase stalled' });
+  }
+  if (issue.state === 'on_hold') out.push({ issue: id, kind: 'on_hold', reason: 'On hold' });
+  return out;
+}
+
+function slotEntries(cfg: LoopConfig, runs: RunRow[]): LoopState['slots'] {
+  const identities: [string, 'slot' | 'reviewer' | 'triage'][] = [
+    ...cfg.slots.map((h): [string, 'slot'] => [h, 'slot']),
+    [cfg.reviewer, 'reviewer'],
+    ...(cfg.triage === null ? [] : [[cfg.triage, 'triage'] as [string, 'triage']]),
+  ];
+  return identities.map(([handle, role]) => {
+    // `listRuns` sortiert nach `started_at, id`: der letzte Treffer ist der jüngste.
+    const run = runs.filter((r) => r.slot === handle && r.status === 'running').at(-1);
+    return run === undefined
+      ? { handle, role }
+      : { handle, role, issue: run.issue_id, phase: run.phase, run: run.id };
+  });
+}
+
+function runEntry(r: RunRow): LoopState['runs'][number] {
+  return {
+    id: r.id,
+    issue: r.issue_id,
+    phase: r.phase,
+    slot: r.slot,
+    harness: r.harness,
+    status: r.status,
+    started_at: r.started_at,
+    heartbeat_at: r.heartbeat_at,
+    ...(r.ended_at === null ? {} : { ended_at: r.ended_at }),
+  };
+}
+
+function roundEntry(f: FailureRow): LoopState['rounds'][number] {
+  return {
+    issue: f.issue_id,
+    round: f.round,
+    kind: f.kind,
+    fingerprint: f.fingerprint,
+    ...(f.feedback === null ? {} : { feedback: f.feedback }),
+    created_at: f.created_at,
+  };
+}
+
+/**
+ * Queues je Repo und Ziel. `running` nur bei einem Job auf `running`; `pending` sind die IDs der
+ * wartenden Jobs in ID-Reihenfolge; `last_merge` ist der zuletzt aktualisierte Job auf `merged`
+ * (bei gleichem Zeitstempel der mit der größeren ID) und fehlt, wenn es keinen gibt.
+ */
+function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState['queues'] {
+  const groups = new Map<string, ReturnType<typeof listMergeJobs>>();
+  for (const job of listMergeJobs(db)) {
+    const key = JSON.stringify([job.repo, job.target]);
+    groups.set(key, [...(groups.get(key) ?? []), job]);
+  }
+  return [...groups.values()].map((jobs) => {
+    const first = jobs[0] as (typeof jobs)[number];
+    const running = jobs.find((j) => j.status === 'running');
+    const merged = jobs
+      .filter((j) => j.status === 'merged')
+      .reduce<(typeof jobs)[number] | undefined>(
+        (best, j) =>
+          best === undefined ||
+          j.updated_at > best.updated_at ||
+          (j.updated_at === best.updated_at && j.id > best.id)
+            ? j
+            : best,
+        undefined,
+      );
+    return {
+      repo: first.repo,
+      target: first.target,
+      paused: paused.all || paused.repos.includes(first.repo),
+      ...(running === undefined
+        ? {}
+        : {
+            running: {
+              issue: running.issue_id,
+              kind: running.kind,
+              step: running.step,
+              base_sha: running.base_sha,
+              started_at: running.started_at,
+              ...(running.verify_started_at === null
+                ? {}
+                : { verify_started_at: running.verify_started_at }),
+            },
+          }),
+      pending: jobs.filter((j) => j.status === 'pending').map((j) => j.id),
+      ...(merged === undefined
+        ? {}
+        : {
+            last_merge: {
+              issue: merged.issue_id,
+              new_sha: merged.new_sha,
+              updated_at: merged.updated_at,
+            },
+          }),
+    };
+  });
+}
+
+/** Wert aus `kv`, den eine Datenbank im Speicher oder ohne Datei nicht hat. */
+function lastTick(db: DatabaseSync | undefined): string | null {
+  return db === undefined ? null : (kvGet(db, 'last_tick') ?? null);
+}
+
+/**
+ * Setzt den Zustand der Backstube zusammen. Ohne `config.jsonc` `undefined`; ohne `state.db`
+ * leere Listen, `instance.running: false` und `last_tick: null`. Das Backlog liest ein einziger
+ * `openSnapshot` über die Arbeitskopie des Kontexts.
+ */
+export async function readLoopState(input: ReadModelInput): Promise<LoopState | undefined> {
+  const paths = loopPaths(input.homes, input.backlog);
+  const cfg = await readLoopConfig(paths.config);
+  if (cfg === undefined) return undefined;
+
+  const { snapshot } = await openSnapshot(input.ctx);
+  const all = new Map<string, Issue>();
+  for (const [id, stored] of snapshot.issues) all.set(id, stored.data);
+
+  const db = openStateDbReadOnly(paths.stateDb);
+  try {
+    const allOrders = db === undefined ? [] : listOrders(db);
+    const scope = new Set<string>();
+    const orders: LoopState['orders'] = [];
+    for (const order of allOrders) {
+      const ids = (await orderScope(input.ctx, order, all)).filter((id) => all.has(id));
+      const done = ids.filter((id) => settled(all.get(id) as Issue)).length;
+      orders.push({
+        id: order.id,
+        kind: order.kind,
+        ref: order.ref,
+        state: order.state,
+        open: ids.length - done,
+        done,
+      });
+      if (order.state === 'active' || order.state === 'stuck') for (const id of ids) scope.add(id);
+    }
+    const roleHandles = roles(cfg);
+    for (const [id, issue] of all) {
+      if (issue.assignee !== undefined && roleHandles.has(issue.assignee)) scope.add(id);
+    }
+    const scopeIds = [...scope].sort();
+
+    const runs = db === undefined ? [] : listRuns(db);
+    const paused = db === undefined ? { all: false, repos: [] } : readPaused(db);
+    const instance =
+      db === undefined ? { running: false, host: null, pid: null } : instanceStatus(db, input.lock);
+
+    return {
+      instance: { ...instance, last_tick: lastTick(db) },
+      paused,
+      orders,
+      scope: scopeIds,
+      slots: slotEntries(cfg, runs),
+      runs: runs.filter((r) => scope.has(r.issue_id)).map(runEntry),
+      rounds:
+        db === undefined ? [] : scopeIds.flatMap((id) => listFailures(db, id)).map(roundEntry),
+      queues: db === undefined ? [] : queueEntries(db, paused),
+      attention: scopeIds.flatMap((id) => {
+        const issue = all.get(id) as Issue;
+        return settled(issue) ? [] : attentionOf(issue, all);
+      }),
+    };
+  } finally {
+    db?.close();
+  }
+}
+
+const DEFAULT_LIMIT = 50;
+
+/** Eine Seite des Journals, neueste zuerst (`backstube.md §2.9.2`); ohne `state.db` leer. */
+export function readJournalPage(input: {
+  homes: Homes;
+  backlog: string;
+  issue?: string;
+  before?: number;
+  limit?: number;
+}): { events: StepEventRow[]; next_before?: number } {
+  const path = loopPaths(input.homes, input.backlog).stateDb;
+  if (!existsSync(path)) return { events: [] };
+  const db = openStateDbReadOnly(path);
+  if (db === undefined) return { events: [] };
+  try {
+    return readJournal(db, {
+      ...(input.issue === undefined ? {} : { issue: input.issue }),
+      ...(input.before === undefined ? {} : { before: input.before }),
+      limit: input.limit ?? DEFAULT_LIMIT,
+    });
+  } finally {
+    db.close();
+  }
+}
