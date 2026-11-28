@@ -12,7 +12,7 @@ sonst.
 
 Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
 
-Stand: Modul 1 (Engine) ist gebaut, dazu aus Modul 4 die Notbremse `backe loop pause|resume` und der Tab Loop in `backe ui`; als Nächstes kommt Modul 2 (Aufträge und Einrichtung) nach BS §6.
+Stand: Modul 1 (Engine) ist gebaut, dazu aus Modul 4 die Notbremse `backe loop pause|resume`, die den Dispatch anhält (für die Merge-Queue folgt sie mit Modul 4), und der Tab Loop in `backe ui`; als Nächstes kommt Modul 2 (Aufträge und Einrichtung) nach BS §6.
 
 Offen im Tab Loop: das Ziel »Commit in `state.db` bis zur sichtbaren Änderung ≤ 500 ms«, gemessen 834 ms bei 10⁴ Issues (UI §2.17, §4.3), und der Knopf Pause je Queue (UI §2.18).
 

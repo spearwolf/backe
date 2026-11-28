@@ -3,6 +3,7 @@ import { holdText } from '../backlog-texts.ts';
 import { backstubeView, resolveStart } from '../workflows.ts';
 import {
   busyIdentities,
+  dispatchPaused,
   hasOpenMergeJob,
   hasSession,
   heldCandidates,
@@ -18,13 +19,14 @@ import {
  * Phase mit `role: reviewer` läuft als `cfg.reviewer`, sofern der frei ist; jede Identität trägt
  * eine Session (§2.2). Die Merge-Phase stellt einen Job ein, sofern keiner offen ist.
  *
- * Die Zähler (`resetAttempts`, `bumpRound`) leitet `startFlags` ab.
+ * Die Zähler (`resetAttempts`, `bumpRound`) leitet `startFlags` ab. Hält die Notbremse den
+ * Dispatch für das Issue an (`dispatchPaused`), plant die Regel dafür nichts.
  */
 export const continuePhases: Rule = (s, p) => {
   const out: Action[] = [];
   const busy = busyIdentities(s, p.planned);
   for (const [id, issue] of heldCandidates(s, p)) {
-    if (hasSession(s, id)) continue;
+    if (hasSession(s, id) || dispatchPaused(s, issue, p)) continue;
     const view = backstubeView(issue);
     if (view.status === 'running' || view.status === 'waiting') continue;
     const failed = view.status === 'failed' || view.status === 'stalled';

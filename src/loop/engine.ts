@@ -38,7 +38,7 @@ import { planTick } from './plan.ts';
 import { reap } from './reaper.ts';
 import { identityOf, isHeld } from './rules/shared.ts';
 import type { HarnessRuntime, Runtimes } from './runtime/types.ts';
-import { buildSnapshot } from './snapshot.ts';
+import { buildSnapshot, type LoopSnapshot } from './snapshot.ts';
 import { scratchWorkdirs } from './workdirs.ts';
 import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
@@ -77,6 +77,9 @@ export type EngineInput = {
 };
 
 export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock'> & { runtimes?: Runtimes };
+
+/** Ergebnis von `planOnce`: die Aktionen und der Pause-Zustand, gegen den sie geplant wurden. */
+export type PlanResult = { actions: Action[]; paused: LoopSnapshot['paused'] };
 
 const REAP_EVERY = 10;
 
@@ -382,9 +385,9 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
  * plant es auf einer Datenbank im Speicher (leer bzw. eine Kopie) und rekonstruiert die Runs dort
  * wie ein Start, sonst zeigte es Abstürze nach Regel 2.3 statt der Neustarts nach 2.8. Runs
  * gelten als von einer früheren Instanz, so wie bei einem Start jetzt. Ein `BackeError` im Sync
- * lässt mit dem lokalen Stand weiterplanen.
+ * lässt mit dem lokalen Stand weiterplanen. `paused` erklärt, warum ein Dispatch fehlt (§2.6.5).
  */
-export async function planOnce(input: PlanInput): Promise<Action[]> {
+export async function planOnce(input: PlanInput): Promise<PlanResult> {
   const now = input.now ?? (() => new Date());
   const paths = loopPaths(input.homes, input.backlog);
   const cfg = await loadConfig(paths);
@@ -413,7 +416,7 @@ export async function planOnce(input: PlanInput): Promise<Action[]> {
       },
       tick,
     );
-    return planTick(snapshot, { now: at, cfg, workflows });
+    return { actions: planTick(snapshot, { now: at, cfg, workflows }), paused: snapshot.paused };
   } finally {
     db.db.close();
   }

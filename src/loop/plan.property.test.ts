@@ -1,5 +1,6 @@
 import fc from 'fast-check';
 import { arbPlanCase, planCtx } from '../../test/helpers/loop-arbitraries.ts';
+import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
 import { backstubeView } from './issue-view.ts';
 import { planTick } from './plan.ts';
@@ -31,6 +32,23 @@ function occupancy(s: LoopSnapshot, actions: Action[]): Map<string, number> {
 }
 
 const OPEN_JOB = ['pending', 'running', 'gated'];
+
+/** Dispatch: Regeln 3.x aus `backstube.md §2.9.3`. */
+const isDispatch = (a: Action) => a.rule.startsWith('3.');
+
+/**
+ * Repo eines Issues nach `backstube.md §2.5.3`: `backstube.repo`, sonst der erste Eintrag in
+ * `repos`, ohne Ref. Die Workflows der Arbitraries verlangen alle ein Repo oder lassen es offen.
+ */
+function repoOf(issue: Issue): string | undefined {
+  return (backstubeView(issue).repo ?? issue.repos?.[0])?.split('@')[0];
+}
+
+/** Hält die Pause den Dispatch für dieses Issue an (`backstube.md §2.6.5`)? */
+function dispatchPaused(s: LoopSnapshot, issue: Issue): boolean {
+  const repo = repoOf(issue);
+  return s.paused.all || (repo !== undefined && s.paused.repos.includes(repo));
+}
 
 describe('planTick properties', () => {
   test('never two sessions for one issue', () => {
@@ -67,6 +85,8 @@ describe('planTick properties', () => {
           const view = backstubeView(issue);
           if (issue.state !== 'in_progress' || !cfg.slots.includes(issue.assignee ?? '')) continue;
           if (withSession.has(id) || view.status === 'waiting' || view.skip) continue;
+          // Die Pause hält den Dispatch an; laufen kann nur, was Reconcile ohnehin tut.
+          if (dispatchPaused(snapshot, issue)) continue;
           // Die Identität, die das Issue bräuchte, ist belegt: Es wartet auf den nächsten Tick.
           const order = snapshot.orders.find((o) => snapshot.orderIssues.get(o.id)?.includes(id));
           const start = resolveStart(issue, order, cfg, resolveWorkflows(cfg));
@@ -93,6 +113,35 @@ describe('planTick properties', () => {
         expect(claimed.length).toBeLessThanOrEqual(free.length);
         expect(new Set(claimed).size).toBe(claimed.length);
         for (const slot of claimed) expect(free).toContain(slot);
+      }),
+    );
+  });
+
+  test('a global pause leaves exactly the reconcile actions of the unpaused plan', () => {
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
+        const free = planTick({ ...snapshot, paused: { all: false, repos: [] } }, planCtx(cfg));
+        const paused = planTick(
+          { ...snapshot, paused: { all: true, repos: snapshot.paused.repos } },
+          planCtx(cfg),
+        );
+        expect(paused.some(isDispatch)).toBe(false);
+        expect(paused).toEqual(free.filter((a) => !isDispatch(a)));
+      }),
+    );
+  });
+
+  test('no dispatch for an issue of a paused repo, and every claim excludes those issues', () => {
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
+        const actions = planTick(snapshot, planCtx(cfg));
+        const paused = [...snapshot.issues]
+          .filter(([, issue]) => dispatchPaused(snapshot, issue))
+          .map(([id]) => id);
+        for (const a of actions.filter(isDispatch)) {
+          if ('issue' in a) expect(paused).not.toContain(a.issue);
+          if (a.kind === 'claim') for (const id of paused) expect(a.exclude).toContain(id);
+        }
       }),
     );
   });

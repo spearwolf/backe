@@ -132,6 +132,8 @@ export type SnapInput = {
   slotViews?: Issue[];
   blockers?: Issue[];
   unblockable?: string[];
+  /** Pause-Zustand aus `kv` (`backstube.md §2.6.5`); ohne Angabe ist nichts pausiert. */
+  paused?: { all?: boolean; repos?: readonly string[] };
 };
 
 export function snapshot(i: SnapInput = {}): LoopSnapshot {
@@ -155,7 +157,7 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     activeJobs: new Set(i.activeJobs ?? []),
     failures: [],
     slotViews: new Map((i.slotViews ?? []).map((x) => [x.id as string, x])),
-    paused: { all: false, repos: [] },
+    paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
   };
 }
 
@@ -176,6 +178,8 @@ const STATES = [
 const RUN_STATUSES: RunStatus[] = ['running', 'done', 'failed', 'waiting', 'stalled', 'killed'];
 const JOB_STATUSES: MergeJobStatus[] = ['pending', 'running', 'gated', 'merged', 'conflict'];
 const TIMES = [STALE, RECENT, '2026-06-01T10:30:00.000Z', '2026-06-01T07:00:00.000Z'];
+
+const REPOS = ['webapp', 'api'];
 
 const optional = <T>(arb: fc.Arbitrary<T>) => fc.option(arb, { nil: undefined });
 
@@ -216,7 +220,26 @@ const arbIssueSpec = (roles: string[]) =>
     ordered: fc.boolean(),
     unblockable: fc.boolean(),
     blocker: optional(fc.record({ done: fc.boolean(), byBackstube: fc.boolean() })),
+    /** Repo per `backstube.repo` (auch mit Ref) oder als erster Eintrag in `repos`. */
+    repo: optional(
+      fc.record({
+        name: fc.constantFrom(...REPOS),
+        via: fc.constantFrom('prop', 'prop@ref', 'repos'),
+      }),
+    ),
   });
+
+/** Meist nichts pausiert, sonst alles oder einzelne Repos (`backstube.md §2.6.5`). */
+const arbPaused: fc.Arbitrary<LoopSnapshot['paused']> = fc.oneof(
+  { weight: 2, arbitrary: fc.constant<LoopSnapshot['paused']>({ all: false, repos: [] }) },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      all: fc.boolean(),
+      repos: fc.subarray([...REPOS, 'elsewhere']),
+    }),
+  },
+);
 
 export type PlanCase = { snapshot: LoopSnapshot; cfg: LoopConfig };
 
@@ -233,8 +256,9 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
         maxLength: ISSUE_IDS.length,
       }),
       orders: fc.array(fc.constantFrom<OrderRow['state']>('active', 'stuck'), { maxLength: 2 }),
+      paused: arbPaused,
     })
-    .map(({ slots, issues: specs, orders: orderStates }) => {
+    .map(({ slots, issues: specs, orders: orderStates, paused }) => {
       const cfg = planConfig({ slots: ['bs-w1', 'bs-w2', 'bs-w3'].slice(0, slots) });
       const issues: Issue[] = [];
       const runs: RunRow[] = [];
@@ -256,12 +280,16 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
         if (spec.props.phase) bs.phase = spec.props.phase;
         if (spec.props.workflow) bs.workflow = spec.props.workflow;
         if (spec.skip) bs.skip = true;
+        if (spec.repo && spec.repo.via !== 'repos') {
+          bs.repo = spec.repo.via === 'prop' ? spec.repo.name : `${spec.repo.name}@main`;
+        }
         const blockerId = `bck-b000${n}`;
         issues.push(
           issue(id, {
             state: spec.state,
             ...(spec.assignee === undefined ? {} : { assignee: spec.assignee }),
             ...(spec.blocker === undefined ? {} : { blocked_by: [blockerId] }),
+            ...(spec.repo?.via === 'repos' ? { repos: [spec.repo.name] } : {}),
             bs,
           }),
         );
@@ -319,6 +347,7 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           slotViews,
           blockers,
           unblockable,
+          paused,
         }),
       };
     });

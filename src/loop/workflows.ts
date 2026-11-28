@@ -64,7 +64,8 @@ export type HoldReason = {
 
 export type Hold = { hold: HoldReason };
 
-function pickWorkflow(
+/** Name und Herkunft des Workflows eines Issues: Issue, Proposal-Bezug, Auftrag, Host-Config. */
+export function pickWorkflow(
   view: BackstubeView,
   order: OrderRow | undefined,
   cfg: LoopConfig,

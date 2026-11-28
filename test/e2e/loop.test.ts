@@ -143,6 +143,22 @@ test('plan shows a claim by rule 3.2 for a ready issue in a sprint order', async
   expect(text.stdout).toBe('3.2  claim  bs-w1  orders 1\n');
 });
 
+test('plan under the emergency brake claims nothing and says why, in en and de', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await readyIssue(s);
+  expect((await cli(['loop', 'pause'], s)).code).toBe(0);
+  const text = await cli(['loop', 'plan'], s);
+  expect(text.code).toBe(0);
+  expect(text.stdout).toBe('Nothing to do\nDispatch paused: all\n');
+  const de = await cli(['loop', 'plan'], { ...s, env: { ...s.env, BACKE_LANG: 'de' } });
+  expect(de.stdout).toBe('Nichts zu tun\nDispatch pausiert: alles\n');
+  const json = await cli(['loop', 'plan', '--format', 'json'], s);
+  expect(JSON.parse(json.stdout)).toEqual({ actions: [], paused: { all: true, repos: [] } });
+  expect((await cli(['loop', 'resume'], s)).code).toBe(0);
+  expect((await cli(['loop', 'plan'], s)).stdout).toBe('3.2  claim  bs-w1  orders 1\n');
+});
+
 test('tick runs once; log lists the start that follows the claim and fails without a runtime', async () => {
   const s = await setup();
   await writeConfig(s);

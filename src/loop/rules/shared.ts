@@ -3,7 +3,7 @@ import type { Action, PlanContext } from '../actions.ts';
 import type { LoopConfig, WorkflowDef } from '../config.ts';
 import type { OrderRow, RunRow } from '../db/tables.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
-import { backstubeView, previousPhase, type StartPlan } from '../workflows.ts';
+import { backstubeView, pickWorkflow, previousPhase, type StartPlan } from '../workflows.ts';
 
 /**
  * Begriffe, die mehrere Regeln teilen. *Gehalten* heißt: Assignee ist ein Slot aus `cfg.slots`,
@@ -192,4 +192,31 @@ const OPEN_JOB = ['pending', 'running', 'gated'];
 
 export function hasOpenMergeJob(s: LoopSnapshot, issueId: string): boolean {
   return s.mergeJobs.some((j) => j.issue_id === issueId && OPEN_JOB.includes(j.status));
+}
+
+/**
+ * Das Haupt-Repo eines Issues nach `backstube.md §2.5.3`: `backstube.repo`, sonst der erste Eintrag
+ * in `repos`, als Name ohne Ref. Verlangt sein Workflow `repo: none`, hat es keins.
+ */
+export function repoOf(
+  issue: Issue,
+  order: OrderRow | undefined,
+  cfg: LoopConfig,
+  workflows: Map<string, WorkflowDef>,
+): string | undefined {
+  const view = backstubeView(issue);
+  if (workflows.get(pickWorkflow(view, order, cfg).workflow)?.repo === 'none') return undefined;
+  const ref = view.repo ?? issue.repos?.[0];
+  return ref?.split('@')[0];
+}
+
+/**
+ * Hält die Notbremse den Dispatch für dieses Issue an (`backstube.md §2.6.5`)? Ja, wenn alles
+ * pausiert ist oder sein Repo; ein Issue ohne Repo hält nur die globale Pause an.
+ */
+export function dispatchPaused(s: LoopSnapshot, issue: Issue, p: PlanContext): boolean {
+  if (s.paused.all) return true;
+  if (s.paused.repos.length === 0) return false;
+  const repo = repoOf(issue, orderOf(s, issue.id as string), p.cfg, p.workflows);
+  return repo !== undefined && s.paused.repos.includes(repo);
 }

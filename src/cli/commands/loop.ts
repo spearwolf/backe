@@ -5,7 +5,7 @@
  */
 import type { Command } from 'commander';
 import { BackeError } from '../../core/errors.ts';
-import type { Action, JournalEvent, LoopState } from '../../loop/index.ts';
+import type { Action, JournalEvent, LoopState, PlanResult } from '../../loop/index.ts';
 import { action, type CommandEnv, emit, limitArg, type Runtime, subcommand } from '../options.ts';
 import { columns, json, lines, renderHints } from '../output.ts';
 import { m } from './loop.messages.ts';
@@ -63,10 +63,24 @@ function actionRow(a: Action): ActionRow {
 
 function actionsOut(env: CommandEnv, actions: readonly Action[]): void {
   const rows = actions.map(actionRow);
-  emit(env, { actions: rows }, () =>
-    rows.length === 0
-      ? lines([m.noActions])
-      : lines(columns(rows.map((r) => [r.rule, r.action, r.issue ?? r.slot ?? '', r.detail]))),
+  emit(env, { actions: rows }, () => lines(actionLines(rows)));
+}
+
+function actionLines(rows: readonly ActionRow[]): string[] {
+  return rows.length === 0
+    ? [m.noActions]
+    : columns(rows.map((r) => [r.rule, r.action, r.issue ?? r.slot ?? '', r.detail]));
+}
+
+/**
+ * `backe loop plan`: die Aktionen und, solange die Notbremse greift, eine Zeile, die erklärt,
+ * warum nichts startet (`backstube.md §2.6.5`); JSON trägt `paused` immer.
+ */
+function planOut(env: CommandEnv, plan: PlanResult): void {
+  const rows = plan.actions.map(actionRow);
+  const parts = pausedParts(plan.paused);
+  emit(env, { actions: rows, paused: plan.paused }, () =>
+    lines([...actionLines(rows), ...(parts.length === 0 ? [] : [m.dispatchPaused(parts)])]),
   );
 }
 
@@ -85,7 +99,7 @@ function statusText(s: LoopState): string {
   const instance = s.instance.running
     ? `${m.running} (${s.instance.host ?? '-'}:${s.instance.pid ?? '-'})`
     : m.stopped;
-  const paused = [...(s.paused.all ? [m.pausedAll] : []), ...s.paused.repos];
+  const paused = pausedParts(s.paused);
   const head = [
     `${m.instance}: ${instance}, ${m.lastTick}: ${s.instance.last_tick ?? m.never}`,
     ...(paused.length === 0 ? [] : [`${m.paused}: ${paused.join(', ')}`]),
@@ -133,9 +147,14 @@ function statusText(s: LoopState): string {
   ]);
 }
 
+/** Was pausiert ist, als Aufzählung: `all` vorneweg, dann die Repos; leer, wenn nichts. */
+function pausedParts(p: { all: boolean; repos: string[] }): string[] {
+  return [...(p.all ? [m.pausedAll] : []), ...p.repos];
+}
+
 /** `paused: all` / `paused: webapp, api` / `not paused`; `loop status` zeigt dieselbe Aufzählung. */
 function pausedText(p: { all: boolean; repos: string[] }): string {
-  const parts = [...(p.all ? [m.pausedAll] : []), ...p.repos];
+  const parts = pausedParts(p);
   return parts.length === 0 ? m.notPaused : `${m.paused}: ${parts.join(', ')}`;
 }
 
@@ -156,7 +175,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
       async (env) => {
         const { planOnce } = await loadLoop();
         const { input } = await engineInput(env);
-        actionsOut(env, await planOnce(input));
+        planOut(env, await planOnce(input));
       },
       { statusLine: () => false },
     ),

@@ -12,6 +12,7 @@ import { insertMergeJob, kvGet, kvSet, listMergeJobs, listRuns } from './db/tabl
 import { type Engine, planOnce, startEngine, type TickResult } from './engine.ts';
 import { instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
+import { setPaused } from './pause.ts';
 import type { HarnessRuntime, Runtimes, SpawnSpec } from './runtime/types.ts';
 import { backstubeView } from './workflows.ts';
 
@@ -435,7 +436,7 @@ describe('planOnce', () => {
   test('plans without instance and without creating a missing state.db', async () => {
     const id = await heldIssue();
     await loseStateDb();
-    const actions = await planOnce({
+    const { actions } = await planOnce({
       homes: f.b.homes,
       env: f.b.env,
       backlog: 'acme',
@@ -449,7 +450,7 @@ describe('planOnce', () => {
 
   test('writes nothing into an existing state.db', async () => {
     await heldIssue();
-    const actions = await planOnce({
+    const { actions } = await planOnce({
       homes: f.b.homes,
       env: f.b.env,
       backlog: 'acme',
@@ -464,9 +465,23 @@ describe('planOnce', () => {
     expect(listRuns(f.db)).toEqual([]);
   });
 
+  test('pause stops the dispatch it shows and resume brings it back (backstube.md §2.6.5)', async () => {
+    const id = await heldIssue();
+    const plan = () =>
+      planOnce({ homes: f.b.homes, env: f.b.env, backlog: 'acme', now, sync: noSpawn });
+    const pause = (on: boolean) => setPaused({ homes: f.b.homes, backlog: 'acme', pause: on });
+    await pause(true);
+    expect(await plan()).toEqual({ actions: [], paused: { all: true, repos: [] } });
+    await pause(false);
+    expect(await plan()).toMatchObject({
+      actions: [{ rule: '3.1', kind: 'start_phase', issue: id }],
+      paused: { all: false, repos: [] },
+    });
+  });
+
   test('goes on with the local state when the sync fails', async () => {
     const id = await heldIssue();
-    const actions = await planOnce({
+    const { actions } = await planOnce({
       homes: f.b.homes,
       env: f.b.env,
       backlog: 'acme',
@@ -501,7 +516,7 @@ describe('planOnce', () => {
   test('after a lost state.db it shows the 2.8 restart of a start, no crash booking', async () => {
     const id = await heldIssue(lostSession);
     await loseStateDb();
-    const actions = await planOnce({
+    const { actions } = await planOnce({
       homes: f.b.homes,
       env: f.b.env,
       backlog: 'acme',
@@ -524,7 +539,7 @@ describe('planOnce', () => {
       branch: 'b',
       status: 'running',
     });
-    const actions = await planOnce({
+    const { actions } = await planOnce({
       homes: f.b.homes,
       env: f.b.env,
       backlog: 'acme',

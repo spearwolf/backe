@@ -727,6 +727,110 @@ describe('3.2 claim', () => {
   });
 });
 
+describe('pause (backstube.md §2.6.5)', () => {
+  const C = 'bck-0000c';
+  const D = 'bck-0000d';
+  const E = 'bck-0000e';
+  const K = 'bck-0000k';
+  const cfg = planConfig({
+    slots: ['bs-w1', 'bs-w2', 'bs-w3', 'bs-w4', 'bs-w5'],
+    workflows: { notes: { repo: 'none', cwd: 'scratch', phases: [{ name: 'write' }] } },
+  });
+  /**
+   * A und C liegen in `webapp` (per `backstube.repo`, auch mit Ref), B in `api` (erster Eintrag in
+   * `repos`). D nennt `webapp`, sein Workflow hat aber kein Repo; E hat keins. K hat der Mensch
+   * angehalten: Seine Review-Session endet nach Regel 2.1, gleich ob pausiert.
+   */
+  const issues = [
+    held(A, { repo: 'webapp' }),
+    held(
+      B,
+      { status: 'done', phase: 'merge' },
+      { state: 'review', assignee: 'bs-w2', repos: ['api'] },
+    ),
+    issue(C, { bs: { repo: 'webapp@main' } }),
+    held(D, { workflow: 'notes', repo: 'webapp' }, { assignee: 'bs-w3' }),
+    held(E, { workflow: 'task' }, { assignee: 'bs-w4' }),
+    issue(K, { state: 'on_hold', assignee: 'spw', bs: { status: 'running', phase: 'review' } }),
+  ];
+  const runs = [run(K, { phase: 'review', slot: 'bs-review' })];
+  const rows = (paused: { all?: boolean; repos?: readonly string[] }) =>
+    plan(snapshot({ issues, runs, paused }), cfg).map((a) => [
+      a.rule,
+      a.kind,
+      'issue' in a ? a.issue : a.kind === 'claim' ? `${a.slot} -${a.exclude.join(',')}` : '',
+    ]);
+
+  const kill = ['2.1', 'kill', K];
+  const startA = ['3.1', 'start_phase', A];
+  const mergeB = ['3.1', 'enqueue_merge', B];
+  const startD = ['3.1', 'start_phase', D];
+  const startE = ['3.1', 'start_phase', E];
+  const all = [kill, startA, mergeB, startD, startE];
+
+  test.each([
+    [
+      'not paused, as after resume',
+      {},
+      [...all, ['3.2', 'claim', 'bs-w2 -'], ['3.2', 'claim', 'bs-w5 -']],
+    ],
+    ['all paused: reconcile only', { all: true }, [kill]],
+    ['all paused, repos too', { all: true, repos: ['webapp'] }, [kill]],
+    [
+      'webapp paused: no dispatch for A and C, the issue without repo goes on',
+      { repos: ['webapp'] },
+      [
+        kill,
+        mergeB,
+        startD,
+        startE,
+        ['3.2', 'claim', `bs-w2 -${A},${C}`],
+        ['3.2', 'claim', `bs-w5 -${A},${C}`],
+      ],
+    ],
+    [
+      'api paused: no merge for B',
+      { repos: ['api'] },
+      [
+        kill,
+        startA,
+        startD,
+        startE,
+        ['3.2', 'claim', `bs-w2 -${B}`],
+        ['3.2', 'claim', `bs-w5 -${B}`],
+      ],
+    ],
+    [
+      'a repo no issue uses',
+      { repos: ['elsewhere'] },
+      [...all, ['3.2', 'claim', 'bs-w2 -'], ['3.2', 'claim', 'bs-w5 -']],
+    ],
+  ] as const)('%s', (_, paused, expected) => {
+    expect(rows(paused)).toEqual(expected);
+  });
+
+  test('reconcile under a global pause is the same as without one', () => {
+    const s = (paused: { all?: boolean }) =>
+      snapshot({
+        issues: [
+          held(A, { status: 'done', phase: 'build' }),
+          held(B, { status: 'running', phase: 'build' }, { assignee: 'bs-w2' }),
+          held(C, { status: 'failed', phase: 'build', attempts: 2 }, { assignee: 'bs-w3' }),
+        ],
+        runs: [run(A), run(B, { slot: 'bs-w2', started_at: STALE })],
+        live: [run(A).id],
+        paused,
+      });
+    const reconcile = planTick(s({}), planCtx(cfg)).filter((a) => !a.rule.startsWith('3.'));
+    expect(reconcile.map((a) => [a.rule, a.kind])).toEqual([
+      ['2.2', 'kill'],
+      ['2.8', 'restart'],
+      ['2.4', 'escalate'],
+    ]);
+    expect(planTick(s({ all: true }), planCtx(cfg))).toEqual(reconcile);
+  });
+});
+
 test('every action carries its rule and planning is deterministic', () => {
   const s = snapshot({
     issues: [
