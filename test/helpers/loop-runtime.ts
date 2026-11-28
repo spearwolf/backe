@@ -1,0 +1,97 @@
+import type { ResolvedContext } from '../../src/context/resolve.ts';
+import type { HarnessRuntime, SpawnSpec } from '../../src/loop/runtime/types.ts';
+
+/** Was eine Fake-Session tut: als Slot schreiben und enden, ohne Write sterben oder bis `kill` leben. */
+export type FakeStep =
+  | { kind: 'finish'; write(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> }
+  | { kind: 'crash' }
+  | { kind: 'hang' };
+
+/**
+ * Fake-Runtime für Engine-Tests: kein Prozess, keine Zeit. `finish` schreibt über den Kontext des
+ * Slots ins Backlog und beendet den Handle; `settle()` wartet auf alle laufenden Writes.
+ */
+export class FakeRuntime implements HarnessRuntime {
+  readonly spawned: SpawnSpec[] = [];
+  readonly killed: string[] = [];
+  /** Fehler aus `finish`-Writes; der Handle ist dann trotzdem tot. */
+  readonly errors: unknown[] = [];
+  private readonly live = new Set<string>();
+  private readonly listeners = new Set<(handle: string) => void>();
+  private readonly pending = new Set<Promise<void>>();
+  private counter = 0;
+
+  private readonly script: (spec: SpawnSpec) => FakeStep;
+  private readonly as: (role: string) => Promise<ResolvedContext>;
+
+  constructor(
+    script: (spec: SpawnSpec) => FakeStep,
+    as: (role: string) => Promise<ResolvedContext>,
+  ) {
+    this.script = script;
+    this.as = as;
+  }
+
+  async spawn(spec: SpawnSpec): Promise<string> {
+    this.counter += 1;
+    const handle = `fake-${this.counter}`;
+    this.spawned.push(spec);
+    this.live.add(handle);
+    const step = this.script(spec);
+    if (step.kind === 'crash') {
+      this.exit(handle);
+    } else if (step.kind === 'finish') {
+      const job = this.finish(handle, spec, step).finally(() => this.pending.delete(job));
+      this.pending.add(job);
+    }
+    return handle;
+  }
+
+  private async finish(
+    handle: string,
+    spec: SpawnSpec,
+    step: Extract<FakeStep, { kind: 'finish' }>,
+  ): Promise<void> {
+    try {
+      await step.write(await this.as(spec.slot), spec);
+    } catch (error) {
+      this.errors.push(error);
+    }
+    this.exit(handle);
+  }
+
+  private exit(handle: string): void {
+    if (!this.live.delete(handle)) return;
+    for (const listener of [...this.listeners]) listener(handle);
+  }
+
+  /** Wartet, bis alle gestarteten `finish`-Writes durch sind (auch solche, die dabei neu entstehen). */
+  async settle(): Promise<void> {
+    while (this.pending.size > 0) await Promise.all([...this.pending]);
+  }
+
+  async alive(handle: string): Promise<boolean> {
+    return this.live.has(handle);
+  }
+
+  async kill(handle: string): Promise<void> {
+    if (!this.live.has(handle)) return;
+    this.killed.push(handle);
+    this.exit(handle);
+  }
+
+  link(_handle: string): string | undefined {
+    return undefined;
+  }
+
+  async list(): Promise<string[]> {
+    return [...this.live];
+  }
+
+  onExit(listener: (handle: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+}

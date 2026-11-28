@@ -1,0 +1,93 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import type { ResolvedContext } from '../../src/context/resolve.ts';
+import type { LoopConfig } from '../../src/loop/config.ts';
+import { LoopConfigSchema } from '../../src/loop/config.ts';
+import { openStateDb } from '../../src/loop/db/open.ts';
+import { insertOrder, type OrderKind } from '../../src/loop/db/tables.ts';
+import { type LoopPaths, loopPaths } from '../../src/loop/paths.ts';
+import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
+import { createAgent } from '../../src/services/agent.ts';
+import { createIssue, type IssueCreateInput } from '../../src/services/issues.ts';
+import { ensureWorkingCopy } from '../../src/services/working-copy.ts';
+import { type TestBacklog, testBacklog } from './git.ts';
+import { FakeRuntime, type FakeStep } from './loop-runtime.ts';
+
+export type LoopFixture = {
+  b: TestBacklog;
+  paths: LoopPaths;
+  cfg: LoopConfig;
+  db: DatabaseSync;
+  runtime: FakeRuntime;
+  as(role: string): Promise<ResolvedContext>;
+  issue(fields: IssueCreateInput): Promise<string>;
+  order(kind: OrderKind, ref: string): number;
+};
+
+const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
+
+/**
+ * Backlog mit Remote, den Rollen der Backstube, geschriebener `config.jsonc`, geöffneter
+ * `state.db` und Fake-Runtime. `deps()` folgt, sobald es den Engine-Typ gibt.
+ */
+export async function loopFixture(
+  opts: {
+    slots?: string[];
+    limits?: Partial<LoopConfig['limits']>;
+    script?: (spec: SpawnSpec) => FakeStep;
+  } = {},
+): Promise<LoopFixture> {
+  const b = await testBacklog({ remote: true });
+  const owner = await b.context();
+  for (const handle of ROLES) await createAgent(owner, { handle });
+  const paths = loopPaths(b.homes, owner.backlog.value);
+  const raw = {
+    human: b.handle,
+    harness: 'fake',
+    harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+    ...(opts.slots === undefined ? {} : { slots: opts.slots }),
+    ...(opts.limits === undefined ? {} : { limits: opts.limits }),
+  };
+  const cfg = LoopConfigSchema.parse(raw);
+  await mkdir(dirname(paths.config), { recursive: true });
+  await writeFile(paths.config, JSON.stringify(raw, null, 2));
+  const { db } = openStateDb(paths.stateDb);
+
+  const contexts = new Map<string, Promise<ResolvedContext>>();
+  const as = (role: string): Promise<ResolvedContext> => {
+    let ctx = contexts.get(role);
+    if (!ctx) {
+      ctx = (async () => {
+        let resolved = await b.context({ as: role });
+        if (resolved.backlog.workingCopy === undefined || resolved.backlog.root === undefined) {
+          await ensureWorkingCopy(resolved, role);
+          resolved = await b.context({ as: role });
+        }
+        return resolved;
+      })();
+      contexts.set(role, ctx);
+    }
+    return ctx;
+  };
+
+  const runtime = new FakeRuntime(
+    opts.script ?? (() => ({ kind: 'finish', write: async () => {} })),
+    as,
+  );
+  return {
+    b,
+    paths,
+    cfg,
+    db,
+    runtime,
+    as,
+    async issue(fields) {
+      const { id } = await createIssue(owner, fields);
+      return id as string;
+    },
+    order(kind, ref) {
+      return insertOrder(db, { kind, ref }).id;
+    },
+  };
+}
