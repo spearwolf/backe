@@ -189,6 +189,38 @@ test('garbage in state.db is no event and no throw; the next valid state is a lo
   }
 });
 
+test('an event during the first read runs no second read beside it', async () => {
+  let calls = 0;
+  let entered!: () => void;
+  const inFirstRead = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const starting = start(async () => {
+    calls += 1;
+    if (calls === 1) {
+      entered();
+      await gate;
+    }
+    return owner;
+  });
+  await inFirstRead;
+  kvSet(f.db, 'last_tick', TICK);
+  fw.flush();
+  await vi.advanceTimersByTimeAsync(LOOP_DEBOUNCE_MS);
+  expect(calls).toBe(1);
+
+  release();
+  const w = await starting;
+  await w.idle();
+  // Das erste Lesen und genau ein Nachlauf, nacheinander; der Stand ist der neueste.
+  expect(calls).toBe(2);
+  expect(w.current()?.instance.last_tick).toBe(TICK);
+});
+
 test('a failed read keeps the last state and is retried on the next tick', async () => {
   let fail = false;
   const w = await start(async () => {

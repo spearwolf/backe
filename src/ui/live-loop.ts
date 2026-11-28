@@ -113,7 +113,11 @@ export class LoopWatch {
     } catch {
       // Kaputte Datei: Eine gültige entsteht neu (neue Identität) und zählt ihr Journal von vorn.
     }
-    await this.#read();
+    // Auch das erste Lesen läuft über die eine Schleife: Ein Ereignis währenddessen wird ihr
+    // Nachlauf, kein zweites Lesen daneben, das ein älteres Ergebnis überholen könnte.
+    this.#readDue = true;
+    this.#kick();
+    await this.idle();
   }
 
   #source(): { homes: Homes; backlog: string } {
@@ -269,7 +273,10 @@ export class LoopWatch {
     }
   }
 
-  /** Wartet, bis kein Lesen mehr läuft; ein noch entprellender Anlass zählt nicht. */
+  /**
+   * Wartet, bis kein Lesen mehr läuft, auch das erste beim Start; ein noch entprellender Anlass
+   * zählt nicht.
+   */
   async idle(): Promise<void> {
     while (this.#running !== undefined) await this.#running;
   }
