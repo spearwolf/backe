@@ -142,6 +142,21 @@ export function staleRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
   return Date.parse(last.started_at) < Date.parse(s.instanceStartedAt) ? last : undefined;
 }
 
+/**
+ * Der jüngste Run, wenn Regel 2.1 ihn beendet hat (`killed` mit Handle): Der Mensch hat das Issue
+ * angehalten oder umgesetzt, `backstube.status` steht noch auf `running`. Kehrt es zu einem Slot
+ * zurück, ist das kein Fehlversuch der Phase; Regel 2.8 startet sie neu.
+ */
+export function overruledRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
+  const last = lastRun(s, issueId);
+  return last?.status === 'killed' && last.handle !== null ? last : undefined;
+}
+
+/** Der Run, nach dem Regel 2.8 die Phase neu startet: `staleRun` oder `overruledRun`. */
+export function restartableRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
+  return staleRun(s, issueId) ?? overruledRun(s, issueId);
+}
+
 /** Der Auftrag mit der kleinsten ID, in dessen Umfang das Issue liegt. */
 export function orderOf(s: LoopSnapshot, issueId: string): OrderRow | undefined {
   return [...s.orders]

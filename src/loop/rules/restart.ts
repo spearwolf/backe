@@ -9,8 +9,8 @@ import {
   heldCandidates,
   identityOf,
   orderOf,
+  restartableRun,
   settledInView,
-  staleRun,
 } from './shared.ts';
 
 /**
@@ -41,10 +41,11 @@ function unspawnedStreak(s: LoopSnapshot, issueId: string): number {
  * Regel 2.8 aus `backstube.md §2.9.3`: Neustart der Backstube, vor Regel 2.3. Steht der jüngste
  * Run eines gehaltenen Issues auf `running` und stammt von einer früheren Instanz, ist seine
  * Session mit ihr geendet; hat er keinen Handle, ist sie nie gestartet. In beiden Fällen startet
- * die aktuelle Phase neu, `attempts` bleibt. Scheitert der Start dieser Instanz so oft in Folge,
+ * die aktuelle Phase neu, `attempts` bleibt. Ebenso nach einem Run, den Regel 2.1 beendet hat,
+ * sobald das Issue wieder bei einem Slot ist (`overruledRun`). Scheitert der Start dieser Instanz so oft in Folge,
  * wie `limits.attempts` erlaubt (etwa weil der Push der Start-Props dauerhaft scheitert), bucht die
  * Regel statt des Neustarts einen Fehlversuch; Regel 2.4 und 3.1 übernehmen, und am Ende erfährt
- * es der Mensch. Ist die Identität belegt, wartet der Neustart auf einen späteren Tick; einen
+ * es der Mensch. Ein `hold` schließt den alten Run. Ist die Identität belegt, wartet der Neustart auf einen späteren Tick; einen
  * Absturz bucht Regel 2.3 dafür nie. Eine Merge-Phase hat keine Session, dort heißt Neustart: den
  * Job wieder einstellen. Zeigt die Arbeitskopie der Identität schon einen Abschluss, fehlt nur
  * dessen Sync: Das erledigt 2.3.
@@ -55,7 +56,7 @@ export const restart: Rule = (s, p) => {
   for (const [id, issue] of heldCandidates(s, p)) {
     if (backstubeView(issue).status !== 'running' || hasSession(s, id)) continue;
     if (settledInView(s, id)) continue;
-    const stale = staleRun(s, id);
+    const stale = restartableRun(s, id);
     if (stale === undefined) continue;
     if (unspawnedStreak(s, id) >= p.cfg.limits.attempts) {
       const attempts = backstubeView(issue).attempts + 1;
@@ -64,7 +65,13 @@ export const restart: Rule = (s, p) => {
     }
     const plan = resolveStart(issue, orderOf(s, id), p.cfg, p.workflows);
     if ('hold' in plan) {
-      out.push({ rule: '2.8', kind: 'hold', issue: id, reason: holdText(plan.hold) });
+      out.push({
+        rule: '2.8',
+        kind: 'hold',
+        issue: id,
+        run: stale.id,
+        reason: holdText(plan.hold),
+      });
       continue;
     }
     if (plan.phase.role === 'backstube') {

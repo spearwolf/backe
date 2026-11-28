@@ -644,7 +644,7 @@ describe('the backlog wins', () => {
     expect(journal(engine).map((e) => e.action)).not.toContain('book_crash');
   });
 
-  test('on_hold by the human ends the session; the Backstube writes nothing to the issue after it', async () => {
+  test('on_hold by the human ends the session, the Backstube writes nothing after it; resumed, the phase restarts', async () => {
     await fixture(steps('hang'));
     const [id] = (await sprintOrder()) as [string];
     const engine = await start();
@@ -674,11 +674,21 @@ describe('the backlog wins', () => {
     expect(await commitsBy('backstube', id, held)).toEqual([]);
     expect(await seen('backstube', id)).toMatchObject({ state: 'on_hold', assignee: 'bs-w1' });
     expect(f.runtime.spawned).toHaveLength(1);
+
+    // Und zurück: Der Mensch nimmt das Issue wieder auf; die Phase startet neu, attempts bleibt.
+    await byHuman((human) => moveIssue(human, id, { to: 'in_progress' }));
+    const back = await tick(engine);
+    expect(back.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: run?.id }]);
+    expect(await view(id)).toMatchObject({ status: 'running', attempts: 0 });
+    await runThrough(engine, id);
+    expect(f.runtime.spawned.map((s) => s.phase)).toEqual(['run', 'run']);
+    expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
+    expect(journal(engine).map((e) => e.action)).not.toContain('book_crash');
   });
 });
 
 describe('the human changes the issue by hand', () => {
-  test('a new assignee ends the session; the Backstube writes nothing to the issue after it', async () => {
+  test('a new assignee ends the session, the Backstube writes nothing after it; given back, the phase restarts', async () => {
     await fixture(steps('hang'));
     const id = await heldIssue();
     const engine = await start();
@@ -700,10 +710,20 @@ describe('the human changes the issue by hand', () => {
     expect(await commitsBy('backstube', id, moved)).toEqual([]);
     expect(await seen('backstube', id)).toMatchObject({ state: 'in_progress', assignee: 'spw' });
     expect(f.runtime.spawned).toHaveLength(1);
+
+    // Und zurück: Der Mensch gibt das Issue dem Slot zurück; die Phase startet neu, attempts bleibt.
+    await byHuman((human) => editIssue(human, id, { assignee: 'bs-w1' }));
+    const back = await tick(engine);
+    expect(back.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: run?.id }]);
+    expect(await view(id)).toMatchObject({ status: 'running', attempts: 0 });
+    await runThrough(engine, id);
+    expect(f.runtime.spawned).toHaveLength(2);
+    expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
+    expect(journal(engine).map((e) => e.action)).not.toContain('book_crash');
   });
 
-  test('backstube.phase set by hand: the next start runs that phase', async () => {
-    await fixture(steps('crash', 'finish'));
+  test('backstube.phase set by hand ends the session; the next start runs that phase', async () => {
+    await fixture(steps('hang', 'finish'));
     const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
     raw.workflows = {
       two: {
@@ -720,19 +740,27 @@ describe('the human changes the issue by hand', () => {
     const engine = await start();
     expect(labels(await tick(engine))).toEqual(['3.1 start_phase']);
     expect(f.runtime.spawned.map((s) => s.phase)).toEqual(['a']);
+    const [run] = listRuns(engine.deps.db);
 
-    await byHuman((human) => editIssue(human, id, { props: ['backstube.phase=b'] }));
+    const moved = await byHuman((human) => editIssue(human, id, { props: ['backstube.phase=b'] }));
 
     const t2 = await tick(engine);
-    expect(t2.actions).toMatchObject([{ rule: '2.3', kind: 'book_crash', issue: id, attempts: 1 }]);
+    expect(t2.actions).toMatchObject([
+      { rule: '2.1', kind: 'kill', issue: id, run: run?.id, runStatus: 'killed' },
+    ]);
+    expect(f.runtime.killed).toEqual([run?.handle]);
+    await syncNow(await f.as('backstube'), noSpawn);
+    expect(await commitsBy('backstube', id, moved)).toEqual([]);
+
     const t3 = await tick(engine);
     expect(t3.actions).toMatchObject([
-      { rule: '3.1', kind: 'start_phase', issue: id, plan: { phase: { name: 'b' } } },
+      { rule: '2.8', kind: 'restart', issue: id, run: run?.id, plan: { phase: { name: 'b' } } },
     ]);
     expect(f.runtime.spawned.map((s) => s.phase)).toEqual(['a', 'b']);
 
     await runThrough(engine, id);
     expect(await view(id)).toMatchObject({ phase: 'b', status: 'done', attempts: 0 });
+    expect(journal(engine).map((e) => e.action)).not.toContain('book_crash');
   });
 });
 

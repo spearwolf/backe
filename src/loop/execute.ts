@@ -147,8 +147,11 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return undefined;
     case 'enqueue_merge':
       return enqueueMerge(a, deps);
-    case 'hold':
-      return hold(deps, a, a.reason);
+    case 'hold': {
+      const held = await hold(deps, a, a.reason);
+      if (a.run !== undefined) closeReplaced(deps, a.issue, a.run);
+      return held;
+    }
     default: {
       const unreachable: never = a;
       return unreachable;
@@ -320,6 +323,15 @@ function closeRun(deps: EngineDeps, run: string, status: RunStatus): void {
   updateRun(deps.db, run, { status, ended_at: deps.now().toISOString() });
 }
 
+/**
+ * Schließt den Run, den ein Neustart oder `hold` ablöst, als `killed`, sofern er noch auf `running`
+ * steht; ein Run, den Regel 2.1 schon beendet hat, behält sein Ende.
+ */
+function closeReplaced(deps: EngineDeps, issue: string, run: string): void {
+  const row = listRuns(deps.db, { issues: [issue] }).find((r) => r.id === run);
+  if (row?.status === 'running') closeRun(deps, run, 'killed');
+}
+
 async function closeAndBook(
   deps: EngineDeps,
   a: Target & { run: string; attempts?: number },
@@ -374,7 +386,7 @@ async function startPhase(
   const prepared = await deps.workdirs.prepare({ issue, workflow });
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));
-    if (s.replaces !== undefined) closeRun(deps, s.replaces, 'killed');
+    if (s.replaces !== undefined) closeReplaced(deps, s.issue, s.replaces);
     return held;
   }
   const runtime = runtimeFor(deps, s.plan.harness);
@@ -391,7 +403,7 @@ async function startPhase(
     started_at: stamp,
     heartbeat_at: stamp,
   });
-  if (s.replaces !== undefined) closeRun(deps, s.replaces, 'killed');
+  if (s.replaces !== undefined) closeReplaced(deps, s.issue, s.replaces);
   deps.hooks?.crashPoint?.(a, 'run_inserted');
   try {
     await writeIssue(deps, s, (current) =>

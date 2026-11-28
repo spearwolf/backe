@@ -16,6 +16,7 @@ import {
   listRuns,
   type RunRow,
   updateMergeJob,
+  updateRun,
 } from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
@@ -486,6 +487,41 @@ describe('restart', () => {
     expect(runOf(stale.id)).toMatchObject({ status: 'killed', ended_at: T1 });
     expect(listRuns(f.db)).toHaveLength(1);
     expect((await seen('backstube', id)).state).toBe('on_hold');
+  });
+
+  test('a hold of 2.8 closes the stale run as killed once the hold stands', async () => {
+    const id = await heldIssue();
+    await syncNow(await f.as('backstube'), noSpawn);
+    const stale = runRow(id, { started_at: INSTANCE_1 });
+
+    await executeAction(
+      { rule: '2.8', kind: 'hold', issue: id, run: stale.id, reason: 'Unknown phase.' },
+      deps(),
+    );
+
+    expect(runOf(stale.id)).toMatchObject({ status: 'killed', ended_at: T1 });
+    expect((await seen('backstube', id)).state).toBe('on_hold');
+  });
+
+  test('a restart after a run 2.1 ended keeps that run as it was', async () => {
+    const id = await heldIssue();
+    await syncNow(await f.as('backstube'), noSpawn);
+    const ended = runRow(id, { handle: 'gone', status: 'killed' });
+    updateRun(f.db, ended.id, { ended_at: INSTANCE_2 });
+    const plan = {
+      workflow: 'task',
+      workflowSource: 'issue' as const,
+      phase: { name: 'run', role: 'slot' as const, skills: [] },
+      harness: 'fake',
+    };
+
+    await executeAction(
+      { rule: '2.8', kind: 'restart', issue: id, run: ended.id, slot: 'bs-w1', plan },
+      deps(),
+    );
+
+    expect(runOf(ended.id)).toMatchObject({ status: 'killed', ended_at: INSTANCE_2 });
+    expect(f.runtime.spawned).toHaveLength(1);
   });
 });
 

@@ -68,7 +68,13 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       bumpRound: boolean;
     }
   | { kind: 'enqueue_merge'; issue: string }
-  | { kind: 'hold'; issue: string; reason: string }
+  | {
+      kind: 'hold';
+      issue: string;
+      reason: string;
+      /** Bei Regel 2.8 der alte Run; er wird `killed`, sobald der Hold steht. */
+      run?: string;
+    }
   | { kind: 'claim'; slot: string; orders: number[]; exclude: string[] }
 );
 

@@ -76,6 +76,54 @@ describe('2.1 human first', () => {
     expect(forIssue(actions, A)).toMatchObject([{ rule: '2.1', kind: 'kill' }]);
   });
 
+  test('a dead run of an issue the human took back is closed as killed', () => {
+    for (const [i, r] of [
+      [held(A, { status: 'running' }, { state: 'on_hold' }), run(A)],
+      [held(A, { status: 'running' }, { state: 'cancelled' }), run(A, { handle: null })],
+      [held(A, { status: 'running' }, { assignee: 'spw' }), run(A, { started_at: STALE })],
+      [held(A, { status: 'running' }, { assignee: 'bs-w2' }), run(A)],
+    ] as const) {
+      expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+        { rule: '2.1', kind: 'close_run', issue: A, run: r.id, runStatus: 'killed' },
+      ]);
+    }
+  });
+
+  test('a dead run of an issue the snapshot no longer sees is closed as killed', () => {
+    const r = run(A);
+    expect(forIssue(plan(snapshot({ issues: [], runs: [r], live: [] })), A)).toEqual([
+      { rule: '2.1', kind: 'close_run', issue: A, run: r.id, runStatus: 'killed' },
+    ]);
+  });
+
+  test('a dead run whose phase already settled is left to 2.2, even when overruled', () => {
+    const i = held(A, { status: 'failed', phase: 'build' }, { state: 'on_hold' });
+    const r = run(A);
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+      { rule: '2.2', kind: 'close_run', issue: A, run: r.id, runStatus: 'failed', attempts: 1 },
+    ]);
+  });
+
+  test('backstube.phase set by hand while running overrules the run', () => {
+    const i = held(A, { status: 'running', phase: 'review' });
+    const r = run(A, { phase: 'build' });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r] })), A)).toEqual([
+      { rule: '2.1', kind: 'kill', issue: A, run: r.id, handle: r.handle, runStatus: 'killed' },
+    ]);
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+      { rule: '2.1', kind: 'close_run', issue: A, run: r.id, runStatus: 'killed' },
+    ]);
+  });
+
+  test('without backstube.phase, or once the phase settled, a differing run phase is no overrule', () => {
+    const unset = held(A, { status: 'running' });
+    expect(forIssue(plan(snapshot({ issues: [unset], runs: [run(A)] })), A)).toEqual([]);
+    const settled = held(A, { status: 'done', phase: 'review' });
+    expect(forIssue(plan(snapshot({ issues: [settled], runs: [run(A)] })), A)).toMatchObject([
+      { rule: '2.2', kind: 'kill', runStatus: 'done' },
+    ]);
+  });
+
   test('a review session runs as the reviewer while the slot holds the issue: no kill', () => {
     const i = held(A, { status: 'running', phase: 'review' }, { state: 'review' });
     const r = run(A, { phase: 'review', slot: 'bs-review' });
@@ -291,12 +339,40 @@ describe('2.8 restart of the Backstube', () => {
     expect(forIssue(actions, A)).toEqual([]);
   });
 
-  test('an unresolvable phase on restart → hold', () => {
+  test('an unresolvable phase on restart → hold, which closes the stale run', () => {
     const i = held(A, { status: 'running', phase: 'bogus' });
-    const r = run(A, { started_at: STALE });
+    const r = run(A, { phase: 'bogus', started_at: STALE });
     expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toMatchObject([
-      { rule: '2.8', kind: 'hold' },
+      { rule: '2.8', kind: 'hold', run: r.id },
     ]);
+  });
+
+  describe('the latest run was ended by 2.1 and the issue is back with a slot', () => {
+    const killed = (over: Partial<Parameters<typeof run>[1]> = {}) =>
+      run(A, { status: 'killed', ended_at: RECENT, ...over });
+
+    test('the phase restarts like 2.8, without booking an attempt', () => {
+      const i = held(A, { status: 'running', phase: 'build', attempts: 1 });
+      const r = killed();
+      const actions = forIssue(plan(snapshot({ issues: [i], runs: [r] })), A);
+      expect(actions).toMatchObject([
+        { rule: '2.8', kind: 'restart', issue: A, run: r.id, plan: { phase: { name: 'build' } } },
+      ]);
+    });
+
+    test('a busy slot defers the restart, still without a crash', () => {
+      const i = held(A, { status: 'running', phase: 'build' });
+      const other = held(B, { status: 'running', phase: 'build' });
+      const runs = [killed(), run(B)];
+      expect(forIssue(plan(snapshot({ issues: [i, other], runs })), A)).toEqual([]);
+    });
+
+    test('a killed run that never spawned is no such run: book_crash', () => {
+      const i = held(A, { status: 'running', phase: 'build' });
+      expect(
+        kinds(forIssue(plan(snapshot({ issues: [i], runs: [killed({ handle: null })] })), A)),
+      ).toEqual(['book_crash']);
+    });
   });
 
   test('a stale run in the merge phase re-enqueues the merge unless a job is open', () => {

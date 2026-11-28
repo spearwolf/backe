@@ -3,40 +3,51 @@ import type { Action, Rule } from '../actions.ts';
 import type { LoopConfig } from '../config.ts';
 import type { RunRow } from '../db/tables.ts';
 import { backstubeView } from '../workflows.ts';
-import { sessions } from './shared.ts';
 
 const STOPPED = ['on_hold', 'cancelled', 'rejected'];
 
+/** Phasen-Status, deren tote Runs Regel 2.2 mit diesem Status schließt (samt Fehlversuch). */
+const SETTLED = ['done', 'failed', 'waiting'];
+
+/** Phase der Rückfrage-Sessions; sie läuft neben `backstube.phase`, nicht an deren Stelle. */
+const ASK = 'ask';
+
 /**
- * Hat der Mensch dem Issue die Session entzogen? Ein Slot-Run gehört zum Assignee; ein Run des
- * Reviewers braucht nur, dass weiterhin ein Slot das Issue hält.
+ * Hat der Mensch dem Issue den Run entzogen? Ein Slot-Run gehört zum Assignee; ein Run des
+ * Reviewers braucht nur, dass weiterhin ein Slot das Issue hält. Steht `backstube.status` auf
+ * `running` und `backstube.phase` auf einer anderen Phase als der des Runs, hat der Mensch die
+ * Phase umgesetzt; eine Rückfrage-Session (`ask`) ist keine Phase des Workflows.
  */
 function overruled(issue: Issue, run: RunRow, cfg: LoopConfig): boolean {
-  if (STOPPED.includes(issue.state) || backstubeView(issue).skip) return true;
+  const view = backstubeView(issue);
+  if (STOPPED.includes(issue.state) || view.skip) return true;
   const assignee = issue.assignee;
   if (assignee === undefined || !cfg.slots.includes(assignee)) return true;
+  const phaseMoved = view.phase !== undefined && view.phase !== run.phase && run.phase !== ASK;
+  if (view.status === 'running' && phaseMoved) return true;
   return cfg.slots.includes(run.slot) && run.slot !== assignee;
 }
 
 /**
- * Regel 2.1 aus `backstube.md §2.9.3`: Mensch hat Vorrang. Eine Session, deren Issue angehalten,
- * abgebrochen, abgelehnt oder per `backstube.skip` ausgenommen ist, die keinem Slot mehr gehört
- * oder deren Issue nicht mehr im Snapshot steht, wird beendet.
+ * Regel 2.1 aus `backstube.md §2.9.3`: Mensch hat Vorrang. Ein Run auf `running`, dessen Issue
+ * angehalten, abgebrochen, abgelehnt oder per `backstube.skip` ausgenommen ist, keinem Slot mehr
+ * gehört, auf eine andere Phase gesetzt wurde oder nicht mehr im Snapshot steht, endet als
+ * `killed`: eine lebende Session per `kill`, ein toter Run per `close_run`. Einen toten Run, dessen
+ * Phase schon abgeschlossen ist, schließt Regel 2.2 mit dem gemeldeten Status.
  */
 export const humanFirst: Rule = (s, p) => {
   const out: Action[] = [];
-  for (const r of sessions(s)) {
-    if (p.touched.has(r.issue_id)) continue;
+  for (const r of s.runs) {
+    if (r.status !== 'running' || p.touched.has(r.issue_id)) continue;
     const issue = s.issues.get(r.issue_id);
     if (issue !== undefined && !overruled(issue, r, p.cfg)) continue;
-    out.push({
-      rule: '2.1',
-      kind: 'kill',
-      issue: r.issue_id,
-      run: r.id,
-      handle: r.handle,
-      runStatus: 'killed',
-    });
+    const base = { rule: '2.1', issue: r.issue_id, run: r.id, runStatus: 'killed' } as const;
+    if (r.handle !== null && s.live.has(r.id)) {
+      out.push({ ...base, kind: 'kill', handle: r.handle });
+      continue;
+    }
+    const status = issue === undefined ? undefined : backstubeView(issue).status;
+    if (status === undefined || !SETTLED.includes(status)) out.push({ ...base, kind: 'close_run' });
   }
   return out;
 };
