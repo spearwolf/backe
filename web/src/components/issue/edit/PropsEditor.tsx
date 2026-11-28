@@ -1,5 +1,5 @@
 /**
- * Properties am Issue (BK §2.24): deklarierte zuerst mit Eingabe nach Typ und `description` als
+ * Properties am Issue (backe.md §2.24): deklarierte zuerst mit Eingabe nach Typ und `description` als
  * Hilfetext, dann vorhandene undeklarierte als JSON, dazu »Property hinzufügen«. Jede Änderung ist
  * ein `issue_update` mit `props`; `null` entfernt den Key.
  */

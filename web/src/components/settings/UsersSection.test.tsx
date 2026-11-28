@@ -266,7 +266,7 @@ test('an agent may only revoke its own keys', () => {
 });
 
 test('an agent listed in admins carries no admin mark', () => {
-  // Der Server setzt `admin` nach `admins`; Admin ist aber nur ein Mensch (BK §2.13).
+  // Der Server setzt `admin` nach `admins`; Admin ist aber nur ein Mensch (backe.md §2.13).
   view({
     over: {
       users: [spw, ana, { ...bot, admin: true }],

@@ -22,7 +22,7 @@ function slug(raw: string): string {
 
 /**
  * Gültiger, im Issue eindeutiger Anhangsname mit Endung (Endung aus dem Namen, sonst aus dem
- * MIME-Typ). Immer mit Endung, damit `file === name` gilt (BK §2.8); passt auf `ATTACHMENT_NAME_RE`.
+ * MIME-Typ). Immer mit Endung, damit `file === name` gilt (backe.md §2.8); passt auf `ATTACHMENT_NAME_RE`.
  */
 export function attachmentNameFor(
   fileName: string,
@@ -48,7 +48,7 @@ export function attachmentNameFor(
   return name;
 }
 
-/** Der Link, den der Editor für ein eingefügtes Bild schreibt; relativ zum Issue (BK §2.8). */
+/** Der Link, den der Editor für ein eingefügtes Bild schreibt; relativ zum Issue (backe.md §2.8). */
 export function attachmentLink(name: string): string {
   return `![${name}](attachments/${name})`;
 }

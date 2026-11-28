@@ -14,7 +14,7 @@ import { AddProjectDialog, MoveProjectDialog, RemoveProjectDialog } from './proj
 import { type SectionFrame, SettingsSection, sectionId } from './SettingsSection.tsx';
 import { projectRowsOf } from './settings-memos.ts';
 
-/** Höchstens fünf Ebenen (BK §2.9): Auf der fünften gibt es kein Unterprojekt mehr. */
+/** Höchstens fünf Ebenen (backe.md §2.9): Auf der fünften gibt es kein Unterprojekt mehr. */
 const MAX_DEPTH = 5;
 
 function ProjectItem({
@@ -78,7 +78,7 @@ function ProjectItem({
             >
               {m.moveProject}
             </Button>
-            {/* Mit Unterprojekten scheitert `project rm` sicher (BK §2.9): kein Knopf. */}
+            {/* Mit Unterprojekten scheitert `project rm` sicher (backe.md §2.9): kein Knopf. */}
             {!hasChildren && (
               <Button
                 type="button"

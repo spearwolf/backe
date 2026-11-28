@@ -191,7 +191,7 @@ export function MoveProjectDialog({
 type Choice = 'reassign' | 'detach' | undefined;
 
 /**
- * Bestätigung zum Entfernen (BK §2.9). Nennen Issues das Projekt, ist eine Wahl Pflicht: umhängen
+ * Bestätigung zum Entfernen (backe.md §2.9). Nennen Issues das Projekt, ist eine Wahl Pflicht: umhängen
  * auf ein anderes Projekt oder lösen. Mit Unterprojekten bleibt »Entfernen« sicher gesperrt.
  */
 export function RemoveProjectDialog({

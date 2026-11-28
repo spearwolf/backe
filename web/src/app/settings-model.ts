@@ -74,7 +74,7 @@ function comparePaths(a: string, b: string): number {
 }
 
 /**
- * Baum in Pfadordnung. `open` zählt wie `project list` (BK §2.9) rekursiv über die Unterprojekte:
+ * Baum in Pfadordnung. `open` zählt wie `project list` (backe.md §2.9) rekursiv über die Unterprojekte:
  * Ein offenes Issue zählt für jedes genannte Projekt und alle Vorfahren, je Projekt einmal.
  * `depth` zählt die vorhandenen Vorfahren, damit ein verwaister Pfad nicht ins Leere einrückt.
  */
@@ -133,7 +133,7 @@ export function sprintGroups(sprints: readonly SprintJson[]): {
   };
 }
 
-/** Was die aktuelle Identität im Abschnitt Users & Agents darf (ui.md §2.10, BK §2.13 Punkt 4). */
+/** Was die aktuelle Identität im Abschnitt Users & Agents darf (ui.md §2.10, backe.md §2.13 Punkt 4). */
 export type SettingsRights = {
   /** Mensch anlegen (`user_add` ohne `agent`). */
   addHuman: boolean;
@@ -157,7 +157,7 @@ const NO_RIGHTS: SettingsRights = {
  * Spiegelt den Identitätsschutz von `verify`, damit die UI nur anbietet, was die Policy nicht
  * sicher ablehnt: Admin ist nur ein Mensch in `admins`; ein Mitglied legt Agents mit sich selbst
  * als Operator an und ändert sich und die eigenen Agents (nur als Mensch); User entfernen nur
- * Admins, nie einen Admin, sich selbst oder einen Operator, den noch ein Agent nennt (BK §2.12).
+ * Admins, nie einen Admin, sich selbst oder einen Operator, den noch ein Agent nennt (backe.md §2.12).
  */
 export function settingsRights(input: {
   canWrite: boolean;

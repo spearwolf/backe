@@ -229,7 +229,7 @@ export function UsersSection({ id, title, folded, onToggle }: SectionFrame) {
             <UserItem
               key={user.handle}
               user={user}
-              // `user.admin` folgt nur `admins`; Admin ist aber nur ein Mensch (BK §2.13).
+              // `user.admin` folgt nur `admins`; Admin ist aber nur ein Mensch (backe.md §2.13).
               admin={isAdmin(admins, user.handle, user)}
               canRevoke={rights.revokeKey(user)}
               canRemove={rights.removeUser(user)}

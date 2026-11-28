@@ -1,5 +1,5 @@
 /**
- * Eingabe eines Property-Werts nach dem Typ seiner Deklaration (BK §2.24), kontrolliert und ohne
+ * Eingabe eines Property-Werts nach dem Typ seiner Deklaration (backe.md §2.24), kontrolliert und ohne
  * Schreiben: Wer sie einsetzt, entscheidet, wann daraus ein Aufruf wird.
  */
 import type { BacklogConfig } from '@backe/core/schemas.ts';

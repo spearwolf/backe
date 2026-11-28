@@ -9,7 +9,7 @@ import type { IssueJson, ToolArgs } from '@backe/ui/api.ts';
 export type StateTool = 'issue_move' | 'issue_resume' | 'issue_reopen';
 export type StateAction = { to: State; tool: StateTool; needsBlockedBy: boolean };
 
-/** Ziele von `issue_reopen`: die Hauptlinie ohne `done` (BK §2.6). */
+/** Ziele von `issue_reopen`: die Hauptlinie ohne `done` (backe.md §2.6). */
 const REOPEN_TARGETS: readonly State[] = ['backlog', 'todo', 'in_progress', 'review'];
 
 /** Platzhalter, damit `planTransition` für `blocked` nicht an der fehlenden Blocker-ID scheitert. */

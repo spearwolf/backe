@@ -2,7 +2,7 @@
  * Züge auf dem Board (ui.md §2.8), rein: Aus einem Ablegen wird ein Plan, aus dem Plan ein Aufruf
  * und die Vorschau dazu. In derselben Zelle ändert sich nur der Rang; eine andere Spalte wechselt
  * den Zustand, eine andere Bahn tauscht die Mitgliedschaft. Beides zugleich geht als ein `batch`
- * und damit als ein Commit (BK §2.16.6), sonst stünde nach einer Ablehnung der halbe Zug da.
+ * und damit als ein Commit (backe.md §2.16.6), sonst stünde nach einer Ablehnung der halbe Zug da.
  */
 import { isSettled, type State } from '@backe/core/state.ts';
 import { editList } from '@backe/ops/edit-list.ts';

@@ -487,6 +487,7 @@ Verbindlich erst, wenn BK sie aufnimmt:
 
 - `SharedWorker`, der eine Event-Verbindung für alle Browser-Tabs hält (§3.1).
 - Serverseitiges Paging und Filtern bei sehr großen Backlogs (Bedingung in §3.4).
+- Frontend als eigenes Paket `@spearwolf/backe-ui` (Bedingung in §3.9).
 - Zugriff von anderen Rechnern mit echter Authentifizierung.
 - Weitere Steuerung im Tab Loop (`kick`, `revert`; BS §2.13), sobald die Notbremse nicht mehr genügt.
 

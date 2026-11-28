@@ -135,7 +135,7 @@ test('creating posts issue_create and opens the new tab', async () => {
   await user.click(screen.getByRole('button', { name: w.newIssue }));
   expect(chips(m.fieldProjects)).toEqual(['web']);
   await user.type(titleBox(), 'Neues Ding');
-  // Die Wahl eines Parents übernimmt dessen Listen (BK §2.23).
+  // Die Wahl eines Parents übernimmt dessen Listen (backe.md §2.23).
   await user.type(inDialog().getByRole('combobox', { name: m.parent }), PARENT.id);
   expect(chips(m.fieldProjects)).toEqual(['api']);
   expect(chips(m.fieldSprints)).toEqual(['s2']);

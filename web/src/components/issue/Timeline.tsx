@@ -21,7 +21,7 @@ type MarkdownIssue = React.ComponentProps<typeof Markdown>['issue'];
 
 /**
  * Kommentare und Übergänge in der Reihenfolge des Servers, darunter mit Schreibrecht der Composer.
- * Eigene Kommentare (`author === me`, keine Transition) lassen sich bearbeiten und löschen (BK §2.7).
+ * Eigene Kommentare (`author === me`, keine Transition) lassen sich bearbeiten und löschen (backe.md §2.7).
  */
 export function Timeline(props: {
   id: string;

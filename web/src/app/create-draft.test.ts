@@ -57,7 +57,7 @@ test('a parent prefills projects, sprints and repos', () => {
     sprints: ['s2'],
     repos: ['core@main'],
   });
-  // Ein Parent ohne Listen leert sie: Die Datei sagt dann dasselbe wie beim CLI (BK §2.23).
+  // Ein Parent ohne Listen leert sie: Die Datei sagt dann dasselbe wie beim CLI (backe.md §2.23).
   expect(withParent({ ...EMPTY_DRAFT, projects: ['web'] }, testIssue(8))).toMatchObject({
     projects: [],
     sprints: [],

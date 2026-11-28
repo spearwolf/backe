@@ -62,7 +62,7 @@ export function draftFromFilter(filter: ListFilter, me: string | null): CreateDr
 }
 
 /**
- * BK §2.23: Mit Parent stehen dessen `projects`, `sprints` und `repos` im Entwurf, an Stelle der
+ * backe.md §2.23: Mit Parent stehen dessen `projects`, `sprints` und `repos` im Entwurf, an Stelle der
  * bisherigen — wie `issue create --parent` ohne weitere Flags. Danach darf man sie wieder ändern.
  */
 export function withParent(draft: CreateDraft, parent: IssueJson): CreateDraft {

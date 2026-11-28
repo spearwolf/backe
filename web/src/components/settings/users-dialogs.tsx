@@ -71,7 +71,7 @@ function NameField(props: { value: string; set: (v: string) => void; busy: boole
 /**
  * Dialog »User hinzufügen« mit vorhandenem Public Key; nur zum Öffnen gemountet, damit er leer
  * beginnt. Ohne `addHuman` gibt es keine Wahl der Art: Dann ist es ein Agent, und mit `'self'`
- * steht der Operator fest auf mir (BK §2.13 Punkt 4).
+ * steht der Operator fest auf mir (backe.md §2.13 Punkt 4).
  */
 export function AddUserDialog({
   section,
@@ -291,7 +291,7 @@ export function CreateAgentDialog({
   );
 }
 
-/** Bestätigung zum Widerrufen eines Keys; endgültig (BK §2.12). */
+/** Bestätigung zum Widerrufen eines Keys; endgültig (backe.md §2.12). */
 export function RevokeKeyDialog({
   handle,
   fingerprint,

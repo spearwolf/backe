@@ -173,7 +173,7 @@ function SyncNow() {
   );
 }
 
-/** Sync-Status und Konflikte (BK §2.16.4); Konflikte lösen bleibt im CLI. */
+/** Sync-Status und Konflikte (backe.md §2.16.4); Konflikte lösen bleibt im CLI. */
 function SyncBlock({ sync, canWrite }: { sync: Record<string, unknown>; canWrite: boolean }) {
   const status = syncStatusView(sync);
   const when = (iso: string | null) => (iso === null ? m.never : formatDate(iso));
