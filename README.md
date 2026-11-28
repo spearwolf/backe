@@ -159,16 +159,14 @@ It is also a working experiment in how far that combination carries.
 
 ## For contributors (and curious humans)
 
-- **The spec is binding:** [`docs/proposals/backe.md`](docs/proposals/backe.md).
-  When this README and the spec disagree, the spec wins.
-- **Implementation plans** per milestone live in
-  [`docs/superpowers/plans/`](docs/superpowers/plans/); the overall plan is
-  `2026-11-18-backe-gesamtplan.md`.
+- **The specs are binding:** one proposal per domain in
+  [`docs/proposals/`](docs/proposals/README.md), open work in
+  [`ROADMAP.md`](ROADMAP.md). When this README and a spec disagree, the spec wins.
 - **Layers:** `core` → `store` → `context` / `git` → `ops` → `services` →
-  `cli` / `mcp`. Dependencies point downward only.
+  `cli`, and `services` → `tools` → `mcp` / `ui`. Dependencies point downward only.
 - **Done means green:** `mise run check` (lint, build, tests with coverage gates)
   passes on Linux and macOS.
-- **Language:** spec, plans and commit messages are written in German.
+- **Language:** specs and commit messages are written in German.
 
 ## Development
 

@@ -1,8 +1,7 @@
 # backe — Git-basiertes Backlog für Menschen und Agents
 
-> **Status: umgesetzt (M1–M8); veröffentlicht auf npm als `@spearwolf/backe` (erste Version 0.1.1).**
-> Verbindlicher Spec, beschreibt den gebauten Stand. Keine offenen Entscheidungen.
-> Bezug: — (erstes Proposal des Projekts)
+> **Status: gebaut.** Verbindlicher Spec, beschreibt den gebauten Stand; veröffentlicht auf npm als `@spearwolf/backe`. Keine offenen Entscheidungen; späterer Ausbau und bekannte Grenzen in §4.2.
+> Bezug: —
 
 ## 0. Problem & Abgrenzung
 
@@ -10,7 +9,7 @@
 
 Issues sollen dort leben, wo Code und Agents ohnehin arbeiten: als Dateien in einem Git-Repository, von Hand editierbar, maschinenlesbar, versioniert und verteilt über ganz normales `git push`. Mehrere Agents und Menschen arbeiten parallel am selben Backlog; jede Änderung muss einer Identität zweifelsfrei zuzuordnen sein. Ein Agent bekommt den Auftrag »arbeite Sprint X ab« und muss daraus selbstständig ableiten können, welches Issue als Nächstes dran ist, wem es gehört und wo das zugehörige Repository lokal liegt.
 
-`backe` ist das CLI dafür, mit einem MCP-Modus als zweiter Tür für Agents. Der Name ist die eingedeutschte, personifizierte Kurzform von »Backlog«: back-e.
+`backe` ist das CLI dafür, mit einem MCP-Modus für Agents und einer lokalen Web-Oberfläche (`ui.md`). Der Name ist die eingedeutschte, personifizierte Kurzform von »Backlog«: back-e.
 
 ### 0.2 Ziele
 
@@ -21,9 +20,9 @@ Issues sollen dort leben, wo Code und Agents ohnehin arbeiten: als Dateien in ei
 - Dateiformat und CLI-Ausgabe sind token-sparsam.
 - `backe` trägt als Issue-Grundlage die Agent-Skills `js-ts-project-audit` und `js-ts-audit-remediation` (§2.25): deren Findings, Pakete, Läufe und Entscheidungen lassen sich ohne Sonderfelder im Kern abbilden.
 
-### 0.3 Nicht-Ziele (v1)
+### 0.3 Nicht-Ziele
 
-- Kein Server, keine Datenbank, kein Web-UI, kein TUI. Eine lokale Web-Oberfläche als eigener Befehl `backe ui` beschreibt UI (`ui.md`). Den Factory-Loop `backe loop` mit seiner host-lokalen Ausführungsdatenbank beschreibt BS (`backstube.md`); das Backlog selbst bleibt ohne Datenbank.
+- Kein Server, keine Datenbank, kein TUI im Kern. Die lokale Web-Oberfläche `backe ui` ist ein Adapter darüber und steht in UI (`ui.md`). Den Factory-Loop `backe loop` mit seiner host-lokalen Ausführungsdatenbank beschreibt BS (`backstube.md`); das Backlog selbst bleibt ohne Datenbank.
 - Keine Synchronisation mit GitHub Issues, Jira o. ä.
 - Keine eingebaute Priorität, Labels, Schätzungen, Zeiterfassung. Wer so etwas braucht, legt es als Custom Property ab (§2.24).
 - Keine Verschlüsselung. Signiert heißt authentisch, nicht geheim.
@@ -40,11 +39,11 @@ Das Projekt ist gescheitert, auch wenn alles technisch funktioniert, wenn …
 
 ### 0.5 Prior Art
 
-Abgleich vor dem Bau lohnt sich (ungeprüft, aus dem Gedächtnis): **git-bug** (Operationen als Git-Objekte, nicht als Dateien — maximal merge-fest, aber nicht von Hand editierbar), **Backlog.md** (Markdown-Tasks im Repo, CLI und MCP — am nächsten an `backe`, aber ohne Signaturen und ohne separates Backlog-Repo mit Kontexten), **beads** (Agent-Issue-Tracker mit JSONL und Hash-IDs). `backe` unterscheidet sich durch die Kombination aus separatem Backlog-Repo, Kontext-Auflösung, Signaturen und Claim-Semantik für Multi-Agent-Betrieb.
+Verwandte Werkzeuge (Beschreibung ungeprüft): **git-bug** (Operationen als Git-Objekte, nicht als Dateien — maximal merge-fest, aber nicht von Hand editierbar), **Backlog.md** (Markdown-Tasks im Repo, CLI und MCP — am nächsten an `backe`, aber ohne Signaturen und ohne separates Backlog-Repo mit Kontexten), **beads** (Agent-Issue-Tracker mit JSONL und Hash-IDs). `backe` unterscheidet sich durch die Kombination aus separatem Backlog-Repo, Kontext-Auflösung, Signaturen und Claim-Semantik für Multi-Agent-Betrieb.
 
 ## 1. Ist-Zustand
 
-`backe` ist nach diesem Spec gebaut, in den Meilensteinen M1–M8 des Gesamtplans; Gesamtplan und Detailpläne liegen unter `docs/superpowers/plans/`. Was der erste Release bewusst offen lässt, steht in §4.2.
+`backe` ist gebaut wie in §2 beschrieben und auf npm veröffentlicht. Was offen bleibt, steht in §4.2.
 
 ## 2. Soll-Zustand
 
@@ -297,7 +296,7 @@ Arbeitet Sprints im Projekt web ab.
 
 - Handle = Dateiname, `[a-z0-9][a-z0-9-]{1,31}`. `me` ist reserviert (CLI-Alias für die eigene Identität).
 - `kind`: `human` oder `agent`. Agents haben Pflichtfeld `operator` (verantwortlicher Mensch).
-- Schlüssel: SSH-Public-Keys, v1 nur `ssh-ed25519`. Private Keys liegen nie im Backlog. Ein Key steht bei genau einem User (verglichen nach Typ und Key-Daten, nicht nach Kommentar), in `keys` oder `revoked_keys`.
+- Schlüssel: SSH-Public-Keys, nur `ssh-ed25519`. Private Keys liegen nie im Backlog. Ein Key steht bei genau einem User (verglichen nach Typ und Key-Daten, nicht nach Kommentar), in `keys` oder `revoked_keys`.
 - `keys` darf fehlen: Der User hat dann keinen aktiven Key und kann nicht signieren, auch der letzte Key ist widerrufbar. `user add` verlangt trotzdem mindestens einen Key.
 - `backe user add <handle> --key <pubfile> [--agent --operator <handle>]` registriert einen vorhandenen Key. Der `operator` eines Agents ist ein existierender Mensch; ein User, der Operator von Agents ist, bleibt Mensch und lässt sich nicht entfernen, solange seine Agents ihn nennen.
 - `backe user create-agent <handle>` erzeugt ein Ed25519-Keypair via `ssh-keygen` unter `~/.backe/keys/<backlog>/<handle>` (Modus 0600), registriert den Public Key mit `operator` = ausführender User und trägt die Identität unter `identities` in die User-Config ein (§2.15.1). Signiert wird dieser Commit vom ausführenden Menschen. Jedes Mitglied darf so eigene Agents anlegen; menschliche User legen nur Admins an (§2.13).
@@ -392,7 +391,7 @@ backe backlog remove <name> [--purge]    deregistriert; --purge löscht verwalte
 backe init [pfad] --name n --prefix p [--remote url]
 ```
 
-- `backlog clone --name` muss dem Namen im Backlog entsprechen; lokale Aliasnamen gibt es in v1 nicht. Ein Backlog neuerer Formatversion lässt sich klonen und lesen; der Clone meldet das als Hinweis.
+- `backlog clone --name` muss dem Namen im Backlog entsprechen; lokale Aliasnamen gibt es nicht. Ein Backlog neuerer Formatversion lässt sich klonen und lesen; der Clone meldet das als Hinweis.
 - `backlog remove --purge` verweigert ohne `--force` jeden verwalteten Clone ohne Remote oder mit Commits auf dem Sync-Branch, die in keinem Remote-Tracking-Ref stehen (Exit-Code 4, Hinweis `--purge --force`); die Registrierung bleibt dann stehen. `--force` ohne `--purge` ist `usage`.
 - `init` nimmt den Handle aus `--as`, `BACKE_USER` oder `user` der User-Config und den Key aus `--key`, sonst `~/.ssh/id_ed25519.pub`, falls vorhanden; fehlt eins, ist das `usage`. `init` und `backlog add` nehmen relative Pfade und `~` relativ zum aktuellen Verzeichnis bzw. Home.
 
@@ -706,20 +705,20 @@ Regeln einzelner Befehle:
   - `issue_next` mit `claim` verhält sich wie `next --claim` (§2.16.5).
   - `fields` in `issue_list`, `issue_get` und `issue_next` wird vor jedem Service-Aufruf geprüft; ein unbekanntes Feld ist `usage`, bevor gelesen oder übernommen wird.
   - `batch` lehnt jede Operation außerhalb der Liste in der Tabelle ab, bevor etwas geschrieben wird: `validation` `line <n>: '<op>' is not available in MCP mode`.
-- **Nicht exponiert** in v1, auch nicht über `batch`: `user *`, `backlog *`, `config *`, Änderungen an `.backe/` und die CLI-only-Befehle aus §4.2. `issue_delete` und `issue.delete` im Batch gibt es nur mit `--allow-delete`.
+- **Nicht exponiert**, auch nicht über `batch`: `user *`, `backlog *`, `config *`, Änderungen an `.backe/` und die CLI-only-Befehle aus §4.2. `issue_delete` und `issue.delete` im Batch gibt es nur mit `--allow-delete`.
 - **Resources:** `backe://issue/{id}` liefert die Issue-Datei als Markdown (`text/markdown`); `{id}` darf eine Kurz-ID sein, die Antwort trägt die volle ID im URI. Die Resource hat keine Liste (ein Backlog kann zehntausende Issues haben); eine unbekannte ID ist ein MCP-Fehler mit der Meldung des Service.
 
 ### 2.20 Technik
 
-- **Runtime:** Node.js, aktuelles LTS. Stand heute ist das Node 26 (LTS laut Release-Schema seit Oktober 2026, aktuell 26.13.1 laut `mise ls-remote node`). `engines.node: ">=26"`. Weil `engines` bei `npm i -g` nicht bindend ist, prüft `backe` die Version beim Start selbst: `Error: backe needs Node.js ≥ 26 (found <version>)`, Exit-Code 1. Ein Node, das schon beim Laden des Bundles scheitert, sieht die Meldung nicht.
+- **Runtime:** Node.js 26 (LTS), `engines.node: ">=26"`; die genaue Version für Entwicklung und CI steht in `mise.toml`. Weil `engines` bei `npm i -g` nicht bindend ist, prüft `backe` die Version beim Start selbst: `Error: backe needs Node.js ≥ 26 (found <version>)`, Exit-Code 1. Ein Node, das schon beim Laden des Bundles scheitert, sieht die Meldung nicht.
 - **Sprache:** TypeScript strict, ESM only, `module: nodenext`.
 - **Toolchain:** mise (`mise.toml`: Node-Version, pnpm, Tasks `lint`, `test`, `build`, `check`); pnpm als Package-Manager; Biome für Lint und Format; Vitest mit v8-Coverage; tsdown für das Bundle `dist/cli.js` mit Shebang.
 - **Runtime-Abhängigkeiten** (klein halten): `commander` (CLI), `zod` (Schemas, daraus JSON Schemas für die Configs), `yaml` (Frontmatter, Round-Trip), `jsonc-parser` (JSONC lesen und kommentarerhaltend schreiben), `@modelcontextprotocol/server` (MCP-SDK v2; `@modelcontextprotocol/core` kommt transitiv mit, `@modelcontextprotocol/client` nur für Tests). Git über das System-`git` per `child_process` (eigener dünner Wrapper), kein isomorphic-git — SSH-Signing und LFS gibt es nur im echten Git.
 - **Systemvoraussetzungen:** `git` ≥ 2.38 (wegen `cat-file -Z`) mit SSH-Signing, `ssh-keygen`; optional `git-lfs`, `gh`. `backe doctor` prüft alle.
 - **`backe doctor`** prüft außerdem User-Config, Arbeitskopien (gebundene Pfade, die nicht mehr existieren, kaputte Alternates von Clones mit `--reference`, LFS-Filter in der lokalen Config bei `attachments.lfs`) und liegengebliebene Temp-Reste abgestürzter Prozesse. Jede Prüfung hat eine feste ID und den Status `ok`, `warn` oder `fail`; Text `<status>  <id>  <detail>`, bei `warn`/`fail` mit Hinweis `  → <hint>` darunter, JSON `{"checks":[{id,status,detail,hint?}]}`. Ein `fail` ergibt nach dem Bericht Exit-Code 2. `--fix` entfernt nur Temp-Reste: `tmp/clone-*`, die älter als eine Stunde sind, und Temp-Dateien von Locks toter Prozesse desselben Hosts.
-- **Plattformen v1:** Linux und macOS. Windows folgt später (§4.2).
+- **Plattformen:** Linux und macOS. Windows folgt später (§4.2).
 - **Lizenz:** MIT.
-- **Name:** Tool und Binary heißen `backe`. npm-Paket: `@spearwolf/backe`. Den Namen `backe` ohne Scope hat npm beim ersten Publish wegen Ähnlichkeit zu bestehenden Paketen abgelehnt (`base`, `jake`, `brace`); das Binary bleibt `backe`.
+- **Name:** Tool und Binary heißen `backe`. npm-Paket: `@spearwolf/backe`. Den Namen ohne Scope lehnt npm wegen Ähnlichkeit zu bestehenden Paketen ab (`base`, `jake`, `brace`).
 
 Schichten (Abhängigkeiten nur nach unten):
 
@@ -751,7 +750,7 @@ Jeder Workflow und jeder Job hat ein explizites `permissions:`; Actions sind auf
 - **Ruleset auf `main`** (Repo-Einstellung »main: grüne CI vor dem Merge«): Ein PR, auch der Release-PR, lässt sich nur mergen, wenn die Pflicht-Checks grün sind: `ubuntu / shard 1/2`, `ubuntu / shard 2/2`, `ubuntu / coverage`, `macos / shard 1/4` bis `4/4` und `e2e`, gebunden an GitHub Actions. Der Branch muss dafür nicht auf dem neuesten Stand von `main` sein; was nach dem Merge zusammenkommt, prüft der Job `test` im Release-Lauf. Die Admin-Rolle darf die Regel umgehen: Direkte Pushes auf `main` gehen durch, einen roten PR merged ein Admin nur, wenn er das Umgehen ausdrücklich bestätigt. Ändert sich die Shard-Anzahl in `ci.yml`, ändern sich die Check-Namen, und das Ruleset muss mitgezogen werden.
 - **Paket:** `prepack` baut, es gibt also keinen Tarball ohne frischen Build. Der Tarball enthält genau `LICENSE`, `README.md`, `dist/cli.js` und `package.json`, dazu `dist/ui/**`.
 - **Pack-Smoke-Test** (`scripts/pack-smoke.sh`): installiert den Tarball per `npm install --prefix <tmp>` in ein leeres Verzeichnis (zieht nur die Prod-Abhängigkeiten), prüft `backe --version` gegen `version` aus `package.json` und fährt `init → new → issue claim → mv review → sync → verify` gegen ein Bare-Remote im Temp-Verzeichnis; danach müssen `issue show` und das Log des Remotes genau den erwarteten Stand zeigen. Isoliert wie die Tests (§5): eigenes `HOME` und `BACKE_HOME`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, Key frisch per `ssh-keygen`. Der Backlog steht auf `sync.mode manual`, damit kein Hintergrund-Prozess das Temp-Verzeichnis überlebt; der Claim synchronisiert trotzdem selbst. Unter `dist/ui/` verlangt er `index.html`, `theme.js` und `favicon.svg`, sonst nur `assets/`, und misst den Anteil von `dist/ui/` am Tarball: Er packt den entpackten Inhalt zweimal per `tar -cf - | gzip -9`, einmal ohne `dist/ui/`; die Differenz darf 3 MiB (3 145 728 B, UI §3.9) nicht übersteigen. Die Erfolgszeile nennt Tarball und Anteil. Danach startet der Test `backe ui --port 0`, ruft Start-URL, `/` und `/api/backlogs` ab und beendet den Server per SIGTERM.
-- **Versionierung:** release-please im Manifest-Modus (`release-please-config.json`, `.release-please-manifest.json`), `release-type: node`, vor 1.0 erhöht ein `feat` nur die Minor-Version, Tags ohne Komponente (`v0.1.0`). Changelog-Abschnitte deutsch wie die Commits: `feat` → »Neu«, `fix` → »Behoben«, `perf` → »Schneller«; `docs`, `refactor`, `test`, `chore` und `ci` erscheinen nicht. `bootstrap-sha` ist der Plan-Commit des Release-Meilensteins (`4a936de`), damit der erste Changelog nicht aus der ganzen Entwicklungshistorie entsteht. Der erste Release war per `release-as` auf `0.1.0` festgelegt; Tag und GitHub-Release `v0.1.0` stehen ohne npm-Paket, weil npm den Namen `backe` ablehnte. Erste Version auf npm ist `0.1.1` unter `@spearwolf/backe`.
+- **Versionierung:** release-please im Manifest-Modus (`release-please-config.json`, `.release-please-manifest.json`), `release-type: node`, vor 1.0 erhöht ein `feat` nur die Minor-Version, Tags ohne Komponente (`v0.1.0`). Changelog-Abschnitte deutsch wie die Commits: `feat` → »Neu«, `fix` → »Behoben«, `perf` → »Schneller«; `docs`, `refactor`, `test`, `chore` und `ci` erscheinen nicht. `bootstrap-sha` (`4a936de`) hält die Entwicklungshistorie vor dem Release-Aufbau aus dem Changelog.
 - **`release.yml`** auf Push nach `main` und per `workflow_dispatch` mit der Eingabe `tag`, oben `permissions: {}`, fünf Jobs:
   - `release-please` (nur bei Push; `permissions: {}`) pflegt Changelog und Release-PR aus Conventional Commits; der Merge des Release-PRs erzeugt Tag und GitHub-Release. Er schreibt mit dem Token der GitHub App des Repos (`actions/create-github-app-token`, Variable `RELEASE_APP_CLIENT_ID`, Secret `RELEASE_APP_PRIVATE_KEY`, Token beschränkt auf `contents: write` und `pull-requests: write`), nicht mit `GITHUB_TOKEN`: Einen PR, den `GITHUB_TOKEN` anlegt oder aktualisiert, prüft die CI erst nach manueller Freigabe, und der Auto-Merge aus `mise run release` bliebe hängen.
   - `target` (`contents: read`) läuft, wenn release-please einen Release meldet oder der Workflow manuell gestartet wurde. Er nimmt den Tag aus release-please bzw. aus der Eingabe, verlangt streng `vX.Y.Z`, leitet die Version durch Abschneiden des `v` ab und prüft, dass es zum Tag ein GitHub-Release gibt.
@@ -759,8 +758,8 @@ Jeder Workflow und jeder Job hat ein explizites `permissions:`; Actions sind auf
   - `build` (`contents: read`, Checkout des Tags ohne gespeicherte Credentials), parallel zu `test`: `mise run lint`, `pnpm pack` (baut per `prepack`), Pack-Smoke-Test, Vergleich der Tarball-Version mit der des Tags, Upload genau dieses Tarballs als Artifact. Fremder Code — Dev-Abhängigkeiten, Tests — läuft nur in `test` und `build`, ohne Schreibrechte und ohne OIDC.
   - `publish` (Environment `npm`, `contents: write`, `id-token: write`) läuft nur, wenn `test` und `build` erfolgreich waren, und führt keinen Projektcode aus: kein Checkout, kein `pnpm install`, Node über die Erstanbieter-Action `actions/setup-node`. Er lädt das Artifact, verlangt npm ≥ 11.5.1 (Voraussetzung für Trusted Publishing) und liest Name und Version aus dem `package.json` im Tarball, nicht aus einer hart kodierten Zeile. **Publish idempotent:** Gibt es `<name>@<version>` schon auf npm, überspringt er den Publish, sonst `npm publish <tarball> --provenance --access public`. Zuletzt lädt er den Tarball per `gh release upload --clobber` ans GitHub-Release. Ein Neustart nach einem gescheiterten Upload ist damit grün.
 - **Release auslösen:** `mise run release` (`scripts/release.sh`) prüft, dass `main` gepusht ist, wartet, bis der release-please-Job des letzten Pushs den Release-PR nachgezogen hat, und schaltet für ihn den automatischen Squash-Merge ein (Repo-Einstellung »Allow auto-merge«). GitHub mergt, sobald die Pflicht-Checks des Rulesets grün sind; der Merge startet `release.yml`. Gibt es keinen offenen Release-PR, meldet der Task »nichts zu releasen« und endet mit Exit 0. Release-Branches werden nach dem Merge gelöscht.
-- **Rückweg:** Scheitert `test`, `build` oder `publish`, nachdem der Tag schon existiert, wird nur der Rest wiederholt: entweder »Re-run failed jobs« im gescheiterten Lauf oder ein manueller Start von `release.yml` mit dem Tag (`gh workflow run release.yml -f tag=v0.1.0`). »Re-run all jobs« hilft nicht: release-please läuft dann erneut, meldet `release_created=false`, und es wird nichts gebaut oder hochgeladen. Liegt der Fehler im getaggten Stand selbst, hilft kein Neustart; dann folgt ein neuer Release (`0.1.1`). Werden Release und Tag gelöscht und bekommt der Release-PR wieder das Label `autorelease: pending`, legt release-please beim nächsten Push beide neu an — auf demselben Merge-Commit, das taugt also nur, wenn Release oder Tag selbst kaputt sind.
-- **npm Trusted Publishing** (OIDC, kein dauerhaftes Token-Secret). npm erlaubt keinen Trusted Publisher für ein Paket, das es noch nicht gibt; deshalb läuft genau die erste Veröffentlichung mit einem granularen npm-Token (nur Publish, kurze Laufzeit) als Secret `NPM_TOKEN` im Environment `npm`, das der Publish-Schritt nur nutzt, wenn es gesetzt ist. Danach wird der Trusted Publisher für `@spearwolf/backe` eingerichtet (Repo `spearwolf/backe`, Workflow `release.yml`, Environment `npm`) und das Secret gelöscht; ab dem zweiten Release läuft der Publish über OIDC.
+- **Rückweg:** Scheitert `test`, `build` oder `publish`, nachdem der Tag schon existiert, wird nur der Rest wiederholt: entweder »Re-run failed jobs« im gescheiterten Lauf oder ein manueller Start von `release.yml` mit dem Tag (`gh workflow run release.yml -f tag=v0.1.0`). »Re-run all jobs« hilft nicht: release-please läuft dann erneut, meldet `release_created=false`, und es wird nichts gebaut oder hochgeladen. Liegt der Fehler im getaggten Stand selbst, hilft kein Neustart; dann folgt ein neuer Release mit der nächsten Version. Werden Release und Tag gelöscht und bekommt der Release-PR wieder das Label `autorelease: pending`, legt release-please beim nächsten Push beide neu an — auf demselben Merge-Commit, das taugt also nur, wenn Release oder Tag selbst kaputt sind.
+- **npm Trusted Publishing** (OIDC, kein dauerhaftes Token-Secret): Trusted Publisher für `@spearwolf/backe` ist Repo `spearwolf/backe`, Workflow `release.yml`, Environment `npm`. Ein Secret `NPM_TOKEN` im Environment nutzt der Publish-Schritt nur, wenn es gesetzt ist. npm erlaubt keinen Trusted Publisher für ein Paket, das es noch nicht gibt; nur eine Erstveröffentlichung braucht deshalb ein granulares Token (nur Publish, kurze Laufzeit), das danach gelöscht wird.
 - **Renovate** (`renovate.json`) statt Dependabot, weil es neben npm und Actions auch die Versionen in `mise.toml` pflegt: `config:recommended` und `:semanticCommits`, `rangeStrategy: bump`, Lockfile-Pflege, Gruppen `vitest` (`vitest`, `@vitest/*`) und `mcp-sdk` (`@modelcontextprotocol/*`), Zeitplan montags vor 6 Uhr, Zeitzone `Europe/Berlin`.
 
 ### 2.22 Abhängigkeiten und Reihenfolge
@@ -825,7 +824,7 @@ Ein Issue darf beliebige eigene Properties tragen — etwa die ID eines gespiege
 - **Deklarierte Properties:** `backlog.jsonc` darf Properties deklarieren (§2.15.3). Eine deklarierte Property wird bei jedem Write gegen ihren Typ geprüft; nicht deklarierte bleiben frei, außer `props_strict: true`. Typen: `string`, `integer`, `number`, `boolean`, `enum` (mit `values`, optional `ordered: true` für `>=`/`<=`; die Liste steht dann vom höchsten zum niedrigsten Wert), `json` (beliebig). Jede Deklaration hat eine `description`; `backe context --props` und das MCP-Tool `context_get` liefern sie aus, damit ein Agent weiß, was eine Property bedeutet. Wird eine Deklaration verschärft, meldet `backe verify` (als Hinweis, nicht als Fehler) die Issues, deren Werte nicht mehr passen. Geprüft wird bei einem Write nur, was er berührt: Eine Operation, die eine solche Property setzt, muss einen gültigen Wert setzen; `claim`, `move`, `comment add` und jede andere Operation, die die Property nicht anfasst, laufen ungehindert — auch beim Replay. Agents, die eine Property nicht kennen, werden so nie von ihr blockiert.
 - **Ausgabe:** JSON enthält `props` als Objekt; Text-`show` listet sie unter den eingebauten Feldern.
 - **Operation:** der Abschnitt `props` von `issue.edit`, `{"op":"issue.edit","id":…,"props":{"<key>":{"from":…,"to":…}}}` — Setzen mit Vorbedingung pro Key (§2.16.4), `null` heißt »nicht gesetzt«. Zwei Akteure, die verschiedene Keys setzen, kommen sich nie in die Quere; derselbe Key mit verschiedenen Werten ergibt einen Konflikt.
-- `backe` legt keine Bedeutung in einzelne Properties; v1 kennt keine reservierten Property-Namen.
+- `backe` legt keine Bedeutung in einzelne Properties; es gibt keine reservierten Property-Namen.
 
 ### 2.25 Referenz-Anwendung: Audit- und Remediation-Skills
 
@@ -858,24 +857,15 @@ Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Mensche
 
 **Grenze zum Report.** `backe` hält die Findings und alles, was an ihnen hängt. Was einen Audit-Lauf als Ganzes beschreibt — gemessener Umfang, Scores, Portrait, Score-Verlauf, Fix-Bilanz —, bleibt in der `audit.html`; deren Build liest die offenen Findings aus `backe` (`issue list --json`).
 
-**Was sich für die Skills vereinfacht** (Folgen für deren Spezifikation, nicht für `backe`):
-
-- Plan und Paketdateien müssen nicht mehr ungetrackt bleiben, weil sie Commit-Hashes tragen: Sie liegen im separaten Backlog-Repo, die Hashes zeigen ins Code-Repo. Die beiden Abschluss-Commits, die den Plan ein- und wieder austragen, entfallen.
-- Finding-IDs sind dauerhaft statt Laufnummern. Die Ausnahme für dauerhafte Tracker in der globalen Regel zu Audit-Kürzeln greift damit; ein Commit-Trailer `Backe-Issue: <id>` im Code-Repo wäre zulässig.
-- Die Schleife liest Paketstand und Marken über `backe … --json`, statt Markdown-Überschriften per `sed` zu parsen.
-- Ein Folgelauf paart frische Findings gegen die offenen Issues statt gegen den Datensatz des Vorlaufs; das heuristische Paaren bleibt nötig, aber das Gegenüber hat eine feste ID.
-
 ## 3. Designentscheidungen
-
-Solange nichts gebaut ist, stehen hier die Abwägungen; beim Konsolidieren wandern sie in ADRs.
 
 ### 3.1 Git ist Pflicht, ein Backlog ist ein eigenes Repo
 
-Versionierung, Verteilung, Signaturen und Konfliktbehandlung kommen aus Git; ein Modus ohne Git müsste all das zweimal bauen. Verworfen: Backlog als Verzeichnis im Code-Repo (koppelt den Backlog an genau ein Repo, Backlog-Commits verrauschen die Code-Historie), Backlog als Orphan-Branch im Code-Repo (§4.2, späterer Modus).
+Versionierung, Verteilung, Signaturen und Konfliktbehandlung kommen aus Git; ein Modus ohne Git müsste all das zweimal bauen. Das Backlog ist ein eigenes Repo, damit es mehrere Code-Repos bedient und Backlog-Commits die Code-Historie nicht verrauschen. Gründe und verworfene Alternativen: ADR-004.
 
 ### 3.2 Markdown mit YAML-Frontmatter für Entitäten, JSONC für Configs
 
-Der Issue-Text ist Markdown, also bleibt die Datei Markdown — rendert auf jeder Forge, diffbar zeilenweise, Frontmatter ist für Agents trivial zu lesen. Verworfen: reines YAML (Beschreibung als Block-Scalar ist unangenehm zu editieren), JSON (nicht menschlich editierbar, Escaping im Text), TOML-Frontmatter (weniger verbreitet, kein Gewinn). JSONC für Configs, weil der User es so vorgibt und Kommentare in Configs gewollt sind.
+Der Issue-Text ist Markdown, also bleibt die Datei Markdown: Sie rendert auf jeder Forge, ist zeilenweise diffbar, und das Frontmatter ist für Agents trivial zu lesen. Configs sind JSONC, weil Kommentare in Configs gewollt sind. ADR-005.
 
 ### 3.3 Kanonische Serialisierung, kein `updated`-Feld, eine Entität pro Datei
 
@@ -883,52 +873,37 @@ Alle drei Regeln dienen demselben Ziel: parallele Änderungen sollen in Git ohne
 
 ### 3.4 Zufalls-IDs statt Laufnummern
 
-Offline-fähige, parallele Erzeugung ohne Koordination. Preis: IDs sind weniger sprechend; die Kurzform (§2.5) federt das ab. Verworfen: Zähler-Datei (Konflikt bei jedem parallelen Create), Laufnummer beim Sync vergeben (ID ändert sich nachträglich, Verweise brechen).
-
-Die Ablage wird nach ID geshardet, damit `issues/` nicht vollläuft. Sonst schreibt jeder Commit den Git-Tree eines riesigen Verzeichnisses neu, und Menschen verlieren beim Durchblättern den Überblick. Zwei Zeichen (1024 Shards) halten jedes Verzeichnis über den ganzen vorgesehenen Bereich (bis 50 000 Issues) bei höchstens rund 50 Einträgen; bei kleinen Backlogs sind die Shards dafür fast leer. Verworfen: ein Zeichen (32 Shards — bei 50 000 Issues rund 1 500 je Verzeichnis), zwei Ebenen à ein Zeichen (gleiche Verteilung, ein Verzeichnis mehr pro Pfad, kein Gewinn), Sharding nach Datum (ein Issue müsste seinen Pfad aus Metadaten statt aus der ID ableiten).
+Offline-fähige, parallele Erzeugung ohne Koordination; die Kurzform (§2.5) federt ab, dass IDs weniger sprechend sind. Die Ablage wird nach den ersten zwei Zeichen geshardet, damit über den vorgesehenen Bereich (bis 50 000 Issues) kein Verzeichnis mehr als rund 50 Einträge hat. ADR-006.
 
 ### 3.5 Git-native SSH-Commit-Signaturen
 
-Keine eigene Kryptographie, keine Kanonisierungsprobleme, keine Signaturfelder in Dateien, die ein Mensch dann nicht mehr editieren darf; Prüfung ist mit Standardwerkzeugen nachvollziehbar. Verworfen:
-
-- **Signatur pro Datei im Frontmatter** — bläht jede Datei auf, jeder Hand-Edit invalidiert sie, braucht eigene Kanonisierung.
-- **Signiertes Append-only-Operationslog als Wahrheit**, Issue-Dateien nur als Projektion — maximal merge-fest, aber die Datei, die Menschen editieren, wäre nicht mehr die Wahrheit.
-
-Preis: Signaturen hängen an Commits; Workflows, die Commits umschreiben (Squash, Web-Edits), sind ausgeschlossen. Das Replay beim Sync erzeugt neue Commits mit der Identität der Arbeitskopie (§2.16.1, §2.16.2) und ist deshalb unkritisch.
+Keine eigene Kryptographie und keine Signaturfelder in Dateien, die Menschen editieren; die Prüfung ist mit Standardwerkzeugen nachvollziehbar. Preis: Workflows, die Commits umschreiben (Squash, Web-Edits), sind ausgeschlossen. Das Replay beim Sync erzeugt neue Commits mit der Identität der Arbeitskopie (§2.16.1, §2.16.2) und ist deshalb unkritisch. ADR-007.
 
 ### 3.6 Local-first-Writes, Hintergrund-Sync, synchroner Claim
 
 Ein Write darf nie auf das Netz warten — außer genau dort, wo Konsistenz zählt: beim Claim. Semantisches Replay macht Konflikte zur Ausnahme mit klarer Auflösung statt zur Git-Archäologie für Agents.
 
-### 3.7 Ein Service-Layer, zwei Adapter
+### 3.7 Ein Service-Layer, drei Adapter
 
-CLI und MCP teilen alle Use-Cases. So bleibt das Verhalten identisch, und Tests decken den Kern einmal ab.
+CLI, MCP und `backe ui` (`ui.md`) teilen alle Use-Cases; MCP und UI rufen sie über den adapterneutralen Tool-Katalog in `src/tools/` (§2.20). So bleibt das Verhalten identisch, und Tests decken den Kern einmal ab. Gründe für den Tool-Katalog: ADR-001.
 
-### 3.8 Kein Daemon in v1
+### 3.8 Kein Daemon
 
 Der Hintergrund-Sync ist ein kurzlebiger, debouncter Prozess pro Write; der MCP-Server synchronisiert periodisch, solange er läuft. Ein Watcher-Daemon (z. B. für Desktop-Benachrichtigungen) ist späterer Ausbau (§4.2).
 
-### 3.9 Side-Quest: Backlog als Git-Submodule
+### 3.9 Kein Submodule-Modus
 
-**Empfehlung: nicht als Standard.** Technisch geht es — ein Submodule ist für `backe` nur ein Verzeichnis mit `.git`. Praktisch kollidiert es mit fast allem, was `backe` ausmacht:
-
-- **Der Pin ist das Problem.** Das Superprojekt pinnt einen Commit des Backlogs. Jeder `backe`-Write — bei mehreren Agents dutzende pro Stunde — erzeugt im Code-Repo `modified: backlog (new commits)`. Entweder wird ständig gebumpt (Rauschen, Konflikte in PRs), oder der Pin wird ignoriert (`ignore = all`), dann hat das Submodule keinen Zweck mehr.
-- **Detached HEAD.** Submodule-Checkouts stehen auf dem gepinnten Commit, nicht auf einem Branch. `git submodule update` setzt sie dorthin zurück und versteckt damit lokal geschriebene Backlog-Commits. Der Hintergrund-Sync und Superprojekt-Operationen (Checkout, Rebase, `submodule update`) laufen sich gegenseitig in die Quere.
-- **Ein Backlog, viele Repos.** Mit Projekthierarchie und Repo-Registry ist der Normalfall *ein* Backlog für *mehrere* Code-Repos. In welches gehört dann das Submodule?
-
-Dasselbe Ziel — »das Code-Repo weiß, zu welchem Backlog es gehört« — erreicht eine eingecheckte `.backlog.jsonc` mit `"backlog": "<git-url>"` ohne jeden Pin; `backe` verwaltet den Clone unter `~/.backe/backlogs/`.
-
-Falls es trotzdem jemand so einrichtet: `backe` erkennt den detached HEAD (§2.16.1, Schritt 2) und bricht mit dem Hinweis `git -C <pfad> switch <sync.branch>` ab, statt still auf einem losen Commit zu schreiben. Ein Submodule-Modus wird nicht weiterverfolgt.
+Ein Backlog als Git-Submodule wird nicht unterstützt: Der Pin erzeugt bei jedem Write Rauschen im Code-Repo, und der detached HEAD versteckt lokal geschriebene Backlog-Commits. Dasselbe Ziel erreicht eine eingecheckte `.backlog.jsonc` mit `"backlog": "<git-url>"`. Erkennt `backe` einen detached HEAD (§2.16.1, Schritt 2), bricht es mit dem Hinweis `git -C <pfad> switch <sync.branch>` ab, statt still auf einem losen Commit zu schreiben. ADR-004.
 
 ### 3.10 Signaturen schützen nur gegen Identitätsanmaßung
 
-Die Signaturen sollen ausschließlich sicherstellen, dass sich niemand als jemand anderes ausgeben kann. Was ein Mitglied mit gültigem Key inhaltlich tut, regelt `backe` nicht: Ein Agent darf Issues löschen oder auf `done` setzen wie jeder Mensch. Geprüft wird nur, was die Zuordnung selbst angreifen würde (§2.13, Punkt 4). Verworfen: Rollen pro User (z. B. »Agents dürfen nicht löschen«) — größeres Modell, und das Ziel ist Zurechenbarkeit, nicht Zugriffskontrolle. Fehlverhalten eines Agents bleibt über die Git-Historie zurechenbar und rückgängig zu machen.
+Die Signaturen sollen ausschließlich sicherstellen, dass sich niemand als jemand anderes ausgeben kann. Was ein Mitglied mit gültigem Key inhaltlich tut, regelt `backe` nicht: Ein Agent darf Issues löschen oder auf `done` setzen wie jeder Mensch. Geprüft wird nur, was die Zuordnung selbst angreifen würde (§2.13, Punkt 4); Rollen pro User gibt es nicht, denn das Ziel ist Zurechenbarkeit, nicht Zugriffskontrolle. Fehlverhalten eines Agents bleibt über die Git-Historie zurechenbar und rückgängig zu machen.
 
 ### 3.11 Weiche Reihenfolge als eingebautes Feld, Entscheidungen als Issues
 
-`rank` ist ein eingebautes Feld, weil Menschen Issues bequem umsortieren wollen (`issue rank --before`) und dafür kein Prop-Name verabredet werden soll. Verworfen: Sortierung über eine frei gewählte Property (generischer, aber unbequem), Reihenfolge als `depends_on`-Kette (erzeugt Scheinzwänge, »verschiebbar« geht verloren).
+`rank` ist ein eingebautes Feld, weil Menschen Issues bequem umsortieren wollen (`issue rank --before`) und dafür kein Prop-Name verabredet werden soll. Eine Reihenfolge über `depends_on` wäre ein harter Zwang, wo »verschiebbar« gemeint ist.
 
-Offene Entscheidungen werden eigene Issues, an denen das Betroffene per `depends_on` hängt. So braucht der Kern kein Entscheidungskonzept, `next` überspringt Unentschiedenes von selbst, und beantwortete Entscheidungen bleiben als Regeln abfragbar. Verworfen: eingebautes Feld `decision` mit eigenem State (größerer Kern), Entscheidung nur als Property (für `next` unsichtbar).
+Offene Entscheidungen werden eigene Issues, an denen das Betroffene per `depends_on` hängt. So braucht der Kern kein Entscheidungskonzept, `next` überspringt Unentschiedenes von selbst, und beantwortete Entscheidungen bleiben als Regeln abfragbar. ADR-008.
 
 ## 4. Was offen bleibt
 
@@ -943,10 +918,10 @@ Keine. Der Name `backe` ist eine Format-Entscheidung: Er steckt in `~/.backe/`, 
 - **Orphan-Branch-Modus:** Backlog als eigener Branch im Code-Repo, ausgecheckt als Worktree — für Ein-Repo-Projekte ohne separates Backlog-Repo.
 - Watcher/Daemon mit Benachrichtigungen; TUI; Volltext-Index bei großen Backlogs (Bedingung: `issue list -q` über 1 s bei 10⁴ Issues).
 - Brücke zu GitHub Issues.
-- **Weitere MCP-Tools:** In v1 nur über das CLI erreichbar — weder als Tool noch als Operation im MCP-`batch` — sind `issue link|unlink`, `comment list|edit|rm`, `attach list|rm`, die Writes auf Projekte, Sprints und Repos, `repo check|scan`, `verify`, `commit`, `sync status|resolve` und `doctor`.
+- **Weitere MCP-Tools:** Nur über das CLI erreichbar — weder als Tool noch als Operation im MCP-`batch` — sind `issue link|unlink`, `comment list|edit|rm`, `attach list|rm`, die Writes auf Projekte, Sprints und Repos, `repo check|scan`, `verify`, `commit`, `sync status|resolve` und `doctor`.
 - Standalone-Binaries (Node SEA) zusätzlich zum npm-Paket.
 
-Bewusst offen gelassen im ersten Release, jeweils mit Grund:
+Bekannte Grenzen, jeweils mit Grund:
 
 | Punkt | Grund |
 | --- | --- |
@@ -960,53 +935,15 @@ Bewusst offen gelassen im ersten Release, jeweils mit Grund:
 
 ## 5. Tests
 
-Umgesetzt nach diesem Plan; Testzahlen und Coverage je Meilenstein stehen im Gesamtplan.
-
 **Isolation:** Jeder Test läuft mit eigenem `BACKE_HOME` im Temp-Verzeichnis, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`; Test-Keys erzeugt `ssh-keygen` einmal pro Suite.
 
 **Kein Timing:** Kein Test synchronisiert über Wartezeiten oder Fristen. Fristen im Code (Git-Timeouts, Lock-Wartezeit) laufen über Fake Timers oder eine injizierte Uhr; wo ein Test eine echte Frist braucht (das Werkzeug-Timeout von `doctor`), läuft sie gegen einen Prozess, der nie von selbst endet, sodass ihr Ergebnis nicht vom Timing abhängt; auf einen fremden Prozess wartet ein Test über eine FIFO, die der Prozess offen hält (`test/helpers/process.ts`: PID beim Start, Dateiende beim Ende). Die Datei-Ereignisse von `backe ui` regelt UI §5. Ausgenommen ist nur der E2E-Test, in dem der echte `backe mcp` beim ersten Write des Agents dessen Arbeitskopie klont und daraus den Hintergrund-Sync startet: Dieser Prozess entsteht ohne Zutun des Tests in einem Verzeichnis, das es vorher nicht gibt, und meldet sein Ende nur über seinen Zustand (`sync.json`, `sync.lock`), den der Test darum wiederholt liest.
 
-**Unit** (`core`, `store`, `ops`, `context`):
+**Ebenen:**
 
-- Parse/Serialize: Roundtrip-Property-Tests (fast-check) — `parse(serialize(x)) == x`, kanonische Ausgabe idempotent, unbekannte Keys bleiben erhalten.
-- Zustandsmodell tabellengetrieben: jeder Übergang × `strict` an/aus × Pflichtfelder; Zykluserkennung in `blocked_by`.
-- `rank`: Mitte zwischen Nachbarn, Neunummerierung bei fehlender Lücke, Sortierung mit und ohne `rank`, Reihenfolge von `next` (`todo` → `rank` → Topologie → `created`).
-- Batch: Platzhalter-Auflösung, Alles-oder-nichts bei einer ungültigen Zeile, ein Commit mit vollständigem Op-Body, Replay als Einheit.
-- Deklarierte Properties: Typprüfung je Typ, `props_strict`, Bereichsfilter auf geordneten Enums und Zahlen, Meldung nach verschärfter Deklaration.
-- Custom Properties: Key-Validierung, `=`/`:=`-Parsing, Roundtrip verschachtelter Werte, alphabetische Ordnung, Filter `--prop`/`--has-prop`, parallele Änderungen verschiedener Keys.
-- Sub-Issues: Zykluserkennung in `parent`, Vorbelegung beim Anlegen, `done`-Sperre bei offenen Sub-Issues, Bereitschaft eines Parents, `delete --orphan`/`--recursive`; `next --level top` mit offenen Sub-Issues, Belegung des Teilbaums (Blatt-`next` überspringt, fremder Claim → Exit-Code 4, eigener Claim erlaubt), Ende der Belegung.
-- Abhängigkeitsgraph: Zykluserkennung in `depends_on`, `--ready`-Berechnung (inkl. `cancelled`/`rejected`-Abhängigkeiten), Auswahlreihenfolge von `next` an konstruierten Graphen.
-- IDs: Format, Kurzform-Auflösung, Mehrdeutigkeit.
-- URL-Normalisierung als Tabelle.
-- Kontext-Auflösung: Fixture-Verzeichnisbäume für jede Stufe der Rangfolge.
-- Replay: Vorbedingung erfüllt, verletzt, kommutativ.
+- **Unit** für `core`, `store`, `ops` und `context`: Parse/Serialize als Roundtrip-Property-Tests mit fast-check (`parse(serialize(x)) == x`, kanonische Ausgabe idempotent, unbekannte Keys bleiben erhalten), Zustandsmodell, Graph und Replay tabellengetrieben.
+- **Integration** mit echtem Git, einem Bare-Remote im Temp-Verzeichnis und zwei oder mehr Clones. Die Reihenfolge paralleler Pushes steuert ein Test-Hook im Sync, nicht Last oder Timing; Debounce und Dirty-Flag über einen Hook, der den laufenden Sync anhält. Der LFS-Pfad läuft nur, wenn `git-lfs` vorhanden ist, sonst skip mit Meldung.
+- **E2E** gegen das gebaute `dist/cli.js` als Subprozess, mit Golden-Files für Text- und JSON-Ausgabe und Exit-Codes.
+- **MCP** per SDK-Client über In-Memory-Transport, mit Snapshot der Tool-Schemas.
 
-**Integration** (echtes Git, Bare-Remote im Temp-Verzeichnis, zwei oder mehr Clones):
-
-- `init`, `clone`, signierte Commits, `verify` gegen unsignierte, fremd signierte und nach Widerruf signierte Commits; Policy-Verstöße (Nicht-Admin ändert `users/`, `creator` geändert).
-- Parallele Änderungen verschiedener Felder → konfliktfreies Replay; gleiches Feld → Konflikt-Eintrag; zwei textuell saubere `depends_on`-/`parent`-Änderungen, die zusammen einen Zyklus bilden → Konflikt-Eintrag samt Folgeoperationen; `project.mv` erfasst ein parallel dem alten Pfad zugeordnetes Issue.
-- Identität je Arbeitskopie: automatischer Clone je Handle, Ablehnung eines fremden Handles, Re-Signatur beim Replay mit dem eigenen Key.
-- Verify: Merge-Commit abgelehnt; Force-Push gegen den gemerkten Anker erkannt; Widerruf topologisch (ein Commit mit widerrufenem Key auf einem Parent nach dem Widerruf ist ungültig, unabhängig vom Commit-Datum); Quarantäne `accepted`/`reverted` lässt einen hängenden Client weiterlaufen.
-- Hand-Edits: `backe commit` übersetzt Frontmatter-, Body- und Kommentar-Änderungen in Operationen; ein `manual`-Konflikt lässt die Arbeitskopie sauber und blockiert keine Writes.
-- Paralleler Claim aus zwei Clones → genau ein Gewinner, Exit-Code 4 beim Verlierer. Die Reihenfolge der Pushes wird über einen Test-Hook im Sync deterministisch gesteuert, nicht über Last oder Timing.
-- Hintergrund-Sync: Debounce und Dirty-Flag über einen Hook, der den laufenden Sync anhält; Fake Timers für `pull_interval`.
-- Anhänge inkl. Größenlimit; LFS-Pfad nur, wenn `git-lfs` vorhanden ist (sonst skip mit Meldung).
-
-**E2E:** gebautes `dist/cli.js` als Subprozess; Golden-Files für Text- und JSON-Ausgabe; Exit-Codes.
-
-**MCP:** SDK-Client gegen den Server (In-Memory-Transport); Snapshot der Tool-Schemas; Flow create → next → claim → comment → move → review.
-
-**Coverage-Gate:** ≥ 90 % Lines und Branches für `core`, `store`, `ops`, `services`, `context`; ≥ 85 % gesamt. Adapter-Code wird über E2E abgedeckt.
-
-## 6. Umsetzung in Schritten *(erledigt)*
-
-Umgesetzt in den Meilensteinen M1–M8 des Gesamtplans [`docs/superpowers/plans/2026-11-18-backe-gesamtplan.md`](../superpowers/plans/2026-11-18-backe-gesamtplan.md), der die Reihenfolge an zwei Stellen umstellt (Abschnitt »Abweichungen von `backe.md` §6«). Die ursprüngliche Schrittfolge:
-
-1. **Gerüst:** mise, pnpm, TypeScript, Biome, Vitest, tsdown, `ci.yml` (lint, typecheck, test, build).
-2. **Kern ohne Git:** `core` und `store` — Schemas, Zustandsmodell, IDs, kanonische Serialisierung, Layout.
-3. **Git-Schicht:** Wrapper, `init`, signierter Commit, Users, `verify`.
-4. **CLI-Grundbefehle:** issue, comment, attach, project, sprint, repo, user, rank, batch; deklarierte Properties; Ausgabeformate, Exit-Codes.
-5. **Kontext:** User-, Projekt- und Backlog-Config, Backlog-Registry, `context`.
-6. **Sync:** Locks, Hintergrund-Sync, Replay, Claim, `next`.
-7. **MCP-Modus.**
-8. **Release:** `release.yml`, Pack-Smoke-Test, README, erste Veröffentlichung.
+**Coverage-Gate** (`vitest.config.ts`): ≥ 90 % Lines und Branches für `core`, `store`, `ops`, `services` und `context`; ≥ 90 % Lines und ≥ 85 % Branches für `tools`, `mcp`, `ui` und `web/src/data`; ≥ 85 % gesamt. Adapter-Code wird über E2E abgedeckt.

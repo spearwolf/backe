@@ -10,7 +10,7 @@ sonst.
 
 ### Backstube (BS)
 
-Spec im Entwurf, offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6; der Tab Loop in `backe ui` (UI §2.18) braucht nur das Lesemodell und kann ab dem ersten Modul entstehen.
+Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6; der Tab Loop in `backe ui` (UI §2.18) braucht nur das Lesemodell und kann ab dem ersten Modul entstehen.
 
 ## Offene Entscheidungen
 
@@ -29,21 +29,23 @@ Spec im Entwurf, offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge
 
 ## Später — mit Bedingung
 
-| Vorhaben                                                    | Wenn                                                                                        | Proposal      |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------- |
-| Custom Git-Merge-Driver für Issue-Dateien                   | mehr als ein Replay-Konflikt pro 100 Sync-Runden im Realbetrieb                             | BK §4.2       |
-| Volltext-Index                                              | `issue list -q` über 1 s bei 10⁴ Issues                                                     | BK §4.2       |
-| Graph-Patch und Statusabfrage beschleunigen                 | messbar langsam bei 10⁴ Issues                                                              | BK §4.2       |
-| `issue.link` zeichnet den Repo-Namen auf                    | Replay-Konflikte im Realbetrieb zeigen die Abweichung                                       | BK §4.2       |
-| Serverseitiges Paging und Filtern in der UI                 | Ziel für `GET /state` aus UI §2.17 gerissen                                                 | UI §3.4, §4.3 |
-| `SharedWorker` für eine Event-Verbindung aller Browser-Tabs | Grenze von sechs Verbindungen je Origin stört im Betrieb                                    | UI §3.1, §4.3 |
-| Frontend als eigenes Paket `@spearwolf/backe-ui`            | `dist/ui/` vergrößert den Tarball um mehr als 3 MiB (Pack-Smoke-Test bricht ab)             | UI §3.9       |
-| Lease in `backe`                                            | ein zweiter Host im Betrieb                                                                 | BS §4.2       |
-| Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert                          | BS §4.2       |
-| Regelvorschläge der Triage                                  | unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich | BS §4.2       |
-| Triage und `backe loop stats`                               | an mehreren Tagen einer Woche erreichen den Menschen mehr als fünf Fragen am Tag            | BS §6         |
-| Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig            | BS §6         |
-| `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                               | BS §6         |
+| Vorhaben                                                    | Wenn                                                                                                    | Proposal      |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------- |
+| Custom Git-Merge-Driver für Issue-Dateien                   | mehr als ein Replay-Konflikt pro 100 Sync-Runden im Realbetrieb                                         | BK §4.2       |
+| Volltext-Index                                              | `issue list -q` über 1 s bei 10⁴ Issues                                                                 | BK §4.2       |
+| Graph-Patch und Statusabfrage beschleunigen                 | messbar langsam bei 10⁴ Issues                                                                          | BK §4.2       |
+| `issue.link` zeichnet den Repo-Namen auf                    | Replay-Konflikte im Realbetrieb zeigen die Abweichung                                                   | BK §4.2       |
+| Serverseitiges Paging und Filtern in der UI                 | Ziel für `GET /state` aus UI §2.17 gerissen                                                             | UI §3.4, §4.3 |
+| `SharedWorker` für eine Event-Verbindung aller Browser-Tabs | Grenze von sechs Verbindungen je Origin stört im Betrieb                                                | UI §3.1, §4.3 |
+| Frontend als eigenes Paket `@spearwolf/backe-ui`            | `dist/ui/` vergrößert den Tarball um mehr als 3 MiB (Pack-Smoke-Test bricht ab)                         | UI §3.9, §4.3 |
+| Lease in `backe`                                            | ein zweiter Host im Betrieb                                                                             | BS §4.2       |
+| Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert                                      | BS §4.2       |
+| Integrations-Branch je aufgeteiltem Issue                   | ein Plansatz hinterlässt einen Zwischenstand, der `verify` besteht, aber nicht in den Hauptzweig gehört | BS §4.2       |
+| Gemeinsamer Lock für schwere Tests (`backe loop lock`)      | Worker-Tests und Merge-Verify verdrängen sich, obwohl die Zahl der Slots schon gesenkt ist              | BS §4.2       |
+| Regelvorschläge der Triage                                  | unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich             | BS §4.2       |
+| Triage und `backe loop stats`                               | an mehreren Tagen einer Woche erreichen den Menschen mehr als fünf Fragen am Tag                        | BS §6         |
+| Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §6         |
+| `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                                           | BS §6         |
 
 ## Später — ohne Bedingung
 
@@ -53,6 +55,10 @@ Spec im Entwurf, offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge
 - Brücke zu GitHub Issues (BK §4.2)
 - Weitere MCP-Tools für die CLI-only-Befehle (BK §4.2)
 - Standalone-Binaries (BK §4.2)
+- Write-Journal ohne base64-kodierte Vorher-Bytes (BK §4.2)
+- LFS-Idempotenz unabhängig von `filter.lfs.process` (BK §4.2)
+- Alte LFS-Pointer erkennen, nachdem `attachments.lfs` ausgeschaltet wurde (BK §4.2)
+- Gescheiterte GitHub-Abfragen von `repo check --remote` cachen (BK §4.2)
 - Lokalen Hub auf ein später ergänztes Remote umhängen (BK §4.2)
 - Zugriff auf die UI von anderen Rechnern mit echter Authentifizierung (UI §4.3)
 - Weitere Steuerung im Tab Loop: `kick`, `revert` (UI §4.3)

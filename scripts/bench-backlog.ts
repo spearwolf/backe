@@ -1,6 +1,6 @@
 /**
- * Deterministisches Benchmark-Backlog für `scripts/bench-ui.ts` (Festlegung »Benchmark-Backlog« in
- * `docs/superpowers/plans/2026-11-27-ui-u12-paket-ci-performance.md`): 10 Projekte, 12 Sprints
+ * Deterministisches Benchmark-Backlog für `scripts/bench-ui.ts` (`docs/proposals/ui.md` §5
+ * »Performance«): 10 Projekte, 12 Sprints
  * (10 geschlossen, 2 offen) und Issues, deren Felder allein aus ihrem Index folgen.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
