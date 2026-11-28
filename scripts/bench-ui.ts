@@ -1,7 +1,8 @@
 /**
  * Misst `backe ui` gegen die Ziele aus ui.md §2.17 an einem Backlog mit 10⁴ Issues
  * (`scripts/bench-backlog.ts`) samt Nachbar-Arbeitskopien: `GET /state`, erste Darstellung des
- * Tabs Backlog, Write im CLI bis zur Anzeige, Board-Drag und Scrollen. Gemessen wird gegen das
+ * Tabs Backlog, Write im CLI bis zur Anzeige, Board-Drag, Scrollen und Commit in `state.db` bis
+ * zur Anzeige im Tab Loop (gegen einen Fake-Loop ohne Engine). Gemessen wird gegen das
  * gebaute `dist/cli.js` (vorher `pnpm run build`) mit Chromium aus `@playwright/test`.
  *
  * Aufruf: `node scripts/bench-ui.ts [--issues 10000] [--neighbors 20] [--runs 5]`. Kein Teil von
@@ -16,12 +17,16 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { existsSync, watch } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
-import { availableParallelism, cpus, release, tmpdir, totalmem, type } from 'node:os';
+import { availableParallelism, cpus, hostname, release, tmpdir, totalmem, type } from 'node:os';
 import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { type Browser, type BrowserContext, chromium, type Page } from '@playwright/test';
+import { openStateDb } from '../src/loop/db/open.ts';
+import { insertRun, kvSet, listRuns, updateRun } from '../src/loop/db/tables.ts';
+import { loopPaths } from '../src/loop/paths.ts';
 import { BENCH_SPRINTS, benchIssue, writeBenchFiles } from './bench-backlog.ts';
 
 const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -61,15 +66,15 @@ const { values: opts } = parseArgs({
     // Zeichnet die Board-Szenarien per Chromium-Tracing auf (`board-<Gruppierung>.json` darin),
     // zum Öffnen in den DevTools (Performance) oder in Perfetto.
     trace: { type: 'string' },
-    // Nur diese Messungen, durch Komma getrennt: state, backlog, write, board, scroll.
-    only: { type: 'string', default: 'state,backlog,write,board,scroll' },
+    // Nur diese Messungen, durch Komma getrennt: state, backlog, write, board, scroll, loop.
+    only: { type: 'string', default: 'state,backlog,write,board,scroll,loop' },
   },
 });
 const N = Number(opts.issues);
 const NEIGHBORS = Number(opts.neighbors);
 const RUNS = Number(opts.runs);
 const TRACE = opts.trace;
-const MEASURES = ['state', 'backlog', 'write', 'board', 'scroll'] as const;
+const MEASURES = ['state', 'backlog', 'write', 'board', 'scroll', 'loop'] as const;
 const ONLY = new Set(opts.only.split(','));
 if (
   ![N, NEIGHBORS, RUNS].every(Number.isInteger) ||
@@ -79,7 +84,7 @@ if (
   [...ONLY].some((m) => !(MEASURES as readonly string[]).includes(m))
 ) {
   console.error(
-    'Aufruf: node scripts/bench-ui.ts [--issues <n ≥ 100>] [--neighbors <n ≥ 0>] [--runs <n ≥ 1>] [--trace <dir>] [--only state,backlog,write,board,scroll]',
+    'Aufruf: node scripts/bench-ui.ts [--issues <n ≥ 100>] [--neighbors <n ≥ 0>] [--runs <n ≥ 1>] [--trace <dir>] [--only state,backlog,write,board,scroll,loop]',
   );
   process.exit(2);
 }
@@ -246,11 +251,11 @@ async function startServer(b: Bench): Promise<Server> {
 
 // --- GET /state ---------------------------------------------------------------------------------
 
-/** Ein Abruf von `/state` per `node:http`: Zeit bis zum letzten Byte, Größe, Zahl der Issues. */
-function getState(s: Server): Promise<{ ms: number; bytes: number; issues: number }> {
+/** Ein `GET` auf `/api/b/<backlog>/<path>` per `node:http`: Zeit bis zum letzten Byte und Body; wirft bei Status ≠ 200. */
+function timedGet(s: Server, path: string): Promise<{ ms: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const start = performance.now();
-    const req = request(`${s.origin}/api/b/${BACKLOG}/state`, {
+    const req = request(`${s.origin}/api/b/${BACKLOG}/${path}`, {
       headers: { cookie: `backe_ui_${s.port}=${s.token}` },
     });
     req.on('response', (res) => {
@@ -260,17 +265,23 @@ function getState(s: Server): Promise<{ ms: number; bytes: number; issues: numbe
         const elapsed = performance.now() - start;
         const body = Buffer.concat(chunks);
         if (res.statusCode !== 200) {
-          reject(new Error(`/state: ${res.statusCode} ${body.toString('utf8').slice(0, 300)}`));
+          reject(new Error(`/${path}: ${res.statusCode} ${body.toString('utf8').slice(0, 300)}`));
           return;
         }
-        const state = JSON.parse(body.toString('utf8')) as { issues: unknown[] };
-        resolve({ ms: elapsed, bytes: body.length, issues: state.issues.length });
+        resolve({ ms: elapsed, body });
       });
       res.on('error', reject);
     });
     req.on('error', reject);
     req.end();
   });
+}
+
+/** Ein Abruf von `/state`: Zeit bis zum letzten Byte, Größe, Zahl der Issues. */
+async function getState(s: Server): Promise<{ ms: number; bytes: number; issues: number }> {
+  const { ms, body } = await timedGet(s, 'state');
+  const state = JSON.parse(body.toString('utf8')) as { issues: unknown[] };
+  return { ms, bytes: body.length, issues: state.issues.length };
 }
 
 // --- Browser ------------------------------------------------------------------------------------
@@ -800,6 +811,94 @@ async function cliWrites(
   }
 }
 
+/** Slot, in dem die Loop-Messung den Lauf wechselt. */
+const LOOP_SLOT = 'bs-w1';
+
+type FakeLoop = { db: DatabaseSync; scratch: string };
+
+/**
+ * Fake-Loop wie `fakeLoop` in `test/browser/fixture.ts`: `config.jsonc` mit zwei Slots, `state.db`
+ * und eine lebende Instanz (dieser Prozess), dazu ein laufender Lauf in `LOOP_SLOT` auf `first`.
+ * Vor dem Start des Servers, damit er die Loop-Config beim Start sieht.
+ */
+async function setUpLoop(b: Bench, first: string): Promise<FakeLoop> {
+  const paths = loopPaths(
+    { home: b.env.HOME as string, backeHome: b.env.BACKE_HOME as string },
+    BACKLOG,
+  );
+  await mkdir(paths.dir, { recursive: true });
+  await writeFile(paths.config, JSON.stringify({ human: 'spw', slots: [LOOP_SLOT, 'bs-w2'] }));
+  const { db } = openStateDb(paths.stateDb);
+  const now = new Date().toISOString();
+  kvSet(db, 'instance', JSON.stringify({ host: hostname(), pid: process.pid, started_at: now }));
+  kvSet(db, 'last_tick', now);
+  insertRun(db, runRow(first, now, paths.scratch));
+  return { db, scratch: paths.scratch };
+}
+
+function runRow(issue: string, now: string, cwd: string): Parameters<typeof insertRun>[1] {
+  return {
+    issue_id: issue,
+    phase: 'build',
+    slot: LOOP_SLOT,
+    harness: null,
+    cwd,
+    handle: null,
+    status: 'running',
+    started_at: now,
+    heartbeat_at: now,
+  };
+}
+
+/**
+ * Je Lauf ein Wechsel in `LOOP_SLOT` auf das nächste Issue aus `next`, wie ihn die Engine bucht:
+ * alter Lauf endet, neuer beginnt, in einer Transaktion. Gemessen wird vom Ende des `COMMIT` bis
+ * zu dem Moment, in dem die ID des neuen Issues im Tab Loop steht (`TITLE_WATCH`). Die IDs stehen
+ * sonst nirgends im Tab: Ohne Aufträge ist der Bereich leer.
+ */
+async function loopCommits(
+  browser: Browser,
+  s: Server,
+  { db, scratch }: FakeLoop,
+  rate: number,
+  next: () => string,
+  errors: string[],
+): Promise<number[]> {
+  const ctx = await newContext(browser, s);
+  try {
+    const page = await newPage(ctx, s, errors);
+    await throttle(page, rate);
+    await page.addInitScript(TITLE_WATCH);
+    await page.goto(`${s.origin}/b/${BACKLOG}/loop`);
+    await page
+      .locator('section[aria-labelledby="loop-slots"] li a')
+      .first()
+      .waitFor({ timeout: WAIT_MS });
+    await quiet(page);
+    const times: number[] = [];
+    for (let r = 0; r < RUNS; r++) {
+      const issue = next();
+      await page.evaluate(`window.__benchWant = ${JSON.stringify(issue)}`);
+      const now = new Date().toISOString();
+      db.exec('BEGIN IMMEDIATE');
+      for (const old of listRuns(db, { status: ['running'] })) {
+        if (old.slot === LOOP_SLOT) updateRun(db, old.id, { status: 'done', ended_at: now });
+      }
+      insertRun(db, runRow(issue, now, scratch));
+      db.exec('COMMIT');
+      const t0 = Date.now();
+      const seen = `window.__benchSeen[${JSON.stringify(issue)}]`;
+      await until(page, `${seen} !== undefined`);
+      times.push(((await page.evaluate(seen)) as number) - t0);
+      await quiet(page);
+      await sleep(WRITE_PAUSE_MS);
+    }
+    return times;
+  } finally {
+    await ctx.close();
+  }
+}
+
 // --- Ablauf -------------------------------------------------------------------------------------
 
 async function machine(browser: Browser): Promise<string> {
@@ -819,11 +918,13 @@ async function machine(browser: Browser): Promise<string> {
 const dir = await realpath(await mkdtemp(join(tmpdir(), 'backe-bench-ui-')));
 let server: Server | undefined;
 let browser: Browser | undefined;
+let fake: FakeLoop | undefined;
 let cleaning: Promise<void> | undefined;
 const cleanUp = () => {
   cleaning ??= (async () => {
     await browser?.close().catch(() => {});
     if (server !== undefined) await stopChild(server.child);
+    fake?.db.close();
     await rm(dir, { recursive: true, force: true });
   })();
   return cleaning;
@@ -855,7 +956,6 @@ try {
   }
   if (target === undefined) throw new Error('kein Issue in todo');
   const openLane = BENCH_SPRINTS.find((sp) => !sp.closed)?.slug ?? '';
-
   server = await startServer(bench);
   const rows: Row[] = [];
   const errors: string[] = [];
@@ -990,6 +1090,39 @@ try {
         value: `${drops} von ${gaps.length} / ${ms(p95(gaps))} / ${ms(max(gaps))}`,
         ok: drops === 0,
       });
+    }
+  }
+
+  if (ONLY.has('loop')) {
+    // Erst jetzt und mit neuem Server: Eine Loop-Watch läse nach jedem Patch der Messungen oben das
+    // Lesemodell und verfälschte sie. Die Issues nimmt der Fake-Loop nacheinander in seinen Slot,
+    // das erste beim Aufbau, dann eines je Commit.
+    let loopIssue = 0;
+    const nextLoopIssue = () => benchIssue(loopIssue++, N).id as string;
+    await stopChild(server.child);
+    fake = await setUpLoop(bench, nextLoopIssue());
+    server = await startServer(bench);
+    const loopGoal = 'Commit in `state.db` → Tab Loop ≤ 500 ms';
+    // Das Lesemodell allein, wie es der Server nach jeder Änderung liest: `GET …/loop`.
+    const reads: number[] = [];
+    for (let r = 0; r < RUNS; r++) reads.push((await timedGet(server, 'loop')).ms);
+    rows.push({
+      goal: loopGoal,
+      what: `davon Lesemodell (\`GET …/loop\`), Median aus ${RUNS}`,
+      value: ms(median(reads)),
+      ok: undefined,
+    });
+    console.log(`GET …/loop: ${reads.map(ms).join(', ')}`);
+    for (const rate of [1, THROTTLE]) {
+      const times = await loopCommits(browser, server, fake, rate, nextLoopIssue, errors);
+      const label = rate === 1 ? 'ohne Drosselung' : `CPU ${rate}× (CDP)`;
+      rows.push({
+        goal: loopGoal,
+        what: `Slot wechselt, ab COMMIT, ${label}: Median / Max aus ${RUNS}`,
+        value: `${ms(median(times))} / ${ms(max(times))}`,
+        ok: median(times) <= 500,
+      });
+      console.log(`Tab Loop, ${label}: ${times.map(ms).join(', ')}`);
     }
   }
 

@@ -1,15 +1,19 @@
 /**
  * Fixture der Browser-E2E: ein isoliertes Zuhause mit zwei Backlogs, ein `backe ui` aus dem
  * gebauten `dist/cli.js` und eine Seite, die nach dem Test ohne Konsolenfehler und ohne Antwort
- * ≥ 400 der App dastehen muss. Bewusst ohne die Vitest-Helfer aus `test/e2e/`: Die setzen
- * Vitest-Konfiguration beim Import.
+ * ≥ 400 der App dastehen muss; dazu `fakeLoop` für den Tab Loop. Bewusst ohne die Vitest-Helfer
+ * aus `test/e2e/` und `test/helpers/`: Die setzen Vitest-Konfiguration beim Import.
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { test as base, expect, type Page } from '@playwright/test';
+import { openStateDb } from '../../src/loop/db/open.ts';
+import { kvSet } from '../../src/loop/db/tables.ts';
+import { type LoopPaths, loopPaths } from '../../src/loop/paths.ts';
 
 export { expect } from '@playwright/test';
 
@@ -137,6 +141,35 @@ async function makeHome(dir: string): Promise<UiHome> {
     await cli(['config', 'set', `backlogs.${name}.sync.mode`, 'manual'], wc);
   }
   return { dir, env, acme, beta, cli };
+}
+
+/** Slots des Fake-Loops; dazu kommt der Reviewer `bs-review` aus dem Default der Config. */
+export const FAKE_SLOTS = ['bs-w1', 'bs-w2'] as const;
+
+export type FakeLoop = {
+  paths: LoopPaths;
+  /** Schreibende Verbindung auf `state.db`: Der Test spielt damit die Engine. */
+  db: DatabaseSync;
+  close(): void;
+};
+
+/**
+ * Eine Backstube ohne Engine (ui.md §5, E2E »Tab Loop gegen einen Fake-Loop«): `config.jsonc`
+ * mit `human` und zwei Slots, `state.db` im aktuellen Schema und eine lebende Instanz, die dieser
+ * Prozess ist. Läuft vor dem Start von `backe ui`, damit der Server die Loop-Config schon beim
+ * Start sieht. Was der Loop tut, schreibt der Test selbst über `db`.
+ */
+export async function fakeLoop(home: UiHome, backlog: 'acme' | 'beta'): Promise<FakeLoop> {
+  const backeHome = home.env.BACKE_HOME as string;
+  const paths = loopPaths({ home: home.env.HOME as string, backeHome }, backlog);
+  await mkdir(dirname(paths.config), { recursive: true });
+  const config = { human: 'spw', slots: FAKE_SLOTS };
+  await writeFile(paths.config, `${JSON.stringify(config, null, 2)}\n`);
+  const { db } = openStateDb(paths.stateDb);
+  const instance = { host: hostname(), pid: process.pid, started_at: new Date().toISOString() };
+  kvSet(db, 'instance', JSON.stringify(instance));
+  kvSet(db, 'last_tick', new Date().toISOString());
+  return { paths, db, close: () => db.close() };
 }
 
 // Ohne eigene Typangabe: Specs brauchen neben `home`, `ui` und `app` auch die eingebauten Fixtures
