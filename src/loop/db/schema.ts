@@ -72,7 +72,7 @@ CREATE TABLE orders (             -- Aufträge aus backe loop start (§2.3.1); R
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   kind          TEXT NOT NULL,    -- sprint | issue | project
   ref           TEXT NOT NULL,    -- Sprint-Slug, Issue-ID bzw. Projektpfad
-  level         TEXT,             -- leaf | top wie bei backe next (BK §2.23)
+  level         TEXT,             -- leaf | top wie bei backe next (backe.md §2.23)
   workflow      TEXT,             -- Default-Workflow des Auftrags
   target        TEXT,             -- default | sprint
   close         INTEGER NOT NULL DEFAULT 1, -- Sprint am Ende schließen; 0 bei --no-close

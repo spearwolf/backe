@@ -5,6 +5,7 @@ import pkg from '../../../package.json' with { type: 'json' };
 import { tempDir } from '../../../test/helpers/backlog.ts';
 import { BackeError } from '../../core/errors.ts';
 import { openStateDb, openStateDbReadOnly } from './open.ts';
+import { MIGRATIONS } from './schema.ts';
 
 const tableNames = (db: DatabaseSync) =>
   (
@@ -160,4 +161,16 @@ test('openStateDbReadOnly ohne Datei liefert undefined und legt nichts an', asyn
   const dir = await tempDir();
   expect(openStateDbReadOnly(join(dir, 'nope', 'state.db'))).toBeUndefined();
   expect(readdirSync(dir)).toEqual([]);
+});
+
+test('Migration 0 ist das DDL aus backstube.md §2.9.1, wörtlich; fremde Abschnitte mit Dateinamen', () => {
+  const doc = readFileSync(
+    join(import.meta.dirname, '../../../docs/proposals/backstube.md'),
+    'utf8',
+  );
+  const block = doc.split('```sql\n')[1]?.split('```')[0] ?? '';
+  const ddl = MIGRATIONS[0] ?? '';
+  expect(ddl.trim()).toBe(block.trim());
+  // Ein Verweis in ein anderes Proposal nennt dessen Datei (`backe.md §2.23`), kein Kürzel.
+  expect(ddl).not.toMatch(/\b[A-Z]{2} §/);
 });
