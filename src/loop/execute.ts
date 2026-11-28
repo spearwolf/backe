@@ -382,6 +382,8 @@ async function startPhase(
   deps: EngineDeps,
 ): Promise<{ run: string; handle: string } | { held: string }> {
   const issue = await readIssue(deps, s.issue);
+  // Überholt, bevor etwas entsteht: keine Run-Zeile, der ersetzte Run bleibt, wie er ist.
+  checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
   const prepared = await deps.workdirs.prepare({ issue, workflow });
   if ('hold' in prepared) {

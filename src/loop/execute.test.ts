@@ -465,6 +465,36 @@ describe('expect', () => {
       'backstube.attempts': 0,
     });
   });
+
+  test('a stale restart inserts no run and leaves the replaced run running', async () => {
+    const id = await heldIssue(['backstube.status=running', 'backstube.attempts:=1']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const stale = runRow(id, { started_at: INSTANCE_1 });
+    const plan = {
+      workflow: 'task',
+      workflowSource: 'issue' as const,
+      phase: { name: 'run', role: 'slot' as const, skills: [] },
+      harness: 'fake',
+    };
+    const expect0 = { state: 'in_progress' as const, status: 'running' as const, round: 0 };
+
+    await executeAction(
+      {
+        rule: '2.8',
+        kind: 'restart',
+        issue: id,
+        run: stale.id,
+        slot: 'bs-w1',
+        plan,
+        expect: { ...expect0, attempts: 0 },
+      },
+      deps(),
+    );
+
+    expect(statuses('restart')).toEqual(['started', 'failed']);
+    expect(listRuns(f.db)).toEqual([stale]);
+    expect(f.runtime.spawned).toEqual([]);
+  });
 });
 
 describe('restart', () => {
