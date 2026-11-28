@@ -15,7 +15,8 @@ import {
 /**
  * Regel 2.8 aus `backstube.md §2.9.3`: Neustart der Backstube, vor Regel 2.3. Steht der jüngste
  * Run eines gehaltenen Issues auf `running` und stammt von einer früheren Instanz, ist seine
- * Session mit ihr geendet: Die aktuelle Phase startet neu, `attempts` bleibt. Ist die Identität
+ * Session mit ihr geendet; hat er keinen Handle, ist sie nie gestartet. In beiden Fällen startet
+ * die aktuelle Phase neu, `attempts` bleibt. Ist die Identität
  * belegt, wartet der Neustart auf einen späteren Tick; einen Absturz bucht Regel 2.3 dafür nie.
  * Eine Merge-Phase hat keine Session, dort heißt Neustart: den Job wieder einstellen. Zeigt die
  * Arbeitskopie der Identität schon einen Abschluss, fehlt nur dessen Sync: Das erledigt 2.3.

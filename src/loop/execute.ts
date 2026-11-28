@@ -40,7 +40,7 @@ import {
   updateRun,
 } from './db/tables.ts';
 import { m } from './execute.messages.ts';
-import { type JournalEntry, journaled, journalFailed, Skipped } from './journal.ts';
+import { type JournalEntry, journaled, Skipped } from './journal.ts';
 import type { LoopPaths } from './paths.ts';
 import { spawnEnv, startPrompt } from './prompt.ts';
 import { startFlags } from './rules/shared.ts';
@@ -342,17 +342,12 @@ type Start = Target & {
 /**
  * Pusht die Start-Props, bevor die Session startet: Sie liest ihr Issue aus der Arbeitskopie ihrer
  * Identität, und ein Abschluss gegen einen Stand ohne `backstube.status: running` scheiterte beim
- * Replay an der Vorbedingung. Ein `BackeError` (etwa offline) steht im Journal, der Start geht
- * weiter; der nächste Tick pusht ohnehin.
+ * Replay an der Vorbedingung. Scheitert der Push, startet keine Session: Der Fehler steht als
+ * `failed` der Aktion im Journal, der Run bleibt ohne Handle auf `running`, und Regel 2.8 startet
+ * die Phase in einem späteren Tick neu, ohne einen Fehlversuch zu buchen.
  */
-async function publishStart(deps: EngineDeps, a: Action, issue: string): Promise<void> {
-  try {
-    await syncNow(await deps.as('backstube'), deps.sync);
-  } catch (error) {
-    if (!(error instanceof BackeError)) throw error;
-    const entry = { tick: deps.tick, action: 'sync', rule: a.rule, issue_id: issue };
-    journalFailed(deps.db, entry, error, deps.now);
-  }
+async function publishStart(deps: EngineDeps): Promise<void> {
+  await syncNow(await deps.as('backstube'), deps.sync);
 }
 
 /**
@@ -360,8 +355,8 @@ async function publishStart(deps: EngineDeps, a: Action, issue: string): Promise
  * Props als `backstube` und gepusht, `spawn`, Handle. `s.slot` ist die Identität der Session. Den Harness hält
  * `runs.harness` fest, nicht `backstube.harness`: Die setzt nur der Mensch, und `resolveStart`
  * liest sie zuerst, sie hielte sonst jede spätere Phase fest (`backstube.md §2.4`). Scheitert der
- * Backlog-Write, schließt der Run als `failed`; scheitert `spawn`, auch, und der Fehlversuch wird
- * gebucht. Ein ersetzter Run schließt erst nach dem neuen `insertRun`: Bräche es dazwischen ab,
+ * Backlog-Write, schließt der Run als `failed`; scheitert der Push, bleibt er ohne Handle für Regel
+ * 2.8; scheitert `spawn`, schließt er als `failed`, und der Fehlversuch wird gebucht. Ein ersetzter Run schließt erst nach dem neuen `insertRun`: Bräche es dazwischen ab,
  * sähe Regel 2.3 `running` ohne laufenden Run und buchte einen Fehlversuch, den es nicht gab.
  */
 async function startPhase(
@@ -406,7 +401,7 @@ async function startPhase(
     closeRun(deps, run.id, 'failed');
     throw error;
   }
-  await publishStart(deps, a, s.issue);
+  await publishStart(deps);
   deps.hooks?.crashPoint?.(a, 'props_written');
   let handle: string;
   try {

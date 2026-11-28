@@ -6,13 +6,15 @@
  * gepusht wird der erst vom Sync des Slots, den die Backstube anstößt.
  */
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { ResolvedContext } from '../../src/context/resolve.ts';
+import { BackeError } from '../../src/core/errors.ts';
 import type { Issue } from '../../src/core/schemas.ts';
 import { git } from '../../src/git/exec.ts';
 import { parseCommitMessage, TRAILER_ACTOR } from '../../src/git/message.ts';
 import type { Action } from '../../src/loop/actions.ts';
+import { SCHEMA_VERSION } from '../../src/loop/db/schema.ts';
 import { kvGet, kvSet, listRuns } from '../../src/loop/db/tables.ts';
 import { type Engine, startEngine, type TickResult } from '../../src/loop/engine.ts';
 import { instanceStatus } from '../../src/loop/instance.ts';
@@ -112,6 +114,22 @@ async function sprintOrder(count = 1): Promise<string[]> {
   await syncNow(owner, noSpawn);
   f.order('sprint', 's1');
   return ids;
+}
+
+/** Ein Issue, das `bs-w1` ohne Auftrag hält; gepusht, damit `backstube` es sieht. */
+async function heldIssue(props: string[] = [TASK]): Promise<string> {
+  const id = await f.issue({ title: 'held', assignee: 'bs-w1', state: 'in_progress', props });
+  await syncNow(await f.b.context(), noSpawn);
+  return id;
+}
+
+/** Ein Write des Menschen (`spw`) auf dem neuesten Stand, danach gepusht; liefert den Remote-Stand. */
+async function byHuman(write: (human: ResolvedContext) => Promise<unknown>): Promise<string> {
+  const human = await f.b.context();
+  await syncNow(human, noSpawn);
+  await write(human);
+  await syncNow(human, noSpawn);
+  return remoteHead();
 }
 
 async function start(): Promise<Engine> {
@@ -488,6 +506,81 @@ describe('restart of the Backstube', () => {
     expect(journal(second).map((e) => e.action)).not.toContain('book_crash');
     expect(f.runtime.spawned).toHaveLength(3);
   });
+
+  test('a broken state.db is rebuilt on start; the phase restarts and attempts survive', async () => {
+    await fixture(steps('crash', 'hang', 'finish'));
+    const [id] = (await sprintOrder()) as [string];
+    const first = await start();
+    await tick(first);
+    await tick(first);
+    await tick(first);
+    const session = (await view(id)).session;
+    await stop(first);
+    f.db.close();
+    await loseStateDb();
+    await writeFile(f.paths.stateDb, 'this is not an SQLite file, just garbage bytes\n'.repeat(64));
+
+    clock += 60_000;
+    const second = await start();
+    const aside = (await readdir(dirname(f.paths.stateDb))).filter((n) => n.includes('.corrupt-'));
+    expect(aside).toHaveLength(1);
+    expect(listRuns(second.deps.db)).toMatchObject([
+      { id: session, issue_id: id, handle: null, status: 'running' },
+    ]);
+    const t = await tick(second);
+    expect(t.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: session }]);
+
+    await runThrough(second, id);
+    expect(await view(id)).toMatchObject({ status: 'done', attempts: 1 });
+    expect(journal(second).map((e) => e.action)).not.toContain('book_crash');
+  });
+
+  test('a state.db with a newer schema version aborts the start and stays untouched', async () => {
+    await fixture(steps('hang'));
+    await heldIssue();
+    kvSet(f.db, 'schema_version', String(SCHEMA_VERSION + 1));
+    f.db.close();
+    const before = await readFile(f.paths.stateDb);
+
+    const error = await start().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BackeError);
+    expect((error as BackeError).code).toBe('unexpected');
+    expect(await readFile(f.paths.stateDb)).toEqual(before);
+    expect(f.runtime.spawned).toEqual([]);
+  });
+
+  test('a failing push of the start props spawns nothing and books nothing; then the phase runs through', async () => {
+    await fixture(steps('finish'));
+    const id = await heldIssue();
+    const engine = await start();
+    let offline = true;
+    engine.deps.sync = {
+      ...noSpawn,
+      hooks: {
+        beforePush: async () => {
+          if (offline) throw new BackeError('unexpected', 'offline');
+        },
+      },
+    };
+
+    const t1 = await tick(engine);
+    expect(labels(t1)).toEqual(['3.1 start_phase']);
+    expect(f.runtime.spawned).toEqual([]);
+    const failed = journal(engine).filter((e) => e.action === 'start_phase');
+    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
+    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
+      error: { message: 'offline' },
+    });
+    expect(await view(id)).toMatchObject({ attempts: 0 });
+
+    offline = false;
+    const t2 = await tick(engine);
+    expect(t2.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id }]);
+    await runThrough(engine, id);
+    expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
+    expect(journal(engine).map((e) => e.action)).not.toContain('book_crash');
+    expect(f.runtime.spawned).toHaveLength(1);
+  });
 });
 
 describe('the backlog wins', () => {
@@ -546,6 +639,65 @@ describe('the backlog wins', () => {
   });
 });
 
+describe('the human changes the issue by hand', () => {
+  test('a new assignee ends the session; the Backstube writes nothing to the issue after it', async () => {
+    await fixture(steps('hang'));
+    const id = await heldIssue();
+    const engine = await start();
+    await tick(engine);
+    const [run] = listRuns(engine.deps.db);
+
+    const moved = await byHuman((human) => editIssue(human, id, { assignee: 'spw' }));
+
+    const t = await tick(engine);
+    expect(t.actions).toMatchObject([
+      { rule: '2.1', kind: 'kill', issue: id, run: run?.id, runStatus: 'killed' },
+    ]);
+    expect(f.runtime.killed).toEqual([run?.handle]);
+    for (let i = 0; i < 3; i++) {
+      const later = await tick(engine);
+      expect(later.actions.filter((a) => 'issue' in a && a.issue === id)).toEqual([]);
+    }
+    await syncNow(await f.as('backstube'), noSpawn);
+    expect(await commitsBy('backstube', id, moved)).toEqual([]);
+    expect(await seen('backstube', id)).toMatchObject({ state: 'in_progress', assignee: 'spw' });
+    expect(f.runtime.spawned).toHaveLength(1);
+  });
+
+  test('backstube.phase set by hand: the next start runs that phase', async () => {
+    await fixture(steps('crash', 'finish'));
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    raw.workflows = {
+      two: {
+        repo: 'none',
+        cwd: 'scratch',
+        phases: [
+          { name: 'a', role: 'slot', skills: [] },
+          { name: 'b', role: 'slot', skills: [], state_after: 'done' },
+        ],
+      },
+    };
+    await writeFile(f.paths.config, JSON.stringify(raw, null, 2));
+    const id = await heldIssue(['backstube.workflow=two']);
+    const engine = await start();
+    expect(labels(await tick(engine))).toEqual(['3.1 start_phase']);
+    expect(f.runtime.spawned.map((s) => s.phase)).toEqual(['a']);
+
+    await byHuman((human) => editIssue(human, id, { props: ['backstube.phase=b'] }));
+
+    const t2 = await tick(engine);
+    expect(t2.actions).toMatchObject([{ rule: '2.3', kind: 'book_crash', issue: id, attempts: 1 }]);
+    const t3 = await tick(engine);
+    expect(t3.actions).toMatchObject([
+      { rule: '3.1', kind: 'start_phase', issue: id, plan: { phase: { name: 'b' } } },
+    ]);
+    expect(f.runtime.spawned.map((s) => s.phase)).toEqual(['a', 'b']);
+
+    await runThrough(engine, id);
+    expect(await view(id)).toMatchObject({ phase: 'b', status: 'done', attempts: 0 });
+  });
+});
+
 describe('two processes on the same backlog', () => {
   test('backe loop tick is turned away while an engine holds the instance; status reads beside it', async () => {
     await fixture(steps('hang'));
@@ -571,7 +723,10 @@ describe('two processes on the same backlog', () => {
     expect(JSON.parse(tickCli.stderr)).toMatchObject({ error: { code: 'conflict' } });
     expect(tickCli.stderr).toContain(String(process.pid));
 
+    // Die Engine hält die Schreibsperre; `loop status` liest über seine eigene Verbindung daneben.
+    engine.deps.db.exec('BEGIN IMMEDIATE');
     const status = await cli(['loop', 'status', '--format', 'json'], { env, cwd });
+    engine.deps.db.exec('ROLLBACK');
     expect(status.code).toBe(0);
     expect(JSON.parse(status.stdout).instance).toMatchObject({ running: true, pid: process.pid });
 

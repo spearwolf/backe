@@ -174,7 +174,7 @@ describe('start_phase', () => {
     });
   });
 
-  test('a failing publish before the spawn is journalled and the session still starts', async () => {
+  test('a failing publish spawns nothing and books nothing; once sync works, 2.8 starts the phase', async () => {
     const id = await heldIssue();
     const d = deps();
     const actions = await plan(d);
@@ -182,7 +182,7 @@ describe('start_phase', () => {
       sync: {
         ...noSpawn,
         hooks: {
-          afterFetch: async () => {
+          beforePush: async () => {
             throw new BackeError('unexpected', 'offline');
           },
         },
@@ -191,10 +191,32 @@ describe('start_phase', () => {
 
     await runAll(actions, offline);
 
+    expect(f.runtime.spawned).toEqual([]);
+    const failed = journal().filter((e) => e.action === 'start_phase');
+    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
+    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
+      error: { code: 'unexpected', message: 'offline' },
+    });
+    const [orphan] = listRuns(f.db);
+    expect(orphan).toMatchObject({ status: 'running', handle: null });
+    expect(backstubeView(await seen('backstube', id))).toMatchObject({
+      status: 'running',
+      attempts: 0,
+    });
+
+    // Dieselbe Instanz, der Sync geht wieder: Neustart ohne Fehlversuch, kein Absturz.
+    const later = deps({ now: () => new Date(T2), tick: 2 });
+    const next = await plan(later);
+    expect(forIssue(next, id)).toMatchObject([{ rule: '2.8', kind: 'restart', run: orphan?.id }]);
+    await runAll(next, later);
+
     expect(f.runtime.spawned.map((s) => s.issue)).toEqual([id]);
-    expect(statuses('start_phase')).toEqual(['started', 'succeeded']);
-    const sync = journal().filter((e) => e.action === 'sync');
-    expect(sync.map((e) => [e.rule, e.status, e.issue_id])).toEqual([['3.1', 'failed', id]]);
+    expect(runOf(orphan?.id as string)?.status).toBe('killed');
+    expect(backstubeView(await seen('backstube', id))).toMatchObject({
+      status: 'running',
+      attempts: 0,
+      session: listRuns(f.db).at(-1)?.id,
+    });
   });
 
   test('bumpRound raises backstube.round, resetAttempts false keeps attempts', async () => {

@@ -130,10 +130,15 @@ export function settledInView(s: LoopSnapshot, issueId: string): boolean {
   return status !== undefined && SETTLED.includes(status);
 }
 
-/** Der jüngste Run, wenn er auf `running` steht und von einer früheren Instanz stammt (Regel 2.8). */
+/**
+ * Der jüngste Run, wenn er auf `running` steht und seine Session nicht mehr leben kann (Regel 2.8):
+ * Er stammt von einer früheren Instanz, oder er hat keinen Handle und ist nie gespawnt, weil der
+ * Start vorher abbrach (etwa am Push der Start-Props). Beides ist kein Fehlversuch der Phase.
+ */
 export function staleRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
   const last = lastRun(s, issueId);
   if (last === undefined || last.status !== 'running' || s.live.has(last.id)) return undefined;
+  if (last.handle === null) return last;
   return Date.parse(last.started_at) < Date.parse(s.instanceStartedAt) ? last : undefined;
 }
 

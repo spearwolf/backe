@@ -217,6 +217,13 @@ describe('2.8 restart of the Backstube', () => {
     ).toEqual([{ rule: '2.3', kind: 'sync_slot', issue: A, slot: 'bs-w1' }]);
   });
 
+  test('a run of this instance without handle never spawned: restart, no book_crash', () => {
+    const i = held(A, { status: 'running', phase: 'build', attempts: 1 });
+    const r = run(A, { handle: null });
+    const actions = forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A);
+    expect(actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: A, run: r.id }]);
+  });
+
   test('a dead run of this instance is a crash, not a restart', () => {
     const i = held(A, { status: 'running', phase: 'build' });
     const r = run(A);

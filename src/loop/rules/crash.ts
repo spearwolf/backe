@@ -14,7 +14,7 @@ import {
  * keine Session lebt. Zeigt die Arbeitskopie der Identität des jüngsten Runs (bei Review-Phasen
  * der Reviewer) schon einen Abschluss, fehlt nur dessen Sync, auch bei einem Run einer früheren
  * Instanz; sonst `attempts + 1`. Den Neustart erledigt Regel 3.1. Übrige Runs früherer Instanzen
- * gehören Regel 2.8.
+ * und nie gespawnte Runs ohne Handle gehören Regel 2.8.
  */
 export const crash: Rule = (s, p) => {
   const out: Action[] = [];
