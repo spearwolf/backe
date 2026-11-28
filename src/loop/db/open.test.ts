@@ -31,6 +31,16 @@ test('neue Datenbank: WAL, synchronous FULL, foreign_keys, alle Tabellen, Versio
   db.close();
 });
 
+test('jede Verbindung wartet bis zu 5 s auf die Schreibsperre einer anderen', async () => {
+  const path = join(await tempDir(), 'state.db');
+  const busy = (db: DatabaseSync) => db.prepare('PRAGMA busy_timeout').get();
+  const { db } = openStateDb(path);
+  expect(busy(db)).toEqual({ timeout: 5000 });
+  expect(busy(openStateDb(path).db)).toEqual({ timeout: 5000 });
+  expect(busy(openStateDbReadOnly(path) as DatabaseSync)).toEqual({ timeout: 5000 });
+  db.close();
+});
+
 test('zweites Öffnen migriert nicht erneut und ist nicht fresh', async () => {
   const path = join(await tempDir(), 'state.db');
   const first = openStateDb(path);

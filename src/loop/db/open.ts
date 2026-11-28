@@ -1,12 +1,19 @@
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import pkg from '../../../package.json' with { type: 'json' };
 import { BackeError } from '../../core/errors.ts';
 import { m } from './open.messages.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './schema.ts';
 
 export type OpenedStateDb = { db: DatabaseSync; fresh: boolean };
+
+/**
+ * So lange wartet jede Verbindung auf die Schreibsperre einer anderen, wie beim Config-Lock
+ * (`backe.md §2.15.1`): Ein zweiter Start, der kurz die Sperre hält, oder ein Write von
+ * `backe loop` lässt die laufende Instanz warten statt mit `SQLITE_BUSY` abbrechen.
+ */
+export const BUSY_TIMEOUT_MS = 5000;
 
 /**
  * Öffnet `state.db` (legt Verzeichnis und Datei an) und bringt das Schema auf `SCHEMA_VERSION`.
@@ -17,7 +24,7 @@ export function openStateDb(path: string): OpenedStateDb {
   const existed = existsSync(path);
   const healthy = existed ? openIfHealthy(path) : undefined;
   if (healthy === undefined && existed) quarantine(path);
-  const db = healthy ?? new DatabaseSync(path);
+  const db = healthy ?? new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
   let built: boolean;
   try {
     db.exec('PRAGMA journal_mode = WAL');
@@ -34,7 +41,7 @@ export function openStateDb(path: string): OpenedStateDb {
 /** Lesende Verbindung; `undefined`, wenn die Datei fehlt. Legt nichts an und migriert nicht. */
 export function openStateDbReadOnly(path: string): DatabaseSync | undefined {
   if (!existsSync(path)) return undefined;
-  return new DatabaseSync(path, { readOnly: true });
+  return new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
 }
 
 /** Leere Datenbank im Speicher mit aktuellem Schema: der Stand ohne `state.db`, ohne Datei. */
@@ -45,11 +52,32 @@ export function openMemoryStateDb(): DatabaseSync {
   return db;
 }
 
+/** Tabellen, die eine Kopie für die Planung braucht, in der Reihenfolge ihrer Fremdschlüssel. */
+const PLAN_TABLES = ['orders', 'runs', 'merge_jobs', 'failures'];
+
+/**
+ * Kopie von `src` im Speicher, ohne Journal: Darauf darf eine Planung schreiben (etwa die
+ * Rekonstruktion von Runs), ohne `state.db` anzufassen.
+ */
+export function openMemoryCopy(src: DatabaseSync): DatabaseSync {
+  const db = openMemoryStateDb();
+  for (const table of ['kv', ...PLAN_TABLES]) {
+    const verb = table === 'kv' ? 'INSERT OR REPLACE' : 'INSERT';
+    for (const row of src.prepare(`SELECT * FROM ${table}`).all()) {
+      const columns = Object.keys(row);
+      db.prepare(
+        `${verb} INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+      ).run(...columns.map((c) => row[c] as SQLInputValue));
+    }
+  }
+  return db;
+}
+
 /** Die geöffnete Datenbank, wenn sie ein lesbares SQLite mit bestandener Integritätsprüfung ist. */
 function openIfHealthy(path: string): DatabaseSync | undefined {
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(path);
+    db = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
     const row = db.prepare('PRAGMA integrity_check').get() as { integrity_check?: string };
     if (row.integrity_check === 'ok') return db;
   } catch {

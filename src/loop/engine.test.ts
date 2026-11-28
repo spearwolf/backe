@@ -9,7 +9,7 @@ import { editIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { type SyncDeps, syncNow } from '../services/sync.ts';
 import { insertMergeJob, kvGet, kvSet, listMergeJobs, listRuns } from './db/tables.ts';
-import { type Engine, planOnce, startEngine } from './engine.ts';
+import { type Engine, planOnce, startEngine, type TickResult } from './engine.ts';
 import { instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
 import type { HarnessRuntime, Runtimes, SpawnSpec } from './runtime/types.ts';
@@ -199,6 +199,26 @@ describe('restart of the Backstube', () => {
     expect(instanceStatus(f.db, lock).running).toBe(false);
     await expect(engine.stop()).resolves.toBeUndefined();
     await f.runtime.kill((await f.runtime.list())[0] as string);
+  });
+
+  test('a tick woken during stop books nothing; ticks after stop do nothing', async () => {
+    await heldIssue();
+    const engine = await start();
+    await engine.tick();
+    const woken: Promise<TickResult>[] = [];
+    engine.onExit(() => woken.push(engine.tick()));
+    // So wie Task 12 wecken könnte: direkt an der Runtime, an der Engine vorbei.
+    const off = f.runtime.onExit(() => woken.push(engine.tick()));
+    await stop(engine);
+    off();
+
+    expect(woken).toHaveLength(1);
+    expect(await Promise.all(woken)).toEqual([{ tick: 1, actions: [], again: false }]);
+    expect(await engine.tick()).toEqual({ tick: 1, actions: [], again: false });
+    expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
+    expect(readJournal(f.db, { limit: 100 }).events.map((e) => e.action)).not.toContain(
+      'book_crash',
+    );
   });
 
   test('after a lost state.db the first tick restarts a running phase without booking an attempt', async () => {
@@ -456,5 +476,55 @@ describe('planOnce', () => {
       (e: unknown) => e,
     )) as BackeError;
     expect(error.code).toBe('not_found');
+  });
+
+  const lostSession = [
+    'backstube.phase=run',
+    'backstube.status=running',
+    'backstube.session=bs-lost-run-3',
+    'backstube.attempts:=1',
+  ];
+
+  test('after a lost state.db it shows the 2.8 restart of a start, no crash booking', async () => {
+    const id = await heldIssue(lostSession);
+    await loseStateDb();
+    const actions = await planOnce({
+      homes: f.b.homes,
+      env: f.b.env,
+      backlog: 'acme',
+      now,
+      sync: noSpawn,
+    });
+    expect(actions).toMatchObject([
+      { rule: '2.8', kind: 'restart', issue: id, run: 'bs-lost-run-3' },
+    ]);
+    expect(existsSync(f.paths.stateDb)).toBe(false);
+  });
+
+  test('with a pending reconstruction it plans on a copy and leaves state.db as it is', async () => {
+    const id = await heldIssue(lostSession);
+    kvSet(f.db, 'reconstruct_runs', '1');
+    insertMergeJob(f.db, {
+      issue_id: 'bk-x',
+      repo: 'r',
+      target: 'default',
+      branch: 'b',
+      status: 'running',
+    });
+    const actions = await planOnce({
+      homes: f.b.homes,
+      env: f.b.env,
+      backlog: 'acme',
+      now,
+      sync: noSpawn,
+    });
+    expect(actions.map((a) => [a.rule, a.kind])).toEqual([
+      ['2.8', 'restart'],
+      ['2.9', 'requeue_job'],
+    ]);
+    expect(actions[0]).toMatchObject({ issue: id, run: 'bs-lost-run-3' });
+    expect(listRuns(f.db)).toEqual([]);
+    expect(kvGet(f.db, 'reconstruct_runs')).toBe('1');
+    expect(readJournal(f.db, { limit: 10 }).events).toEqual([]);
   });
 });

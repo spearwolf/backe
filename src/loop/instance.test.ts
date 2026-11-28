@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import type { BackeError } from '../core/errors.ts';
 import { setLocale } from '../i18n/locale.ts';
@@ -131,7 +131,8 @@ test('an entry with a pid of zero or below counts as not live', async () => {
 test('read, check and write run in one write transaction: a racing start conflicts', async () => {
   const path = join(await tempDir(), 'state.db');
   const a = openStateDb(path).db;
-  const b = openStateDb(path).db;
+  // `b` wartet nicht auf die Sperre: Im selben Thread kann `a` sie während der Wartezeit nie freigeben.
+  const b = new DatabaseSync(path, { timeout: 0 });
   kvSet(a, 'instance', JSON.stringify({ host: 'h1', pid: 42, started_at: AFTER_BOOT }));
   let raced: BackeError | undefined;
   // Während `a` den toten Eintrag prüft, startet `b`: Ohne Transaktion schrieben beide ihren Eintrag.
@@ -149,6 +150,7 @@ test('read, check and write run in one write transaction: a racing start conflic
     },
   );
   expect(raced?.code).toBe('conflict');
+  expect(raced?.message).toBe('Another Backstube instance is starting right now');
   expect(raced?.hint).toContain('backe loop status');
   expect(JSON.parse(kvGet(b, 'instance') ?? '{}').pid).toBe(7);
 });

@@ -16,7 +16,7 @@ import { syncNow } from '../services/sync.ts';
 import { ensureWorkingCopy } from '../services/working-copy.ts';
 import type { Action } from './actions.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
-import { openMemoryStateDb, openStateDb, openStateDbReadOnly } from './db/open.ts';
+import { openMemoryCopy, openMemoryStateDb, openStateDb, openStateDbReadOnly } from './db/open.ts';
 import {
   insertRun,
   kvDelete,
@@ -51,8 +51,12 @@ export type TickResult = { tick: number; actions: Action[]; again: boolean };
 
 export type Engine = {
   deps: EngineDeps;
+  /** Ab Beginn von `stop()` tut ein Tick nichts mehr: keine Aktionen, `tick` bleibt stehen. */
   tick(): Promise<TickResult>;
-  /** Beendet die lebenden Sessions (ihre Runs bleiben `running`), gibt die Instanz frei. */
+  /**
+   * Meldet die Exit-Listener ab, wartet laufende Ticks ab, beendet die lebenden Sessions (ihre
+   * Runs bleiben `running`) und gibt die Instanz frei.
+   */
   stop(): Promise<void>;
   /**
    * Meldet das Ende einer Session aus einer der Runtimes. Der Listener schließt nichts: Das
@@ -144,13 +148,16 @@ async function syncBackstube(deps: EngineDeps): Promise<void> {
   }
 }
 
+/** Was die Rekonstruktion braucht; `planOnce` hat keine vollständigen `EngineDeps`. */
+type ReconstructDeps = Pick<EngineDeps, 'db' | 'cfg' | 'workflows' | 'as' | 'tick' | 'now'>;
+
 /**
  * Die Run-Zeile eines Issues, dessen Run mit der `state.db` verloren ging: ID aus
  * `backstube.session`, Phase und Identität der aktuellen Phase (bei `role: reviewer` der
  * Reviewer), ohne Handle und mit `started_at` vor jeder Instanz. So startet Regel 2.8 die Phase
  * im ersten Tick neu, ohne einen Fehlversuch zu buchen; Regel 2.3 sähe sonst einen Absturz.
  */
-function lostRun(issue: Issue, deps: EngineDeps, taken: Set<string>): RunInsert {
+function lostRun(issue: Issue, deps: ReconstructDeps, taken: Set<string>): RunInsert {
   const view = backstubeView(issue);
   const plan = resolveStart(issue, undefined, deps.cfg, deps.workflows);
   const known = 'hold' in plan ? undefined : plan;
@@ -173,10 +180,11 @@ function lostRun(issue: Issue, deps: EngineDeps, taken: Set<string>): RunInsert 
 /**
  * Rekonstruiert `runs` nach einer neu angelegten `state.db` (§2.9.4): je gehaltenem Issue auf
  * `backstube.status: running` ohne Run eine Zeile nach `lostRun`. Aufträge, Fingerprints und
- * Journal sind verloren; `backstube.round` und `backstube.attempts` stehen im Backlog.
+ * Journal sind verloren; `backstube.round` und `backstube.attempts` stehen im Backlog. Liest die
+ * Arbeitskopie von `backstube`, wie sie ist; den Sync davor macht der Aufrufer. `planOnce` ruft
+ * es auf einer Kopie im Speicher auf.
  */
-async function reconstructRuns(deps: EngineDeps): Promise<void> {
-  await syncBackstube(deps);
+async function reconstructRuns(deps: ReconstructDeps): Promise<void> {
   const { snapshot } = await openSnapshot(await deps.as('backstube'));
   const known = listRuns(deps.db);
   const taken = new Set(known.map((r) => r.id));
@@ -220,6 +228,7 @@ async function recover(deps: EngineDeps): Promise<void> {
     );
   }
   if (kvGet(deps.db, RECONSTRUCT_KEY) === undefined) return;
+  await syncBackstube(deps);
   await reconstructRuns(deps);
   kvDelete(deps.db, RECONSTRUCT_KEY);
 }
@@ -315,19 +324,33 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   }
 
   const listeners = new Set<() => void>();
+  const inflight = new Set<Promise<TickResult>>();
   let stopped = false;
   return {
     deps,
-    tick: () => runTick(deps),
+    tick() {
+      if (stopped) return Promise.resolve({ tick: deps.tick, actions: [], again: false });
+      const run = runTick(deps);
+      inflight.add(run);
+      run.then(
+        () => inflight.delete(run),
+        () => inflight.delete(run),
+      );
+      return run;
+    },
     async stop() {
       if (stopped) return;
+      // Erst abmelden und keine Ticks mehr annehmen, dann beenden: Jedes `kill` meldet ein Ende,
+      // und ein dadurch geweckter Tick sähe tote Sessions dieser Instanz und buchte nach Regel 2.3
+      // Abstürze, wo die Runs für Regel 2.8 auf `running` bleiben sollen (§2.3.1).
       stopped = true;
+      for (const off of [...listeners]) off();
       let failure: unknown;
       try {
+        // Ein laufender Tick endet noch auf offener Datenbank; seinen Fehler hat sein Aufrufer.
+        await Promise.allSettled([...inflight]);
         failure = await killSessions(deps);
       } finally {
-        for (const off of listeners) off();
-        listeners.clear();
         releaseAndClose(db);
       }
       if (failure !== undefined) throw failure;
@@ -348,9 +371,11 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
 
 /**
  * Schritte 1 und 2 aus §2.9.3 für `backe loop plan`: Sync, Snapshot, Plan, ohne Instanz und ohne
- * Ausführung. `state.db` wird nur gelesen; fehlt sie, plant es gegen leere Tabellen im Speicher,
- * statt sie anzulegen. Runs gelten als von einer früheren Instanz, so wie bei einem Start jetzt.
- * Ein `BackeError` im Sync lässt mit dem lokalen Stand weiterplanen.
+ * Ausführung. `state.db` wird nur gelesen. Fehlt sie oder steht ihre Rekonstruktion noch aus,
+ * plant es auf einer Datenbank im Speicher (leer bzw. eine Kopie) und rekonstruiert die Runs dort
+ * wie ein Start, sonst zeigte es Abstürze nach Regel 2.3 statt der Neustarts nach 2.8. Runs
+ * gelten als von einer früheren Instanz, so wie bei einem Start jetzt. Ein `BackeError` im Sync
+ * lässt mit dem lokalen Stand weiterplanen.
  */
 export async function planOnce(input: PlanInput): Promise<Action[]> {
   const now = input.now ?? (() => new Date());
@@ -363,22 +388,41 @@ export async function planOnce(input: PlanInput): Promise<Action[]> {
   } catch (error) {
     if (!(error instanceof BackeError)) throw error;
   }
-  const db = openStateDbReadOnly(paths.stateDb) ?? openMemoryStateDb();
+  const db = planDb(paths);
   try {
     const at = now();
+    const tick = Number(kvGet(db.db, 'tick') ?? 0) + 1;
+    if (db.reconstruct) {
+      await reconstructRuns({ db: db.db, cfg, workflows, as, tick, now });
+    }
     const snapshot = await buildSnapshot(
       {
-        db,
+        db: db.db,
         cfg,
         runtimes: input.runtimes ?? {},
         as,
         instanceStartedAt: at.toISOString(),
         activeJobs: new Set(),
       },
-      Number(kvGet(db, 'tick') ?? 0) + 1,
+      tick,
     );
     return planTick(snapshot, { now: at, cfg, workflows });
   } finally {
-    db.close();
+    db.db.close();
+  }
+}
+
+/**
+ * Die Datenbank einer Planung: `state.db` lesend; fehlt sie, eine leere im Speicher, steht ihre
+ * Rekonstruktion aus, eine Kopie im Speicher. `reconstruct`: Die Runs sind erst noch aufzubauen.
+ */
+function planDb(paths: LoopPaths): { db: DatabaseSync; reconstruct: boolean } {
+  const file = openStateDbReadOnly(paths.stateDb);
+  if (file === undefined) return { db: openMemoryStateDb(), reconstruct: true };
+  if (kvGet(file, RECONSTRUCT_KEY) === undefined) return { db: file, reconstruct: false };
+  try {
+    return { db: openMemoryCopy(file), reconstruct: true };
+  } finally {
+    file.close();
   }
 }
