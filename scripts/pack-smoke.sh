@@ -30,7 +30,11 @@ package/dist/cli.js
 package/package.json
 package/skills/backe/SKILL.md"
 LISTING="$(tar -tzf "$TARBALL" | grep -v '/$' | LC_ALL=C sort)"
-ACTUAL="$(printf '%s\n' "$LISTING" | grep -v '^package/dist/ui/' || true)"
+# Neben cli.js liegen die Lazy-Chunks von tsdown als `<name>-<hash>.js`, etwa die Backstube
+# (backstube.md §2.14); dass node:sqlite nur dort steht, prüft scripts/check-loop-chunk.ts.
+CHUNK_RE='^package/dist/[a-z0-9-]+-[A-Za-z0-9_-]{8}\.js$'
+grep -Eq "$CHUNK_RE" <<<"$LISTING" || fail "kein Lazy-Chunk neben dist/cli.js im Tarball"
+ACTUAL="$(printf '%s\n' "$LISTING" | grep -v '^package/dist/ui/' | grep -Ev "$CHUNK_RE" || true)"
 [ "$ACTUAL" = "$EXPECTED" ] || fail "Dateiliste weicht ab:
 $ACTUAL"
 UI_FILES="$(printf '%s\n' "$LISTING" | grep '^package/dist/ui/' || true)"
