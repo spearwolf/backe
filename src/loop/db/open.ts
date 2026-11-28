@@ -21,10 +21,9 @@ export const BUSY_TIMEOUT_MS = 5000;
  */
 export function openStateDb(path: string): OpenedStateDb {
   mkdirSync(dirname(path), { recursive: true });
-  const existed = existsSync(path);
-  const healthy = existed ? openIfHealthy(path) : undefined;
-  if (healthy === undefined && existed) quarantine(path);
-  const db = healthy ?? new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
+  const db = existsSync(path)
+    ? openExisting(path)
+    : new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
   let built: boolean;
   try {
     db.exec('PRAGMA journal_mode = WAL');
@@ -73,18 +72,36 @@ export function openMemoryCopy(src: DatabaseSync): DatabaseSync {
   return db;
 }
 
-/** Die geöffnete Datenbank, wenn sie ein lesbares SQLite mit bestandener Integritätsprüfung ist. */
-function openIfHealthy(path: string): DatabaseSync | undefined {
+/** Primäre SQLite-Fehlercodes, die einen Defekt der Datei melden: `SQLITE_CORRUPT`, `SQLITE_NOTADB`. */
+const CORRUPT_CODES = [11, 26];
+
+/** Meldet der Fehler eine kaputte Datei? Erweiterte Codes zählen über ihren primären Code. */
+function isCorrupt(error: unknown): boolean {
+  const code = (error as { errcode?: unknown } | null)?.errcode;
+  return typeof code === 'number' && CORRUPT_CODES.includes(code & 0xff);
+}
+
+/**
+ * Öffnet eine vorhandene Datei. Ist sie kaputt (Defekt-Code oder Integritätsprüfung nicht `ok`),
+ * wandert sie in die Quarantäne, und eine neue entsteht; jeder andere Fehler (gesperrt, keine
+ * Rechte, zu viele offene Dateien) wird geworfen, und die Datei bleibt, wo sie ist. Die Quarantäne
+ * läuft vor dem Schließen der kaputten Verbindung: Beim Schließen löscht SQLite `-wal` und `-shm`.
+ */
+function openExisting(path: string): DatabaseSync {
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
     const row = db.prepare('PRAGMA integrity_check').get() as { integrity_check?: string };
     if (row.integrity_check === 'ok') return db;
-  } catch {
-    // Müll-Bytes: `DatabaseSync` oder die Prüfung wirft; die Datei gilt als kaputt.
+  } catch (error) {
+    if (!isCorrupt(error)) {
+      db?.close();
+      throw error;
+    }
   }
+  quarantine(path);
   db?.close();
-  return undefined;
+  return new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
 }
 
 /** Verschiebt eine kaputte Datei samt `-wal`/`-shm` nach `state.db.corrupt-<Zeit>`. */

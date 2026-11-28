@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import pkg from '../../../package.json' with { type: 'json' };
@@ -100,6 +100,38 @@ test('kaputte Datei wird nach state.db.corrupt-<zeit> verschoben und neu angeleg
   expect(corrupt).toHaveLength(1);
   expect(corrupt[0]).not.toContain(':');
   expect(readFileSync(join(dir, corrupt[0] as string), 'utf8')).toContain('Müll-Bytes');
+});
+
+test('kaputte Datei nimmt ihre -wal/-shm-Geschwister mit in die Quarantäne', async () => {
+  const dir = await tempDir();
+  const path = join(dir, 'state.db');
+  writeFileSync(path, 'das ist kein SQLite, nur Müll-Bytes'.repeat(50));
+  writeFileSync(`${path}-wal`, 'wal-Rest');
+  writeFileSync(`${path}-shm`, 'shm-Rest');
+  const { db } = openStateDb(path);
+  db.close();
+  const aside = readdirSync(dir)
+    .filter((n) => n.startsWith('state.db.corrupt-'))
+    .sort();
+  expect(aside).toHaveLength(3);
+  const [main] = aside as [string];
+  expect(aside).toEqual([main, `${main}-shm`, `${main}-wal`]);
+  expect(readFileSync(join(dir, `${main}-wal`), 'utf8')).toBe('wal-Rest');
+});
+
+test('ein Fehler beim Öffnen, der keinen Defekt meldet, wird geworfen; die Datei bleibt', async () => {
+  const dir = await tempDir();
+  const path = join(dir, 'state.db');
+  openStateDb(path).db.close();
+  const before = readFileSync(path);
+  chmodSync(path, 0);
+  try {
+    expect(() => openStateDb(path)).toThrow(expect.objectContaining({ errcode: 14 }));
+  } finally {
+    chmodSync(path, 0o644);
+  }
+  expect(readdirSync(dir).filter((n) => n.includes('corrupt'))).toEqual([]);
+  expect(readFileSync(path).equals(before)).toBe(true);
 });
 
 test('lesende Verbindung sieht Writes der schreibenden (WAL)', async () => {
