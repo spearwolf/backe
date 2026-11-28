@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { writeOp } from '../../test/helpers/context.ts';
 import {
   rawCommit,
@@ -15,6 +16,9 @@ import { type FakeWatcher, fakeWatcher, PROFILES } from '../../test/helpers/watc
 import { setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { git } from '../git/exec.ts';
+import { openStateDb } from '../loop/db/open.ts';
+import { kvSet } from '../loop/db/tables.ts';
+import { loopPaths } from '../loop/paths.ts';
 import { bodyHash } from '../ops/operation.ts';
 import { addAttachment } from '../services/attachments.ts';
 import * as backgroundModule from '../services/background.ts';
@@ -31,7 +35,7 @@ import { atomicTempPath, writeFileAtomic } from '../store/files.ts';
 import { BACKLOG_CONFIG, commentsDir, issueFile } from '../store/layout.ts';
 import * as snapshotModule from '../store/snapshot.ts';
 import * as actorsModule from './actors.ts';
-import type { StateJson } from './api.ts';
+import type { LoopJson, StateJson } from './api.ts';
 import { LIVE_TIMING, LiveBacklog, type LiveDeps, LiveHub, parseEventId } from './live.ts';
 import * as stateModule from './state.ts';
 import { stateJson } from './state.ts';
@@ -116,6 +120,53 @@ test('a subscriber gets hello first, then sync', async () => {
     event: 'hello',
     data: { rev: 0, head: (await stateJson(ctx)).head },
     id: `${BOOT}:0`,
+  });
+});
+
+describe('loop', () => {
+  const TICK = '2026-11-28T10:00:00.000Z';
+  let db: DatabaseSync | undefined;
+
+  /** Loop-Config wie `test/helpers/loop.ts`, dazu eine `state.db`, in die der Test schreibt. */
+  beforeEach(async () => {
+    const paths = loopPaths(b.homes, ctx.backlog.value);
+    await mkdir(paths.dir, { recursive: true });
+    const harnesses = { fake: { runtime: 'acp', command: ['fake'] } };
+    await writeFile(paths.config, JSON.stringify({ human: b.handle, harness: 'fake', harnesses }));
+    db = openStateDb(paths.stateDb).db;
+  });
+  afterEach(() => {
+    if (db?.isOpen) db.close();
+  });
+
+  async function commitTick(live: LiveBacklog, value: string): Promise<void> {
+    kvSet(db as DatabaseSync, 'last_tick', value);
+    fw.flush();
+    await live.idle();
+    await vi.advanceTimersByTimeAsync(LIVE_TIMING.loopMs);
+    await live.idle();
+  }
+
+  test('a subscriber gets hello, missed patches, sync, then loop', async () => {
+    const live = await start();
+    await create('Live');
+    await tick(live);
+    const c = collect(live, `${BOOT}:0`);
+    expect(c.names()).toEqual(['hello', 'patch', 'sync', 'loop']);
+    expect(collect(live, 'ffffffff:0').names()).toEqual(['hello', 'reset', 'sync', 'loop']);
+  });
+
+  test('loop events carry the current rev and are neither counted nor replayed', async () => {
+    const live = await start();
+    const c = collect(live);
+    await commitTick(live, TICK);
+    const loop = c.events.filter((e) => e.event === 'loop');
+    expect(loop.map((e) => [e.id, (e.data as LoopJson).instance.last_tick])).toEqual([
+      [`${BOOT}:0`, null],
+      [`${BOOT}:0`, TICK],
+    ]);
+    expect(live.rev).toBe(0);
+    expect(collect(live, `${BOOT}:0`).names()).toEqual(['hello', 'sync', 'loop']);
   });
 });
 

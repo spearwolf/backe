@@ -119,6 +119,8 @@ export type ServerEvent =
   | { event: 'hello'; data: HelloJson }
   | { event: 'patch'; data: PatchJson }
   | { event: 'sync'; data: Record<string, unknown> }
+  | { event: 'loop'; data: LoopJson }
+  | { event: 'loop_journal'; data: LoopJournalJson }
   | { event: 'reset'; data: Record<string, never> };
 
 /** Fehlerantwort, dieselbe Form wie `errorJson` der CLI. */
@@ -269,6 +271,8 @@ export type ToolResults = {
 
 /** `backe loop status --format json` (backstube.md §2.14). */
 export type LoopJson = LoopState;
+/** Ereignis `loop_journal` (ui.md §2.4.3): neue Journal-Einträge seit dem letzten, älteste zuerst. */
+export type LoopJournalJson = { entries: JournalEvent[] };
 /** `backe loop log --format json`: neueste zuerst; `next_before` nur, wenn es ältere Einträge gibt. */
 export type LoopJournalPageJson = { events: JournalEvent[]; next_before?: number };
 /** Ergebnis von `loop_pause` und `loop_resume`, ohne `commit` (ui.md §2.3.2). */
