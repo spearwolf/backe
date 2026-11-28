@@ -140,6 +140,8 @@ test('a wake-up during a tick starts the next tick without waiting', async () =>
   release?.();
   await settle();
   expect(s.ticks).toBe(2);
+  await vi.advanceTimersByTimeAsync(TICK_MS - 1);
+  expect(s.ticks).toBe(2);
   ac.abort();
   await done;
 });
@@ -330,5 +332,24 @@ describe('neighbor watch', () => {
     ).rejects.toBe(boom);
     expect(fw.watches.length).toBeGreaterThan(0);
     expect(fw.watches.every((w) => w.closed)).toBe(true);
+  });
+
+  test('the engine is stopped even when closing the neighbor watch fails', async () => {
+    const { s, fw, whenStarted } = await setup();
+    const real = NeighborWatch.prototype.close;
+    vi.spyOn(NeighborWatch.prototype, 'close').mockImplementation(async function (
+      this: NeighborWatch,
+    ) {
+      await real.call(this);
+      throw new Error('close failed');
+    });
+    const ac = new AbortController();
+    const done = runLoop(s.engine, { signal: ac.signal, watch: fw.watch });
+    const rejected = expect(done).rejects.toThrow('close failed');
+    await whenStarted;
+    await vi.advanceTimersByTimeAsync(0);
+    ac.abort();
+    await rejected;
+    expect(s.stops).toBe(1);
   });
 });

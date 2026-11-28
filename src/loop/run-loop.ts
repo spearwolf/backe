@@ -110,6 +110,10 @@ export async function runLoop(engine: Engine, opts: LoopOptions): Promise<void> 
   for (const off of offs) off();
   try {
     await neighbors?.close();
+  } catch (error) {
+    failure ??= { error };
+  }
+  try {
     await engine.stop();
   } catch (error) {
     failure ??= { error };

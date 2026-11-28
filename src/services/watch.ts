@@ -1,5 +1,6 @@
 /**
- * Änderungsquellen einer Arbeitskopie für `backe ui` (ui.md §2.4.1): Refs, Arbeitsbaum und
+ * Änderungsquellen einer Arbeitskopie für `backe ui` (ui.md §2.4.1) und `backe loop` (die Nachbar-
+ * Watch der Schleife, backstube.md §2.9.3): Refs, Arbeitsbaum und
  * Sync-Zustand per `fs.watch`. Git schreibt Refs über Lock-Datei und Umbenennen; beobachtet werden
  * darum Verzeichnisse, nie die Ref-Datei selbst. `WatchFn` ist der Test-Hook: Tests reichen eine
  * Funktion durch, die Ereignisse unterdrückt, um verlorene Ereignisse nachzustellen.
