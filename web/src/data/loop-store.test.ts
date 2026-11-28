@@ -106,6 +106,14 @@ describe('LoopStore.apply', () => {
     expect(s.changedAt('slot:a').value).toBe(1);
   });
 
+  it('marks entries that newly appear after the first state', () => {
+    const s = new LoopStore();
+    s.apply(state());
+    expect(s.changedAt('slot:a').value).toBe(0);
+    s.apply(state({ slots: [{ handle: 'c', role: 'slot', issue: 'bk-9' }] }));
+    expect(s.changedAt('slot:c').value).toBe(1);
+  });
+
   it('groups rounds by issue', () => {
     const s = new LoopStore();
     const r = (round: number) => ({
@@ -134,21 +142,66 @@ describe('LoopStore journal', () => {
     expect(s.journal.value[0]?.id).toBe(JOURNAL_LIMIT + 29);
   });
 
-  it('loadMore appends older entries using the smallest id as before', async () => {
-    const { fetch, urls } = pageFetch([{ events: [entry(5), entry(4)], next_before: 4 }]);
+  it('loadMore appends older entries and follows next_before', async () => {
+    const { fetch, urls } = pageFetch([
+      { events: [entry(5), entry(4)], next_before: 4 },
+      { events: [entry(3)] },
+    ]);
     const s = new LoopStore('main', fetch);
     s.appendJournal([entry(7), entry(6)]);
+    expect(s.hasMore().value).toBe(true);
     await s.loadMore();
-    expect(urls).toEqual(['/api/b/main/loop/journal?before=6']);
-    expect(s.journal.value.map((e) => e.id)).toEqual([7, 6, 5, 4]);
+    await s.loadMore();
+    expect(urls).toEqual(['/api/b/main/loop/journal', '/api/b/main/loop/journal?before=4']);
+    expect(s.journal.value.map((e) => e.id)).toEqual([7, 6, 5, 4, 3]);
+    expect(s.hasMore().value).toBe(false);
+    await s.loadMore();
+    expect(urls).toHaveLength(2);
   });
 
-  it('loadMore for an issue filters by issue', async () => {
-    const { fetch, urls } = pageFetch([{ events: [] }]);
+  it('keeps one cursor per filter, also on an empty store', async () => {
+    const { fetch, urls } = pageFetch([
+      { events: [entry(3, 'bk-1')], next_before: 3 },
+      { events: [entry(9), entry(8)], next_before: 8 },
+    ]);
     const s = new LoopStore('main', fetch);
-    s.appendJournal([entry(7, 'bk-2'), entry(6, 'bk-1'), entry(3, 'bk-1')]);
     await s.loadMore('bk-1');
-    expect(urls).toEqual(['/api/b/main/loop/journal?issue=bk-1&before=3']);
+    expect(s.hasMore('bk-1').value).toBe(true);
+    await s.loadMore();
+    expect(urls).toEqual(['/api/b/main/loop/journal?issue=bk-1', '/api/b/main/loop/journal']);
+    expect(s.hasMore().value).toBe(true);
+  });
+
+  it('a double call while loading fetches once', async () => {
+    const { fetch, urls } = pageFetch([{ events: [entry(1)] }]);
+    const s = new LoopStore('main', fetch);
+    const p1 = s.loadMore();
+    const p2 = s.loadMore();
+    expect(s.loading.value).toBe(true);
+    await Promise.all([p1, p2]);
+    expect(urls).toHaveLength(1);
+    expect(s.loading.value).toBe(false);
+  });
+
+  it('a restarted journal (same id, other created_at) is discarded and refetched', async () => {
+    const fresh = { ...entry(5), created_at: 'new' };
+    const { fetch, urls } = pageFetch([{ events: [fresh] }]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(5), entry(4)]);
+    s.appendJournal([fresh]);
+    expect(s.journal.value.map((e) => e.id)).toEqual([5]);
+    await vi.waitFor(() => expect(urls).toEqual(['/api/b/main/loop/journal']));
+  });
+
+  it('prunes changedAt of removed keys and capped journal ids', () => {
+    const s = new LoopStore();
+    s.apply(state());
+    const before = s.changedAt('slot:b');
+    s.apply(state({ slots: [{ handle: 'a', role: 'slot', issue: 'bk-1', phase: 'x' }] }));
+    expect(s.changedAt('slot:b')).not.toBe(before);
+    s.appendJournal([entry(1)]);
+    s.appendJournal(Array.from({ length: JOURNAL_LIMIT }, (_, i) => entry(i + 2)));
+    expect(s.changedAt('journal:1').value).toBe(0);
   });
 
   it('resync fills the gap after reconnecting', async () => {
