@@ -31,6 +31,8 @@ export type LoopSnapshot = {
   /** Auftrags-ID → IDs der Issues im Umfang des Auftrags. */
   orderIssues: Map<number, string[]>;
   unblockable: Set<string>;
+  /** Blocker-ID → das Issue, für jedes Ziel in `blocked_by` eines beobachteten Issues. */
+  blockers: Map<string, Issue>;
   runs: RunRow[];
   /** IDs der Runs, deren Session lebt. */
   live: Set<string>;
@@ -147,6 +149,16 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
       .filter((id) => issues.has(id)),
   );
 
+  // Regel 2.5 erkennt eine beantwortete Eskalation am Ersteller des Blockers; Entscheidungen
+  // liegen bei Issue-Aufträgen außerhalb des Teilbaums, darum aus `all` statt aus `issues`.
+  const blockers = new Map<string, Issue>();
+  for (const issue of issues.values()) {
+    for (const id of issue.blocked_by ?? []) {
+      const blocker = all.get(id);
+      if (blocker) blockers.set(id, blocker);
+    }
+  }
+
   const byRole = new Map<string, Issue[]>();
   for (const issue of issues.values()) {
     if (issue.assignee === undefined || !roles.has(issue.assignee)) continue;
@@ -169,6 +181,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     issues,
     orderIssues,
     unblockable,
+    blockers,
     runs,
     live: await liveRuns(deps, runs),
     mergeJobs: listMergeJobs(db),

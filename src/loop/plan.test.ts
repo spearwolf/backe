@@ -1,0 +1,501 @@
+import {
+  held,
+  issue,
+  mergeJob,
+  order,
+  planConfig,
+  planCtx,
+  RECENT,
+  run,
+  STALE,
+  snapshot,
+} from '../../test/helpers/loop-arbitraries.ts';
+import type { Action } from './actions.ts';
+import { holdText } from './backlog-texts.ts';
+import type { LoopConfig } from './config.ts';
+import { planTick } from './plan.ts';
+import type { LoopSnapshot } from './snapshot.ts';
+
+const A = 'bck-0000a';
+const B = 'bck-0000b';
+
+function plan(s: LoopSnapshot, cfg: LoopConfig = planConfig()): Action[] {
+  return planTick(s, planCtx(cfg));
+}
+
+const forIssue = (actions: Action[], id: string) =>
+  actions.filter((a) => 'issue' in a && a.issue === id);
+const kinds = (actions: Action[]) => actions.map((a) => a.kind);
+const claims = (actions: Action[]) => actions.filter((a) => a.kind === 'claim');
+
+describe('2.1 human first', () => {
+  test('a session on on_hold is killed and nothing else happens to the issue', () => {
+    const i = held(A, { status: 'running', phase: 'build' }, { state: 'on_hold' });
+    const r = run(A);
+    const actions = plan(snapshot({ issues: [i], runs: [r] }));
+    expect(forIssue(actions, A)).toEqual([
+      {
+        rule: '2.1',
+        kind: 'kill',
+        issue: A,
+        run: r.id,
+        handle: 'h-bck-0000a',
+        runStatus: 'killed',
+      },
+    ]);
+  });
+
+  test.each([
+    ['cancelled', {}],
+    ['rejected', {}],
+    ['in_progress', { skip: true }],
+  ] as const)('a session on %s %o is killed', (state, bs) => {
+    const i = held(A, { status: 'running', ...bs }, { state });
+    const actions = plan(snapshot({ issues: [i], runs: [run(A)] }));
+    expect(kinds(forIssue(actions, A))).toEqual(['kill']);
+    expect(forIssue(actions, A)[0]?.rule).toBe('2.1');
+  });
+
+  test('assignee changed by hand to spw kills the session', () => {
+    const i = held(A, { status: 'running' }, { assignee: 'spw' });
+    const actions = plan(snapshot({ issues: [i], runs: [run(A)] }));
+    expect(forIssue(actions, A)).toMatchObject([
+      { rule: '2.1', kind: 'kill', runStatus: 'killed' },
+    ]);
+  });
+
+  test('a slot session whose issue moved to another slot is killed', () => {
+    const i = held(A, { status: 'running' }, { assignee: 'bs-w2' });
+    const actions = plan(snapshot({ issues: [i], runs: [run(A, { slot: 'bs-w1' })] }));
+    expect(forIssue(actions, A)).toMatchObject([{ rule: '2.1', kind: 'kill' }]);
+  });
+
+  test('a session for an issue the snapshot no longer sees is killed', () => {
+    const actions = plan(snapshot({ issues: [], runs: [run(A)] }));
+    expect(forIssue(actions, A)).toMatchObject([{ rule: '2.1', kind: 'kill' }]);
+  });
+
+  test('a review session runs as the reviewer while the slot holds the issue: no kill', () => {
+    const i = held(A, { status: 'running', phase: 'review' }, { state: 'review' });
+    const r = run(A, { phase: 'review', slot: 'bs-review' });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r] })), A)).toEqual([]);
+  });
+});
+
+describe('2.2 phase ended', () => {
+  test.each(['done', 'failed', 'waiting'] as const)(
+    'status %s with a live session → kill',
+    (st) => {
+      const i = held(A, { status: st, phase: 'build' });
+      const r = run(A);
+      expect(forIssue(plan(snapshot({ issues: [i], runs: [r] })), A)).toEqual([
+        { rule: '2.2', kind: 'kill', issue: A, run: r.id, handle: 'h-bck-0000a', runStatus: st },
+      ]);
+    },
+  );
+
+  test('status running with a live session → nothing', () => {
+    const i = held(A, { status: 'running', phase: 'build' });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [run(A)] })), A)).toEqual([]);
+  });
+});
+
+describe('2.8 restart of the Backstube', () => {
+  test('a run of an earlier instance restarts the phase, no book_crash', () => {
+    const i = held(A, { status: 'running', phase: 'build', attempts: 1 });
+    const r = run(A, { started_at: STALE, handle: null });
+    const actions = forIssue(plan(snapshot({ issues: [i], runs: [r] })), A);
+    expect(actions).toMatchObject([
+      {
+        rule: '2.8',
+        kind: 'restart',
+        issue: A,
+        run: r.id,
+        slot: 'bs-w1',
+        plan: { phase: { name: 'build' } },
+      },
+    ]);
+    expect(kinds(actions)).not.toContain('book_crash');
+  });
+
+  test('a stale review run restarts as the reviewer', () => {
+    const i = held(A, { status: 'running', phase: 'review' }, { state: 'review' });
+    const r = run(A, { phase: 'review', slot: 'bs-review', started_at: STALE });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toMatchObject([
+      { rule: '2.8', kind: 'restart', slot: 'bs-review' },
+    ]);
+  });
+
+  test('a dead run of this instance is a crash, not a restart', () => {
+    const i = held(A, { status: 'running', phase: 'build' });
+    const r = run(A);
+    expect(kinds(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A))).toEqual([
+      'book_crash',
+    ]);
+  });
+
+  test('a busy slot defers the restart without booking a crash', () => {
+    const i = held(A, { status: 'running', phase: 'build' });
+    const other = held(B, { status: 'running', phase: 'build' });
+    const runs = [run(A, { started_at: STALE }), run(B)];
+    const actions = plan(snapshot({ issues: [i, other], runs, live: [runs[1]?.id as string] }));
+    expect(forIssue(actions, A)).toEqual([]);
+  });
+
+  test('an unresolvable phase on restart → hold', () => {
+    const i = held(A, { status: 'running', phase: 'bogus' });
+    const r = run(A, { started_at: STALE });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toMatchObject([
+      { rule: '2.8', kind: 'hold' },
+    ]);
+  });
+
+  test('a stale run in the merge phase re-enqueues the merge unless a job is open', () => {
+    const i = held(A, { status: 'running', phase: 'merge' }, { state: 'review' });
+    const r = run(A, { phase: 'merge', started_at: STALE });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+      { rule: '2.8', kind: 'enqueue_merge', issue: A },
+    ]);
+    const open = snapshot({
+      issues: [i],
+      runs: [r],
+      live: [],
+      mergeJobs: [mergeJob(1, A, 'pending')],
+    });
+    expect(forIssue(plan(open), A)).toEqual([]);
+  });
+});
+
+describe('2.3 crash', () => {
+  test('completion visible only in the slot copy → sync_slot, no book_crash', () => {
+    const i = held(A, { status: 'running', phase: 'build' });
+    const view = held(A, { status: 'done', phase: 'review' });
+    expect(forIssue(plan(snapshot({ issues: [i], slotViews: [view] })), A)).toEqual([
+      { rule: '2.3', kind: 'sync_slot', issue: A, slot: 'bs-w1' },
+    ]);
+  });
+
+  test('running without a session → book_crash with attempts + 1', () => {
+    const i = held(A, { status: 'running', phase: 'build', attempts: 0 });
+    const r = run(A);
+    const view = held(A, { status: 'running', phase: 'build' });
+    expect(
+      forIssue(plan(snapshot({ issues: [i], runs: [r], live: [], slotViews: [view] })), A),
+    ).toEqual([{ rule: '2.3', kind: 'book_crash', issue: A, run: r.id, attempts: 1 }]);
+  });
+
+  test('running without any run → book_crash without run', () => {
+    const i = held(A, { status: 'running', phase: 'build', attempts: 0 });
+    expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([
+      { rule: '2.3', kind: 'book_crash', issue: A, attempts: 1 },
+    ]);
+  });
+
+  test('an issue no slot holds is not booked', () => {
+    const i = held(A, { status: 'running' }, { state: 'todo' });
+    expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([]);
+  });
+});
+
+describe('2.4 budget', () => {
+  test('failed with exhausted attempts → escalate, no start', () => {
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 2 });
+    expect(
+      forIssue(plan(snapshot({ issues: [i], runs: [run(A, { status: 'failed' })] })), A),
+    ).toEqual([{ rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2 }]);
+  });
+
+  test('stalled with exhausted attempts → escalate', () => {
+    const i = held(A, { status: 'stalled', phase: 'build', attempts: 2 });
+    expect(kinds(forIssue(plan(snapshot({ issues: [i] })), A))).toEqual(['escalate']);
+  });
+
+  test('a book_crash of this tick that exhausts the budget escalates in the same tick', () => {
+    const i = held(A, { status: 'running', phase: 'build', attempts: 1 });
+    expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([
+      { rule: '2.3', kind: 'book_crash', issue: A, attempts: 2 },
+      { rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2 },
+    ]);
+  });
+
+  const afterChanges = (round: number) =>
+    snapshot({
+      issues: [held(A, { status: 'done', phase: 'build', round })],
+      runs: [
+        run(A, { id: 'r1', status: 'done', started_at: '2026-06-01T10:10:00.000Z' }),
+        run(A, { id: 'r2', phase: 'review', slot: 'bs-review', status: 'done' }),
+      ],
+    });
+
+  test('review rounds reached before a build after »changes« → escalate', () => {
+    expect(forIssue(plan(afterChanges(3)), A)).toEqual([
+      { rule: '2.4', kind: 'escalate', issue: A, reason: 'review_rounds', count: 3 },
+    ]);
+  });
+
+  test('below the round limit the build starts with bumpRound', () => {
+    expect(forIssue(plan(afterChanges(2)), A)).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        plan: { phase: { name: 'build' } },
+        bumpRound: true,
+        resetAttempts: true,
+      },
+    ]);
+  });
+});
+
+describe('2.5 unblocked', () => {
+  const blocked = (bs: Record<string, string | number> = {}) =>
+    issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: ['bck-0000x'], bs });
+
+  test('an ordinary blocker → resume without resets', () => {
+    const s = snapshot({
+      issues: [blocked()],
+      unblockable: [A],
+      blockers: [issue('bck-0000x', { state: 'done' })],
+    });
+    expect(forIssue(plan(s), A)).toEqual([
+      { rule: '2.5', kind: 'resume', issue: A, resetAttempts: false, resetRound: false },
+    ]);
+  });
+
+  test('an answered escalation for attempts resets attempts only', () => {
+    const s = snapshot({
+      issues: [blocked({ status: 'failed', phase: 'build', attempts: 2 })],
+      unblockable: [A],
+      blockers: [issue('bck-0000x', { state: 'done', creator: 'backstube' })],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      { kind: 'resume', resetAttempts: true, resetRound: false },
+    ]);
+  });
+
+  test('an answered escalation for review rounds resets the round too', () => {
+    const s = snapshot({
+      issues: [blocked({ status: 'done', phase: 'build', round: 3 })],
+      runs: [run(A, { phase: 'review', slot: 'bs-review', status: 'done' })],
+      unblockable: [A],
+      blockers: [issue('bck-0000x', { state: 'done', creator: 'backstube' })],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      { kind: 'resume', resetAttempts: true, resetRound: true },
+    ]);
+  });
+
+  test('a cancelled decision of the Backstube is no answer: no reset', () => {
+    const s = snapshot({
+      issues: [blocked({ status: 'failed', attempts: 2 })],
+      unblockable: [A],
+      blockers: [issue('bck-0000x', { state: 'cancelled', creator: 'backstube' })],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([{ kind: 'resume', resetAttempts: false }]);
+  });
+
+  test('outside every order and not held → no resume', () => {
+    const s = snapshot({ issues: [blocked()], orderIssues: { 1: [] }, unblockable: [A] });
+    expect(forIssue(plan(s), A)).toEqual([]);
+  });
+});
+
+describe('2.7 timeout', () => {
+  const cfg = (min: number) => planConfig({ limits: { phase_timeout_min: min } });
+  const s = (phase: string) =>
+    snapshot({
+      issues: [held(A, { status: 'running', phase: 'build', attempts: 1 })],
+      runs: [run(A, { phase, started_at: RECENT })],
+    });
+
+  test('a session at its timeout → stall with attempts + 1', () => {
+    expect(forIssue(plan(s('build'), cfg(30)), A)).toEqual([
+      {
+        rule: '2.7',
+        kind: 'stall',
+        issue: A,
+        run: 'bs-bck-0000a-build-1',
+        handle: 'h-bck-0000a',
+        attempts: 2,
+      },
+    ]);
+  });
+
+  test('a younger session and an ask session never stall', () => {
+    expect(forIssue(plan(s('build'), cfg(31)), A)).toEqual([]);
+    expect(forIssue(plan(s('ask'), cfg(30)), A)).toEqual([]);
+  });
+});
+
+describe('2.9 merge job abandoned', () => {
+  test('a running job without an active strand → requeue', () => {
+    const s = snapshot({
+      mergeJobs: [mergeJob(1, A, 'running'), mergeJob(2, B, 'running'), mergeJob(3, B, 'pending')],
+      activeJobs: [2],
+    });
+    expect(plan(s).filter((a) => a.kind === 'requeue_job')).toEqual([
+      { rule: '2.9', kind: 'requeue_job', job: 1 },
+    ]);
+  });
+});
+
+describe('3.1 continue', () => {
+  test('a held issue without status starts its current phase', () => {
+    const actions = forIssue(plan(snapshot({ issues: [held(A)] })), A);
+    expect(actions).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        slot: 'bs-w1',
+        plan: { workflow: 'direct', phase: { name: 'build' }, harness: 'fake' },
+        resetAttempts: true,
+        bumpRound: false,
+      },
+    ]);
+  });
+
+  test('phase set to review by hand, status done → start review as the reviewer', () => {
+    const i = held(A, { status: 'done', phase: 'review' });
+    expect(
+      forIssue(plan(snapshot({ issues: [i], runs: [run(A, { status: 'done' })] })), A),
+    ).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        slot: 'bs-review',
+        plan: { phase: { name: 'review' } },
+        resetAttempts: true,
+        bumpRound: false,
+      },
+    ]);
+  });
+
+  test('failed with remaining budget → the same phase, attempts kept', () => {
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 1 });
+    expect(
+      forIssue(plan(snapshot({ issues: [i], runs: [run(A, { status: 'failed' })] })), A),
+    ).toMatchObject([
+      { kind: 'start_phase', plan: { phase: { name: 'build' } }, resetAttempts: false },
+    ]);
+  });
+
+  test('a busy reviewer leaves the review waiting', () => {
+    const i = held(A, { status: 'done', phase: 'review' }, { state: 'review' });
+    const other = held(
+      B,
+      { status: 'running', phase: 'review' },
+      { state: 'review', assignee: 'bs-w2' },
+    );
+    const r = run(B, { phase: 'review', slot: 'bs-review' });
+    expect(forIssue(plan(snapshot({ issues: [i, other], runs: [r] })), A)).toEqual([]);
+  });
+
+  test('two reviews compete: only one starts', () => {
+    const a = held(A, { status: 'done', phase: 'review' }, { state: 'review' });
+    const b = held(B, { status: 'done', phase: 'review' }, { state: 'review', assignee: 'bs-w2' });
+    expect(plan(snapshot({ issues: [a, b] })).filter((x) => x.kind === 'start_phase')).toHaveLength(
+      1,
+    );
+  });
+
+  test('phase merge → enqueue_merge, unless a job is open', () => {
+    const i = held(A, { status: 'done', phase: 'merge' }, { state: 'review' });
+    expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([
+      { rule: '3.1', kind: 'enqueue_merge', issue: A },
+    ]);
+    const open = snapshot({ issues: [i], mergeJobs: [mergeJob(1, A, 'gated')] });
+    expect(forIssue(plan(open), A)).toEqual([]);
+    const settled = snapshot({ issues: [i], mergeJobs: [mergeJob(1, A, 'merged')] });
+    expect(kinds(forIssue(plan(settled), A))).toEqual(['enqueue_merge']);
+  });
+
+  test('an unknown workflow → hold with the reason text', () => {
+    const i = held(A, { workflow: 'nope' });
+    const reason = holdText({
+      code: 'unknown_workflow',
+      detail: { workflow: 'nope', known: 'direct, task' },
+    });
+    expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([
+      { rule: '3.1', kind: 'hold', issue: A, reason },
+    ]);
+  });
+
+  test.each([
+    ['waiting', {}],
+    ['done', { skip: true }],
+  ] as const)('status %s %o → nothing', (status, extra) => {
+    const i = held(A, { status, phase: 'build', ...extra });
+    expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([]);
+  });
+
+  test('the order of the issue picks the workflow', () => {
+    const i = held(A, { phase: 'run' });
+    const s = snapshot({ issues: [i], orders: [{ ...order(1), workflow: 'task' }] });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      { kind: 'start_phase', plan: { workflow: 'task', workflowSource: 'order' } },
+    ]);
+  });
+});
+
+describe('3.2 claim', () => {
+  test('two free slots and one order → two claims', () => {
+    expect(claims(plan(snapshot()))).toEqual([
+      { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [1], exclude: [] },
+      { rule: '3.2', kind: 'claim', slot: 'bs-w2', orders: [1], exclude: [] },
+    ]);
+  });
+
+  test('a slot restarting its failed issue claims nothing', () => {
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 1 });
+    const actions = plan(snapshot({ issues: [i], runs: [run(A, { status: 'failed' })] }));
+    expect(forIssue(actions, A)).toMatchObject([{ kind: 'start_phase', slot: 'bs-w1' }]);
+    expect(claims(actions).map((c) => c.kind === 'claim' && c.slot)).toEqual(['bs-w2']);
+  });
+
+  test('a slot with a session, or holding an issue being booked, claims nothing', () => {
+    const a = held(A, { status: 'running', phase: 'build' });
+    const b = held(B, { status: 'running', phase: 'build' }, { assignee: 'bs-w2' });
+    const actions = plan(snapshot({ issues: [a, b], runs: [run(A)] }));
+    expect(kinds(forIssue(actions, B))).toEqual(['book_crash']);
+    expect(claims(actions)).toEqual([]);
+  });
+
+  test('a slot whose issue is being resumed claims nothing', () => {
+    const i = issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: ['bck-0000x'] });
+    const actions = plan(snapshot({ issues: [i], unblockable: [A] }));
+    expect(claims(actions).map((c) => c.kind === 'claim' && c.slot)).toEqual(['bs-w2']);
+  });
+
+  test('orders in ID order, only active ones; skip and close are excluded', () => {
+    const s = snapshot({
+      issues: [
+        issue(A, { bs: { skip: true } }),
+        issue(B, { bs: { phase: 'close' } }),
+        issue('bck-0000c', { bs: { phase: 'build' } }),
+      ],
+      orders: [order(3), order(2, 'stuck'), order(1)],
+      orderIssues: { 1: [A, B, 'bck-0000c'], 2: [], 3: [] },
+    });
+    expect(claims(plan(s, planConfig({ slots: ['bs-w1'] })))).toEqual([
+      { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [1, 3], exclude: [A, B] },
+    ]);
+  });
+
+  test('no active order → no claim', () => {
+    expect(claims(plan(snapshot({ orders: [order(1, 'stuck')], orderIssues: { 1: [] } })))).toEqual(
+      [],
+    );
+  });
+});
+
+test('every action carries its rule and planning is deterministic', () => {
+  const s = snapshot({
+    issues: [
+      held(A, { status: 'running', phase: 'build', attempts: 1 }),
+      held(B, {}, { assignee: 'bs-w2' }),
+    ],
+    mergeJobs: [mergeJob(1, A, 'running')],
+  });
+  const first = plan(s);
+  expect(first.every((a) => typeof a.rule === 'string')).toBe(true);
+  expect(plan(s)).toEqual(first);
+});

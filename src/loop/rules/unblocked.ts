@@ -1,0 +1,34 @@
+import type { Issue } from '../../core/schemas.ts';
+import type { Action, Rule } from '../actions.ts';
+import type { LoopSnapshot } from '../snapshot.ts';
+import { backstubeView } from '../workflows.ts';
+import { escalationReasons } from './budget.ts';
+import { isHeld } from './shared.ts';
+
+/** Ist einer der erledigten Blocker eine Entscheidung, die die Backstube angelegt hat? */
+function answeredEscalation(issue: Issue, s: LoopSnapshot): boolean {
+  return (issue.blocked_by ?? []).some((id) => {
+    const blocker = s.blockers.get(id);
+    return blocker?.state === 'done' && blocker.creator === 'backstube';
+  });
+}
+
+/**
+ * Regel 2.5 aus `backstube.md §2.9.3`: Entsperrt. Ein Issue im Umfang eines Auftrags (oder
+ * gehalten), das `--unblockable` meldet, wird fortgesetzt. War der Blocker eine beantwortete
+ * Eskalation, setzt dieselbe Aktion `attempts` zurück und `round`, wenn eine Rundenbedingung
+ * zutrifft (§2.7.4 »Fortsetzen nach der Antwort«).
+ */
+export const unblocked: Rule = (s, p) => {
+  const out: Action[] = [];
+  const ordered = new Set([...s.orderIssues.values()].flat());
+  for (const [id, issue] of s.issues) {
+    if (p.touched.has(id) || !s.unblockable.has(id) || backstubeView(issue).skip) continue;
+    if (!ordered.has(id) && !isHeld(issue, p.cfg)) continue;
+    const escalation = answeredEscalation(issue, s);
+    const resetRound =
+      escalation && escalationReasons(issue, s, p.cfg, p.workflows).some((r) => r !== 'attempts');
+    out.push({ rule: '2.5', kind: 'resume', issue: id, resetAttempts: escalation, resetRound });
+  }
+  return out;
+};

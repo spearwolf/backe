@@ -1,0 +1,67 @@
+import type { LoopConfig, WorkflowDef } from './config.ts';
+import type { RunStatus } from './db/tables.ts';
+import type { LoopSnapshot } from './snapshot.ts';
+import type { StartPlan } from './workflows.ts';
+
+/**
+ * Aktionen des Planers und die IDs der Regeln aus `backstube.md §2.9.3`, die sie planen. Dieselbe
+ * ID steht im Journal (`step_events.rule`); `recovery` und `reaper` stammen von der Engine.
+ */
+export type RuleId =
+  | '2.1'
+  | '2.2'
+  | '2.3'
+  | '2.4'
+  | '2.5'
+  | '2.6'
+  | '2.7'
+  | '2.8'
+  | '2.9'
+  | '2.10'
+  | '2.11'
+  | '2.12'
+  | '3.1'
+  | '3.2'
+  | '3.3'
+  | '3.4'
+  | 'recovery'
+  | 'reaper';
+
+/**
+ * Eine geplante Aktion. `slot` ist bei Starts die Identität der Session: der Slot, der das Issue
+ * hält, bzw. `cfg.reviewer` für Phasen mit `role: reviewer`.
+ */
+export type Action = { rule: RuleId } & (
+  | { kind: 'kill'; issue: string; run: string; handle: string; runStatus: RunStatus }
+  | { kind: 'book_crash'; issue: string; run?: string; attempts: number }
+  | { kind: 'sync_slot'; issue: string; slot: string }
+  | { kind: 'escalate'; issue: string; reason: 'attempts' | 'review_rounds'; count: number }
+  | { kind: 'resume'; issue: string; resetAttempts: boolean; resetRound: boolean }
+  | { kind: 'stall'; issue: string; run: string; handle: string; attempts: number }
+  | { kind: 'restart'; issue: string; run: string; slot: string; plan: StartPlan }
+  | { kind: 'requeue_job'; job: number }
+  | {
+      kind: 'start_phase';
+      issue: string;
+      slot: string;
+      plan: StartPlan;
+      resetAttempts: boolean;
+      bumpRound: boolean;
+    }
+  | { kind: 'enqueue_merge'; issue: string }
+  | { kind: 'hold'; issue: string; reason: string }
+  | { kind: 'claim'; slot: string; orders: number[]; exclude: string[] }
+);
+
+export type PlanContext = {
+  now: Date;
+  cfg: LoopConfig;
+  workflows: Map<string, WorkflowDef>;
+  /** Was frühere Regeln dieses Ticks geplant haben, in Reihenfolge. */
+  planned: readonly Action[];
+  /** Issues, für die eine frühere Regel schon eine Aktion geplant hat. */
+  touched: ReadonlySet<string>;
+};
+
+/** Eine Regel: rein, synchron, ohne I/O. Sie überspringt Issues aus `touched`. */
+export type Rule = (s: LoopSnapshot, p: PlanContext) => Action[];

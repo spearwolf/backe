@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { BackeError } from '../core/errors.ts';
+import type { RuleId } from './actions.ts';
 import {
   deleteStepEventsBefore,
   insertStepEvent,
@@ -13,13 +14,13 @@ import {
  * Ein `started` ohne Abschluss wird nicht nachgespielt, sondern im nächsten Tick neu bewertet.
  */
 
-/** `rule` wird später auf die Regel-ID-Union verschärft; bis dahin ein String. */
+/** `rule` ist die ID der Regel aus `backstube.md §2.9.3`, die die Aktion geplant hat. */
 export type JournalEntry = {
   tick: number;
   issue_id?: string;
   run_id?: string;
   action: string;
-  rule: string;
+  rule: RuleId;
   payload?: unknown;
 };
 

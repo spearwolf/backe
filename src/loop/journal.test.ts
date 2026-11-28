@@ -4,7 +4,7 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { BackeError } from '../core/errors.ts';
 import { openStateDb } from './db/open.ts';
 import { insertRun, insertStepEvent } from './db/tables.ts';
-import { journaled, journalSkip, pruneJournal, readJournal } from './journal.ts';
+import { type JournalEntry, journaled, journalSkip, pruneJournal, readJournal } from './journal.ts';
 
 const T0 = new Date('2026-03-01T10:00:00.000Z');
 const clock = () => T0;
@@ -32,7 +32,7 @@ const entry = {
   run_id: 'bs-bk-a-build-1',
   action: 'start_run',
   rule: '3.2',
-};
+} satisfies JournalEntry;
 
 /** Alle Einträge aufsteigend (älteste zuerst). */
 const all = (db: DatabaseSync) => readJournal(db, { limit: 100 }).events.reverse();

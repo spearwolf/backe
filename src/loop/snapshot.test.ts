@@ -196,6 +196,24 @@ describe('buildSnapshot', () => {
     expect(snap.issues.has(outside)).toBe(false);
   });
 
+  test('blockers holds the blocked_by targets of observed issues, from the same read', async () => {
+    const decision = await f.issue({ title: 'decision', state: 'todo' });
+    const other = await f.issue({ title: 'other', state: 'todo' });
+    const watched = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const outside = await f.issue({ title: 'o', state: 'todo' });
+    const owner = await f.b.context();
+    await moveIssue(owner, watched, { to: 'blocked', blockedBy: [decision] });
+    await moveIssue(owner, outside, { to: 'blocked', blockedBy: [other] });
+    await moveIssue(owner, decision, { to: 'done' });
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...snap.blockers.keys()]).toEqual([decision]);
+    expect(snap.blockers.get(decision)?.state).toBe('done');
+    expect(snap.blockers.get(decision)?.creator).toBe(f.b.handle);
+  });
+
   test('paused defaults, parses and survives garbage', async () => {
     await syncAll('backstube');
     expect((await buildSnapshot(deps(), 1)).paused).toEqual({ all: false, repos: [] });

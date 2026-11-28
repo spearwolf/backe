@@ -1,0 +1,325 @@
+import fc from 'fast-check';
+import type { Issue } from '../../src/core/schemas.ts';
+import type { PlanContext } from '../../src/loop/actions.ts';
+import { type LoopConfig, LoopConfigSchema } from '../../src/loop/config.ts';
+import type {
+  MergeJobRow,
+  MergeJobStatus,
+  OrderRow,
+  RunRow,
+  RunStatus,
+} from '../../src/loop/db/tables.ts';
+import type { LoopSnapshot } from '../../src/loop/snapshot.ts';
+import { resolveWorkflows } from '../../src/loop/workflows.ts';
+
+/**
+ * Snapshots für die Tests des Planers: ein kleiner Builder für Tabellenfälle und Arbitraries für
+ * die Property-Tests. Feste Zeiten, keine Wanduhr.
+ */
+
+export const NOW = new Date('2026-06-01T12:00:00.000Z');
+/** Start der laufenden Instanz; Runs davor stammen von einer früheren (Regel 2.8). */
+export const INSTANCE = '2026-06-01T10:00:00.000Z';
+/** Ein Zeitpunkt in der laufenden Instanz, weit unter dem Phasen-Timeout. */
+export const RECENT = '2026-06-01T11:30:00.000Z';
+/** Ein Zeitpunkt vor der laufenden Instanz. */
+export const STALE = '2026-06-01T09:00:00.000Z';
+
+export function planConfig(extra: Record<string, unknown> = {}): LoopConfig {
+  return LoopConfigSchema.parse({
+    human: 'spw',
+    harness: 'fake',
+    harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+    ...extra,
+  });
+}
+
+export function planCtx(cfg: LoopConfig = planConfig()): Omit<PlanContext, 'planned' | 'touched'> {
+  return { now: NOW, cfg, workflows: resolveWorkflows(cfg) };
+}
+
+/** Issue mit `backstube.*`-Properties aus `bs` (ohne Präfix). */
+export function issue(
+  id: string,
+  over: Partial<Issue> & { bs?: Record<string, string | number | boolean> } = {},
+): Issue {
+  const { bs, ...rest } = over;
+  const props: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(bs ?? {})) props[`backstube.${k}`] = v;
+  return {
+    id,
+    title: id,
+    state: 'todo',
+    creator: 'spw',
+    created: '2026-06-01T08:00:00.000Z',
+    ...(bs === undefined ? {} : { props }),
+    ...rest,
+  } as Issue;
+}
+
+/** Ein Issue, das ein Slot hält (`in_progress`, Assignee `slot`). */
+export function held(
+  id: string,
+  bs: Record<string, string | number | boolean> = {},
+  over: Partial<Issue> = {},
+): Issue {
+  return issue(id, { state: 'in_progress', assignee: 'bs-w1', bs, ...over });
+}
+
+export function run(issueId: string, over: Partial<RunRow> = {}): RunRow {
+  return {
+    id: `bs-${issueId}-${over.phase ?? 'build'}-1`,
+    issue_id: issueId,
+    phase: 'build',
+    slot: 'bs-w1',
+    harness: 'fake',
+    cwd: '/scratch',
+    handle: `h-${issueId}`,
+    status: 'running',
+    started_at: RECENT,
+    heartbeat_at: RECENT,
+    ended_at: null,
+    ...over,
+  };
+}
+
+export function mergeJob(id: number, issueId: string, status: MergeJobStatus): MergeJobRow {
+  return {
+    id,
+    issue_id: issueId,
+    kind: 'issue',
+    repo: 'r',
+    target: 'main',
+    branch: `backstube/${issueId}`,
+    status,
+    step: null,
+    started_at: null,
+    verify_started_at: null,
+    base_sha: null,
+    new_sha: null,
+    push_attempts: 0,
+    log_ref: null,
+    created_at: RECENT,
+    updated_at: RECENT,
+  };
+}
+
+export function order(id: number, state: OrderRow['state'] = 'active'): OrderRow {
+  return {
+    id,
+    kind: 'sprint',
+    ref: `s${id}`,
+    level: null,
+    workflow: null,
+    target: null,
+    close: 1,
+    state,
+    created_at: RECENT,
+    ended_at: null,
+  };
+}
+
+export type SnapInput = {
+  issues?: Issue[];
+  /** Auftrags-ID → Issue-IDs; ohne Angabe ein aktiver Auftrag 1 mit allen Issues. */
+  orderIssues?: Record<number, string[]>;
+  orders?: OrderRow[];
+  runs?: RunRow[];
+  /** IDs lebender Runs; ohne Angabe alle Runs auf `running` mit Handle. */
+  live?: string[];
+  mergeJobs?: MergeJobRow[];
+  activeJobs?: number[];
+  slotViews?: Issue[];
+  blockers?: Issue[];
+  unblockable?: string[];
+};
+
+export function snapshot(i: SnapInput = {}): LoopSnapshot {
+  const issues = i.issues ?? [];
+  const runs = i.runs ?? [];
+  const orderIssues = i.orderIssues ?? { 1: issues.map((x) => x.id as string) };
+  const orders = i.orders ?? Object.keys(orderIssues).map((id) => order(Number(id)));
+  return {
+    tick: 1,
+    instanceStartedAt: INSTANCE,
+    orders,
+    issues: new Map(issues.map((x) => [x.id as string, x])),
+    orderIssues: new Map(Object.entries(orderIssues).map(([k, v]) => [Number(k), v])),
+    unblockable: new Set(i.unblockable ?? []),
+    blockers: new Map((i.blockers ?? []).map((x) => [x.id as string, x])),
+    runs,
+    live: new Set(
+      i.live ?? runs.filter((r) => r.status === 'running' && r.handle !== null).map((r) => r.id),
+    ),
+    mergeJobs: i.mergeJobs ?? [],
+    activeJobs: new Set(i.activeJobs ?? []),
+    failures: [],
+    slotViews: new Map((i.slotViews ?? []).map((x) => [x.id as string, x])),
+    paused: { all: false, repos: [] },
+  };
+}
+
+// --- Arbitraries -------------------------------------------------------------
+
+const ISSUE_IDS = ['bck-0000a', 'bck-0000b', 'bck-0000c', 'bck-0000d', 'bck-0000e', 'bck-0000f'];
+const STATES = [
+  'backlog',
+  'todo',
+  'in_progress',
+  'review',
+  'done',
+  'blocked',
+  'on_hold',
+  'cancelled',
+  'rejected',
+] as const;
+const RUN_STATUSES: RunStatus[] = ['running', 'done', 'failed', 'waiting', 'stalled', 'killed'];
+const JOB_STATUSES: MergeJobStatus[] = ['pending', 'running', 'gated', 'merged', 'conflict'];
+const TIMES = [STALE, RECENT, '2026-06-01T10:30:00.000Z', '2026-06-01T07:00:00.000Z'];
+
+const optional = <T>(arb: fc.Arbitrary<T>) => fc.option(arb, { nil: undefined });
+
+/** Meist `common`, sonst irgendetwas aus `rare`: Die interessanten Fälle sollen oft vorkommen. */
+const mostly = <T>(common: T[], rare: T[]) =>
+  fc.oneof(
+    { weight: 3, arbitrary: fc.constantFrom(...common) },
+    { weight: 1, arbitrary: fc.constantFrom(...rare) },
+  );
+
+const arbProps = fc.record({
+  status: optional(fc.constantFrom('running', 'waiting', 'done', 'failed', 'stalled')),
+  phase: optional(mostly(['build', 'review'], ['merge', 'run', 'bogus'])),
+  workflow: optional(mostly(['direct'], ['task', 'nope'])),
+  attempts: fc.integer({ min: 0, max: 3 }),
+  round: fc.integer({ min: 0, max: 4 }),
+});
+
+const arbIssueSpec = (roles: string[]) =>
+  fc.record({
+    state: mostly<(typeof STATES)[number]>(['in_progress', 'review'], [...STATES]),
+    assignee: optional(mostly(['bs-w1', 'bs-w2'], [...roles, 'spw'])),
+    props: arbProps,
+    skip: fc.integer({ min: 0, max: 9 }).map((n) => n === 0),
+    runs: fc.array(
+      fc.record({
+        phase: fc.constantFrom('build', 'review', 'run', 'ask'),
+        slot: fc.constantFrom(...roles),
+        status: fc.constantFrom(...RUN_STATUSES),
+        started_at: fc.constantFrom(...TIMES),
+        handle: fc.boolean(),
+        live: fc.boolean(),
+      }),
+      { maxLength: 2 },
+    ),
+    job: optional(fc.record({ status: fc.constantFrom(...JOB_STATUSES), active: fc.boolean() })),
+    slotView: optional(fc.constantFrom('running', 'done', 'failed', 'waiting')),
+    ordered: fc.boolean(),
+    unblockable: fc.boolean(),
+    blocker: optional(fc.record({ done: fc.boolean(), byBackstube: fc.boolean() })),
+  });
+
+export type PlanCase = { snapshot: LoopSnapshot; cfg: LoopConfig };
+
+/**
+ * Beliebige Snapshots, die die Invarianten der Eingabe einhalten: höchstens eine lebende Session
+ * je Issue und je Identität (Slot bzw. Reviewer), lebende Runs stehen auf `running` und haben ein
+ * Handle. Alles andere ist frei, auch Unsinn wie ein Review-Run im Slot.
+ */
+export function arbPlanCase(): fc.Arbitrary<PlanCase> {
+  return fc
+    .record({
+      slots: fc.integer({ min: 1, max: 3 }),
+      issues: fc.array(arbIssueSpec(['bs-w1', 'bs-w2', 'bs-w3', 'bs-review']), {
+        maxLength: ISSUE_IDS.length,
+      }),
+      orders: fc.array(fc.constantFrom<OrderRow['state']>('active', 'stuck'), { maxLength: 2 }),
+    })
+    .map(({ slots, issues: specs, orders: orderStates }) => {
+      const cfg = planConfig({ slots: ['bs-w1', 'bs-w2', 'bs-w3'].slice(0, slots) });
+      const issues: Issue[] = [];
+      const runs: RunRow[] = [];
+      const live: string[] = [];
+      const busy = new Set<string>();
+      const mergeJobs: MergeJobRow[] = [];
+      const activeJobs: number[] = [];
+      const slotViews: Issue[] = [];
+      const blockers: Issue[] = [];
+      const unblockable: string[] = [];
+      const ordered: string[] = [];
+      specs.forEach((spec, n) => {
+        const id = ISSUE_IDS[n] as string;
+        const bs: Record<string, string | number | boolean> = {
+          attempts: spec.props.attempts,
+          round: spec.props.round,
+        };
+        if (spec.props.status) bs.status = spec.props.status;
+        if (spec.props.phase) bs.phase = spec.props.phase;
+        if (spec.props.workflow) bs.workflow = spec.props.workflow;
+        if (spec.skip) bs.skip = true;
+        const blockerId = `bck-b000${n}`;
+        issues.push(
+          issue(id, {
+            state: spec.state,
+            ...(spec.assignee === undefined ? {} : { assignee: spec.assignee }),
+            ...(spec.blocker === undefined ? {} : { blocked_by: [blockerId] }),
+            bs,
+          }),
+        );
+        if (spec.blocker) {
+          blockers.push(
+            issue(blockerId, {
+              state: spec.blocker.done ? 'done' : 'todo',
+              creator: spec.blocker.byBackstube ? 'backstube' : 'spw',
+            }),
+          );
+        }
+        let sessionForIssue = false;
+        spec.runs.forEach((r, k) => {
+          const row = run(id, {
+            id: `bs-${id}-${r.phase}-${k + 1}`,
+            phase: r.phase,
+            slot: r.slot,
+            status: r.status,
+            started_at: r.started_at,
+            heartbeat_at: r.started_at,
+            handle: r.handle ? `h-${id}-${k}` : null,
+          });
+          runs.push(row);
+          const canLive =
+            r.live && row.status === 'running' && row.handle !== null && !sessionForIssue;
+          if (canLive && !busy.has(row.slot)) {
+            live.push(row.id);
+            busy.add(row.slot);
+            sessionForIssue = true;
+          }
+        });
+        if (spec.job) {
+          mergeJobs.push(mergeJob(n + 1, id, spec.job.status));
+          if (spec.job.active) activeJobs.push(n + 1);
+        }
+        if (spec.slotView) {
+          slotViews.push(issue(id, { state: spec.state, bs: { ...bs, status: spec.slotView } }));
+        }
+        if (spec.unblockable) unblockable.push(id);
+        if (spec.ordered) ordered.push(id);
+      });
+      const orders = orderStates.map((state, k) => order(k + 1, state));
+      const orderIssues: Record<number, string[]> = {};
+      for (const o of orders) orderIssues[o.id] = ordered;
+      return {
+        cfg,
+        snapshot: snapshot({
+          issues,
+          orders,
+          orderIssues,
+          runs,
+          live,
+          mergeJobs,
+          activeJobs,
+          slotViews,
+          blockers,
+          unblockable,
+        }),
+      };
+    });
+}
