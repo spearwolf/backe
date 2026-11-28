@@ -57,7 +57,11 @@ export default defineConfig({
       {
         extends: true,
         // Die Browser-E2E unter `test/browser/` laufen mit Playwright (`pnpm run test:e2e`).
-        test: { name: 'node', exclude: [...configDefaults.exclude, 'web/**', 'test/browser/**'] },
+        // Worktrees unter `.claude/` sind eigene Checkouts mit eigenen Tests, nicht Teil dieses Laufs.
+        test: {
+          name: 'node',
+          exclude: [...configDefaults.exclude, 'web/**', 'test/browser/**', '.claude/**'],
+        },
       },
       {
         extends: true,
