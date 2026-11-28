@@ -1,4 +1,5 @@
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { listIssueComments } from '../services/comments.ts';
 import { editIssue, moveIssue } from '../services/issues.ts';
@@ -143,6 +144,57 @@ describe('start_phase', () => {
       ['succeeded', null],
     ]);
     expect(JSON.parse(started[1]?.payload_json ?? '')).toEqual({ run: run?.id, handle: 'fake-1' });
+  });
+
+  test('the start props are on the remote before the spawn, so the session reads its own run', async () => {
+    const id = await heldIssue();
+    const d = deps();
+    let atSpawn: Issue | undefined;
+    const runtime: HarnessRuntime = {
+      spawn: async (spec) => {
+        const ctx = await f.as(spec.slot);
+        await syncNow(ctx, noSpawn);
+        atSpawn = await seen(spec.slot, spec.issue);
+        return f.runtime.spawn(spec);
+      },
+      alive: (handle) => f.runtime.alive(handle),
+      kill: (handle) => f.runtime.kill(handle),
+      link: (handle) => f.runtime.link(handle),
+      list: () => f.runtime.list(),
+      onExit: (listener) => f.runtime.onExit(listener),
+    };
+
+    await runAll(await plan(d), deps({ runtimes: { acp: runtime } }));
+
+    const [run] = listRuns(f.db);
+    expect(run?.issue_id).toBe(id);
+    expect(atSpawn?.props).toMatchObject({
+      'backstube.status': 'running',
+      'backstube.session': run?.id,
+    });
+  });
+
+  test('a failing publish before the spawn is journalled and the session still starts', async () => {
+    const id = await heldIssue();
+    const d = deps();
+    const actions = await plan(d);
+    const offline = deps({
+      sync: {
+        ...noSpawn,
+        hooks: {
+          afterFetch: async () => {
+            throw new BackeError('unexpected', 'offline');
+          },
+        },
+      },
+    });
+
+    await runAll(actions, offline);
+
+    expect(f.runtime.spawned.map((s) => s.issue)).toEqual([id]);
+    expect(statuses('start_phase')).toEqual(['started', 'succeeded']);
+    const sync = journal().filter((e) => e.action === 'sync');
+    expect(sync.map((e) => [e.rule, e.status, e.issue_id])).toEqual([['3.1', 'failed', id]]);
   });
 
   test('bumpRound raises backstube.round, resetAttempts false keeps attempts', async () => {
