@@ -61,7 +61,13 @@ export async function connectServer(server: McpServer): Promise<McpConnection> {
 /** `backe mcp` als `spw` (bzw. `flags.as`) auf dem Test-Backlog, über den In-Memory-Transport. */
 export async function connectMcp(
   b: TestBacklog,
-  opts: { allowDelete?: boolean; deps?: McpDeps; flags?: McpOptions['flags'] } = {},
+  opts: {
+    allowDelete?: boolean;
+    deps?: McpDeps;
+    flags?: McpOptions['flags'];
+    skillsDir?: string;
+    stderr?: (s: string) => void;
+  } = {},
 ): Promise<McpConnection & { mcp: BackeMcp }> {
   const options: McpOptions = {
     cwd: b.root,
@@ -69,6 +75,8 @@ export async function connectMcp(
     flags: opts.flags ?? { as: b.handle },
     allowDelete: opts.allowDelete ?? false,
     ...(opts.deps === undefined ? {} : { deps: opts.deps }),
+    ...(opts.skillsDir === undefined ? {} : { skillsDir: opts.skillsDir }),
+    ...(opts.stderr === undefined ? {} : { stderr: opts.stderr }),
   };
   const mcp = await createBackeMcp(options, await prepareMcp(options));
   const conn = await connectServer(mcp.build());

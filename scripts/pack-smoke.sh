@@ -27,7 +27,8 @@ trap cleanup EXIT
 EXPECTED="package/LICENSE
 package/README.md
 package/dist/cli.js
-package/package.json"
+package/package.json
+package/skills/backe/SKILL.md"
 LISTING="$(tar -tzf "$TARBALL" | grep -v '/$' | LC_ALL=C sort)"
 ACTUAL="$(printf '%s\n' "$LISTING" | grep -v '^package/dist/ui/' || true)"
 [ "$ACTUAL" = "$EXPECTED" ] || fail "Dateiliste weicht ab:

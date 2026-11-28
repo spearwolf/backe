@@ -43,7 +43,10 @@ function closeOf(transport: StdioServerTransport): Promise<void> {
  * das Ende bleibt regulär (Exit 0), denn der Client ist schon weg. Beendet nie selbst den Prozess.
  */
 export async function runStdio(opts: McpOptions, io: StdioIo, deps: StdioDeps = {}): Promise<void> {
-  const mcp = await (deps.create ?? createBackeMcp)(opts, await prepareMcp(opts));
+  const mcp = await (deps.create ?? createBackeMcp)(
+    { stderr: io.stderr, ...opts },
+    await prepareMcp(opts),
+  );
   const report = (error: unknown) =>
     io.stderr(`backe mcp: ${error instanceof Error ? error.message : String(error)}\n`);
   const ended = endOf(io.stdin);

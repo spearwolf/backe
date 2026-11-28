@@ -5,6 +5,7 @@
  */
 import type { ChildProcess } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/client';
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { Env } from '../../src/context/paths.ts';
 import { managedClonePath, setIdentity } from '../../src/context/registry.ts';
@@ -167,6 +168,22 @@ test('serves protocol revision 2026-07-28', async () => {
   const { tools } = await s.client.listTools();
   expect(tools.map((t) => t.name).sort()).toEqual([...SPEC_TOOLS].sort());
   expect(await s.call('context_get')).toHaveProperty('user.value', 'spw');
+  const code = await s.close();
+  expect({ code, errors: s.errors, stderr: s.stderr() }).toEqual({
+    code: 0,
+    errors: [],
+    stderr: '',
+  });
+});
+
+test('the built server finds its skill next to the bundle and serves it', async () => {
+  const b = await testBacklog();
+  const s = await serve(b);
+  const { skills } = await new SkillsClient(s.client).list();
+  expect(skills.map((e) => e.uri)).toEqual(['skill://backe/SKILL.md']);
+  const r = await s.client.readResource({ uri: 'skill://backe/SKILL.md' });
+  expect((r.contents[0] as { text?: string }).text).toContain('name: backe');
+  expect(s.client.getInstructions()).toContain('skill://backe/SKILL.md');
   const code = await s.close();
   expect({ code, errors: s.errors, stderr: s.stderr() }).toEqual({
     code: 0,

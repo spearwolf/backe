@@ -707,6 +707,11 @@ Regeln einzelner Befehle:
   - `batch` lehnt jede Operation außerhalb der Liste in der Tabelle ab, bevor etwas geschrieben wird: `validation` `line <n>: '<op>' is not available in MCP mode`.
 - **Nicht exponiert**, auch nicht über `batch`: `user *`, `backlog *`, `config *`, Änderungen an `.backe/` und die CLI-only-Befehle aus §4.2. `issue_delete` und `issue.delete` im Batch gibt es nur mit `--allow-delete`.
 - **Resources:** `backe://issue/{id}` liefert die Issue-Datei als Markdown (`text/markdown`); `{id}` darf eine Kurz-ID sein, die Antwort trägt die volle ID im URI. Die Resource hat keine Liste (ein Backlog kann zehntausende Issues haben); eine unbekannte ID ist ein MCP-Fehler mit der Meldung des Service.
+- **Skill `backe`:** Der Server liefert über die Skills-Erweiterung von MCP (`io.modelcontextprotocol/skills`; im SDK `@modelcontextprotocol/server/ext/skills`) genau einen Skill aus: `backe`, die Arbeitsanleitung für Agents. Er liegt im Paket unter `skills/backe/` (`SKILL.md`, bei Bedarf `references/`) und ist englisch wie alle Texte des MCP-Modus. Die übrigen Skills unter `skills/` (`backstube.md` §2.14) liefert der Server nicht aus.
+  - **Erreichbar** auf zwei Wegen: als Skill für Clients, die die Erweiterung aushandeln, und als Resource `skill://backe/SKILL.md` für jeden Client mit Resource-Support, auch ohne die Erweiterung (headless Sessions, ACP). Solange der Skill geladen ist, tragen die `instructions` zusätzlich einen Satz, der auf diese Resource verweist: Für States, Claim, `issue_next`, Kommentare und Batches den Skill `backe` lesen. Die `instructions` bleiben insgesamt unter 4 096 Zeichen, weil Claude Code längere abschneidet.
+  - **Laden:** Der Katalog wird einmal beim Start geladen und von jeder Verbindung geteilt. Gesucht wird `skills/` im Paket, also im nächsten Ordner mit `package.json` oberhalb des Codes. Scheitert das Laden oder fehlt der Skill, startet der Server trotzdem: ohne Skill, ohne den Verweis in den `instructions`, mit je einer Zeile `backe mcp: skill catalog: …` auf stderr. Warnungen des SDK zum Skill stehen ebenso dort. Tools und die Resource `backe://issue/{id}` bleiben unberührt.
+  - **Inhalt:** Was ein Agent braucht, um ohne dieses Proposal mit dem Backlog zu arbeiten: Entitäten und Kurz-IDs; das Zustandsmodell mit seinen Übergängen (§2.6); der Arbeitsfluss `issue_next` mit `claim` → Arbeit → `review` oder `done` samt Kommentar; wann `blocked` mit `blocked_by`, wann `on_hold`, `depends_on` oder `rank` (§2.6, §2.22, §3.11); Sub-Issues und die `done`-Sperre (§2.23); Begründungen als `reason`; offene Entscheidungen als eigene Issues (§3.11); `batch` für zusammengehörige Writes; Properties (§2.24); Fehlerobjekt und Hints. Der Skill ist kein Spec: Er nennt keine Abschnitte dieses Proposals und keine Grenzwerte, die sich ändern können. Widerspricht er diesem Proposal, gilt das Proposal, und der Skill wird nachgezogen.
+  - **Drift:** Ein Test lädt den Skill mit `strict` über das SDK (keine Warnung erlaubt) und prüft, dass jeder Tool-Name, den er nennt, im Tool-Katalog für `mcp` registriert ist und jeder State im Zustandsmodell steht.
 
 ### 2.20 Technik
 
@@ -719,13 +724,14 @@ Regeln einzelner Befehle:
 - **Plattformen:** Linux und macOS. Windows folgt später (§4.2).
 - **Lizenz:** MIT.
 - **Name:** Tool und Binary heißen `backe`. npm-Paket: `@spearwolf/backe`. Den Namen ohne Scope lehnt npm wegen Ähnlichkeit zu bestehenden Paketen ab (`base`, `jake`, `brace`).
+- **Paketinhalt:** `dist/` und `skills/` (§2.19, `backstube.md` §2.14). `backe mcp` findet `skills/` relativ zum Bundle, nicht zum Arbeitsverzeichnis. `skills/` ist Inhalt, kein Code, und bleibt wie `docs/` außerhalb von Biome, dessen Markdown-Formatter das Frontmatter verändern würde.
 
 Schichten (Abhängigkeiten nur nach unten):
 
 ```
 src/
 ├── cli/         Adapter: commander-Befehle, Ausgabeformate, Exit-Codes
-├── mcp/         Adapter: MCP-Server, SDK-Anbindung, Resource
+├── mcp/         Adapter: MCP-Server, SDK-Anbindung, Resources, Skill
 ├── tools/       Adapterneutraler Tool-Katalog: Namen, Schemas, Art, Ausführung; genutzt von mcp/ und ui/
 ├── services/    Use-Cases; erzeugen Operationen, führen sie aus (Schreibpfad), Sync, Verify,
 │                Backlog-Verwaltung, Claim, Next
@@ -904,6 +910,10 @@ Die Signaturen sollen ausschließlich sicherstellen, dass sich niemand als jeman
 `rank` ist ein eingebautes Feld, weil Menschen Issues bequem umsortieren wollen (`issue rank --before`) und dafür kein Prop-Name verabredet werden soll. Eine Reihenfolge über `depends_on` wäre ein harter Zwang, wo »verschiebbar« gemeint ist.
 
 Offene Entscheidungen werden eigene Issues, an denen das Betroffene per `depends_on` hängt. So braucht der Kern kein Entscheidungskonzept, `next` überspringt Unentschiedenes von selbst, und beantwortete Entscheidungen bleiben als Regeln abfragbar. ADR-008.
+
+### 3.12 Arbeitsanleitung als Skill über MCP, eine Datei als Quelle
+
+Die `instructions` lädt jeder Client in jeder Session, Claude Code kürzt sie auf 4 096 Zeichen. Ein vollständiges Arbeitsmodell gehört deshalb nicht hinein, nur der Verweis darauf. Ein Skill lädt erst, wenn der Agent ihn braucht. Über den MCP-Server ausgeliefert, braucht er keine Installation und passt immer zur Version des laufenden Servers. Die Resource deckt Clients ab, die die Erweiterung nicht kennen. Verworfen wurden MCP-Prompts, weil Claude Code sie nur dem User als Slash-Command anbietet, und ein Plugin, weil es an einen Harness bindet und installiert werden muss. Die SDK-Anbindung der Erweiterung (`attach`) ist als experimentell markiert und steckt deshalb an genau einer Stelle in `src/mcp/`.
 
 ## 4. Was offen bleibt
 

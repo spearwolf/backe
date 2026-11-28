@@ -138,6 +138,12 @@ additionally registers `issue_delete`. The tool list (`issue_list`,
 `issue_claim`, `issue_next`, `sync_now`, …) is in §2.19 of
 [`docs/proposals/backe.md`](docs/proposals/backe.md).
 
+The server also ships the skill `backe`: how issues move through their states,
+how to claim, block, comment and batch. Clients that support the MCP skills
+extension offer it as a skill; every other client can read it as the resource
+`skill://backe/SKILL.md`, which the server instructions point to. The file
+lives in [`skills/backe/SKILL.md`](skills/backe/SKILL.md).
+
 ## The name
 
 **back-e** is the Germanized, personified short form of "backlog" — the way German

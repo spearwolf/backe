@@ -11,6 +11,7 @@ import { toolsFor } from '../tools/catalog.ts';
 import { pendingStarts, type ToolDeps, type ToolEnv, writeQueue } from '../tools/run.ts';
 import { startPeriodicSync } from '../tools/sync.ts';
 import { registerIssueResource } from './resource.ts';
+import { defaultSkillsDir, loadBackeSkill, SKILL_URI } from './skills.ts';
 import { registerTool } from './tool.ts';
 
 export type McpDeps = ToolDeps;
@@ -20,6 +21,10 @@ export type McpOptions = {
   flags: { backlog?: string; as?: string };
   allowDelete: boolean;
   deps?: McpDeps;
+  /** Ordner mit dem Skill `backe`; Default `skills/` des Pakets (backe.md §2.20). */
+  skillsDir?: string;
+  /** Zeilen für stderr, etwa wenn der Skill nicht lädt; ohne Angabe verworfen. */
+  stderr?: (s: string) => void;
 };
 
 /**
@@ -28,6 +33,9 @@ export type McpOptions = {
  */
 export const INSTRUCTIONS =
   'Results are compact JSON. Errors come as {"error":{code,message,hint}}; hints name backe CLI commands and flags: a tool corresponds to the command of the same name (issue_move ↔ backe issue move), a flag to the parameter in snake_case (--add-dep ↔ add_deps, --blocked-by ↔ blocked_by).';
+
+/** Der Verweis auf den Skill (backe.md §2.19); steht nur in den `instructions`, wenn er geladen ist. */
+export const SKILL_HINT = `For how issues move through states, claiming, issue_next, comments and batches, read the skill backe (resource ${SKILL_URI}).`;
 
 const resolve = (opts: McpOptions): Promise<ResolvedContext> =>
   resolveContext({ cwd: opts.cwd, env: opts.env, flags: opts.flags });
@@ -70,14 +78,17 @@ export async function createBackeMcp(opts: McpOptions, start: ResolvedContext): 
     queue: writeQueue(),
     pending: pendingStarts(),
   };
+  const skill = await loadBackeSkill(
+    opts.skillsDir ?? defaultSkillsDir(),
+    opts.stderr ?? (() => {}),
+  );
+  const instructions = skill === undefined ? INSTRUCTIONS : `${INSTRUCTIONS} ${SKILL_HINT}`;
   const stopTimer = await startPeriodicSync(start, opts.deps?.sync);
   return {
     build() {
-      const server = new McpServer(
-        { name: 'backe', version: pkg.version },
-        { instructions: INSTRUCTIONS },
-      );
+      const server = new McpServer({ name: 'backe', version: pkg.version }, { instructions });
       registerTools(server, env);
+      skill?.attach(server);
       return server;
     },
     async close() {

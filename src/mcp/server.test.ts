@@ -1,4 +1,7 @@
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
+import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { revParse, setPullInterval, statusShort, testBacklog } from '../../test/helpers/git.ts';
 import { connectMcp, connectServer } from '../../test/helpers/mcp.ts';
@@ -6,7 +9,8 @@ import { updateUserConfig, userConfigPath } from '../context/user-config.ts';
 import { setLocale } from '../i18n/locale.ts';
 import { contextInfo } from '../services/context-info.ts';
 import { contextJson } from '../services/views.ts';
-import { createBackeMcp, INSTRUCTIONS, prepareMcp } from './server.ts';
+import { createBackeMcp, INSTRUCTIONS, prepareMcp, SKILL_HINT } from './server.ts';
+import { SKILL_URI } from './skills.ts';
 
 // Der MCP-Modus spricht immer Englisch (backe.md §2.18); `backe mcp` setzt die Locale beim Start.
 beforeAll(() => setLocale('en'));
@@ -42,7 +46,12 @@ test('the server reports its identity and the instructions', async () => {
   try {
     const pkg = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
     expect(m.client.getServerVersion()).toMatchObject({ name: 'backe', version: pkg.version });
-    expect(m.client.getInstructions()).toBe(INSTRUCTIONS);
+    expect(m.client.getInstructions()).toBe(`${INSTRUCTIONS} ${SKILL_HINT}`);
+    // Claude Code schneidet längere `instructions` ab (backe.md §2.19).
+    expect(m.client.getInstructions()?.length).toBeLessThan(4096);
+    expect(SKILL_HINT).toBe(
+      'For how issues move through states, claiming, issue_next, comments and batches, read the skill backe (resource skill://backe/SKILL.md).',
+    );
     expect(INSTRUCTIONS).toBe(
       'Results are compact JSON. Errors come as {"error":{code,message,hint}}; hints name backe CLI commands and flags: a tool corresponds to the command of the same name (issue_move ↔ backe issue move), a flag to the parameter in snake_case (--add-dep ↔ add_deps, --blocked-by ↔ blocked_by).',
     );
@@ -71,6 +80,58 @@ test('the server reports its identity and the instructions', async () => {
         'sync_now',
       ].sort(),
     );
+  } finally {
+    await m.close();
+  }
+});
+
+test('the server serves the skill backe through the skills extension', async () => {
+  const b = await testBacklog();
+  const m = await connectMcp(b);
+  try {
+    const skills = new SkillsClient(m.client);
+    expect(skills.supported).toBe(true);
+    const { skills: entries } = await skills.list();
+    expect(entries.map((e) => e.uri)).toEqual([SKILL_URI]);
+    const [entry] = entries;
+    if (entry === undefined) throw new Error('no skill listed');
+    const file = await skills.read(entry);
+    expect(file.frontmatter).toMatchObject({ name: 'backe' });
+    const packaged = await readFile(
+      new URL('../../skills/backe/SKILL.md', import.meta.url),
+      'utf8',
+    );
+    expect(file.text).toBe(packaged);
+  } finally {
+    await m.close();
+  }
+});
+
+test('the skill is readable as a plain resource', async () => {
+  const b = await testBacklog();
+  const m = await connectMcp(b);
+  try {
+    const r = await m.client.readResource({ uri: SKILL_URI });
+    const c = r.contents[0] as { uri: string; text?: string };
+    expect(c.uri).toBe(SKILL_URI);
+    expect(c.text).toContain('name: backe');
+  } finally {
+    await m.close();
+  }
+});
+
+test('without the skill the server starts, reports one line and leaves out the hint', async () => {
+  const b = await testBacklog();
+  const lines: string[] = [];
+  const m = await connectMcp(b, {
+    skillsDir: join(await tempDir(), 'nope'),
+    stderr: (s) => lines.push(s),
+  });
+  try {
+    expect(m.client.getInstructions()).toBe(INSTRUCTIONS);
+    expect(new SkillsClient(m.client).supported).toBe(false);
+    expect(lines).toEqual([expect.stringMatching(/^backe mcp: skill catalog: /)]);
+    expect(await m.call('context_get')).toHaveProperty('ok');
   } finally {
     await m.close();
   }
