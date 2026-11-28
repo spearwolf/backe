@@ -20,3 +20,8 @@ export function formatBytes(n: number): string {
   const number = new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(value);
   return `${number} ${UNITS[unit]}`;
 }
+
+/** Uhrzeit mit Sekunden in der Locale der Oberfläche, etwa »10:42:07«. */
+export function formatTime(iso: string): string {
+  return new Intl.DateTimeFormat(locale(), { timeStyle: 'medium' }).format(new Date(iso));
+}

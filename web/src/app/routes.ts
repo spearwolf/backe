@@ -3,6 +3,7 @@ export type Route =
   | { kind: 'home' }
   | { kind: 'backlog'; backlog: string }
   | { kind: 'board'; backlog: string }
+  | { kind: 'loop'; backlog: string }
   | { kind: 'issue'; backlog: string; id: string }
   | { kind: 'settings'; backlog: string; section: string | undefined }
   | { kind: 'not-found'; path: string };
@@ -31,6 +32,7 @@ export function parseRoute(pathname: string): Route {
   if (arg === undefined) {
     if (view === 'backlog') return { kind: 'backlog', backlog };
     if (view === 'board') return { kind: 'board', backlog };
+    if (view === 'loop') return { kind: 'loop', backlog };
     if (view === 'settings') return { kind: 'settings', backlog, section: undefined };
     return notFound;
   }
@@ -45,6 +47,7 @@ export function routeHref(route: Exclude<Route, { kind: 'home' | 'not-found' }>)
   switch (route.kind) {
     case 'backlog':
     case 'board':
+    case 'loop':
       return `${base}/${route.kind}`;
     case 'issue':
       return `${base}/issue/${encodeURIComponent(route.id)}`;

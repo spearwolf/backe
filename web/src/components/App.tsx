@@ -1,4 +1,5 @@
 import type { BacklogEntryJson } from '@backe/ui/api.ts';
+import { createSignal } from '@spearwolf/signalize';
 import {
   Fragment,
   lazy,
@@ -20,8 +21,9 @@ import type { Theme } from '../app/theme.ts';
 import { type UiAccess, UiContext } from '../app/ui-context.tsx';
 import type { UiPrefs } from '../app/ui-prefs.ts';
 import type { ConnectionDeps } from '../data/connection.ts';
+import type { LoopStore } from '../data/loop-store.ts';
 import { openSession, type Session } from '../data/session.ts';
-import { StoreContext } from '../data/store-context.tsx';
+import { StoreContext, useStore } from '../data/store-context.tsx';
 import { useSignal } from '../data/use-signal.ts';
 import { type WriteAccess, WriteContext } from '../data/write-context.tsx';
 import { useOwned } from '../lib/use-owned.ts';
@@ -44,6 +46,8 @@ type Props = {
   notify?: ShowNote;
 };
 
+/** Ohne Sitzung gibt es keinen Loop. */
+const NO_LOOP = createSignal(false);
 const createTabs = (backlog: string) => new TabModel(backlog);
 
 // Das Board lädt als eigener Chunk: Es bringt Ansichtscode und das Ziehen mit, die Backlog und
@@ -53,6 +57,8 @@ const BoardView = lazy(() =>
 );
 // Settings ebenso: Formulare und Abschnitte, die nur braucht, wer sie öffnet.
 const SettingsView = lazy(() => import('../views/SettingsView.tsx'));
+// Der Tab Loop ebenso (ui.md §2.18): Backlog, Board und Issue-Tab tragen seinen Code nicht mit.
+const LoopView = lazy(() => import('../views/LoopView.tsx'));
 
 function Loading() {
   return <p className="p-4 text-sm text-muted-foreground">{m.loading}</p>;
@@ -64,13 +70,36 @@ function backlogOf(route: Route): string | undefined {
 
 type ViewProps = {
   route: Route;
+  loop: LoopStore;
   me: string | null;
   onClose: (id: string) => void;
   settingsShown: ShownNavigation;
 };
 
-function View({ route, me, onClose, settingsShown }: ViewProps) {
+type PanelProps = Omit<ViewProps, 'loop'> & { session: Session };
+
+/**
+ * Der Tab Loop über seine Route. Ohne Loop-Config gibt es ihn nicht: Nach dem ersten Laden
+ * des Backlogs zeigt die Route dann dieselbe Seite wie jeder unbekannte Pfad.
+ */
+function LoopRoute({ backlog, loop }: { backlog: string; loop: LoopStore }) {
+  const store = useStore();
+  const present = useSignal(loop.present);
+  const loaded = useSignal(store.loaded);
+  if (!present) return loaded ? <Notice>{m.notFound}</Notice> : <Loading />;
+  return (
+    <ChunkBoundary key="loop" className="p-4">
+      <Suspense fallback={<Loading />}>
+        <LoopView backlog={backlog} loop={loop} />
+      </Suspense>
+    </ChunkBoundary>
+  );
+}
+
+function View({ route, loop, me, onClose, settingsShown }: ViewProps) {
   switch (route.kind) {
+    case 'loop':
+      return <LoopRoute backlog={route.backlog} loop={loop} />;
     // Eigene Keys: Sonst übernähme die Grenze der einen Ansicht den Fehlerzustand der anderen.
     case 'board':
       return (
@@ -101,8 +130,9 @@ function View({ route, me, onClose, settingsShown }: ViewProps) {
  * Die Fläche unter den Tabs. Scheitert das Laden, steht dort der Fehler statt der Ansicht: Ohne
  * Arbeitskopie kommt nie ein Zustand, »Lädt …« bliebe für immer stehen.
  */
-function Panel(props: ViewProps & { session: Session }) {
-  const { session, ...view } = props;
+function Panel(props: PanelProps) {
+  const { session, ...rest } = props;
+  const view = { ...rest, loop: session.loop };
   const { route } = view;
   const error = useSignal(session.error);
   const labelledBy = selectedTabId(route);
@@ -200,6 +230,7 @@ export function App({ backlogs, router, theme, prefs, deps, notify = showBrowser
     });
   }, [session, notifyMe, notifyOn, notify, router]);
 
+  const loopPresent = useSignal(session?.loop.present ?? NO_LOOP);
   const backlogName = current?.name;
   const canWrite = current?.can_write;
   const user = current?.user;
@@ -223,7 +254,13 @@ export function App({ backlogs, router, theme, prefs, deps, notify = showBrowser
           {/* Je Backlog ein eigener: Ein offener Entwurf gehört zu dem Backlog, in dem er entstand. */}
           <CreateIssueProvider key={current.name}>
             <WriteFailures writes={session.writes} />
-            <TabBar backlog={current.name} route={route} tabs={tabs} onClose={closeTab} />
+            <TabBar
+              backlog={current.name}
+              loopPresent={loopPresent}
+              route={route}
+              tabs={tabs}
+              onClose={closeTab}
+            />
             <main className="min-h-0 flex-1 overflow-auto">
               <Panel
                 session={session}

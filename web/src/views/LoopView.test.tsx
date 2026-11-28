@@ -1,0 +1,332 @@
+import { setLocale } from '@backe/i18n/locale.ts';
+import { act, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { HIGHLIGHT_MS } from '../app/backlog-list.ts';
+import { m as w } from '../components/write/write.messages.ts';
+import { formatTime } from '../lib/format.ts';
+import { call, entry, loopState, registerLoopViewHarness, view } from '../test/loop-view.tsx';
+import { testIssue, tid } from '../test/state.ts';
+import { m } from './loop.messages.ts';
+
+registerLoopViewHarness();
+afterEach(() => setLocale('en'));
+
+const region = (name: string) => screen.getByRole('region', { name });
+const status = () => screen.getByRole('region', { name: m.statusLine });
+
+const slotState = () =>
+  loopState({
+    slots: [
+      { handle: 'bs-w1', role: 'slot', issue: tid(1), phase: 'build', run: 'r1' },
+      { handle: 'bs-w2', role: 'slot' },
+    ],
+    runs: [
+      {
+        id: 'r1',
+        issue: tid(1),
+        phase: 'build',
+        slot: 'bs-w1',
+        harness: 'claude',
+        status: 'running',
+        started_at: '2026-11-28T09:55:12Z',
+        heartbeat_at: '2026-11-28T10:00:07Z',
+      },
+    ],
+  });
+
+test('the status line shows running, the last tick and the pause button', () => {
+  view({ state: loopState() });
+  expect(within(status()).getByText(m.running)).toBeTruthy();
+  expect(within(status()).getByText(m.lastTick('12 s'))).toBeTruthy();
+  expect(within(status()).getByRole('button', { name: m.pause })).toBeTruthy();
+});
+
+test('a stopped loop shows the last known state with the stopped mark', () => {
+  view({
+    state: loopState({ instance: { running: false, host: null, pid: null, last_tick: null } }),
+  });
+  expect(within(status()).getByText(m.stopped)).toBeTruthy();
+  expect(within(status()).getByText(m.noTick)).toBeTruthy();
+});
+
+test('pause calls loop_pause at once, without a dialog', async () => {
+  const user = userEvent.setup();
+  view({ state: loopState() });
+  await user.click(within(status()).getByRole('button', { name: m.pause }));
+  expect(call).toHaveBeenCalledExactlyOnceWith('loop_pause', {});
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('resume asks first and calls loop_resume after the confirmation', async () => {
+  const user = userEvent.setup();
+  view({ state: loopState({ paused: { all: true, repos: [] } }) });
+  expect(within(status()).getByText(m.pausedAll)).toBeTruthy();
+  await user.click(within(status()).getByRole('button', { name: m.resume }));
+  const dialog = screen.getByRole('dialog', { name: m.resumeTitle });
+  expect(call).not.toHaveBeenCalled();
+  await user.click(within(dialog).getByRole('button', { name: m.resume }));
+  expect(call).toHaveBeenCalledExactlyOnceWith('loop_resume', {});
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('cancelling the resume dialog calls nothing', async () => {
+  const user = userEvent.setup();
+  view({ state: loopState({ paused: { all: true, repos: [] } }) });
+  await user.click(within(status()).getByRole('button', { name: m.resume }));
+  await user.click(screen.getByRole('button', { name: w.cancel }));
+  expect(call).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('a failing pause shows the error and keeps the button', async () => {
+  const user = userEvent.setup();
+  call.mockRejectedValue(new Error('boom'));
+  view({ state: loopState() });
+  await user.click(within(status()).getByRole('button', { name: m.pause }));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(within(status()).getByRole('button', { name: m.pause })).toBeTruthy();
+});
+
+test('a paused queue has its own resume button with the repo', async () => {
+  const user = userEvent.setup();
+  view({
+    state: loopState({
+      paused: { all: false, repos: ['webapp'] },
+      queues: [{ repo: 'webapp', target: 'main', paused: true, pending: [] }],
+    }),
+  });
+  expect(within(status()).getByText(m.pausedRepos('webapp'))).toBeTruthy();
+  const queues = region(m.queues);
+  expect(within(queues).getByText(m.queuePaused)).toBeTruthy();
+  await user.click(within(queues).getByRole('button', { name: m.resumeRepo('webapp') }));
+  await user.click(
+    within(screen.getByRole('dialog', { name: m.resumeRepoTitle('webapp') })).getByRole('button', {
+      name: m.resume,
+    }),
+  );
+  expect(call).toHaveBeenCalledExactlyOnceWith('loop_resume', { repo: 'webapp' });
+});
+
+test('without write access there are no buttons', () => {
+  view({
+    canWrite: false,
+    state: loopState({
+      paused: { all: true, repos: ['webapp'] },
+      queues: [{ repo: 'webapp', target: 'main', paused: true, pending: [] }],
+    }),
+  });
+  expect(within(status()).getByText(m.pausedAll)).toBeTruthy();
+  expect(within(region(m.queues)).getByText(m.queuePaused)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: m.pause })).toBeNull();
+  expect(screen.queryByRole('button', { name: m.resume })).toBeNull();
+  expect(screen.queryByRole('button', { name: m.resumeRepo('webapp') })).toBeNull();
+});
+
+test('a free slot says free; a held one shows issue, phase, harness, times', () => {
+  view({
+    state: slotState(),
+    issues: [testIssue(1, { title: 'Build it', props: { 'backstube.session': 'worker-7' } })],
+  });
+  const slots = region(m.slots);
+  const items = within(slots).getAllByRole('listitem');
+  expect(items).toHaveLength(2);
+  const held = items[0] as HTMLElement;
+  expect(
+    within(held)
+      .getByRole('link', { name: tid(1) })
+      .getAttribute('href'),
+  ).toBe(`/b/acme/issue/${tid(1)}`);
+  expect(held.textContent).toContain('Build it');
+  expect(held.textContent).toContain(`${m.phase}: build`);
+  expect(held.textContent).toContain(`${m.harness}: claude`);
+  expect(held.textContent).toContain(m.runtime('5 min'));
+  expect(held.textContent).toContain(m.heartbeat('5 s'));
+  expect(held.textContent).toContain('worker-7');
+  expect(within(items[1] as HTMLElement).getByText(m.free)).toBeTruthy();
+});
+
+test('the session is a link when backstube.session is a URL', () => {
+  view({
+    state: slotState(),
+    issues: [testIssue(1, { props: { 'backstube.session': 'https://example.org/s/7' } })],
+  });
+  const link = within(region(m.slots)).getByRole('link', { name: 'https://example.org/s/7' });
+  expect(link.getAttribute('href')).toBe('https://example.org/s/7');
+});
+
+test('a queue shows the running step, kind, base, waiting jobs and the last merge', () => {
+  view({
+    state: loopState({
+      queues: [
+        {
+          repo: 'webapp',
+          target: 'main',
+          paused: false,
+          running: {
+            issue: tid(4),
+            kind: 'issue',
+            step: 'verify',
+            base_sha: '0123456789abcdef',
+            started_at: '2026-11-28T09:59:00Z',
+            verify_started_at: '2026-11-28T09:59:12Z',
+          },
+          pending: [
+            { id: 1, issue: tid(5), kind: 'docs' },
+            { id: 2, issue: tid(6), kind: 'issue' },
+          ],
+          last_merge: { issue: tid(3), new_sha: 'abc', updated_at: '2026-11-28T09:50:12Z' },
+        },
+      ],
+    }),
+  });
+  const queues = region(m.queues);
+  expect(within(queues).getByText('4/6 verify')).toBeTruthy();
+  const text = queues.textContent ?? '';
+  expect(text).toContain(m.base('0123456'));
+  expect(text).toContain(m.verifyFor('1 min'));
+  expect(text).toContain(m.lastMerge(tid(3), '10 min'));
+  const waiting = [...queues.querySelectorAll('ol > li')];
+  expect(waiting.map((li) => within(li as HTMLElement).getByRole('link').textContent)).toEqual([
+    tid(5),
+    tid(6),
+  ]);
+});
+
+test('needs-you lists the reason with a link to the issue tab', () => {
+  view({
+    state: loopState({
+      attention: [
+        { issue: tid(7), kind: 'escalated', reason: 'three rounds failed' },
+        { issue: tid(8), kind: 'merge_approval', reason: 'manual merge' },
+      ],
+    }),
+  });
+  const box = region(m.attention);
+  expect(within(box).getByText('three rounds failed')).toBeTruthy();
+  expect(within(box).getByText(m.attentionEscalated)).toBeTruthy();
+  expect(within(box).getByText(m.attentionMergeApproval)).toBeTruthy();
+  expect(
+    within(box)
+      .getByRole('link', { name: tid(7) })
+      .getAttribute('href'),
+  ).toBe(`/b/acme/issue/${tid(7)}`);
+});
+
+const journal = () =>
+  within(region(m.journal))
+    .queryAllByRole('row')
+    .slice(1)
+    .map((r) =>
+      within(r)
+        .getAllByRole('cell')
+        .map((c) => c.textContent),
+    );
+
+test('the journal shows newest first with time, action, issue, phase, rule and result', () => {
+  view({
+    state: loopState(),
+    journal: [
+      entry(1, { issue: tid(1), action: 'spawn', payload: { phase: 'spec' } }),
+      entry(2, { issue: tid(2), action: 'verify', status: 'failed', rule: 'Merge 4' }),
+    ],
+  });
+  expect(journal()).toEqual([
+    [formatTime(entry(2).created_at), 'verify', tid(2), '', 'Merge 4', m.resultFailed],
+    [formatTime(entry(1).created_at), 'spawn', tid(1), 'spec', 'Dispatch 3.2', m.resultSucceeded],
+  ]);
+});
+
+test('the journal filter narrows the rows to one issue and back', async () => {
+  const user = userEvent.setup();
+  view({
+    state: loopState(),
+    journal: [
+      entry(1, { issue: tid(1) }),
+      entry(2, { issue: tid(2) }),
+      entry(3, { issue: tid(1) }),
+    ],
+  });
+  const select = screen.getByRole('combobox', { name: m.journalFilter });
+  expect(journal()).toHaveLength(3);
+  await user.selectOptions(select, tid(1));
+  expect(journal().map((r) => r[2])).toEqual([tid(1), tid(1)]);
+  await user.selectOptions(select, m.allIssues);
+  expect(journal()).toHaveLength(3);
+});
+
+test('More loads older entries for the active filter', async () => {
+  const user = userEvent.setup();
+  const urls: string[] = [];
+  view({
+    state: loopState(),
+    journal: [entry(5, { issue: tid(1) }), entry(6, { issue: tid(2) })],
+    fetch: async (url) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ events: [entry(2, { issue: tid(1) })] }));
+    },
+  });
+  await user.selectOptions(screen.getByRole('combobox', { name: m.journalFilter }), tid(1));
+  await user.click(screen.getByRole('button', { name: m.more }));
+  expect(urls).toEqual([`/api/b/acme/loop/journal?issue=${tid(1)}`]);
+  expect(journal().map((r) => r[1])).toHaveLength(2);
+  // Die Seite meldete das Ende: kein »Mehr« mehr.
+  expect(screen.queryByRole('button', { name: m.more })).toBeNull();
+});
+
+describe('highlight', () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => vi.useRealTimers());
+
+  test('a changed slot stands out for 1.5 s, then fades', async () => {
+    const t = view({ state: slotState() });
+    const item = () => within(region(m.slots)).getAllByRole('listitem')[0] as HTMLElement;
+    expect(item().dataset.live).toBeUndefined();
+    t.apply({
+      ...slotState(),
+      slots: [
+        { handle: 'bs-w1', role: 'slot', issue: tid(2) },
+        { handle: 'bs-w2', role: 'slot' },
+      ],
+    });
+    expect(item().dataset.live).toBe('fresh');
+    act(() => vi.advanceTimersByTime(HIGHLIGHT_MS - 1));
+    expect(item().dataset.live).toBe('fresh');
+    act(() => vi.advanceTimersByTime(1));
+    expect(item().dataset.live).toBeUndefined();
+  });
+
+  test('a new journal entry stands out, an old one does not', () => {
+    const t = view({ state: loopState(), journal: [entry(1)] });
+    const rows = () => within(region(m.journal)).getAllByRole('row').slice(1);
+    expect(rows().map((r) => r.dataset.live)).toEqual([undefined]);
+    act(() => t.loop.appendJournal([entry(2)]));
+    expect(rows().map((r) => r.dataset.live)).toEqual(['fresh', undefined]);
+    act(() => vi.advanceTimersByTime(HIGHLIGHT_MS));
+    expect(rows().map((r) => r.dataset.live)).toEqual([undefined, undefined]);
+  });
+});
+
+test('the texts come in German', () => {
+  setLocale('de');
+  view({
+    state: loopState({
+      paused: { all: true, repos: [] },
+      slots: [{ handle: 'bs-w2', role: 'slot' }],
+    }),
+  });
+  expect(screen.getByText('Loop läuft')).toBeTruthy();
+  expect(screen.getByText('letzter Tick vor 12 s')).toBeTruthy();
+  expect(screen.getByText('pausiert')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Weiter' })).toBeTruthy();
+  expect(screen.getByText('frei')).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Braucht dich' })).toBeTruthy();
+});
+
+test('the texts come in English', () => {
+  setLocale('en');
+  view({ state: loopState() });
+  expect(screen.getByText('Loop running')).toBeTruthy();
+  expect(screen.getByText('last tick 12 s ago')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Needs you' })).toBeTruthy();
+});

@@ -1,0 +1,103 @@
+/**
+ * Prüfstand für den Tab Loop: die echte `LoopView` mit Router, Issue-Store, einem echten `Writes`
+ * (dessen `call` ein Mock ist) und einem `LoopStore`, den der Test über `apply` füttert. Die Uhr ist
+ * fest; keine Anzeige hängt an der Wanduhr.
+ */
+import type { JournalEvent, LoopState } from '@backe/loop/read-model-types.ts';
+import type { IssueJson } from '@backe/ui/api.ts';
+import { act, cleanup, render } from '@testing-library/react';
+import { vi } from 'vitest';
+import { Router, RouterContext } from '../app/router.ts';
+import { LoopStore } from '../data/loop-store.ts';
+import { Store } from '../data/store.ts';
+import { StoreContext } from '../data/store-context.tsx';
+import { WriteContext } from '../data/write-context.tsx';
+import { Writes } from '../data/writes.ts';
+import type { Clock } from '../lib/use-now.ts';
+import LoopView from '../views/LoopView.tsx';
+import { testState } from './state.ts';
+
+export const call = vi.fn<(name: string, args: unknown) => Promise<unknown>>();
+
+/** Der feste Zeitpunkt der Tests. */
+export const NOW = Date.parse('2026-11-28T10:00:12Z');
+export const clock: Clock = { now: () => NOW };
+
+export function registerLoopViewHarness(): void {
+  beforeEach(() => {
+    call.mockReset();
+    call.mockResolvedValue({ paused: { all: true, repos: [] } });
+  });
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
+}
+
+export function loopState(over: Partial<LoopState> = {}): LoopState {
+  return {
+    instance: { running: true, host: 'h', pid: 1, last_tick: '2026-11-28T10:00:00Z' },
+    paused: { all: false, repos: [] },
+    orders: [],
+    workflows: { default: ['spec', 'build'] },
+    limits: { review_rounds: 3, integrate_rounds: 2 },
+    scope: [],
+    slots: [],
+    runs: [],
+    rounds: [],
+    queues: [],
+    attention: [],
+    ...over,
+  };
+}
+
+export function entry(id: number, over: Partial<JournalEvent> = {}): JournalEvent {
+  return {
+    id,
+    tick: 1,
+    issue: null,
+    run: null,
+    action: 'spawn',
+    rule: 'Dispatch 3.2',
+    status: 'succeeded',
+    payload: null,
+    created_at: `2026-11-28T10:00:${String(id).padStart(2, '0')}Z`,
+    ...over,
+  };
+}
+
+export function view(
+  opts: {
+    state?: LoopState | undefined;
+    journal?: JournalEvent[];
+    issues?: IssueJson[];
+    canWrite?: boolean;
+    fetch?: (url: string) => Promise<Response>;
+    backlog?: string;
+  } = {},
+) {
+  const backlog = opts.backlog ?? 'acme';
+  window.history.replaceState(null, '', `/b/${backlog}/loop`);
+  const router = new Router(window);
+  const store = new Store();
+  store.load(testState(opts.issues ?? []));
+  const writes = new Writes(store, {
+    call: call as never,
+    upload: (async () => ({ commit: null })) as never,
+    refresh: async () => {},
+  });
+  const loop = new LoopStore(backlog, opts.fetch as never);
+  if (opts.state !== undefined) loop.apply(opts.state);
+  if (opts.journal !== undefined) loop.appendJournal(opts.journal);
+  const access = { backlog, canWrite: opts.canWrite ?? true, me: 'spw', writes };
+  const result = render(
+    <RouterContext.Provider value={router}>
+      <StoreContext.Provider value={store}>
+        <WriteContext.Provider value={access}>
+          <LoopView backlog={backlog} loop={loop} clock={clock} />
+        </WriteContext.Provider>
+      </StoreContext.Provider>
+    </RouterContext.Provider>,
+  );
+  return { loop, store, router, apply: (s: LoopState) => act(() => loop.apply(s)), ...result };
+}

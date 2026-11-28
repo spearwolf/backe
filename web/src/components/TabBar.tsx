@@ -12,6 +12,8 @@ import { SearchBox } from './SearchBox.tsx';
 
 type Props = {
   backlog: string;
+  /** Hat das Backlog eine Loop-Config (ui.md §2.18), steht der Tab Loop da. */
+  loopPresent?: boolean;
   route: Route;
   tabs: TabModel;
   onClose: (id: string) => void;
@@ -24,7 +26,8 @@ const tabId = (key: string) => `backe-tab-${key}`;
 
 /** ID des gewählten Tabs, `undefined` ohne gewählten Tab (Settings). */
 export function selectedTabId(route: Route): string | undefined {
-  if (route.kind === 'backlog' || route.kind === 'board') return tabId(route.kind);
+  if (route.kind === 'backlog' || route.kind === 'board' || route.kind === 'loop')
+    return tabId(route.kind);
   if (route.kind === 'issue') return tabId(`issue-${route.id}`);
   return undefined;
 }
@@ -38,19 +41,21 @@ const TAB = 'flex h-9 shrink-0 items-center -mb-px rounded-t-md border border-b-
 const SELECTED = 'border-foreground/60 bg-background font-semibold';
 const IDLE = 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground';
 
-export function TabBar({ backlog, route, tabs, onClose }: Props) {
+export function TabBar({ backlog, loopPresent = false, route, tabs, onClose }: Props) {
   const ids = useSignal(tabs.issues);
   const router = useRouter();
   const go = useLinkClick();
   const backlogHref = routeHref({ kind: 'backlog', backlog }) + useSignal(tabs.backlogSearch);
   const boardHref = routeHref({ kind: 'board', backlog });
+  const loopHref = routeHref({ kind: 'loop', backlog });
   const settingsHref = routeHref({ kind: 'settings', backlog, section: undefined });
   // In der Tab-Folge steht der gewählte Tab; ohne ihn (Settings, Issue-Tab noch nicht offen) Backlog.
   let focusable = 'backlog';
   if (route.kind === 'board') focusable = 'board';
+  else if (route.kind === 'loop' && loopPresent) focusable = 'loop';
   else if (route.kind === 'issue' && ids.includes(route.id)) focusable = `issue-${route.id}`;
 
-  const fixed = (kind: 'backlog' | 'board', href: string, label: string) => (
+  const fixed = (kind: 'backlog' | 'board' | 'loop', href: string, label: string) => (
     <a
       role="tab"
       id={tabId(kind)}
@@ -121,6 +126,7 @@ export function TabBar({ backlog, route, tabs, onClose }: Props) {
       >
         {fixed('backlog', backlogHref, m.tabBacklog)}
         {fixed('board', boardHref, m.tabBoard)}
+        {loopPresent && fixed('loop', loopHref, m.tabLoop)}
         {ids.map((id) => (
           <IssueTab
             key={id}
