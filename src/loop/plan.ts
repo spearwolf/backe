@@ -29,7 +29,10 @@ export const RULES: readonly Rule[] = [
   claim,
 ];
 
-/** Was eine Aktion am Issue bucht, so wie eine spätere Aktion desselben Ticks es vorfindet. */
+/**
+ * Was eine Aktion am Issue bucht, so wie eine spätere Aktion desselben Ticks es vorfindet. Jede Art
+ * steht hier ausdrücklich: Eine neue Aktion, die bucht, darf die Kette nicht still übergehen.
+ */
 function afterBooking(e: Expect, a: Action): Expect {
   switch (a.kind) {
     case 'book_crash':
@@ -39,8 +42,22 @@ function afterBooking(e: Expect, a: Action): Expect {
     case 'kill':
     case 'close_run':
       return a.attempts === undefined ? e : { ...e, attempts: a.attempts };
-    default:
+    // Folgt im selben Tick keine Aktion desselben Issues (Regeln überspringen `touched`), oder
+    // sie bucht nichts, das eine spätere Aktion vorfände.
+    case 'sync_slot':
+    case 'escalate':
+    case 'resume':
+    case 'restart':
+    case 'requeue_job':
+    case 'start_phase':
+    case 'enqueue_merge':
+    case 'hold':
+    case 'claim':
       return e;
+    default: {
+      const unreachable: never = a;
+      return unreachable;
+    }
   }
 }
 
