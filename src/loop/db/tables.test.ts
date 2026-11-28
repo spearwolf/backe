@@ -60,6 +60,15 @@ describe('runs', () => {
     });
   });
 
+  test('insertRun übernimmt eine vorgegebene ID', async () => {
+    const db = await open();
+    expect(insertRun(db, { ...runInput('bk-a'), id: 'bs-bk-a-build-7' }).id).toBe(
+      'bs-bk-a-build-7',
+    );
+    expect(listRuns(db).map((r) => r.id)).toEqual(['bs-bk-a-build-7']);
+    expect(insertRun(db, runInput('bk-a')).id).toBe('bs-bk-a-build-1');
+  });
+
   test('listRuns filtert nach Status und Issue', async () => {
     const db = await open();
     const a = insertRun(db, runInput('bk-a'));

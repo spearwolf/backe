@@ -1,0 +1,460 @@
+import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
+import { BackeError } from '../core/errors.ts';
+import type { Issue } from '../core/schemas.ts';
+import { setLocale } from '../i18n/locale.ts';
+import { editIssue } from '../services/issues.ts';
+import { openSnapshot } from '../services/read.ts';
+import { type SyncDeps, syncNow } from '../services/sync.ts';
+import { insertMergeJob, kvGet, kvSet, listMergeJobs, listRuns } from './db/tables.ts';
+import { type Engine, planOnce, startEngine } from './engine.ts';
+import { instanceStatus } from './instance.ts';
+import { readJournal } from './journal.ts';
+import type { HarnessRuntime, Runtimes, SpawnSpec } from './runtime/types.ts';
+import { backstubeView } from './workflows.ts';
+
+const noSpawn = { sleep: async () => {}, spawn: () => {} };
+/** Die Instanz-Prüfung ohne Boot-Grenze: Die Testuhr liegt vor dem echten Boot. */
+const lock = { bootTime: 0 };
+const TASK = 'backstube.workflow=task';
+
+let f: LoopFixture;
+let clock: number;
+let engines: Engine[];
+
+const now = () => new Date(clock);
+const advance = (ms: number) => {
+  clock += ms;
+};
+
+async function fixture(script?: (spec: SpawnSpec) => FakeStep): Promise<void> {
+  f = await loopFixture({
+    slots: ['bs-w1'],
+    script: script ?? (() => ({ kind: 'hang' })),
+  });
+}
+
+beforeEach(async () => {
+  clock = Date.parse('2026-06-01T10:00:00.000Z');
+  engines = [];
+  await fixture();
+});
+
+afterEach(async () => {
+  for (const e of engines) await e.stop();
+  await f.runtime.settle();
+  expect(f.runtime.errors).toEqual([]);
+});
+
+async function start(over: { sync?: SyncDeps; runtimes?: Runtimes } = {}): Promise<Engine> {
+  const engine = await startEngine({
+    homes: f.b.homes,
+    env: f.b.env,
+    backlog: 'acme',
+    runtimes: { acp: f.runtime },
+    now,
+    lock,
+    sync: noSpawn,
+    ...over,
+  });
+  engines.push(engine);
+  return engine;
+}
+
+async function stop(engine: Engine): Promise<void> {
+  await engine.stop();
+  engines = engines.filter((e) => e !== engine);
+}
+
+/** Ein Issue, das `bs-w1` hält, im Workflow `task`; danach gepusht, damit `backstube` es sieht. */
+async function heldIssue(props: string[] = []): Promise<string> {
+  const id = await f.issue({
+    title: 'held',
+    assignee: 'bs-w1',
+    state: 'in_progress',
+    props: [TASK, ...props],
+  });
+  await syncNow(await f.b.context(), noSpawn);
+  return id;
+}
+
+async function seen(role: string, id: string): Promise<Issue> {
+  const { snapshot } = await openSnapshot(await f.as(role));
+  return snapshot.issues.get(id)?.data as Issue;
+}
+
+/** `state.db` weg, wie nach einem Verlust (`backstube.md §2.9.4`). */
+async function loseStateDb(): Promise<void> {
+  f.db.close();
+  for (const suffix of ['', '-wal', '-shm']) await rm(f.paths.stateDb + suffix, { force: true });
+}
+
+const journal = (e: Engine) => readJournal(e.deps.db, { limit: 100 }).events.reverse();
+
+describe('startEngine', () => {
+  test('a second start on the same backlog conflicts; stop releases the instance', async () => {
+    const first = await start();
+    const error = await start().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BackeError);
+    expect((error as BackeError).code).toBe('conflict');
+    expect(instanceStatus(first.deps.db, lock)).toMatchObject({ running: true, pid: process.pid });
+
+    await stop(first);
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+    await start();
+  });
+
+  test('without config.jsonc it fails with not_found and points to backe loop init', async () => {
+    setLocale('en');
+    await rm(f.paths.config);
+    const error = (await start().catch((e: unknown) => e)) as BackeError;
+    expect(error.code).toBe('not_found');
+    expect(error.message).toContain(f.paths.config);
+    expect(error.hint).toContain('backe loop init');
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+  });
+
+  test('merge jobs on running go back to pending, journalled as recovery', async () => {
+    insertMergeJob(f.db, {
+      issue_id: 'bk-x',
+      repo: 'r',
+      target: 'default',
+      branch: 'b',
+      status: 'running',
+    });
+    const engine = await start();
+    expect(listMergeJobs(engine.deps.db)[0]?.status).toBe('pending');
+    expect(
+      journal(engine)
+        .filter((e) => e.action === 'requeue_job')
+        .map((e) => [e.rule, e.status]),
+    ).toEqual([
+      ['recovery', 'started'],
+      ['recovery', 'succeeded'],
+    ]);
+  });
+
+  test('a failure during recovery releases the instance; the next start still reconstructs', async () => {
+    const id = await heldIssue(['backstube.status=running']);
+    await loseStateDb();
+    const boom = new Error('boom');
+    const error = await start({
+      sync: {
+        ...noSpawn,
+        hooks: {
+          afterFetch: async () => {
+            throw boom;
+          },
+        },
+      },
+    }).catch((e: unknown) => e);
+    expect(error).toBe(boom);
+    const engine = await start();
+    expect(listRuns(engine.deps.db).map((r) => r.issue_id)).toEqual([id]);
+  });
+});
+
+describe('restart of the Backstube', () => {
+  test('stop ends the sessions, the runs stay running and the next start restarts the phase', async () => {
+    const id = await heldIssue();
+    const first = await start();
+    const t1 = await first.tick();
+    expect(t1.actions.map((a) => [a.rule, a.kind])).toEqual([['3.1', 'start_phase']]);
+    const [run] = listRuns(first.deps.db);
+    await stop(first);
+
+    expect(f.runtime.killed).toEqual([run?.handle]);
+    expect(listRuns(f.db)[0]?.status).toBe('running');
+
+    advance(60_000);
+    const second = await start();
+    const t2 = await second.tick();
+    expect(t2.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: run?.id }]);
+    expect(f.runtime.spawned).toHaveLength(2);
+    const runs = listRuns(second.deps.db);
+    expect(runs.map((r) => r.status)).toEqual(['killed', 'running']);
+    expect(backstubeView(await seen('backstube', id)).attempts).toBe(0);
+  });
+
+  test('stop releases the instance although a kill fails; a second stop does nothing', async () => {
+    await heldIssue();
+    const boom = new Error('kill failed');
+    const runtime: HarnessRuntime = {
+      spawn: (spec) => f.runtime.spawn(spec),
+      alive: (handle) => f.runtime.alive(handle),
+      kill: async () => {
+        throw boom;
+      },
+      link: (handle) => f.runtime.link(handle),
+      list: () => f.runtime.list(),
+      onExit: (listener) => f.runtime.onExit(listener),
+    };
+    const engine = await start({ runtimes: { acp: runtime } });
+    await engine.tick();
+    engines = [];
+
+    await expect(engine.stop()).rejects.toBe(boom);
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+    await expect(engine.stop()).resolves.toBeUndefined();
+    await f.runtime.kill((await f.runtime.list())[0] as string);
+  });
+
+  test('after a lost state.db the first tick restarts a running phase without booking an attempt', async () => {
+    const id = await heldIssue([
+      'backstube.phase=run',
+      'backstube.status=running',
+      'backstube.session=bs-lost-run-3',
+      'backstube.attempts:=1',
+    ]);
+    await loseStateDb();
+
+    const engine = await start();
+    expect(listRuns(engine.deps.db)).toMatchObject([
+      {
+        id: 'bs-lost-run-3',
+        issue_id: id,
+        phase: 'run',
+        slot: 'bs-w1',
+        harness: 'fake',
+        handle: null,
+        status: 'running',
+        started_at: '1970-01-01T00:00:00.000Z',
+      },
+    ]);
+
+    const t = await engine.tick();
+    expect(t.actions).toMatchObject([{ rule: '2.8', kind: 'restart', run: 'bs-lost-run-3' }]);
+    expect(f.runtime.spawned).toHaveLength(1);
+    const issue = backstubeView(await seen('backstube', id));
+    expect(issue.attempts).toBe(1);
+    expect(issue.status).toBe('running');
+    expect(listRuns(engine.deps.db).map((r) => r.status)).toEqual(['killed', 'running']);
+  });
+
+  test('the reconstruction takes the identity and phase of the current phase', async () => {
+    const review = await f.issue({
+      title: 'in review',
+      assignee: 'bs-w1',
+      state: 'review',
+      props: ['backstube.workflow=direct', 'backstube.phase=review', 'backstube.status=running'],
+    });
+    const lost = await f.issue({
+      title: 'unknown workflow',
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      props: ['backstube.workflow=nope', 'backstube.status=running'],
+    });
+    await f.issue({
+      title: 'not running',
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      props: [TASK, 'backstube.status=done'],
+    });
+    await f.issue({ title: 'not held', state: 'in_progress', props: ['backstube.status=running'] });
+    await syncNow(await f.b.context(), noSpawn);
+    await loseStateDb();
+
+    const engine = await start();
+    const runs = listRuns(engine.deps.db);
+    expect(runs.map((r) => [r.id, r.issue_id, r.phase, r.slot, r.harness])).toEqual(
+      expect.arrayContaining([
+        [`bs-${review}-review-1`, review, 'review', 'bs-review', 'fake'],
+        [`bs-${lost}--1`, lost, '', 'bs-w1', null],
+      ]),
+    );
+    expect(runs).toHaveLength(2);
+    expect(
+      journal(engine)
+        .filter((e) => e.action === 'reconstruct_run' && e.status === 'succeeded')
+        .map((e) => e.rule),
+    ).toEqual(['recovery', 'recovery']);
+
+    const t = await engine.tick();
+    expect(t.actions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ rule: '2.8', kind: 'hold', issue: lost })]),
+    );
+  });
+});
+
+describe('tick', () => {
+  test('counts the tick, writes heartbeat and last_tick for live runs', async () => {
+    await heldIssue();
+    const engine = await start();
+    expect((await engine.tick()).tick).toBe(1);
+    advance(5_000);
+    const t2 = await engine.tick();
+    expect(t2).toEqual({ tick: 2, actions: [], again: false });
+    expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(now().toISOString());
+    expect(kvGet(engine.deps.db, 'tick')).toBe('2');
+    expect(kvGet(engine.deps.db, 'last_tick')).toBe(now().toISOString());
+  });
+
+  test('a BackeError from the sync is journalled and the tick goes on with the local state', async () => {
+    const id = await heldIssue();
+    let calls = 0;
+    const engine = await start({
+      sync: {
+        ...noSpawn,
+        hooks: {
+          afterFetch: async () => {
+            calls += 1;
+            if (calls === 1) throw new BackeError('unexpected', 'offline');
+          },
+        },
+      },
+    });
+    const t = await engine.tick();
+    expect(t.actions).toMatchObject([{ rule: '3.1', kind: 'start_phase', issue: id }]);
+    expect(f.runtime.spawned).toHaveLength(1);
+    const sync = journal(engine).filter((e) => e.action === 'sync');
+    expect(sync.map((e) => [e.rule, e.status])).toEqual([['recovery', 'failed']]);
+    expect(JSON.parse(sync[0]?.payload_json ?? '{}')).toEqual({
+      error: { code: 'unexpected', message: 'offline' },
+    });
+  });
+
+  test('any other error from the sync stops the tick', async () => {
+    await heldIssue();
+    const boom = new Error('boom');
+    const engine = await start({
+      sync: {
+        ...noSpawn,
+        hooks: {
+          afterFetch: async () => {
+            throw boom;
+          },
+        },
+      },
+    });
+    await expect(engine.tick()).rejects.toBe(boom);
+    expect(f.runtime.spawned).toEqual([]);
+  });
+
+  test('again is set when the tick ended a session; the exit only notifies', async () => {
+    await fixture((spec) => ({
+      kind: 'finish',
+      write: async (ctx) => {
+        await editIssue(ctx, spec.issue, { props: ['backstube.status=done'] });
+      },
+    }));
+    await heldIssue();
+    const engine = await start();
+    const exits: string[] = [];
+    engine.onExit((handle) => exits.push(handle));
+
+    expect((await engine.tick()).again).toBe(false);
+    await f.runtime.settle();
+    const [run] = listRuns(engine.deps.db);
+    expect(exits).toEqual([run?.handle]);
+    expect(run?.status).toBe('running');
+
+    advance(1_000);
+    const t = await engine.tick();
+    expect(t.again).toBe(true);
+    expect(t.actions.map((a) => a.kind)).toEqual(expect.arrayContaining(['sync_slot']));
+  });
+
+  test('every tenth tick runs the reaper', async () => {
+    // Der Owner pusht die Rollen, wie `backe loop init` es tut.
+    await syncNow(await f.b.context(), noSpawn);
+    const engine = await start();
+    const orphan = await f.runtime.spawn({
+      run: 'gone',
+      issue: 'bk-gone',
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+    });
+    kvSet(engine.deps.db, 'tick', '8');
+    await engine.tick();
+    expect(f.runtime.killed).toEqual([]);
+    await engine.tick();
+    expect(f.runtime.killed).toEqual([orphan]);
+    expect(journal(engine).find((e) => e.action === 'kill')?.rule).toBe('reaper');
+  });
+
+  test('the start runs the reaper once', async () => {
+    const orphan = await f.runtime.spawn({
+      run: 'gone',
+      issue: 'bk-gone',
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+    });
+    await start();
+    expect(f.runtime.killed).toEqual([orphan]);
+  });
+});
+
+describe('planOnce', () => {
+  test('plans without instance and without creating a missing state.db', async () => {
+    const id = await heldIssue();
+    await loseStateDb();
+    const actions = await planOnce({
+      homes: f.b.homes,
+      env: f.b.env,
+      backlog: 'acme',
+      now,
+      sync: noSpawn,
+    });
+    expect(actions).toMatchObject([{ rule: '3.1', kind: 'start_phase', issue: id }]);
+    expect(existsSync(f.paths.stateDb)).toBe(false);
+    expect(f.runtime.spawned).toEqual([]);
+  });
+
+  test('writes nothing into an existing state.db', async () => {
+    await heldIssue();
+    const actions = await planOnce({
+      homes: f.b.homes,
+      env: f.b.env,
+      backlog: 'acme',
+      runtimes: { acp: f.runtime },
+      now,
+      sync: noSpawn,
+    });
+    expect(actions.map((a) => a.kind)).toEqual(['start_phase']);
+    expect(kvGet(f.db, 'tick')).toBeUndefined();
+    expect(kvGet(f.db, 'instance')).toBeUndefined();
+    expect(readJournal(f.db, { limit: 10 }).events).toEqual([]);
+    expect(listRuns(f.db)).toEqual([]);
+  });
+
+  test('goes on with the local state when the sync fails', async () => {
+    const id = await heldIssue();
+    const actions = await planOnce({
+      homes: f.b.homes,
+      env: f.b.env,
+      backlog: 'acme',
+      now,
+      sync: {
+        ...noSpawn,
+        hooks: {
+          afterFetch: async () => {
+            throw new BackeError('unexpected', 'offline');
+          },
+        },
+      },
+    });
+    expect(actions).toMatchObject([{ kind: 'start_phase', issue: id }]);
+  });
+
+  test('without config.jsonc it fails with not_found', async () => {
+    await rm(f.paths.config);
+    const error = (await planOnce({ homes: f.b.homes, env: f.b.env, backlog: 'acme' }).catch(
+      (e: unknown) => e,
+    )) as BackeError;
+    expect(error.code).toBe('not_found');
+  });
+});

@@ -1,0 +1,384 @@
+/**
+ * Die Engine der Backstube: Start mit Instanz und Wiederaufnahme (`backstube.md §2.9.1`,
+ * §2.9.4), der Tick aus §2.9.3 Punkt 1–4 und das Ende, mit dem die Worker-Sessions enden
+ * (§2.3.1 »Vordergrund oder Dienst«). Wann getickt wird, entscheidet der Aufrufer.
+ */
+import { hostname } from 'node:os';
+import type { DatabaseSync } from 'node:sqlite';
+import type { LockOptions } from '../context/lock.ts';
+import type { Env, Homes } from '../context/paths.ts';
+import { type ResolvedContext, resolveContext } from '../context/resolve.ts';
+import { BackeError } from '../core/errors.ts';
+import type { Issue } from '../core/schemas.ts';
+import type { ClaimDeps } from '../services/claim.ts';
+import { openSnapshot } from '../services/read.ts';
+import { syncNow } from '../services/sync.ts';
+import { ensureWorkingCopy } from '../services/working-copy.ts';
+import type { Action } from './actions.ts';
+import { type LoopConfig, readLoopConfig } from './config.ts';
+import { openMemoryStateDb, openStateDb, openStateDbReadOnly } from './db/open.ts';
+import {
+  insertRun,
+  kvDelete,
+  kvGet,
+  kvIncr,
+  kvSet,
+  listMergeJobs,
+  listRuns,
+  type RunInsert,
+  updateMergeJob,
+  updateRun,
+} from './db/tables.ts';
+import { m } from './engine.messages.ts';
+import { type EngineDeps, executeAction } from './execute.ts';
+import { acquireInstance, releaseInstance } from './instance.ts';
+import { journaled, journalFailed } from './journal.ts';
+import { type LoopPaths, loopPaths } from './paths.ts';
+import { planTick } from './plan.ts';
+import { reap } from './reaper.ts';
+import { identityOf, isHeld } from './rules/shared.ts';
+import type { HarnessRuntime, Runtimes } from './runtime/types.ts';
+import { buildSnapshot } from './snapshot.ts';
+import { scratchWorkdirs } from './workdirs.ts';
+import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from './workflows.ts';
+
+/**
+ * Ergebnis eines Ticks. `again`: Der Tick hat eine Session beendet, einen Run geschlossen oder
+ * eine Slot-Kopie gesynct; die Folgephase startet erst im nächsten Tick, der darum gleich folgen
+ * soll.
+ */
+export type TickResult = { tick: number; actions: Action[]; again: boolean };
+
+export type Engine = {
+  deps: EngineDeps;
+  tick(): Promise<TickResult>;
+  /** Beendet die lebenden Sessions (ihre Runs bleiben `running`), gibt die Instanz frei. */
+  stop(): Promise<void>;
+  /**
+   * Meldet das Ende einer Session aus einer der Runtimes. Der Listener schließt nichts: Das
+   * Schließen des Runs ist Sache von Regel 2.2 im nächsten Tick. Liefert die Abmeldung.
+   */
+  onExit(listener: (handle: string) => void): () => void;
+};
+
+export type EngineInput = {
+  homes: Homes;
+  env: Env;
+  backlog: string;
+  runtimes: Runtimes;
+  now?: () => Date;
+  lock?: LockOptions;
+  /** Abhängigkeiten der Sync-Runden (Tests: ohne Hintergrundprozess). */
+  sync?: ClaimDeps;
+};
+
+export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock'> & { runtimes?: Runtimes };
+
+const REAP_EVERY = 10;
+
+/** `started_at` eines nach Verlust der `state.db` rekonstruierten Runs: früher als jede Instanz. */
+const LOST_RUN_STARTED_AT = '1970-01-01T00:00:00.000Z';
+
+/**
+ * Steht in `kv`, solange die Rekonstruktion einer neu angelegten `state.db` aussteht; so holt
+ * ein späterer Start sie nach, wenn der erste vorher scheitert.
+ */
+const RECONSTRUCT_KEY = 'reconstruct_runs';
+
+const AGAIN: readonly Action['kind'][] = ['kill', 'close_run', 'sync_slot'];
+
+/**
+ * Kontexte der Rollen, je Rolle einmal aufgelöst. Der cwd ist `BACKE_HOME`, fern jedem Clone:
+ * Sonst bände der Kontext an die Arbeitskopie, in der der Prozess gerade steht. Fehlt die
+ * Arbeitskopie der Rolle, legt `ensureWorkingCopy` sie an. Ein Fehlschlag wird nicht gemerkt.
+ */
+export function roleContexts(
+  homes: Homes,
+  env: Env,
+  backlog: string,
+): (role: string) => Promise<ResolvedContext> {
+  const cache = new Map<string, Promise<ResolvedContext>>();
+  const resolve = (role: string) =>
+    resolveContext({ cwd: homes.backeHome, env, flags: { backlog, as: role } });
+  return (role) => {
+    let ctx = cache.get(role);
+    if (ctx === undefined) {
+      ctx = (async () => {
+        const first = await resolve(role);
+        const wc = first.backlog.workingCopy;
+        if (wc !== undefined && first.backlog.root === wc) return first;
+        await ensureWorkingCopy(first, role);
+        return resolve(role);
+      })();
+      cache.set(role, ctx);
+      ctx.catch(() => cache.delete(role));
+    }
+    return ctx;
+  };
+}
+
+async function loadConfig(paths: LoopPaths): Promise<LoopConfig> {
+  const cfg = await readLoopConfig(paths.config);
+  if (cfg === undefined) {
+    throw new BackeError('not_found', m.noConfig(paths.config), { hint: m.noConfigHint });
+  }
+  return cfg;
+}
+
+function runtimeOf(deps: EngineDeps, harness: string | null): HarnessRuntime | undefined {
+  const kind = harness === null ? undefined : deps.cfg.harnesses[harness]?.runtime;
+  return kind === undefined ? undefined : deps.runtimes[kind];
+}
+
+/**
+ * Sync der Arbeitskopie von `backstube` (§2.9.3 Punkt 1). Ein `BackeError` steht im Journal
+ * (`recovery`), und es geht mit dem lokalen Stand weiter; alles andere wird geworfen.
+ */
+async function syncBackstube(deps: EngineDeps): Promise<void> {
+  const ctx = await deps.as('backstube');
+  try {
+    await syncNow(ctx, deps.sync);
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    journalFailed(deps.db, { tick: deps.tick, action: 'sync', rule: 'recovery' }, error, deps.now);
+  }
+}
+
+/**
+ * Die Run-Zeile eines Issues, dessen Run mit der `state.db` verloren ging: ID aus
+ * `backstube.session`, Phase und Identität der aktuellen Phase (bei `role: reviewer` der
+ * Reviewer), ohne Handle und mit `started_at` vor jeder Instanz. So startet Regel 2.8 die Phase
+ * im ersten Tick neu, ohne einen Fehlversuch zu buchen; Regel 2.3 sähe sonst einen Absturz.
+ */
+function lostRun(issue: Issue, deps: EngineDeps, taken: Set<string>): RunInsert {
+  const view = backstubeView(issue);
+  const plan = resolveStart(issue, undefined, deps.cfg, deps.workflows);
+  const known = 'hold' in plan ? undefined : plan;
+  const session = view.session !== undefined && !taken.has(view.session) ? view.session : undefined;
+  return {
+    ...(session === undefined ? {} : { id: session }),
+    issue_id: issue.id as string,
+    phase: known?.phase.name ?? view.phase ?? '',
+    slot: known === undefined ? (issue.assignee as string) : identityOf(known, issue, deps.cfg),
+    harness: known === undefined || known.harness === '' ? null : known.harness,
+    // Das Verzeichnis bereitet der Neustart neu vor.
+    cwd: '',
+    handle: null,
+    status: 'running',
+    started_at: LOST_RUN_STARTED_AT,
+    heartbeat_at: LOST_RUN_STARTED_AT,
+  };
+}
+
+/**
+ * Rekonstruiert `runs` nach einer neu angelegten `state.db` (§2.9.4): je gehaltenem Issue auf
+ * `backstube.status: running` ohne Run eine Zeile nach `lostRun`. Aufträge, Fingerprints und
+ * Journal sind verloren; `backstube.round` und `backstube.attempts` stehen im Backlog.
+ */
+async function reconstructRuns(deps: EngineDeps): Promise<void> {
+  await syncBackstube(deps);
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  const known = listRuns(deps.db);
+  const taken = new Set(known.map((r) => r.id));
+  const withRun = new Set(known.map((r) => r.issue_id));
+  for (const [id, stored] of snapshot.issues) {
+    const issue = stored.data;
+    if (!isHeld(issue, deps.cfg) || backstubeView(issue).status !== 'running') continue;
+    if (withRun.has(id)) continue;
+    const row = lostRun(issue, deps, taken);
+    const entry = {
+      tick: deps.tick,
+      action: 'reconstruct_run',
+      rule: 'recovery',
+      issue_id: id,
+      payload: row,
+    } as const;
+    const run = await journaled(deps.db, entry, async () => insertRun(deps.db, row), {
+      now: deps.now,
+    });
+    taken.add(run.id);
+  }
+}
+
+/**
+ * Wiederaufnahme nach §2.9.4: Merge-Jobs auf `running` gehen auf `pending`; nach einer neuen
+ * `state.db` folgt die Rekonstruktion der Runs. Runs auf `running` gleicht Regel 2.8 ab.
+ */
+async function recover(deps: EngineDeps): Promise<void> {
+  for (const job of listMergeJobs(deps.db, { status: ['running'] })) {
+    const entry = {
+      tick: deps.tick,
+      action: 'requeue_job',
+      rule: 'recovery',
+      payload: { job: job.id },
+    } as const;
+    await journaled(
+      deps.db,
+      entry,
+      async () => updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now()),
+      { now: deps.now },
+    );
+  }
+  if (kvGet(deps.db, RECONSTRUCT_KEY) === undefined) return;
+  await reconstructRuns(deps);
+  kvDelete(deps.db, RECONSTRUCT_KEY);
+}
+
+/** `heartbeat_at` der Runs, deren Session im Snapshot lebte und die noch auf `running` stehen. */
+function heartbeat(deps: EngineDeps, live: Set<string>): void {
+  const stamp = deps.now().toISOString();
+  for (const run of listRuns(deps.db, { status: ['running'] })) {
+    if (live.has(run.id)) updateRun(deps.db, run.id, { heartbeat_at: stamp });
+  }
+}
+
+/** Ein Tick nach §2.9.3: Sync, Snapshot, Plan, Aktionen, Heartbeats; jeder zehnte mit Reaper. */
+async function runTick(deps: EngineDeps): Promise<TickResult> {
+  const tick = kvIncr(deps.db, 'tick');
+  deps.tick = tick;
+  await syncBackstube(deps);
+  const snapshot = await buildSnapshot(deps, tick);
+  const actions = planTick(snapshot, { now: deps.now(), cfg: deps.cfg, workflows: deps.workflows });
+  let again = false;
+  for (const a of actions) {
+    if ((await executeAction(a, deps)) && AGAIN.includes(a.kind)) again = true;
+  }
+  heartbeat(deps, snapshot.live);
+  if (tick % REAP_EVERY === 0) await reap(deps);
+  kvSet(deps.db, 'last_tick', deps.now().toISOString());
+  return { tick, actions, again };
+}
+
+function releaseAndClose(db: DatabaseSync): void {
+  releaseInstance(db, process.pid);
+  db.close();
+}
+
+/** Beendet die lebenden Sessions; die Runs bleiben `running` für Regel 2.8 des nächsten Starts. */
+async function killSessions(deps: EngineDeps): Promise<unknown> {
+  let first: unknown;
+  for (const run of listRuns(deps.db, { status: ['running'] })) {
+    const runtime = runtimeOf(deps, run.harness);
+    if (run.handle === null || runtime === undefined) continue;
+    try {
+      if (await runtime.alive(run.handle)) await runtime.kill(run.handle);
+    } catch (error) {
+      first ??= error;
+    }
+  }
+  return first;
+}
+
+/**
+ * Startet die Engine: Config (fehlt sie, `not_found` mit Hinweis auf `backe loop init`),
+ * `state.db`, die Instanz dieses Hosts, Wiederaufnahme und ein Reaper-Lauf. Scheitert etwas nach
+ * der Instanz, wird sie wieder freigegeben.
+ */
+export async function startEngine(input: EngineInput): Promise<Engine> {
+  const now = input.now ?? (() => new Date());
+  const paths = loopPaths(input.homes, input.backlog);
+  const cfg = await loadConfig(paths);
+  const workflows: Map<string, WorkflowDef> = resolveWorkflows(cfg);
+  const { db, fresh } = openStateDb(paths.stateDb);
+  const startedAt = now().toISOString();
+  try {
+    if (fresh) kvSet(db, RECONSTRUCT_KEY, '1');
+    acquireInstance(
+      db,
+      { host: input.lock?.host ?? hostname(), pid: process.pid, started_at: startedAt },
+      input.lock,
+    );
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const deps: EngineDeps = {
+    db,
+    cfg,
+    runtimes: input.runtimes,
+    as: roleContexts(input.homes, input.env, input.backlog),
+    instanceStartedAt: startedAt,
+    activeJobs: new Set(),
+    paths,
+    workdirs: scratchWorkdirs(paths),
+    workflows,
+    now,
+    tick: Number(kvGet(db, 'tick') ?? 0),
+    ...(input.sync === undefined ? {} : { sync: input.sync }),
+  };
+  try {
+    await recover(deps);
+    await reap(deps);
+  } catch (error) {
+    releaseAndClose(db);
+    throw error;
+  }
+
+  const listeners = new Set<() => void>();
+  let stopped = false;
+  return {
+    deps,
+    tick: () => runTick(deps),
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      let failure: unknown;
+      try {
+        failure = await killSessions(deps);
+      } finally {
+        for (const off of listeners) off();
+        listeners.clear();
+        releaseAndClose(db);
+      }
+      if (failure !== undefined) throw failure;
+    },
+    onExit(listener) {
+      const offs = Object.values(deps.runtimes).flatMap((r) =>
+        r === undefined ? [] : [r.onExit(listener)],
+      );
+      const off = () => {
+        for (const o of offs) o();
+        listeners.delete(off);
+      };
+      listeners.add(off);
+      return off;
+    },
+  };
+}
+
+/**
+ * Schritte 1 und 2 aus §2.9.3 für `backe loop plan`: Sync, Snapshot, Plan, ohne Instanz und ohne
+ * Ausführung. `state.db` wird nur gelesen; fehlt sie, plant es gegen leere Tabellen im Speicher,
+ * statt sie anzulegen. Runs gelten als von einer früheren Instanz, so wie bei einem Start jetzt.
+ * Ein `BackeError` im Sync lässt mit dem lokalen Stand weiterplanen.
+ */
+export async function planOnce(input: PlanInput): Promise<Action[]> {
+  const now = input.now ?? (() => new Date());
+  const paths = loopPaths(input.homes, input.backlog);
+  const cfg = await loadConfig(paths);
+  const workflows = resolveWorkflows(cfg);
+  const as = roleContexts(input.homes, input.env, input.backlog);
+  try {
+    await syncNow(await as('backstube'), input.sync);
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+  }
+  const db = openStateDbReadOnly(paths.stateDb) ?? openMemoryStateDb();
+  try {
+    const at = now();
+    const snapshot = await buildSnapshot(
+      {
+        db,
+        cfg,
+        runtimes: input.runtimes ?? {},
+        as,
+        instanceStartedAt: at.toISOString(),
+        activeJobs: new Set(),
+      },
+      Number(kvGet(db, 'tick') ?? 0) + 1,
+    );
+    return planTick(snapshot, { now: at, cfg, workflows });
+  } finally {
+    db.close();
+  }
+}

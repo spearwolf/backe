@@ -37,6 +37,14 @@ export function openStateDbReadOnly(path: string): DatabaseSync | undefined {
   return new DatabaseSync(path, { readOnly: true });
 }
 
+/** Leere Datenbank im Speicher mit aktuellem Schema: der Stand ohne `state.db`, ohne Datei. */
+export function openMemoryStateDb(): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  migrate(db);
+  return db;
+}
+
 /** Die geöffnete Datenbank, wenn sie ein lesbares SQLite mit bestandener Integritätsprüfung ist. */
 function openIfHealthy(path: string): DatabaseSync | undefined {
   let db: DatabaseSync | undefined;

@@ -74,12 +74,15 @@ type Derive = (s: BacklogSnapshot) => Operation[];
 /**
  * Führt eine Aktion aus, mit `started` davor und `succeeded`, `skipped` oder `failed` danach. Ein
  * `BackeError` steht dann im Journal und hält die Schleife nicht an; alles andere wird geworfen.
+ * Liefert, ob die Aktion ohne `BackeError` durchlief.
  */
-export async function executeAction(a: Action, deps: EngineDeps): Promise<void> {
+export async function executeAction(a: Action, deps: EngineDeps): Promise<boolean> {
   try {
     await perform(a, deps);
+    return true;
   } catch (error) {
     if (!(error instanceof BackeError)) throw error;
+    return false;
   }
 }
 

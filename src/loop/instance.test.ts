@@ -117,3 +117,47 @@ test('instanceStatus agrees with acquireInstance', async () => {
   kvSet(db, 'instance', '{');
   expect(instanceStatus(db, env(true))).toEqual({ running: false, host: null, pid: null });
 });
+
+test('an entry with a pid of zero or below counts as not live', async () => {
+  const db = await open();
+  for (const pid of [0, -1]) {
+    kvSet(db, 'instance', JSON.stringify({ host: 'h1', pid, started_at: AFTER_BOOT }));
+    expect(instanceStatus(db, env(true)).running).toBe(false);
+    acquireInstance(db, { host: 'h1', pid: 7, started_at: AFTER_BOOT }, env(true));
+    expect(JSON.parse(kvGet(db, 'instance') ?? '{}').pid).toBe(7);
+  }
+});
+
+test('read, check and write run in one write transaction: a racing start conflicts', async () => {
+  const path = join(await tempDir(), 'state.db');
+  const a = openStateDb(path).db;
+  const b = openStateDb(path).db;
+  kvSet(a, 'instance', JSON.stringify({ host: 'h1', pid: 42, started_at: AFTER_BOOT }));
+  let raced: BackeError | undefined;
+  // Während `a` den toten Eintrag prüft, startet `b`: Ohne Transaktion schrieben beide ihren Eintrag.
+  acquireInstance(
+    a,
+    { host: 'h1', pid: 7, started_at: AFTER_BOOT },
+    {
+      ...env(false),
+      isAlive: () => {
+        raced = conflictOf(() =>
+          acquireInstance(b, { host: 'h1', pid: 8, started_at: AFTER_BOOT }, env(false)),
+        );
+        return false;
+      },
+    },
+  );
+  expect(raced?.code).toBe('conflict');
+  expect(raced?.hint).toContain('backe loop status');
+  expect(JSON.parse(kvGet(b, 'instance') ?? '{}').pid).toBe(7);
+});
+
+test('any other error opening the transaction is thrown as is', async () => {
+  const db = await open();
+  db.exec('BEGIN');
+  expect(() =>
+    acquireInstance(db, { host: 'h1', pid: 7, started_at: AFTER_BOOT }, env(true)),
+  ).toThrow(/transaction/);
+  db.exec('ROLLBACK');
+});

@@ -793,7 +793,7 @@ describe('errors', () => {
   test('a BackeError is journalled as failed and does not abort executeAction', async () => {
     await expect(
       executeAction({ rule: '3.1', kind: 'hold', issue: 'bck-zzzzz', reason: 'x' }, deps()),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
 
     const events = journal().filter((e) => e.action === 'hold');
     expect(events.map((e) => e.status)).toEqual(['started', 'failed']);

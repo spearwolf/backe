@@ -63,6 +63,12 @@ function write(
   );
 }
 
+function failure(error: unknown): { error: { code?: string; message: string } } {
+  const code = error instanceof BackeError ? error.code : undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  return { error: { ...(code === undefined ? {} : { code }), message } };
+}
+
 /**
  * Führt `fn` aus: `started` davor, danach `succeeded` mit dem Ergebnis, `skipped` mit dem Grund,
  * wenn `fn` ein `Skipped` liefert, oder `failed` mit dem Fehler; Fehler werden weitergeworfen.
@@ -80,15 +86,7 @@ export async function journaled<T>(
   try {
     result = await fn();
   } catch (error) {
-    const code = error instanceof BackeError ? error.code : undefined;
-    const message = error instanceof Error ? error.message : String(error);
-    write(
-      db,
-      entry,
-      'failed',
-      { error: { ...(code === undefined ? {} : { code }), message } },
-      now(),
-    );
+    write(db, entry, 'failed', failure(error), now());
     throw error;
   }
   if (result instanceof Skipped) write(db, entry, 'skipped', { reason: result.reason }, now());
@@ -104,6 +102,19 @@ export function journalSkip(
   now: () => Date = () => new Date(),
 ): void {
   write(db, entry, 'skipped', { reason }, now());
+}
+
+/**
+ * Hält einen Fehler fest, der außerhalb einer Aktion auftrat (etwa im Sync eines Ticks); der Eintrag
+ * trägt denselben Fehler-Payload wie ein `failed` aus `journaled`.
+ */
+export function journalFailed(
+  db: DatabaseSync,
+  entry: JournalEntry,
+  error: unknown,
+  now: () => Date = () => new Date(),
+): void {
+  write(db, entry, 'failed', failure(error), now());
 }
 
 /** Seite des Journals, neueste zuerst; `next_before` ist nur gesetzt, wenn es weitere ältere Einträge gibt. */

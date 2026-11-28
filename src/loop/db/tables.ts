@@ -134,22 +134,33 @@ function update(
 
 // --- runs ---------------------------------------------------------------
 
-export type RunInsert = Omit<RunRow, 'id' | 'ended_at'>;
+/** `id` gibt nur die Wiederaufnahme vor (`backstube.session` eines verlorenen Runs). */
+export type RunInsert = Omit<RunRow, 'id' | 'ended_at'> & { id?: string };
 export type RunPatch = Partial<Pick<RunRow, 'status' | 'handle' | 'heartbeat_at' | 'ended_at'>>;
 
-/** Legt einen Run an; die ID ist `bs-<issue>-<phase>-<n>` mit dem kleinsten freien `n ≥ 1`. */
-export function insertRun(db: DatabaseSync, row: RunInsert): RunRow {
-  const prefix = `bs-${row.issue_id}-${row.phase}-`;
+/** Die kleinste freie ID `bs-<issue>-<phase>-<n>` mit `n ≥ 1`. */
+function freeRunId(db: DatabaseSync, issue: string, phase: string): string {
+  const prefix = `bs-${issue}-${phase}-`;
   const taken = new Set(
     (
-      db
-        .prepare('SELECT id FROM runs WHERE issue_id = ? AND phase = ?')
-        .all(row.issue_id, row.phase) as { id: string }[]
+      db.prepare('SELECT id FROM runs WHERE issue_id = ? AND phase = ?').all(issue, phase) as {
+        id: string;
+      }[]
     ).map((r) => r.id),
   );
   let n = 1;
   while (taken.has(`${prefix}${n}`)) n++;
-  const full: RunRow = { ...row, id: `${prefix}${n}`, ended_at: null };
+  return `${prefix}${n}`;
+}
+
+/** Legt einen Run an; ohne vorgegebene ID mit der kleinsten freien `bs-<issue>-<phase>-<n>`. */
+export function insertRun(db: DatabaseSync, row: RunInsert): RunRow {
+  const { id, ...rest } = row;
+  const full: RunRow = {
+    ...rest,
+    id: id ?? freeRunId(db, row.issue_id, row.phase),
+    ended_at: null,
+  };
   db.prepare(
     `INSERT INTO runs (id, issue_id, phase, slot, harness, cwd, handle, status, started_at, heartbeat_at, ended_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
