@@ -98,6 +98,8 @@ export type ReadModelInput = {
   backlog: string;
   ctx: ResolvedContext;
   lock?: LockOptions;
+  /** Testhaken: wird nach dem ersten Lesen aus `state.db` aufgerufen (innerhalb der Lese-Transaktion). */
+  afterFirstRead?: () => void;
 };
 
 const SETTLED = ['done', 'cancelled', 'rejected'];
@@ -225,7 +227,7 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
   });
 }
 
-/** Wert aus `kv`, den eine Datenbank im Speicher oder ohne Datei nicht hat. */
+/** `last_tick` aus `kv`; ohne Datenbank oder ohne Eintrag `null`. */
 function lastTick(db: DatabaseSync | undefined): string | null {
   return db === undefined ? null : (kvGet(db, 'last_tick') ?? null);
 }
@@ -246,7 +248,11 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
 
   const db = openStateDbReadOnly(paths.stateDb);
   try {
+    // Eine Lese-Transaktion über alle Tabellen: ein WAL-Snapshot, den ein Commit der Engine
+    // zwischen zwei Abfragen nicht teilt. Der erste SELECT legt ihn fest.
+    db?.exec('BEGIN');
     const allOrders = db === undefined ? [] : listOrders(db);
+    input.afterFirstRead?.();
     const scope = new Set<string>();
     const orders: LoopState['orders'] = [];
     for (const order of allOrders) {
@@ -289,6 +295,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       }),
     };
   } finally {
+    // Schließen beendet die Lese-Transaktion.
     db?.close();
   }
 }

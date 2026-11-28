@@ -1,8 +1,10 @@
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { createIssue, moveIssue } from '../services/issues.ts';
+import { requireRoot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
 import {
   insertFailure,
@@ -287,6 +289,108 @@ describe('readLoopState', () => {
       },
       { repo: 'lib', target: 'dev', paused: true, pending: [other.id] },
     ]);
+  });
+
+  test('reads all tables from one snapshot while the engine commits in between', async () => {
+    const id = await f.issue({ title: 'w', state: 'in_progress', assignee: 'bs-w1' });
+    await syncAll();
+    kvSet(f.db, 'last_tick', 'T1');
+
+    const state = await readLoopState({
+      homes: f.b.homes,
+      backlog,
+      ctx: owner,
+      lock,
+      afterFirstRead: () => {
+        insertRun(f.db, {
+          issue_id: id,
+          phase: 'build',
+          slot: 'bs-w1',
+          harness: 'fake',
+          cwd: '/x',
+          handle: 'h',
+          status: 'running',
+          started_at: '2026-06-01T10:00:00.000Z',
+          heartbeat_at: '2026-06-01T10:00:00.000Z',
+        });
+        kvSet(f.db, 'last_tick', 'T2');
+      },
+    });
+
+    expect(state?.instance.last_tick).toBe('T1');
+    expect(state?.runs).toEqual([]);
+    expect(state?.slots[0]).toEqual({ handle: 'bs-w1', role: 'slot' });
+    expect((await read())?.instance.last_tick).toBe('T2');
+  });
+
+  test('a configured triage identity gets a slot entry with role triage', async () => {
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(f.paths.config, JSON.stringify({ ...raw, triage: 'bs-triage' }));
+    const id = await f.issue({ title: 't', state: 'todo' });
+    await syncAll();
+    insertRun(f.db, {
+      issue_id: id,
+      phase: 'triage',
+      slot: 'bs-triage',
+      harness: 'fake',
+      cwd: '/x',
+      handle: 'h',
+      status: 'running',
+      started_at: '2026-06-01T10:00:00.000Z',
+      heartbeat_at: '2026-06-01T10:00:00.000Z',
+    });
+
+    expect((await read())?.slots.at(-1)).toMatchObject({
+      handle: 'bs-triage',
+      role: 'triage',
+      issue: id,
+      phase: 'triage',
+    });
+  });
+
+  test('a stuck order feeds the scope', async () => {
+    const id = await f.issue({ title: 'x', state: 'todo' });
+    setOrderState(f.db, f.order('issue', id), 'stuck');
+    await syncAll();
+
+    expect((await read())?.scope).toEqual([id]);
+  });
+
+  test('paused.all marks every queue paused', async () => {
+    const id = await f.issue({ title: 'x', state: 'todo' });
+    await syncAll();
+    insertMergeJob(f.db, { issue_id: id, repo: 'app', target: 'main', branch: 'b' });
+    kvSet(f.db, 'paused', JSON.stringify({ all: true, repos: [] }));
+
+    const state = await read();
+
+    expect(state?.paused).toEqual({ all: true, repos: [] });
+    expect(state?.queues[0]?.paused).toBe(true);
+  });
+
+  test('a blocked_by target missing from the backlog raises nothing', async () => {
+    const gone = await f.issue({ title: 'gone', state: 'todo' });
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [gone] });
+    await syncAll();
+    await rm(join(requireRoot(owner), 'issues', gone.slice(3, 5), gone), {
+      recursive: true,
+      force: true,
+    });
+
+    expect((await read())?.attention).toEqual([]);
+  });
+
+  test('last_merge breaks an updated_at tie by the larger job id', async () => {
+    const id = await f.issue({ title: 'x', state: 'todo' });
+    await syncAll();
+    const at = new Date('2026-06-01T10:00:00Z');
+    for (const sha of ['first', 'second']) {
+      const j = insertMergeJob(f.db, { issue_id: id, repo: 'app', target: 'main', branch: 'b' });
+      updateMergeJob(f.db, j.id, { status: 'merged', new_sha: sha }, at);
+    }
+
+    expect((await read())?.queues[0]?.last_merge?.new_sha).toBe('second');
   });
 
   test('a running tick and a reader report the same last_tick and instance', async () => {
