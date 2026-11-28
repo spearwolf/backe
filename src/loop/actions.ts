@@ -29,10 +29,21 @@ export type RuleId =
 
 /**
  * Eine geplante Aktion. `slot` ist bei Starts die Identität der Session: der Slot, der das Issue
- * hält, bzw. `cfg.reviewer` für Phasen mit `role: reviewer`.
+ * hält, bzw. `cfg.reviewer` für Phasen mit `role: reviewer`. Ein Fehlversuch wird genau einmal je
+ * Run gebucht, wenn seine Zeile geschlossen wird: `attempts` an `kill`, `close_run`, `book_crash`
+ * und `stall` ist der neue Stand von `backstube.attempts`.
  */
 export type Action = { rule: RuleId } & (
-  | { kind: 'kill'; issue: string; run: string; handle: string; runStatus: RunStatus }
+  | {
+      kind: 'kill';
+      issue: string;
+      run: string;
+      handle: string;
+      runStatus: RunStatus;
+      /** Neuer Stand von `backstube.attempts`, wenn der Run gescheitert ist. */
+      attempts?: number;
+    }
+  | { kind: 'close_run'; issue: string; run: string; runStatus: RunStatus; attempts?: number }
   | { kind: 'book_crash'; issue: string; run?: string; attempts: number }
   | { kind: 'sync_slot'; issue: string; slot: string }
   | { kind: 'escalate'; issue: string; reason: 'attempts' | 'review_rounds'; count: number }

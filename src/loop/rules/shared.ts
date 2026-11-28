@@ -31,10 +31,10 @@ export function hasSession(s: LoopSnapshot, issueId: string): boolean {
   return sessions(s).some((r) => r.issue_id === issueId);
 }
 
-/** Der jüngste Run eines Issues, gleich welcher Status. */
-export function lastRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
+/** Der jüngste Run eines Issues, gleich welcher Status; bei gleicher Startzeit die größere ID. */
+export function latestRun(runs: readonly RunRow[], issueId: string): RunRow | undefined {
   let last: RunRow | undefined;
-  for (const r of s.runs) {
+  for (const r of runs) {
     if (r.issue_id !== issueId) continue;
     if (
       last === undefined ||
@@ -45,6 +45,39 @@ export function lastRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
     }
   }
   return last;
+}
+
+/** Der jüngste Run eines Issues, gleich welcher Status. */
+export function lastRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
+  return latestRun(s.runs, issueId);
+}
+
+/** Rollen der Backstube, deren Arbeitskopien der Snapshot liest. */
+export function roles(cfg: LoopConfig): Set<string> {
+  return new Set([...cfg.slots, cfg.reviewer, ...(cfg.triage === null ? [] : [cfg.triage])]);
+}
+
+/**
+ * Die Identität, deren Arbeitskopie einen Abschluss zuerst sieht: die des jüngsten Runs (bei
+ * Review-Phasen der Reviewer), sonst der Assignee. Dieselbe Wahl trifft `buildSnapshot` für
+ * `slotViews`.
+ */
+export function viewIdentity(
+  runs: readonly RunRow[],
+  issue: Issue,
+  cfg: LoopConfig,
+): string | undefined {
+  const ran = latestRun(runs, issue.id as string)?.slot;
+  return ran !== undefined && roles(cfg).has(ran) ? ran : issue.assignee;
+}
+
+const SETTLED = ['done', 'failed', 'waiting'];
+
+/** Zeigt die Arbeitskopie der Identität schon einen Abschluss, den `backstube` noch nicht hat? */
+export function settledInView(s: LoopSnapshot, issueId: string): boolean {
+  const seen = s.slotViews.get(issueId);
+  const status = seen === undefined ? undefined : backstubeView(seen).status;
+  return status !== undefined && SETTLED.includes(status);
 }
 
 /** Der jüngste Run, wenn er auf `running` steht und von einer früheren Instanz stammt (Regel 2.8). */

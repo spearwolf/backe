@@ -89,10 +89,73 @@ describe('2.2 phase ended', () => {
       const i = held(A, { status: st, phase: 'build' });
       const r = run(A);
       expect(forIssue(plan(snapshot({ issues: [i], runs: [r] })), A)).toEqual([
-        { rule: '2.2', kind: 'kill', issue: A, run: r.id, handle: 'h-bck-0000a', runStatus: st },
+        {
+          rule: '2.2',
+          kind: 'kill',
+          issue: A,
+          run: r.id,
+          handle: 'h-bck-0000a',
+          runStatus: st,
+          ...(st === 'failed' ? { attempts: 1 } : {}),
+        },
       ]);
     },
   );
+
+  test.each(['done', 'failed', 'waiting'] as const)(
+    'status %s with a dead run still on running → close_run',
+    (st) => {
+      const i = held(A, { status: st, phase: 'build', attempts: 0 });
+      const r = run(A);
+      expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+        {
+          rule: '2.2',
+          kind: 'close_run',
+          issue: A,
+          run: r.id,
+          runStatus: st,
+          ...(st === 'failed' ? { attempts: 1 } : {}),
+        },
+      ]);
+    },
+  );
+
+  test('a failure the worker reported consumes budget and escalates at limits.attempts', () => {
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 1 });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [run(A)] })), A)).toEqual([
+      {
+        rule: '2.2',
+        kind: 'kill',
+        issue: A,
+        run: 'bs-bck-0000a-build-1',
+        handle: 'h-bck-0000a',
+        runStatus: 'failed',
+        attempts: 2,
+      },
+      { rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2 },
+    ]);
+    const dead = snapshot({ issues: [i], runs: [run(A)], live: [] });
+    expect(kinds(forIssue(plan(dead), A))).toEqual(['close_run', 'escalate']);
+  });
+
+  test('a failure is booked once: only the latest run carries attempts', () => {
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 0 });
+    const older = run(A, { id: 'r1', started_at: '2026-06-01T10:10:00.000Z' });
+    const latest = run(A, { id: 'r2' });
+    const actions = forIssue(plan(snapshot({ issues: [i], runs: [older, latest], live: [] })), A);
+    expect(actions).toEqual([
+      { rule: '2.2', kind: 'close_run', issue: A, run: 'r1', runStatus: 'failed' },
+      { rule: '2.2', kind: 'close_run', issue: A, run: 'r2', runStatus: 'failed', attempts: 1 },
+    ]);
+  });
+
+  test('a stale run whose phase already settled is closed, not restarted', () => {
+    const i = held(A, { status: 'done', phase: 'review' });
+    const r = run(A, { started_at: STALE });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+      { rule: '2.2', kind: 'close_run', issue: A, run: r.id, runStatus: 'done' },
+    ]);
+  });
 
   test('status running with a live session → nothing', () => {
     const i = held(A, { status: 'running', phase: 'build' });
@@ -124,6 +187,15 @@ describe('2.8 restart of the Backstube', () => {
     expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toMatchObject([
       { rule: '2.8', kind: 'restart', slot: 'bs-review' },
     ]);
+  });
+
+  test('a stale run whose completion only the slot copy shows → sync_slot, no restart', () => {
+    const i = held(A, { status: 'running', phase: 'build' });
+    const r = run(A, { started_at: STALE });
+    const view = held(A, { status: 'done', phase: 'review' });
+    expect(
+      forIssue(plan(snapshot({ issues: [i], runs: [r], live: [], slotViews: [view] })), A),
+    ).toEqual([{ rule: '2.3', kind: 'sync_slot', issue: A, slot: 'bs-w1' }]);
   });
 
   test('a dead run of this instance is a crash, not a restart', () => {
@@ -173,6 +245,15 @@ describe('2.3 crash', () => {
     expect(forIssue(plan(snapshot({ issues: [i], slotViews: [view] })), A)).toEqual([
       { rule: '2.3', kind: 'sync_slot', issue: A, slot: 'bs-w1' },
     ]);
+  });
+
+  test('a review completion only in the reviewer copy → sync_slot with bs-review', () => {
+    const i = held(A, { status: 'running', phase: 'review' }, { state: 'review' });
+    const r = run(A, { phase: 'review', slot: 'bs-review' });
+    const view = held(A, { status: 'done', phase: 'merge' }, { state: 'review' });
+    expect(
+      forIssue(plan(snapshot({ issues: [i], runs: [r], live: [], slotViews: [view] })), A),
+    ).toEqual([{ rule: '2.3', kind: 'sync_slot', issue: A, slot: 'bs-review' }]);
   });
 
   test('running without a session → book_crash with attempts + 1', () => {
@@ -227,14 +308,14 @@ describe('2.4 budget', () => {
       ],
     });
 
-  test('review rounds reached before a build after »changes« → escalate', () => {
-    expect(forIssue(plan(afterChanges(3)), A)).toEqual([
+  test('the rejection that would raise round to review_rounds escalates instead of a build', () => {
+    expect(forIssue(plan(afterChanges(2)), A)).toEqual([
       { rule: '2.4', kind: 'escalate', issue: A, reason: 'review_rounds', count: 3 },
     ]);
   });
 
   test('below the round limit the build starts with bumpRound', () => {
-    expect(forIssue(plan(afterChanges(2)), A)).toMatchObject([
+    expect(forIssue(plan(afterChanges(1)), A)).toMatchObject([
       {
         rule: '3.1',
         kind: 'start_phase',
@@ -274,7 +355,7 @@ describe('2.5 unblocked', () => {
 
   test('an answered escalation for review rounds resets the round too', () => {
     const s = snapshot({
-      issues: [blocked({ status: 'done', phase: 'build', round: 3 })],
+      issues: [blocked({ status: 'done', phase: 'build', round: 2 })],
       runs: [run(A, { phase: 'review', slot: 'bs-review', status: 'done' })],
       unblockable: [A],
       blockers: [issue('bck-0000x', { state: 'done', creator: 'backstube' })],
@@ -293,8 +374,14 @@ describe('2.5 unblocked', () => {
     expect(forIssue(plan(s), A)).toMatchObject([{ kind: 'resume', resetAttempts: false }]);
   });
 
-  test('outside every order and not held → no resume', () => {
+  test('a slot-assigned issue outside every order is resumed', () => {
     const s = snapshot({ issues: [blocked()], orderIssues: { 1: [] }, unblockable: [A] });
+    expect(kinds(forIssue(plan(s), A))).toEqual(['resume']);
+  });
+
+  test('outside every order and not assigned to a slot → no resume', () => {
+    const i = issue(A, { state: 'blocked', assignee: 'spw', blocked_by: ['bck-0000x'] });
+    const s = snapshot({ issues: [i], orderIssues: { 1: [] }, unblockable: [A] });
     expect(forIssue(plan(s), A)).toEqual([]);
   });
 });

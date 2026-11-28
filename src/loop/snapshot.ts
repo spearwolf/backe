@@ -20,6 +20,7 @@ import {
   type OrderRow,
   type RunRow,
 } from './db/tables.ts';
+import { roles as loopRoles, viewIdentity } from './rules/shared.ts';
 import type { Runtimes } from './runtime/types.ts';
 
 export type LoopSnapshot = {
@@ -39,7 +40,10 @@ export type LoopSnapshot = {
   mergeJobs: MergeJobRow[];
   activeJobs: Set<number>;
   failures: FailureRow[];
-  /** Issue-ID → das Issue, wie es die Arbeitskopie seines Assignees (einer Rolle) sieht. */
+  /**
+   * Issue-ID → das Issue, wie es die Arbeitskopie der Identität seines jüngsten Runs sieht (der
+   * Reviewer bei Review-Phasen), ohne Run die seines Assignees; nur für Rollen.
+   */
   slotViews: Map<string, Issue>;
   paused: { all: boolean; repos: string[] };
 };
@@ -138,7 +142,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     for (const id of ids) issues.set(id, all.get(id) as Issue);
   }
 
-  const roles = new Set([...cfg.slots, cfg.reviewer, ...(cfg.triage === null ? [] : [cfg.triage])]);
+  const roles = loopRoles(cfg);
   for (const [id, issue] of all) {
     if (issue.assignee !== undefined && roles.has(issue.assignee)) issues.set(id, issue);
   }
@@ -159,10 +163,13 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     }
   }
 
+  // Ein Abschluss steht zuerst in der Arbeitskopie der Identität, die die Phase ausgeführt hat.
+  const runs = listRuns(db);
   const byRole = new Map<string, Issue[]>();
   for (const issue of issues.values()) {
-    if (issue.assignee === undefined || !roles.has(issue.assignee)) continue;
-    byRole.set(issue.assignee, [...(byRole.get(issue.assignee) ?? []), issue]);
+    const role = viewIdentity(runs, issue, cfg);
+    if (role === undefined || !roles.has(role)) continue;
+    byRole.set(role, [...(byRole.get(role) ?? []), issue]);
   }
   const slotViews = new Map<string, Issue>();
   for (const [role, assigned] of byRole) {
@@ -173,7 +180,6 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     }
   }
 
-  const runs = listRuns(db);
   return {
     tick,
     instanceStartedAt: deps.instanceStartedAt,

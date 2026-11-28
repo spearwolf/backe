@@ -180,6 +180,28 @@ describe('buildSnapshot', () => {
     expect(backstubeView(snap.slotViews.get(id) as never).status).toBe('done');
   });
 
+  test('slotViews follow the identity of the latest run, not the assignee', async () => {
+    const id = await f.issue({ title: 'x', assignee: 'bs-w1' });
+    f.order('issue', id);
+    insertRun(f.db, {
+      issue_id: id,
+      phase: 'review',
+      slot: 'bs-review',
+      harness: 'fake',
+      cwd: '/x',
+      handle: null,
+      status: 'running',
+      started_at: '2026-01-01T00:00:00.000Z',
+      heartbeat_at: '2026-01-01T00:00:00.000Z',
+    });
+    await syncAll('backstube', 'bs-w1', 'bs-review');
+    await editIssue(await manual('bs-review'), id, { props: ['backstube.status=done'] });
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(backstubeView(snap.slotViews.get(id) as never).status).toBe('done');
+  });
+
   test('unblockable keeps only observed issues', async () => {
     const blocker = await f.issue({ title: 'blocker', state: 'todo' });
     const watched = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });

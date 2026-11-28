@@ -1,26 +1,34 @@
 import type { Action, Rule } from '../actions.ts';
 import { backstubeView } from '../workflows.ts';
-import { sessions } from './shared.ts';
+import { lastRun } from './shared.ts';
 
 /**
  * Regel 2.2 aus `backstube.md §2.9.3`: Phase beendet. Steht `backstube.status` auf `done`,
- * `failed` oder `waiting` und lebt die Session noch, wird sie mit diesem Status beendet.
+ * `failed` oder `waiting`, wird jeder Run auf `running` mit diesem Status geschlossen: eine noch
+ * lebende Session per `kill`, ein toter Run per `close_run`. Geht 2.8 voraus, damit ein Run einer
+ * früheren Instanz, dessen Phase schon abgeschlossen ist, nicht neu startet. Bei `failed` bucht
+ * die Aktion für den jüngsten Run den Fehlversuch (`attempts + 1`); Regel 2.4 sieht ihn im selben
+ * Tick.
  */
 export const phaseEnded: Rule = (s, p) => {
   const out: Action[] = [];
-  for (const r of sessions(s)) {
-    if (p.touched.has(r.issue_id)) continue;
+  for (const r of s.runs) {
+    if (r.status !== 'running' || p.touched.has(r.issue_id)) continue;
     const issue = s.issues.get(r.issue_id);
-    const status = issue === undefined ? undefined : backstubeView(issue).status;
+    if (issue === undefined) continue;
+    const view = backstubeView(issue);
+    const status = view.status;
     if (status !== 'done' && status !== 'failed' && status !== 'waiting') continue;
-    out.push({
-      rule: '2.2',
-      kind: 'kill',
-      issue: r.issue_id,
-      run: r.id,
-      handle: r.handle,
-      runStatus: status,
-    });
+    const booked =
+      status === 'failed' && lastRun(s, r.issue_id)?.id === r.id
+        ? { attempts: view.attempts + 1 }
+        : {};
+    const base = { rule: '2.2', issue: r.issue_id, run: r.id, runStatus: status } as const;
+    out.push(
+      r.handle !== null && s.live.has(r.id)
+        ? { ...base, kind: 'kill', handle: r.handle, ...booked }
+        : { ...base, kind: 'close_run', ...booked },
+    );
   }
   return out;
 };

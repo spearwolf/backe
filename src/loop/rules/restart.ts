@@ -8,6 +8,7 @@ import {
   heldCandidates,
   identityOf,
   orderOf,
+  settledInView,
   staleRun,
 } from './shared.ts';
 
@@ -16,13 +17,15 @@ import {
  * Run eines gehaltenen Issues auf `running` und stammt von einer früheren Instanz, ist seine
  * Session mit ihr geendet: Die aktuelle Phase startet neu, `attempts` bleibt. Ist die Identität
  * belegt, wartet der Neustart auf einen späteren Tick; einen Absturz bucht Regel 2.3 dafür nie.
- * Eine Merge-Phase hat keine Session, dort heißt Neustart: den Job wieder einstellen.
+ * Eine Merge-Phase hat keine Session, dort heißt Neustart: den Job wieder einstellen. Zeigt die
+ * Arbeitskopie der Identität schon einen Abschluss, fehlt nur dessen Sync: Das erledigt 2.3.
  */
 export const restart: Rule = (s, p) => {
   const out: Action[] = [];
   const busy = busyIdentities(s, p.planned);
   for (const [id, issue] of heldCandidates(s, p)) {
     if (backstubeView(issue).status !== 'running' || hasSession(s, id)) continue;
+    if (settledInView(s, id)) continue;
     const stale = staleRun(s, id);
     if (stale === undefined) continue;
     const plan = resolveStart(issue, orderOf(s, id), p.cfg, p.workflows);
