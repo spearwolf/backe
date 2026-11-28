@@ -18,16 +18,17 @@ export function openStateDb(path: string): OpenedStateDb {
   const healthy = existed ? openIfHealthy(path) : undefined;
   if (healthy === undefined && existed) quarantine(path);
   const db = healthy ?? new DatabaseSync(path);
+  let built: boolean;
   try {
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA synchronous = FULL');
     db.exec('PRAGMA foreign_keys = ON');
-    migrate(db);
+    built = migrate(db);
   } catch (error) {
     db.close();
     throw error;
   }
-  return { db, fresh: healthy === undefined };
+  return { db, fresh: built };
 }
 
 /** Lesende Verbindung; `undefined`, wenn die Datei fehlt. Legt nichts an und migriert nicht. */
@@ -58,8 +59,8 @@ function quarantine(path: string): void {
   }
 }
 
-/** Wendet fehlende Migrationen in einer Transaktion an; eine neuere Version bricht ab. */
-function migrate(db: DatabaseSync): void {
+/** Wendet fehlende Migrationen in einer Transaktion an; wahr, wenn das Schema von Version 0 aufgebaut wurde. Eine neuere Version bricht ab. */
+function migrate(db: DatabaseSync): boolean {
   db.exec('BEGIN IMMEDIATE');
   try {
     const current = readVersion(db);
@@ -80,6 +81,7 @@ function migrate(db: DatabaseSync): void {
       ).run(String(i + 1));
     }
     db.exec('COMMIT');
+    return current === 0;
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;

@@ -103,6 +103,17 @@ test('lesende Verbindung sieht Writes der schreibenden (WAL)', async () => {
   db.close();
 });
 
+test('vorhandene leere Datei wird aufgebaut und ist fresh', async () => {
+  const dir = await tempDir();
+  const path = join(dir, 'state.db');
+  writeFileSync(path, '');
+  const { db, fresh } = openStateDb(path);
+  expect(fresh).toBe(true);
+  expect(kvValue(db, 'schema_version')).toBe('1');
+  db.close();
+  expect(readdirSync(dir).filter((n) => n.includes('corrupt'))).toEqual([]);
+});
+
 test('openStateDbReadOnly ohne Datei liefert undefined und legt nichts an', async () => {
   const dir = await tempDir();
   expect(openStateDbReadOnly(join(dir, 'nope', 'state.db'))).toBeUndefined();
