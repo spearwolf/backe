@@ -1,4 +1,4 @@
-import type { HelloJson, PatchJson, StateJson } from '@backe/ui/api.ts';
+import type { HelloJson, LoopJournalJson, LoopJson, PatchJson, StateJson } from '@backe/ui/api.ts';
 import { Eventize } from '@spearwolf/eventize';
 import { type Fetch, getJson } from './api-client.ts';
 
@@ -8,6 +8,8 @@ export type ConnectionEvents = {
   hello: [HelloJson];
   patch: [PatchJson];
   sync: [Record<string, unknown>];
+  loop: [LoopJson];
+  loop_journal: [LoopJournalJson];
   reset: [];
   status: [ConnectionStatus];
   /** Der Stream kam nicht zustande (Fehler vor dem ersten `open`) oder ist endgültig zu. */
@@ -78,7 +80,7 @@ export class Connection extends Eventize<ConnectionEvents> {
       if (closed || !opened) this.emit('failed');
     };
 
-    for (const type of ['hello', 'patch', 'sync', 'reset'] as const) {
+    for (const type of ['hello', 'patch', 'sync', 'loop', 'loop_journal', 'reset'] as const) {
       es.addEventListener(type, (e) => {
         if (!live()) return;
         this.#forward(type, e.data);
@@ -103,7 +105,10 @@ export class Connection extends Eventize<ConnectionEvents> {
     this.emit('status', next);
   }
 
-  #forward(type: 'hello' | 'patch' | 'sync' | 'reset', raw: string): void {
+  #forward(
+    type: 'hello' | 'patch' | 'sync' | 'loop' | 'loop_journal' | 'reset',
+    raw: string,
+  ): void {
     if (type === 'reset') {
       this.emit('reset');
       return;
@@ -118,6 +123,8 @@ export class Connection extends Eventize<ConnectionEvents> {
     }
     if (type === 'hello') this.emit('hello', data as HelloJson);
     else if (type === 'patch') this.emit('patch', data as PatchJson);
+    else if (type === 'loop') this.emit('loop', data as LoopJson);
+    else if (type === 'loop_journal') this.emit('loop_journal', data as LoopJournalJson);
     else this.emit('sync', data as Record<string, unknown>);
   }
 }

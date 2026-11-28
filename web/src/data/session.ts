@@ -2,6 +2,7 @@ import type { IssueJson, PatchJson } from '@backe/ui/api.ts';
 import { createSignal, type Signal, SignalGroup } from '@spearwolf/signalize';
 import { ApiError } from './api-client.ts';
 import { Connection, type ConnectionDeps, type ConnectionStatus } from './connection.ts';
+import { LoopStore } from './loop-store.ts';
 import { type PatchOutcome, Store } from './store.ts';
 import { callTool, uploadAttachment } from './tools.ts';
 import { Writes } from './writes.ts';
@@ -10,6 +11,7 @@ export type Session = {
   readonly backlog: string;
   readonly connection: Connection;
   readonly store: Store;
+  readonly loop: LoopStore;
   readonly status: Signal<ConnectionStatus>;
   /**
    * Letzter Fehler beim Laden von /state, auch nach einem gescheiterten Stream; undefined nach
@@ -41,6 +43,8 @@ function hasRev(data: unknown): data is { rev: number } {
 export function openSession(backlog: string, deps: Partial<ConnectionDeps> = {}): Session {
   const connection = new Connection(backlog, deps);
   const store = new Store();
+  const loop = new LoopStore(backlog, deps.fetch);
+  let helloSeen = false;
   const owner = {};
   const status = createSignal<ConnectionStatus>(connection.status, { attach: owner });
   const error = createSignal<ApiError | undefined>(undefined, { attach: owner });
@@ -148,6 +152,9 @@ export function openSession(backlog: string, deps: Partial<ConnectionDeps> = {})
   const handles = [
     connection.on('status', (s) => status.set(s)),
     connection.on('hello', (h) => {
+      // Ein Wiederverbinden kann Journal-Einträge verpasst haben: erste Seite nachholen.
+      if (helloSeen && loop.present.value) loop.resync().catch(() => {});
+      helloSeen = true;
       if (!hasRev(h)) reload();
       else if (!store.loaded.value || stale) {
         // Läuft gerade eine Probe, kennt sie den Stream noch nicht: ein Laden folgt, genau eines.
@@ -172,6 +179,12 @@ export function openSession(backlog: string, deps: Partial<ConnectionDeps> = {})
     }),
     connection.on('sync', (s) => {
       store.sync.set(s);
+    }),
+    connection.on('loop', (state) => {
+      if (typeof state === 'object' && state !== null) loop.apply(state);
+    }),
+    connection.on('loop_journal', (j) => {
+      if (Array.isArray(j?.entries)) loop.appendJournal(j.entries);
     }),
     connection.on('reset', reload),
     // Ohne Stream kommt kein hello; den Grund (404 ohne Arbeitskopie, 401 nach einem Neustart)
@@ -203,6 +216,7 @@ export function openSession(backlog: string, deps: Partial<ConnectionDeps> = {})
     backlog,
     connection,
     store,
+    loop,
     status,
     error,
     writes,
@@ -221,6 +235,7 @@ export function openSession(backlog: string, deps: Partial<ConnectionDeps> = {})
       connection.close();
       writes.dispose();
       store.dispose();
+      loop.dispose();
       SignalGroup.delete(owner);
       // Ein Laden nach dem Ende meldet sich nicht mehr; niemand soll darauf ewig warten.
       loading = false;

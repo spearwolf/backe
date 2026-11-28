@@ -1,4 +1,4 @@
-import type { ErrorJson } from '@backe/ui/api.ts';
+import type { ErrorJson, LoopJournalPageJson } from '@backe/ui/api.ts';
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -85,6 +85,23 @@ export function putBytes<T>(path: string, bytes: Blob, fetchFn: Fetch = defaultF
   return request<T>(
     path,
     { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes },
+    fetchFn,
+  );
+}
+
+/** `GET /api/b/<b>/loop/journal`: neueste zuerst; `before` = nur Einträge mit kleinerer ID. */
+export function loopJournal(
+  backlog: string,
+  params: { issue?: string; before?: number; limit?: number } = {},
+  fetchFn: Fetch = defaultFetch,
+): Promise<LoopJournalPageJson> {
+  const q = new URLSearchParams();
+  if (params.issue !== undefined) q.set('issue', params.issue);
+  if (params.before !== undefined) q.set('before', String(params.before));
+  if (params.limit !== undefined) q.set('limit', String(params.limit));
+  const qs = q.size > 0 ? `?${q}` : '';
+  return getJson<LoopJournalPageJson>(
+    `/api/b/${encodeURIComponent(backlog)}/loop/journal${qs}`,
     fetchFn,
   );
 }

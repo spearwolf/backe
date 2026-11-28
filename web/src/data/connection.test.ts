@@ -139,3 +139,19 @@ describe('Connection', () => {
     expect(fetch).toHaveBeenCalledWith('/api/b/main/state', undefined);
   });
 });
+
+describe('Connection loop events', () => {
+  it('forwards loop and loop_journal with their data', () => {
+    const { sources, conn } = setup();
+    const got: unknown[] = [];
+    conn.on('loop', (d) => got.push(['loop', d]));
+    conn.on('loop_journal', (d) => got.push(['loop_journal', d]));
+    conn.open();
+    sources.last()?.emitEvent('loop', { paused: { all: false, repos: [] } });
+    sources.last()?.emitEvent('loop_journal', { entries: [{ id: 1 }] });
+    expect(got).toEqual([
+      ['loop', { paused: { all: false, repos: [] } }],
+      ['loop_journal', { entries: [{ id: 1 }] }],
+    ]);
+  });
+});

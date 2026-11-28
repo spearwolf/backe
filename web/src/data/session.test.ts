@@ -157,3 +157,30 @@ describe('openSession', () => {
     session.dispose();
   });
 });
+
+describe('openSession loop events', () => {
+  it('routes loop and loop_journal into the loop store and resyncs after a reconnect', () => {
+    const { session, es, urls } = setup();
+    es()?.emitEvent('hello', hello(1));
+    es()?.emitEvent('loop', {
+      instance: { running: true, host: null, pid: null, last_tick: null },
+      paused: { all: false, repos: [] },
+      orders: [],
+      workflows: {},
+      limits: { review_rounds: 3, integrate_rounds: 2 },
+      scope: [],
+      slots: [],
+      runs: [],
+      rounds: [],
+      queues: [],
+      attention: [],
+    });
+    expect(session.loop.present.value).toBe(true);
+    es()?.emitEvent('loop_journal', { entries: [{ id: 1 }] });
+    expect(session.loop.journal.value.map((e) => e.id)).toEqual([1]);
+    urls.length = 0;
+    es()?.emitEvent('hello', hello(1));
+    expect(urls).toContain('/api/b/main/loop/journal');
+    session.dispose();
+  });
+});
