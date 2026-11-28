@@ -18,6 +18,7 @@ export class FakeRuntime implements HarnessRuntime {
   readonly errors: unknown[] = [];
   private readonly live = new Set<string>();
   private readonly listeners = new Set<(handle: string) => void>();
+  private readonly crashed: string[] = [];
   private readonly pending = new Set<Promise<void>>();
   private counter = 0;
 
@@ -39,12 +40,9 @@ export class FakeRuntime implements HarnessRuntime {
     this.live.add(handle);
     const step = this.script(spec);
     if (step.kind === 'crash') {
-      // Ein Prozessende kann nie vor dem Rückgabewert von `spawn` ankommen.
-      // `setImmediate` statt Microtask: so läuft das Ende nach der Fortsetzung des Aufrufers.
-      const job = new Promise<void>((resolve) => setImmediate(resolve))
-        .then(() => this.exit(handle))
-        .finally(() => this.pending.delete(job));
-      this.pending.add(job);
+      // Ein Prozessende kann nie vor dem Rückgabewert von `spawn` ankommen: der Handle lebt, bis
+      // `settle()` das Ende zustellt. Kein Timer, damit Fake Timers nichts blockieren.
+      this.crashed.push(handle);
     } else if (step.kind === 'finish') {
       const job = this.finish(handle, spec, step).finally(() => this.pending.delete(job));
       this.pending.add(job);
@@ -72,7 +70,10 @@ export class FakeRuntime implements HarnessRuntime {
 
   /** Wartet, bis alle gestarteten `finish`-Writes durch sind (auch solche, die dabei neu entstehen). */
   async settle(): Promise<void> {
-    while (this.pending.size > 0) await Promise.all([...this.pending]);
+    while (this.crashed.length > 0 || this.pending.size > 0) {
+      for (const handle of this.crashed.splice(0)) this.exit(handle);
+      await Promise.all([...this.pending]);
+    }
   }
 
   async alive(handle: string): Promise<boolean> {

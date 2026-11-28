@@ -54,6 +54,20 @@ test('crash stirbt ohne Write und meldet onExit', async () => {
   expect(await fx.runtime.alive(handle)).toBe(false);
 });
 
+test('settle stellt einen crash auch unter Fake Timers zu', async () => {
+  vi.useFakeTimers();
+  try {
+    step = { kind: 'crash' };
+    const exits: string[] = [];
+    fx.runtime.onExit((h) => exits.push(h));
+    const handle = await fx.runtime.spawn(spec());
+    await fx.runtime.settle();
+    expect(exits).toEqual([handle]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('hang lebt bis kill; kill ist idempotent, link leer, list zeigt Lebende', async () => {
   step = { kind: 'hang' };
   const off = fx.runtime.onExit(() => {});
