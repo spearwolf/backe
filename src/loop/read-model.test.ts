@@ -16,7 +16,13 @@ import {
   updateRun,
 } from './db/tables.ts';
 import { startEngine } from './engine.ts';
-import { readJournalPage, readLoopState } from './read-model.ts';
+import {
+  readJournalPage,
+  readJournalSince,
+  readLoopInstance,
+  readLoopState,
+} from './read-model.ts';
+import { BUILTIN_WORKFLOWS } from './workflows.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 /** Die Instanz-Prüfung ohne Boot-Grenze: Die Testuhr liegt vor dem echten Boot. */
@@ -284,10 +290,15 @@ describe('readLoopState', () => {
           started_at: '2026-06-01T11:00:00.000Z',
           verify_started_at: '2026-06-01T11:01:00.000Z',
         },
-        pending: [pending.id],
+        pending: [{ id: pending.id, issue: id, kind: 'issue' }],
         last_merge: { issue: id, new_sha: 'abc', updated_at: '2026-06-01T10:00:00.000Z' },
       },
-      { repo: 'lib', target: 'dev', paused: true, pending: [other.id] },
+      {
+        repo: 'lib',
+        target: 'dev',
+        paused: true,
+        pending: [{ id: other.id, issue: id, kind: 'issue' }],
+      },
     ]);
   });
 
@@ -419,6 +430,95 @@ describe('readLoopState', () => {
     } finally {
       await engine.stop();
     }
+  });
+});
+
+describe('workflows and limits', () => {
+  test('lists the phases of built-in and configured workflows and the round limits', async () => {
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(
+      f.paths.config,
+      JSON.stringify({
+        ...raw,
+        limits: { review_rounds: 5 },
+        workflows: {
+          custom: {
+            repo: 'none',
+            cwd: 'scratch',
+            phases: [{ name: 'draft' }, { name: 'polish' }],
+          },
+        },
+      }),
+    );
+
+    const state = await read();
+
+    expect(state?.workflows).toEqual({
+      direct: BUILTIN_WORKFLOWS.direct.phases.map((p) => p.name),
+      task: BUILTIN_WORKFLOWS.task.phases.map((p) => p.name),
+      custom: ['draft', 'polish'],
+    });
+    expect(state?.limits).toEqual({ review_rounds: 5, integrate_rounds: 3 });
+  });
+
+  test('names issue and kind of waiting merge jobs in id order', async () => {
+    const a = await f.issue({ title: 'a', state: 'todo' });
+    const b = await f.issue({ title: 'b', state: 'todo' });
+    const first = insertMergeJob(f.db, { issue_id: a, repo: 'app', target: 'main', branch: 'a' });
+    const second = insertMergeJob(f.db, {
+      issue_id: b,
+      repo: 'app',
+      target: 'main',
+      branch: 'b',
+      kind: 'docs',
+    });
+
+    const state = await read();
+
+    expect(state?.queues[0]?.pending).toEqual([
+      { id: first.id, issue: a, kind: 'issue' },
+      { id: second.id, issue: b, kind: 'docs' },
+    ]);
+  });
+});
+
+describe('readLoopInstance', () => {
+  test('is undefined without config and idle without state.db', async () => {
+    expect(readLoopInstance({ homes: f.b.homes, backlog: 'elsewhere' })).toBe(undefined);
+    await rm(f.paths.stateDb);
+    expect(readLoopInstance({ homes: f.b.homes, backlog, lock })).toEqual({
+      running: false,
+      host: null,
+      pid: null,
+      last_tick: null,
+    });
+  });
+
+  test('carries last_tick', () => {
+    kvSet(f.db, 'last_tick', 'T7');
+    expect(readLoopInstance({ homes: f.b.homes, backlog, lock })?.last_tick).toBe('T7');
+  });
+});
+
+describe('readJournalSince', () => {
+  test('is empty without state.db', () => {
+    expect(readJournalSince({ homes: f.b.homes, backlog: 'elsewhere', after: 0 })).toEqual([]);
+  });
+
+  test('returns only newer entries, oldest first, up to limit', () => {
+    for (let i = 0; i < 4; i++) {
+      f.db
+        .prepare(
+          "INSERT INTO step_events (tick, issue_id, action, rule, status, created_at) VALUES (1, 'x', 'a', '2.1', 'succeeded', '2026-06-01T10:00:00.000Z')",
+        )
+        .run();
+    }
+    expect(readJournalSince({ homes: f.b.homes, backlog, after: 1 }).map((e) => e.id)).toEqual([
+      2, 3, 4,
+    ]);
+    expect(
+      readJournalSince({ homes: f.b.homes, backlog, after: 1, limit: 2 }).map((e) => e.id),
+    ).toEqual([2, 3]);
   });
 });
 

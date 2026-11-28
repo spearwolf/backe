@@ -1,4 +1,14 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import type {
+  FailureKind,
+  MergeJobKind,
+  OrderKind,
+  OrderState,
+  RunStatus,
+  StepStatus,
+} from '../read-model-types.ts';
+
+export type { FailureKind, MergeJobKind, OrderKind, OrderState, RunStatus, StepStatus };
 
 /**
  * Typisierter Zugriff auf die Tabellen von `state.db` (`backstube.md` §2.9.1).
@@ -6,8 +16,6 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
  * JSON-Spalten bleiben Strings. Nur dieses Modul und seine Nachbarn in `src/loop/db/` enthalten SQL.
  * Schreibende Funktionen mit Zeitstempel nehmen einen optionalen `now`, damit Aufrufer Zeit injizieren können.
  */
-
-export type RunStatus = 'running' | 'done' | 'failed' | 'waiting' | 'stalled' | 'killed';
 
 export type RunRow = {
   id: string;
@@ -23,8 +31,6 @@ export type RunRow = {
   ended_at: string | null;
 };
 
-export type StepStatus = 'started' | 'succeeded' | 'failed' | 'skipped';
-
 export type StepEventRow = {
   id: number;
   tick: number;
@@ -37,7 +43,6 @@ export type StepEventRow = {
   created_at: string;
 };
 
-export type MergeJobKind = 'issue' | 'docs' | 'sprint' | 'revert';
 export type MergeJobStatus =
   | 'pending'
   | 'running'
@@ -66,8 +71,6 @@ export type MergeJobRow = {
   updated_at: string;
 };
 
-export type FailureKind = 'conflict' | 'verify_failed';
-
 export type FailureRow = {
   id: number;
   issue_id: string;
@@ -78,9 +81,6 @@ export type FailureRow = {
   feedback: string | null;
   created_at: string;
 };
-
-export type OrderKind = 'sprint' | 'issue' | 'project';
-export type OrderState = 'active' | 'stuck' | 'done' | 'stopped';
 
 export type OrderRow = {
   id: number;
@@ -238,6 +238,17 @@ export function selectStepEvents(
   return db
     .prepare(`SELECT * FROM step_events${sql} ORDER BY id DESC LIMIT ?`)
     .all(...params, q.limit) as StepEventRow[];
+}
+
+/** Journal-Einträge mit `id > after`, älteste zuerst. */
+export function selectStepEventsSince(
+  db: DatabaseSync,
+  after: number,
+  limit: number,
+): StepEventRow[] {
+  return db
+    .prepare('SELECT * FROM step_events WHERE id > ? ORDER BY id ASC LIMIT ?')
+    .all(after, limit) as StepEventRow[];
 }
 
 /** Löscht Journal-Einträge mit `created_at < cutoff` (ISO-Strings sortieren lexikografisch); liefert die Anzahl. */

@@ -115,6 +115,18 @@ function statusText(s: LoopState): string {
       columns(s.runs.map((r) => [r.id, r.issue, r.phase, r.slot, r.status, r.heartbeat_at])),
     ),
     ...section(
+      m.queues,
+      columns(
+        s.queues.map((q) => [
+          `${q.repo}:${q.target}`,
+          q.running === undefined ? '' : `${q.running.issue} (${q.running.kind})`,
+          q.pending.length === 0
+            ? ''
+            : `${m.pendingJobs}: ${q.pending.map((j) => `${j.issue} (${j.kind})`).join(', ')}`,
+        ]),
+      ),
+    ),
+    ...section(
       m.attention,
       columns(s.attention.map((a) => [a.issue, m.attentionKind(a.kind), a.reason])),
     ),

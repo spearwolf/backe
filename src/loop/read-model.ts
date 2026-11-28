@@ -14,85 +14,35 @@ import { openSnapshot } from '../services/read.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { openStateDbReadOnly } from './db/open.ts';
 import {
-  type FailureKind,
   type FailureRow,
   kvGet,
   listFailures,
   listMergeJobs,
   listOrders,
   listRuns,
-  type MergeJobKind,
-  type OrderKind,
-  type OrderState,
   type RunRow,
-  type RunStatus,
   type StepEventRow,
-  type StepStatus,
+  selectStepEventsSince,
 } from './db/tables.ts';
 import { instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { loopPaths } from './paths.ts';
+import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
-import { backstubeView } from './workflows.ts';
+import { backstubeView, resolveWorkflows } from './workflows.ts';
 
-export type AttentionKind = 'escalated' | 'stalled' | 'decision' | 'merge_approval' | 'on_hold';
-
-export type LoopState = {
-  instance: { running: boolean; host: string | null; pid: number | null; last_tick: string | null };
-  paused: { all: boolean; repos: string[] };
-  orders: {
-    id: number;
-    kind: OrderKind;
-    ref: string;
-    state: OrderState;
-    open: number;
-    done: number;
-  }[];
-  scope: string[];
-  slots: {
-    handle: string;
-    role: 'slot' | 'reviewer' | 'triage';
-    issue?: string;
-    phase?: string;
-    run?: string;
-  }[];
-  runs: {
-    id: string;
-    issue: string;
-    phase: string;
-    slot: string;
-    harness: string | null;
-    status: RunStatus;
-    started_at: string;
-    heartbeat_at: string;
-    ended_at?: string;
-  }[];
-  rounds: {
-    issue: string;
-    round: number;
-    kind: FailureKind;
-    fingerprint: string;
-    feedback?: string;
-    created_at: string;
-  }[];
-  queues: {
-    repo: string;
-    target: string;
-    paused: boolean;
-    running?: {
-      issue: string;
-      kind: MergeJobKind;
-      step: string | null;
-      base_sha: string | null;
-      started_at: string | null;
-      verify_started_at?: string;
-    };
-    pending: number[];
-    last_merge?: { issue: string; new_sha: string | null; updated_at: string };
-  }[];
-  attention: { issue: string; kind: AttentionKind; reason: string }[];
-};
+export type {
+  AttentionKind,
+  FailureKind,
+  JournalEvent,
+  LoopState,
+  MergeJobKind,
+  OrderKind,
+  OrderState,
+  RunStatus,
+  StepStatus,
+} from './read-model-types.ts';
 
 export type ReadModelInput = {
   homes: Homes;
@@ -172,8 +122,8 @@ function roundEntry(f: FailureRow): LoopState['rounds'][number] {
 }
 
 /**
- * Queues je Repo und Ziel. `running` nur bei einem Job auf `running`; `pending` sind die IDs der
- * wartenden Jobs in ID-Reihenfolge; `last_merge` ist der zuletzt aktualisierte Job auf `merged`
+ * Queues je Repo und Ziel. `running` nur bei einem Job auf `running`; `pending` sind die wartenden Jobs
+ * (ID, Issue, Art) in ID-Reihenfolge; `last_merge` ist der zuletzt aktualisierte Job auf `merged`
  * (bei gleichem Zeitstempel der mit der größeren ID) und fehlt, wenn es keinen gibt.
  */
 function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState['queues'] {
@@ -214,7 +164,9 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
                 : { verify_started_at: running.verify_started_at }),
             },
           }),
-      pending: jobs.filter((j) => j.status === 'pending').map((j) => j.id),
+      pending: jobs
+        .filter((j) => j.status === 'pending')
+        .map((j) => ({ id: j.id, issue: j.issue_id, kind: j.kind })),
       ...(merged === undefined
         ? {}
         : {
@@ -226,6 +178,13 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
           }),
     };
   });
+}
+
+/** `instance` samt `last_tick` einer geöffneten `state.db`; ohne Datenbank der Ruhezustand. */
+function instanceOf(db: DatabaseSync | undefined, lock?: LockOptions): LoopState['instance'] {
+  const instance =
+    db === undefined ? { running: false, host: null, pid: null } : instanceStatus(db, lock);
+  return { ...instance, last_tick: lastTick(db) };
 }
 
 /** `last_tick` aus `kv`; ohne Datenbank oder ohne Eintrag `null`. */
@@ -277,13 +236,18 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
 
     const runs = db === undefined ? [] : listRuns(db);
     const paused = db === undefined ? { all: false, repos: [] } : readPaused(db);
-    const instance =
-      db === undefined ? { running: false, host: null, pid: null } : instanceStatus(db, input.lock);
 
     return {
-      instance: { ...instance, last_tick: lastTick(db) },
+      instance: instanceOf(db, input.lock),
       paused,
       orders,
+      workflows: Object.fromEntries(
+        [...resolveWorkflows(cfg)].map(([name, wf]) => [name, wf.phases.map((p) => p.name)]),
+      ),
+      limits: {
+        review_rounds: cfg.limits.review_rounds,
+        integrate_rounds: cfg.limits.integrate_rounds,
+      },
       scope: scopeIds,
       slots: slotEntries(cfg, runs),
       runs: runs.filter((r) => scope.has(r.issue_id)).map(runEntry),
@@ -302,19 +266,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
 }
 
 const DEFAULT_LIMIT = 50;
-
-/** Ein Journal-Eintrag für `loop log`: `payload` geparst, alle Keys snake_case. */
-export type JournalEvent = {
-  id: number;
-  tick: number;
-  issue: string | null;
-  run: string | null;
-  action: string;
-  rule: string;
-  status: StepStatus;
-  payload: unknown;
-  created_at: string;
-};
+const SINCE_LIMIT = 500;
 
 /** `workflowSource` → `workflow_source`; Keys ohne Kleinbuchstaben vor dem Großbuchstaben bleiben. */
 const snakeKey = (key: string): string =>
@@ -362,5 +314,42 @@ export function readJournalPage(input: {
     return { ...page, events: page.events.map(journalEvent) };
   } finally {
     db.close();
+  }
+}
+
+/** Journal-Einträge mit `id > after`, älteste zuerst, höchstens `limit` (Standard 500); ohne `state.db` leer. */
+export function readJournalSince(input: {
+  homes: Homes;
+  backlog: string;
+  after: number;
+  limit?: number;
+}): JournalEvent[] {
+  const path = loopPaths(input.homes, input.backlog).stateDb;
+  if (!existsSync(path)) return [];
+  const db = openStateDbReadOnly(path);
+  if (db === undefined) return [];
+  try {
+    return selectStepEventsSince(db, input.after, input.limit ?? SINCE_LIMIT).map(journalEvent);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Nur `instance` samt `last_tick`, ohne Backlog-Snapshot: der billige Lebendcheck. `undefined`
+ * ohne `config.jsonc`; ohne `state.db` der Ruhezustand.
+ */
+export function readLoopInstance(input: {
+  homes: Homes;
+  backlog: string;
+  lock?: LockOptions;
+}): LoopState['instance'] | undefined {
+  const paths = loopPaths(input.homes, input.backlog);
+  if (!existsSync(paths.config)) return undefined;
+  const db = openStateDbReadOnly(paths.stateDb);
+  try {
+    return instanceOf(db, input.lock);
+  } finally {
+    db?.close();
   }
 }

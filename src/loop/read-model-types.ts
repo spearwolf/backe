@@ -1,0 +1,86 @@
+/**
+ * Reine Typen des Lesemodells (`backstube.md §2.14`), ohne Imports: `web/` importiert sie unter
+ * einer DOM-only-tsconfig, `src/loop/read-model.ts` re-exportiert sie.
+ */
+
+export type RunStatus = 'running' | 'done' | 'failed' | 'waiting' | 'stalled' | 'killed';
+export type StepStatus = 'started' | 'succeeded' | 'failed' | 'skipped';
+export type MergeJobKind = 'issue' | 'docs' | 'sprint' | 'revert';
+export type FailureKind = 'conflict' | 'verify_failed';
+export type OrderKind = 'sprint' | 'issue' | 'project';
+export type OrderState = 'active' | 'stuck' | 'done' | 'stopped';
+
+export type AttentionKind = 'escalated' | 'stalled' | 'decision' | 'merge_approval' | 'on_hold';
+
+export type LoopState = {
+  instance: { running: boolean; host: string | null; pid: number | null; last_tick: string | null };
+  paused: { all: boolean; repos: string[] };
+  orders: {
+    id: number;
+    kind: OrderKind;
+    ref: string;
+    state: OrderState;
+    open: number;
+    done: number;
+  }[];
+  /** Phasennamen je aufgelöstem Workflow (eingebaut und konfiguriert), in Reihenfolge. */
+  workflows: Record<string, string[]>;
+  /** Rundengrenzen aus der Host-Config (`limits`). */
+  limits: { review_rounds: number; integrate_rounds: number };
+  scope: string[];
+  slots: {
+    handle: string;
+    role: 'slot' | 'reviewer' | 'triage';
+    issue?: string;
+    phase?: string;
+    run?: string;
+  }[];
+  runs: {
+    id: string;
+    issue: string;
+    phase: string;
+    slot: string;
+    harness: string | null;
+    status: RunStatus;
+    started_at: string;
+    heartbeat_at: string;
+    ended_at?: string;
+  }[];
+  rounds: {
+    issue: string;
+    round: number;
+    kind: FailureKind;
+    fingerprint: string;
+    feedback?: string;
+    created_at: string;
+  }[];
+  queues: {
+    repo: string;
+    target: string;
+    paused: boolean;
+    running?: {
+      issue: string;
+      kind: MergeJobKind;
+      step: string | null;
+      base_sha: string | null;
+      started_at: string | null;
+      verify_started_at?: string;
+    };
+    pending: { id: number; issue: string; kind: MergeJobKind }[];
+    last_merge?: { issue: string; new_sha: string | null; updated_at: string };
+  }[];
+  attention: { issue: string; kind: AttentionKind; reason: string }[];
+};
+
+/** Ein Journal-Eintrag für `loop log`: `payload` geparst, alle Keys snake_case. */
+export type JournalEvent = {
+  id: number;
+  tick: number;
+  issue: string | null;
+  run: string | null;
+  action: string;
+  rule: string;
+  status: StepStatus;
+  payload: unknown;
+  created_at: string;
+};
