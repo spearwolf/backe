@@ -8,7 +8,8 @@ import { lastRun } from './shared.ts';
  * lebende Session per `kill`, ein toter Run per `close_run`. Geht 2.8 voraus, damit ein Run einer
  * früheren Instanz, dessen Phase schon abgeschlossen ist, nicht neu startet. Bei `failed` bucht
  * die Aktion für den jüngsten Run den Fehlversuch (`attempts + 1`); Regel 2.4 sieht ihn im selben
- * Tick.
+ * Tick. Ein Run ohne Handle ist nie gestartet (Absturz zwischen Run-Zeile und Backlog-Write): Sein
+ * `failed` stammt vom vorigen Run, der schon gebucht ist, darum schließt er ohne Fehlversuch.
  */
 export const phaseEnded: Rule = (s, p) => {
   const out: Action[] = [];
@@ -20,7 +21,7 @@ export const phaseEnded: Rule = (s, p) => {
     const status = view.status;
     if (status !== 'done' && status !== 'failed' && status !== 'waiting') continue;
     const booked =
-      status === 'failed' && lastRun(s, r.issue_id)?.id === r.id
+      status === 'failed' && r.handle !== null && lastRun(s, r.issue_id)?.id === r.id
         ? { attempts: view.attempts + 1 }
         : {};
     const base = { rule: '2.2', issue: r.issue_id, run: r.id, runStatus: status } as const;

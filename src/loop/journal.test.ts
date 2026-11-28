@@ -4,7 +4,14 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { BackeError } from '../core/errors.ts';
 import { openStateDb } from './db/open.ts';
 import { insertRun, insertStepEvent } from './db/tables.ts';
-import { type JournalEntry, journaled, journalSkip, pruneJournal, readJournal } from './journal.ts';
+import {
+  type JournalEntry,
+  journaled,
+  journalSkip,
+  pruneJournal,
+  readJournal,
+  Skipped,
+} from './journal.ts';
 
 const T0 = new Date('2026-03-01T10:00:00.000Z');
 const clock = () => T0;
@@ -101,6 +108,17 @@ describe('journaled', () => {
       { error: { message: 'plain' } },
       { error: { message: 'text' } },
     ]);
+  });
+
+  test('liefert fn ein Skipped, schließt der Eintrag als skipped mit Grund', async () => {
+    const db = await open();
+    const result = await journaled(db, entry, async () => new Skipped('no_candidate'), {
+      now: clock,
+    });
+    expect(result).toBeInstanceOf(Skipped);
+    const events = all(db);
+    expect(events.map((e) => e.status)).toEqual(['started', 'skipped']);
+    expect(JSON.parse(events[1]?.payload_json ?? '')).toEqual({ reason: 'no_candidate' });
   });
 
   test('afterStarted wirft: nur started steht, fn läuft nicht', async () => {

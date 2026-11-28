@@ -14,3 +14,32 @@ export function holdText(r: HoldReason): string {
       return `Unsupported working mode '${d.mode}'; only 'scratch' is available`;
   }
 }
+
+export type EscalationText = {
+  issue: string;
+  reason: 'attempts' | 'review_rounds';
+  count: number;
+  limit: number;
+};
+
+/** Titel der Entscheidung, mit der die Backstube eskaliert (`backstube.md §2.7.4`). */
+export function escalationTitle(issue: string): string {
+  return `Issue ${issue} is not making progress`;
+}
+
+/** Body der Entscheidung: was die Antwort bewirkt (`backstube.md §2.7.4`, Fortsetzen). */
+export function escalationBody(issue: string): string {
+  return `The Backstube stopped working on ${issue} and needs a decision. Mark this decision done to let it continue with reset counters; move ${issue} to cancelled or on_hold to stop.`;
+}
+
+/** Kommentar am Arbeits-Issue: Grund und Zähler der Eskalation. */
+export function escalationComment(e: EscalationText): string {
+  return e.reason === 'attempts'
+    ? `Escalated: the phase of ${e.issue} failed ${e.count} times (limit: ${e.limit} attempts).`
+    : `Escalated: review round ${e.count} of ${e.issue} would reach the limit of ${e.limit} review rounds.`;
+}
+
+/** Grund für `on_hold`, wenn die Merge-Phase kein Repo findet. */
+export function mergeWithoutRepoText(): string {
+  return "Phase 'merge' needs a repository; set repos or backstube.repo";
+}

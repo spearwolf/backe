@@ -149,6 +149,24 @@ describe('2.2 phase ended', () => {
     ]);
   });
 
+  test('a run that never spawned is closed without booking a failure', () => {
+    // Absturz zwischen `insertRun` und Backlog-Write: `failed` stammt noch vom vorigen Run.
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 1 });
+    const previous = run(A, { id: 'r1', status: 'failed', started_at: STALE });
+    const orphan = run(A, { id: 'r2', handle: null });
+    const actions = forIssue(
+      plan(snapshot({ issues: [i], runs: [previous, orphan], live: [] })),
+      A,
+    );
+    expect(actions[0]).toEqual({
+      rule: '2.2',
+      kind: 'close_run',
+      issue: A,
+      run: 'r2',
+      runStatus: 'failed',
+    });
+  });
+
   test('a stale run whose phase already settled is closed, not restarted', () => {
     const i = held(A, { status: 'done', phase: 'review' });
     const r = run(A, { started_at: STALE });

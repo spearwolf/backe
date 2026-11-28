@@ -6,8 +6,11 @@ import type { LoopConfig } from '../../src/loop/config.ts';
 import { LoopConfigSchema } from '../../src/loop/config.ts';
 import { openStateDb } from '../../src/loop/db/open.ts';
 import { insertOrder, type OrderKind } from '../../src/loop/db/tables.ts';
+import type { EngineDeps } from '../../src/loop/execute.ts';
 import { type LoopPaths, loopPaths } from '../../src/loop/paths.ts';
 import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
+import { scratchWorkdirs } from '../../src/loop/workdirs.ts';
+import { resolveWorkflows } from '../../src/loop/workflows.ts';
 import { createAgent } from '../../src/services/agent.ts';
 import { createIssue, type IssueCreateInput } from '../../src/services/issues.ts';
 import { syncNow } from '../../src/services/sync.ts';
@@ -24,13 +27,15 @@ export type LoopFixture = {
   as(role: string): Promise<ResolvedContext>;
   issue(fields: IssueCreateInput): Promise<string>;
   order(kind: OrderKind, ref: string): number;
+  /** Abhängigkeiten der Engine über Fixture und Fake-Runtime; Sync-Runden ohne Hintergrundprozess. */
+  deps(over?: Partial<EngineDeps>): EngineDeps;
 };
 
 const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
 
 /**
  * Backlog mit Remote, den Rollen der Backstube, geschriebener `config.jsonc`, geöffneter
- * `state.db` und Fake-Runtime. `deps()` folgt, sobald es den Engine-Typ gibt.
+ * `state.db`, Fake-Runtime und `deps()` für die Engine.
  */
 export async function loopFixture(
   opts: {
@@ -90,6 +95,23 @@ export async function loopFixture(
     },
     order(kind, ref) {
       return insertOrder(db, { kind, ref }).id;
+    },
+    deps(over = {}) {
+      return {
+        db,
+        cfg,
+        runtimes: { acp: runtime },
+        as,
+        instanceStartedAt: '2026-01-01T00:00:00.000Z',
+        activeJobs: new Set(),
+        paths,
+        workdirs: scratchWorkdirs(paths),
+        workflows: resolveWorkflows(cfg),
+        now: () => new Date(),
+        tick: 1,
+        sync: { sleep: async () => {}, spawn: () => {} },
+        ...over,
+      };
     },
   };
 }

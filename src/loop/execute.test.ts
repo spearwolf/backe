@@ -1,0 +1,621 @@
+import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import type { Issue } from '../core/schemas.ts';
+import { listIssueComments } from '../services/comments.ts';
+import { editIssue, moveIssue } from '../services/issues.ts';
+import { createProject } from '../services/projects.ts';
+import { openSnapshot } from '../services/read.ts';
+import { createSprint } from '../services/sprints.ts';
+import { syncNow } from '../services/sync.ts';
+import type { Action } from './actions.ts';
+import {
+  insertMergeJob,
+  insertRun,
+  listMergeJobs,
+  listRuns,
+  type RunRow,
+  updateMergeJob,
+} from './db/tables.ts';
+import { type EngineDeps, executeAction } from './execute.ts';
+import { readJournal } from './journal.ts';
+import { planTick } from './plan.ts';
+import type { HarnessRuntime } from './runtime/types.ts';
+import { buildSnapshot } from './snapshot.ts';
+import { backstubeView } from './workflows.ts';
+
+const noSpawn = { sleep: async () => {}, spawn: () => {} };
+
+const T1 = '2026-06-01T10:00:00.000Z';
+const INSTANCE_1 = '2026-06-01T09:00:00.000Z';
+const INSTANCE_2 = '2026-06-01T11:00:00.000Z';
+const T2 = '2026-06-01T11:00:05.000Z';
+
+const TASK = 'backstube.workflow=task';
+
+let f: LoopFixture;
+
+beforeEach(async () => {
+  f = await loopFixture({ slots: ['bs-w1'], script: () => ({ kind: 'hang' }) });
+});
+
+afterEach(async () => {
+  await f.runtime.settle();
+  expect(f.runtime.errors).toEqual([]);
+});
+
+function deps(over: Partial<EngineDeps> = {}): EngineDeps {
+  return f.deps({ now: () => new Date(T1), instanceStartedAt: INSTANCE_1, ...over });
+}
+
+/** Ein Tick ohne Ausführung: Sync von `backstube`, Snapshot, Planer. */
+async function plan(d: EngineDeps): Promise<Action[]> {
+  await syncNow(await f.as('backstube'), noSpawn);
+  const s = await buildSnapshot(d, d.tick);
+  return planTick(s, { now: d.now(), cfg: d.cfg, workflows: d.workflows });
+}
+
+async function runAll(actions: Action[], d: EngineDeps): Promise<void> {
+  for (const a of actions) await executeAction(a, d);
+}
+
+const forIssue = (actions: Action[], id: string) =>
+  actions.filter((a) => 'issue' in a && a.issue === id);
+
+/** Das Issue, wie es die Arbeitskopie der Rolle sieht. */
+async function seen(role: string, id: string): Promise<Issue> {
+  const { snapshot } = await openSnapshot(await f.as(role));
+  return snapshot.issues.get(id)?.data as Issue;
+}
+
+const journal = () => readJournal(f.db, { limit: 100 }).events.reverse();
+const statuses = (action: string) =>
+  journal()
+    .filter((e) => e.action === action)
+    .map((e) => e.status);
+
+/** Ein Issue, das `bs-w1` hält, ohne andere Angabe im Workflow `task` (Arbeitsverzeichnis `scratch`). */
+async function heldIssue(props: string[] = []): Promise<string> {
+  const workflow = props.some((p) => p.startsWith('backstube.workflow=')) ? [] : [TASK];
+  const id = await f.issue({
+    title: 'held',
+    assignee: 'bs-w1',
+    state: 'in_progress',
+    props: [...workflow, ...props],
+  });
+  await syncNow(await f.b.context(), noSpawn);
+  return id;
+}
+
+function runRow(issue: string, over: Partial<Omit<RunRow, 'id' | 'ended_at'>> = {}): RunRow {
+  return insertRun(f.db, {
+    issue_id: issue,
+    phase: 'run',
+    slot: 'bs-w1',
+    harness: 'fake',
+    cwd: '/x',
+    handle: null,
+    status: 'running',
+    started_at: T1,
+    heartbeat_at: T1,
+    ...over,
+  });
+}
+
+const runOf = (id: string) => listRuns(f.db).find((r) => r.id === id);
+
+describe('start_phase', () => {
+  test('creates the run, writes the props and spawns in scratch as the slot', async () => {
+    const id = await heldIssue();
+    const d = deps();
+    const actions = await plan(d);
+    expect(forIssue(actions, id)).toMatchObject([
+      { rule: '3.1', kind: 'start_phase', slot: 'bs-w1', resetAttempts: true, bumpRound: false },
+    ]);
+
+    await runAll(actions, d);
+
+    const [run] = listRuns(f.db);
+    expect(run).toMatchObject({
+      issue_id: id,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      handle: 'fake-1',
+      status: 'running',
+      started_at: T1,
+    });
+    const spec = f.runtime.spawned[0];
+    expect(spec?.cwd.startsWith(f.paths.scratch)).toBe(true);
+    expect(spec?.env.BACKE_USER).toBe('bs-w1');
+    expect(spec).toMatchObject({ run: run?.id, issue: id, phase: 'run', harness: 'fake' });
+    expect(spec?.prompt).toContain(`Issue \`${id}\``);
+    expect((await seen('backstube', id)).props).toMatchObject({
+      'backstube.status': 'running',
+      'backstube.session': run?.id,
+      'backstube.harness': 'fake',
+      'backstube.attempts': 0,
+    });
+    const started = journal().filter((e) => e.action === 'start_phase');
+    expect(started.map((e) => [e.status, e.run_id])).toEqual([
+      ['started', null],
+      ['succeeded', null],
+    ]);
+    expect(JSON.parse(started[1]?.payload_json ?? '')).toEqual({ run: run?.id, handle: 'fake-1' });
+  });
+
+  test('bumpRound raises backstube.round, resetAttempts false keeps attempts', async () => {
+    const id = await heldIssue(['backstube.attempts:=1', 'backstube.round:=1']);
+    const d = deps();
+    const issue = await seen('backstube', id);
+    const plan = {
+      workflow: 'task',
+      workflowSource: 'issue' as const,
+      phase: { name: 'run', role: 'slot' as const, skills: [] },
+      harness: 'fake',
+    };
+    expect(backstubeView(issue).round).toBe(1);
+
+    await executeAction(
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        issue: id,
+        slot: 'bs-w1',
+        plan,
+        resetAttempts: false,
+        bumpRound: true,
+      },
+      d,
+    );
+
+    expect((await seen('backstube', id)).props).toMatchObject({
+      'backstube.attempts': 1,
+      'backstube.round': 2,
+    });
+  });
+
+  test('a workflow the workdir cannot serve puts the issue on hold instead', async () => {
+    const id = await heldIssue(['backstube.workflow=direct', 'backstube.repo=webapp']);
+    const d = deps();
+    const actions = await plan(d);
+    expect(forIssue(actions, id)).toMatchObject([{ kind: 'start_phase' }]);
+
+    await runAll(actions, d);
+
+    expect(f.runtime.spawned).toEqual([]);
+    expect(listRuns(f.db)).toEqual([]);
+    expect((await seen('backstube', id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body).toContain("Unsupported working mode 'worktree'");
+  });
+
+  test('a failing spawn closes the run as failed and books the crash', async () => {
+    const id = await heldIssue();
+    const broken: HarnessRuntime = {
+      spawn: async () => {
+        throw new Error('no such binary');
+      },
+      alive: async () => false,
+      kill: async () => {},
+      link: () => undefined,
+      list: async () => [],
+      onExit: () => () => {},
+    };
+    const d = deps({ runtimes: { acp: broken } });
+
+    await runAll(await plan(d), d);
+
+    const [run] = listRuns(f.db);
+    expect(run).toMatchObject({ status: 'failed', handle: null, ended_at: T1 });
+    expect((await seen('backstube', id)).props).toMatchObject({
+      'backstube.status': 'failed',
+      'backstube.attempts': 1,
+    });
+    expect(statuses('start_phase')).toEqual(['started', 'failed']);
+  });
+
+  test('a crash after insertRun and before spawn restarts after an engine restart, attempts unchanged', async () => {
+    const id = await heldIssue();
+    const first = deps({
+      hooks: {
+        afterStarted: (a) => {
+          if (a.kind === 'start_phase') throw new Error('crash');
+        },
+      },
+    });
+    const [start] = forIssue(await plan(first), id);
+    await expect(executeAction(start as Action, first)).rejects.toThrow('crash');
+    const [orphan] = listRuns(f.db);
+    expect(orphan).toMatchObject({ status: 'running', handle: null });
+    expect(f.runtime.spawned).toEqual([]);
+
+    const second = deps({ instanceStartedAt: INSTANCE_2, now: () => new Date(T2), tick: 2 });
+    const actions = await plan(second);
+    expect(forIssue(actions, id)).toMatchObject([
+      { rule: '2.8', kind: 'restart', run: orphan?.id, slot: 'bs-w1' },
+    ]);
+    await runAll(actions, second);
+
+    expect(runOf(orphan?.id as string)).toMatchObject({ status: 'killed', ended_at: T2 });
+    const runs = listRuns(f.db);
+    expect(runs.at(-1)).toMatchObject({ status: 'running', handle: 'fake-1', started_at: T2 });
+    expect((await seen('backstube', id)).props).toMatchObject({
+      'backstube.attempts': 0,
+      'backstube.session': runs.at(-1)?.id,
+    });
+    expect(f.runtime.spawned).toHaveLength(1);
+  });
+});
+
+describe('restart', () => {
+  test('a restart that ends in a hold still closes the old run as killed', async () => {
+    const id = await heldIssue(['backstube.workflow=direct', 'backstube.repo=webapp']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const stale = runRow(id, { phase: 'build', started_at: INSTANCE_1 });
+    const plan = {
+      workflow: 'direct',
+      workflowSource: 'issue' as const,
+      phase: { name: 'build', role: 'slot' as const, skills: [] },
+      harness: 'fake',
+    };
+
+    await executeAction(
+      { rule: '2.8', kind: 'restart', issue: id, run: stale.id, slot: 'bs-w1', plan },
+      deps(),
+    );
+
+    expect(runOf(stale.id)).toMatchObject({ status: 'killed', ended_at: T1 });
+    expect(listRuns(f.db)).toHaveLength(1);
+    expect((await seen('backstube', id)).state).toBe('on_hold');
+  });
+});
+
+describe('claim', () => {
+  test('a crash after the claim push leads to exactly one start_phase and no second claim', async () => {
+    const id = await f.issue({ title: 'todo', state: 'todo', props: [TASK] });
+    f.order('issue', id);
+    const first = deps({
+      hooks: {
+        afterStarted: (a) => {
+          if (a.kind === 'claim') throw new Error('crash');
+        },
+      },
+    });
+    const actions = await plan(first);
+    expect(actions).toMatchObject([{ rule: '3.2', kind: 'claim', slot: 'bs-w1' }]);
+    await expect(executeAction(actions[0] as Action, first)).rejects.toThrow('crash');
+    expect(statuses('claim')).not.toContain('succeeded');
+
+    const second = deps({ tick: 2 });
+    const next = await plan(second);
+    expect(next.filter((a) => a.kind === 'claim')).toEqual([]);
+    expect(forIssue(next, id)).toMatchObject([{ rule: '3.1', kind: 'start_phase', slot: 'bs-w1' }]);
+    await runAll(next, second);
+
+    expect(f.runtime.spawned.map((s) => s.issue)).toEqual([id]);
+    expect((await seen('backstube', id)).assignee).toBe('bs-w1');
+  });
+
+  test('a sprint order claims the next issue and starts its phase in the same tick', async () => {
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const id = await f.issue({ title: 'todo', state: 'todo', sprints: ['s1'], props: [TASK] });
+    f.order('sprint', 's1');
+    const d = deps();
+
+    await runAll(await plan(d), d);
+
+    expect(statuses('claim')).toEqual(['started', 'succeeded']);
+    expect(journal().filter((e) => e.action === 'start_phase')).toMatchObject([
+      { rule: '3.2', status: 'started', issue_id: id },
+      { rule: '3.2', status: 'succeeded', issue_id: id },
+    ]);
+    expect((await seen('bs-w1', id)).state).toBe('in_progress');
+    expect(f.runtime.spawned.map((s) => [s.issue, s.slot])).toEqual([[id, 'bs-w1']]);
+  });
+
+  test('an issue order claims a ready sub-issue; an unknown workflow holds it', async () => {
+    const top = await f.issue({ title: 'top', state: 'todo' });
+    const child = await f.issue({
+      title: 'child',
+      state: 'todo',
+      parent: top,
+      props: ['backstube.workflow=nope'],
+    });
+    const order = f.order('issue', top);
+    const d = deps();
+
+    await executeAction(
+      { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [order], exclude: [] },
+      d,
+    );
+
+    expect((await seen('bs-w1', child)).assignee).toBe('bs-w1');
+    expect(statuses('hold')).toEqual(['started', 'succeeded']);
+    expect((await seen('backstube', child)).state).toBe('on_hold');
+    expect(f.runtime.spawned).toEqual([]);
+  });
+
+  test('a project order claims; excluded issues are passed over', async () => {
+    await createProject(await f.b.context(), { path: 'p1' });
+    const skipped = await f.issue({ title: 'a', state: 'todo', projects: ['p1'], props: [TASK] });
+    const picked = await f.issue({ title: 'b', state: 'todo', projects: ['p1'], props: [TASK] });
+    const order = f.order('project', 'p1');
+    const d = deps();
+
+    await executeAction(
+      { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [order], exclude: [skipped] },
+      d,
+    );
+
+    expect((await seen('bs-w1', picked)).assignee).toBe('bs-w1');
+    expect((await seen('bs-w1', skipped)).assignee).toBeUndefined();
+  });
+
+  test('without a candidate in any order exactly one skipped entry is written', async () => {
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const done = await f.issue({ title: 'done', state: 'todo' });
+    await moveIssue(await f.b.context(), done, { to: 'done' });
+    const o1 = f.order('sprint', 's1');
+    const o2 = f.order('issue', done);
+
+    await executeAction(
+      { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [o1, o2, 999], exclude: [] },
+      deps(),
+    );
+
+    expect(statuses('claim')).toEqual(['started', 'skipped']);
+    expect(journal().filter((e) => e.status === 'skipped')).toHaveLength(1);
+  });
+});
+
+describe('escalate', () => {
+  test('creates a decision for the human and blocks the issue on it, assignee unchanged', async () => {
+    const owner = await f.b.context();
+    await createSprint(owner, { slug: 's1' });
+    await createProject(owner, { path: 'p1' });
+    const id = await f.issue({
+      title: 'stuck',
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      sprints: ['s1'],
+      projects: ['p1'],
+      props: [TASK, 'backstube.status=failed', 'backstube.attempts:=2'],
+    });
+    const d = deps();
+    const actions = await plan(d);
+    expect(forIssue(actions, id)).toEqual([
+      { rule: '2.4', kind: 'escalate', issue: id, reason: 'attempts', count: 2 },
+    ]);
+
+    await runAll(actions, d);
+
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('blocked');
+    expect(issue.assignee).toBe('bs-w1');
+    const [decisionId] = issue.blocked_by ?? [];
+    const decision = await seen('backstube', decisionId as string);
+    expect(decision).toMatchObject({
+      assignee: f.cfg.human,
+      creator: 'backstube',
+      props: { kind: 'decision' },
+      projects: ['p1'],
+      sprints: ['s1'],
+    });
+    expect(decision.title).toContain(id);
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body).toContain('2');
+    const done = journal().find((e) => e.action === 'escalate' && e.status === 'succeeded');
+    expect(JSON.parse(done?.payload_json ?? '')).toEqual({ decision: decisionId });
+  });
+
+  test('review_rounds names the round limit in the comment', async () => {
+    const id = await heldIssue();
+
+    await executeAction(
+      { rule: '2.4', kind: 'escalate', issue: id, reason: 'review_rounds', count: 3 },
+      deps(),
+    );
+
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body).toContain('review round');
+  });
+});
+
+describe('resume', () => {
+  async function blockedOnDone(props: string[]): Promise<string> {
+    const owner = await f.b.context();
+    const blocker = await f.issue({ title: 'decision' });
+    const id = await heldIssue(props);
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [blocker] });
+    await moveIssue(owner, blocker, { to: 'done', force: true });
+    await syncNow(owner, noSpawn);
+    return id;
+  }
+
+  test('without reset only resumes', async () => {
+    const id = await blockedOnDone(['backstube.attempts:=2']);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction(
+      { rule: '2.5', kind: 'resume', issue: id, resetAttempts: false, resetRound: false },
+      deps(),
+    );
+
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('in_progress');
+    expect(backstubeView(issue).attempts).toBe(2);
+  });
+
+  test('with reset resumes and zeroes attempts and round in one batch', async () => {
+    const id = await blockedOnDone(['backstube.attempts:=2', 'backstube.round:=3']);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction(
+      { rule: '2.5', kind: 'resume', issue: id, resetAttempts: true, resetRound: true },
+      deps(),
+    );
+
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('in_progress');
+    expect(issue.props).toMatchObject({ 'backstube.attempts': 0, 'backstube.round': 0 });
+  });
+});
+
+describe('run bookkeeping', () => {
+  test('kill ends the session and books attempts; close_run closes a dead run', async () => {
+    const id = await heldIssue(['backstube.status=failed']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle = await f.runtime.spawn({
+      run: 'x',
+      issue: id,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+    });
+    const live = runRow(id, { handle });
+    const dead = runRow(id, { handle: 'gone' });
+    const d = deps();
+
+    await executeAction(
+      {
+        rule: '2.2',
+        kind: 'kill',
+        issue: id,
+        run: live.id,
+        handle,
+        runStatus: 'failed',
+        attempts: 1,
+      },
+      d,
+    );
+    await executeAction(
+      { rule: '2.2', kind: 'close_run', issue: id, run: dead.id, runStatus: 'done' },
+      d,
+    );
+
+    expect(f.runtime.killed).toEqual([handle]);
+    expect(runOf(live.id)).toMatchObject({ status: 'failed', ended_at: T1 });
+    expect(runOf(dead.id)).toMatchObject({ status: 'done', ended_at: T1 });
+    expect(backstubeView(await seen('backstube', id)).attempts).toBe(1);
+    expect(journal().find((e) => e.action === 'kill')?.run_id).toBe(live.id);
+  });
+
+  test('book_crash closes the run and sets failed; stall kills and sets stalled', async () => {
+    const crashed = await heldIssue(['backstube.status=running']);
+    const stalled = await heldIssue(['backstube.status=running']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const r1 = runRow(crashed);
+    const handle = await f.runtime.spawn({
+      run: 'y',
+      issue: stalled,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+    });
+    const r2 = runRow(stalled, { handle });
+    const d = deps();
+
+    await executeAction(
+      { rule: '2.3', kind: 'book_crash', issue: crashed, run: r1.id, attempts: 1 },
+      d,
+    );
+    await executeAction(
+      { rule: '2.7', kind: 'stall', issue: stalled, run: r2.id, handle, attempts: 1 },
+      d,
+    );
+
+    expect(runOf(r1.id)).toMatchObject({ status: 'failed', ended_at: T1 });
+    expect(runOf(r2.id)).toMatchObject({ status: 'stalled', ended_at: T1 });
+    expect(f.runtime.killed).toEqual([handle]);
+    expect((await seen('backstube', crashed)).props).toMatchObject({
+      'backstube.status': 'failed',
+      'backstube.attempts': 1,
+    });
+    expect((await seen('backstube', stalled)).props).toMatchObject({
+      'backstube.status': 'stalled',
+      'backstube.attempts': 1,
+    });
+  });
+
+  test('a kill without a known runtime fails in the journal and does not throw', async () => {
+    const id = await heldIssue();
+    const r = runRow(id, { harness: 'unknown', handle: 'h' });
+
+    await executeAction(
+      { rule: '2.1', kind: 'kill', issue: id, run: r.id, handle: 'h', runStatus: 'killed' },
+      deps(),
+    );
+
+    expect(statuses('kill')).toEqual(['started', 'failed']);
+    expect(runOf(r.id)?.status).toBe('running');
+  });
+});
+
+describe('merge and slots', () => {
+  test('enqueue_merge queues a job; without a repo it holds the issue', async () => {
+    const withRepo = await heldIssue(['backstube.repo=webapp']);
+    const without = await heldIssue();
+    await syncNow(await f.as('backstube'), noSpawn);
+    const d = deps();
+
+    await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: withRepo }, d);
+    await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: without }, d);
+
+    expect(listMergeJobs(f.db)).toMatchObject([
+      {
+        issue_id: withRepo,
+        kind: 'issue',
+        repo: 'webapp',
+        target: 'default',
+        branch: `backstube/${withRepo}`,
+        status: 'pending',
+      },
+    ]);
+    expect((await seen('backstube', without)).state).toBe('on_hold');
+  });
+
+  test('requeue_job puts a running job back to pending', async () => {
+    const id = await heldIssue();
+    const job = insertMergeJob(f.db, { issue_id: id, repo: 'r', target: 'default', branch: 'b' });
+    updateMergeJob(f.db, job.id, { status: 'running', step: 'verify' });
+
+    await executeAction({ rule: '2.9', kind: 'requeue_job', job: job.id }, deps());
+
+    expect(listMergeJobs(f.db)[0]).toMatchObject({ status: 'pending', step: null });
+  });
+
+  test('sync_slot pushes what the slot wrote', async () => {
+    const id = await heldIssue();
+    const slot = await f.as('bs-w1');
+    await syncNow(slot, noSpawn);
+    await editIssue(slot, id, { props: ['backstube.status=done'] });
+
+    await executeAction({ rule: '2.3', kind: 'sync_slot', issue: id, slot: 'bs-w1' }, deps());
+
+    await syncNow(await f.as('backstube'), noSpawn);
+    expect(backstubeView(await seen('backstube', id)).status).toBe('done');
+  });
+});
+
+describe('errors', () => {
+  test('a BackeError is journalled as failed and does not abort executeAction', async () => {
+    await expect(
+      executeAction({ rule: '3.1', kind: 'hold', issue: 'bck-zzzzz', reason: 'x' }, deps()),
+    ).resolves.toBeUndefined();
+
+    const events = journal().filter((e) => e.action === 'hold');
+    expect(events.map((e) => e.status)).toEqual(['started', 'failed']);
+    expect(JSON.parse(events[1]?.payload_json ?? '')).toMatchObject({
+      error: { code: 'not_found' },
+    });
+  });
+});

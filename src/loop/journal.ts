@@ -31,6 +31,14 @@ export type JournalOptions = {
   now?: () => Date;
 };
 
+/** Ergebnis von `fn`, wenn die Aktion bewusst nichts getan hat: der Eintrag schließt als `skipped`. */
+export class Skipped {
+  readonly reason: string;
+  constructor(reason: string) {
+    this.reason = reason;
+  }
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function write(
@@ -55,7 +63,10 @@ function write(
   );
 }
 
-/** Führt `fn` aus: `started` davor, danach `succeeded` mit dem Ergebnis oder `failed` mit dem Fehler; Fehler werden weitergeworfen. */
+/**
+ * Führt `fn` aus: `started` davor, danach `succeeded` mit dem Ergebnis, `skipped` mit dem Grund,
+ * wenn `fn` ein `Skipped` liefert, oder `failed` mit dem Fehler; Fehler werden weitergeworfen.
+ */
 export async function journaled<T>(
   db: DatabaseSync,
   entry: JournalEntry,
@@ -80,7 +91,8 @@ export async function journaled<T>(
     );
     throw error;
   }
-  write(db, entry, 'succeeded', result, now());
+  if (result instanceof Skipped) write(db, entry, 'skipped', { reason: result.reason }, now());
+  else write(db, entry, 'succeeded', result, now());
   return result;
 }
 
