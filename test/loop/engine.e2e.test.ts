@@ -583,6 +583,44 @@ describe('restart of the Backstube', () => {
   });
 });
 
+describe('a push that keeps failing', () => {
+  test('never-spawned starts book attempts after limits.attempts in a row and end in an escalation', async () => {
+    await fixture(steps('finish'));
+    const id = await heldIssue();
+    const engine = await start();
+    engine.deps.sync = {
+      ...noSpawn,
+      hooks: {
+        beforePush: async () => {
+          throw new BackeError('unexpected', 'offline');
+        },
+      },
+    };
+
+    const all: string[] = [];
+    for (let i = 0; i < 6; i++) all.push(...labels(await tick(engine)));
+
+    expect(all).toEqual([
+      '3.1 start_phase',
+      '2.8 restart',
+      '2.8 book_crash',
+      '3.1 start_phase',
+      '2.8 restart',
+      '2.8 book_crash',
+      '2.4 escalate',
+    ]);
+    expect(f.runtime.spawned).toEqual([]);
+    const issue = await seen('backstube', id);
+    expect(issue).toMatchObject({ state: 'blocked', assignee: 'bs-w1' });
+    expect(backstubeView(issue)).toMatchObject({ status: 'failed', attempts: 2 });
+    expect(
+      journal(engine)
+        .filter((e) => e.action === 'escalate')
+        .map((e) => e.status),
+    ).toEqual(['started', 'succeeded']);
+  });
+});
+
 describe('the backlog wins', () => {
   test('a completion only in the working copy of bs-w1 is synced, not booked as a crash', async () => {
     await fixture(steps('finish'));

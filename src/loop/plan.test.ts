@@ -224,6 +224,57 @@ describe('2.8 restart of the Backstube', () => {
     expect(actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: A, run: r.id }]);
   });
 
+  describe('runs that never spawned, started by this instance', () => {
+    const LATER = '2026-06-01T11:45:00.000Z';
+    const unspawned = (n: number, over: Partial<Parameters<typeof run>[1]> = {}) =>
+      run(A, { id: `bs-${A}-build-${n}`, handle: null, ...over });
+
+    test('as many in a row as limits.attempts → book_crash by 2.8 instead of restart', () => {
+      const i = held(A, { status: 'running', phase: 'build', attempts: 0 });
+      const runs = [unspawned(1, { status: 'killed' }), unspawned(2, { started_at: LATER })];
+      const actions = forIssue(plan(snapshot({ issues: [i], runs, live: [] })), A);
+      expect(actions).toEqual([
+        { rule: '2.8', kind: 'book_crash', issue: A, run: runs[1]?.id, attempts: 1 },
+      ]);
+    });
+
+    test('with the budget used up the booking escalates in the same tick', () => {
+      const i = held(A, { status: 'running', phase: 'build', attempts: 1 });
+      const runs = [unspawned(1, { status: 'killed' }), unspawned(2, { started_at: LATER })];
+      const actions = forIssue(plan(snapshot({ issues: [i], runs, live: [] })), A);
+      expect(actions.map((a) => `${a.rule} ${a.kind}`)).toEqual(['2.8 book_crash', '2.4 escalate']);
+    });
+
+    test('fewer than limits.attempts in a row → restart', () => {
+      const i = held(A, { status: 'running', phase: 'build' });
+      const runs = [
+        unspawned(1, { status: 'killed' }),
+        unspawned(2, { status: 'failed', started_at: '2026-06-01T11:40:00.000Z' }),
+        unspawned(3, { started_at: LATER }),
+      ];
+      expect(forIssue(plan(snapshot({ issues: [i], runs, live: [] })), A)).toMatchObject([
+        { rule: '2.8', kind: 'restart', run: runs[2]?.id },
+      ]);
+    });
+
+    test('runs of an earlier instance or of another phase do not count', () => {
+      const i = held(A, { status: 'running', phase: 'build' });
+      const earlier = [
+        unspawned(1, { status: 'killed', started_at: STALE }),
+        unspawned(2, { started_at: LATER }),
+      ];
+      const otherPhase = [
+        unspawned(1, { status: 'killed', phase: 'spec' }),
+        unspawned(2, { started_at: LATER }),
+      ];
+      for (const runs of [earlier, otherPhase]) {
+        expect(forIssue(plan(snapshot({ issues: [i], runs, live: [] })), A)).toMatchObject([
+          { rule: '2.8', kind: 'restart' },
+        ]);
+      }
+    });
+  });
+
   test('a dead run of this instance is a crash, not a restart', () => {
     const i = held(A, { status: 'running', phase: 'build' });
     const r = run(A);
