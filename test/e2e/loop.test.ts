@@ -139,8 +139,8 @@ test('tick runs once; log lists the start that follows the claim and fails witho
     .trimEnd()
     .split('\n')
     .map((line) => line.split(/\s{2,}/));
-  // Der Claim kennt sein Issue erst nach dem Zuschlag; im Journal des Issues steht der Start, den
-  // er auslöst, unter derselben Regel.
+  // Der Claim kennt sein Issue erst nach dem Zuschlag: nur seine Abschlusszeile trägt es.
+  expect(rows).toContainEqual(['<ts>', 'claim', '3.2', 'succeeded']);
   expect(rows).toContainEqual(['<ts>', 'start_phase', '3.2', 'started']);
   expect(rows).toContainEqual(['<ts>', 'start_phase', '3.2', 'failed']);
   const events = JSON.parse((await cli(['loop', 'log', id, '--limit', '1', '--json'], s)).stdout);

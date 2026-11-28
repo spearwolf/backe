@@ -24,7 +24,12 @@ export type JournalEntry = {
   payload?: unknown;
 };
 
-export type JournalOptions = {
+export type JournalOptions<T = unknown> = {
+  /**
+   * Leitet für die Abschlusszeile `succeeded` die `issue_id` aus dem Ergebnis ab, wo sie beim
+   * Start noch unbekannt war (ein Claim kennt sein Issue erst nach dem Zuschlag).
+   */
+  issueOf?: (result: T) => string | undefined;
   /** Wird nach dem `started`-Eintrag und vor `fn` aufgerufen (Testhaken für simulierte Abstürze). */
   afterStarted?: () => void;
   /** Zeitquelle für `created_at`; Standard ist die Systemzeit. */
@@ -77,7 +82,7 @@ export async function journaled<T>(
   db: DatabaseSync,
   entry: JournalEntry,
   fn: () => Promise<T>,
-  options: JournalOptions = {},
+  options: JournalOptions<T> = {},
 ): Promise<T> {
   const now = options.now ?? (() => new Date());
   write(db, entry, 'started', entry.payload, now());
@@ -90,7 +95,16 @@ export async function journaled<T>(
     throw error;
   }
   if (result instanceof Skipped) write(db, entry, 'skipped', { reason: result.reason }, now());
-  else write(db, entry, 'succeeded', result, now());
+  else {
+    const issue = options.issueOf?.(result);
+    write(
+      db,
+      issue === undefined ? entry : { ...entry, issue_id: issue },
+      'succeeded',
+      result,
+      now(),
+    );
+  }
   return result;
 }
 

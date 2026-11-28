@@ -103,7 +103,10 @@ async function perform(a: Action, deps: EngineDeps): Promise<void> {
     return;
   }
   // Der Start nach dem Claim ist eine eigene Aktion mit eigenem Eintrag, im selben Tick.
-  const claimed = await journaled(deps.db, entry, () => claim(a, deps), opts);
+  const claimed = await journaled(deps.db, entry, () => claim(a, deps), {
+    ...opts,
+    issueOf: (r) => (r instanceof Skipped ? undefined : r.issue),
+  });
   if (!(claimed instanceof Skipped) && claimed.next !== undefined)
     await perform(claimed.next, deps);
 }

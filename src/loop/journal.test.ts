@@ -45,6 +45,25 @@ const entry = {
 const all = (db: DatabaseSync) => readJournal(db, { limit: 100 }).events.reverse();
 
 describe('journaled', () => {
+  test('issueOf setzt die issue_id nur der Abschlusszeile aus dem Ergebnis', async () => {
+    const db = await open();
+    const bare = { tick: 3, action: 'claim', rule: '3.2' } as const;
+    await journaled(db, bare, async () => ({ issue: 'bk-a' }), {
+      now: clock,
+      issueOf: (r) => r.issue,
+    });
+    await journaled(db, bare, async () => new Skipped('no_candidate'), {
+      now: clock,
+      issueOf: (r) => (r as { issue?: string }).issue,
+    });
+    expect(all(db).map((e) => [e.status, e.issue_id])).toEqual([
+      ['started', null],
+      ['succeeded', 'bk-a'],
+      ['started', null],
+      ['skipped', null],
+    ]);
+  });
+
   test('Erfolg schreibt started und succeeded mit Ergebnis', async () => {
     const db = await open();
     const result = await journaled(
