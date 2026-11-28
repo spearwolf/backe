@@ -1,0 +1,13 @@
+[exit 0]
+[stdout]
+Instance: not running, last tick: never
+Orders
+  -
+Slots
+  bs-w1      slot      idle
+  bs-review  reviewer  idle
+Runs
+  -
+Needs you
+  -
+[stderr]

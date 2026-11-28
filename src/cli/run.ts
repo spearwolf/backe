@@ -19,6 +19,7 @@ import { contextCommand } from './commands/context.ts';
 import { doctorCommand } from './commands/doctor.ts';
 import { initCommand } from './commands/init.ts';
 import { issueCommands } from './commands/issue.ts';
+import { loopCommands } from './commands/loop.ts';
 import { mcpCommand } from './commands/mcp.ts';
 import { nextCommand } from './commands/next.ts';
 import { projectCommands } from './commands/project.ts';
@@ -85,6 +86,7 @@ export function buildProgram(rt: Runtime): Command {
   doctorCommand(program, rt);
   mcpCommand(program, rt);
   uiCommand(program, rt);
+  loopCommands(program, rt);
   configCommands(program, rt);
   trackAllDispatch(program);
   return program;

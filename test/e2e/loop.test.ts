@@ -1,0 +1,149 @@
+/**
+ * `backe loop plan|tick|status|log` als echter Prozess gegen `dist/cli.js` (backstube.md §2.13).
+ * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
+ * auf der Platte, weil `backe loop init` und `backe loop order` erst spätere Module bauen.
+ */
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { resolveHomes } from '../../src/context/paths.ts';
+import { openStateDb } from '../../src/loop/db/open.ts';
+import { insertOrder } from '../../src/loop/db/tables.ts';
+import { loopPaths } from '../../src/loop/paths.ts';
+import { tempDir } from '../helpers/backlog.ts';
+import { testBacklog } from '../helpers/git.ts';
+import { cli, normalize, transcript } from './cli.ts';
+
+const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
+
+type Setup = {
+  env: Record<string, string>;
+  cwd: string;
+  names: Record<string, string>;
+  paths: ReturnType<typeof loopPaths>;
+};
+
+/** Backlog `acme` mit Remote, Rollen-Agents und Sync-Modus `manual`; ohne `config.jsonc`. */
+async function setup(): Promise<Setup> {
+  const b = await testBacklog({ remote: true });
+  const cwd = await tempDir();
+  const env = { ...b.env, BACKE_USER: 'spw', BACKE_LANG: 'en' } as Record<string, string>;
+  const names = {
+    [b.root]: '<root>',
+    [b.key.priv]: '<key>',
+    [b.env.HOME as string]: '<home>',
+    [b.env.BACKE_HOME as string]: '<backe>',
+    [cwd]: '<cwd>',
+  };
+  const s = { env, cwd, names, paths: loopPaths(resolveHomes(env, cwd), 'acme') };
+  const manual = await cli(['config', 'set', 'backlogs.acme.sync.mode', 'manual'], s);
+  expect(manual.code).toBe(0);
+  for (const role of ROLES) expect((await cli(['user', 'create-agent', role], s)).code).toBe(0);
+  return s;
+}
+
+async function writeConfig(s: Setup): Promise<void> {
+  await mkdir(dirname(s.paths.config), { recursive: true });
+  const raw = {
+    human: 'spw',
+    harness: 'fake',
+    harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+    slots: ['bs-w1'],
+  };
+  await writeFile(s.paths.config, JSON.stringify(raw, null, 2));
+}
+
+/** Ein Sprint-Auftrag samt einem bereiten Issue darin; die Rollen sehen es nach dem Sync. */
+async function readyIssue(s: Setup): Promise<string> {
+  expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
+  const created = await cli(
+    ['new', '-t', 'Bake', '--state', 'todo', '--sprint', 's1', '--prop', 'backstube.workflow=task'],
+    s,
+  );
+  expect(created.code).toBe(0);
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    insertOrder(db, { kind: 'sprint', ref: 's1' });
+  } finally {
+    db.close();
+  }
+  expect((await cli(['sync'], s)).code).toBe(0);
+  return created.stdout.trim();
+}
+
+test('status without config is not_found with a hint, in en and de', async () => {
+  const s = await setup();
+  const en = await cli(['loop', 'status', '--format', 'json'], s);
+  expect(en.code).toBe(3);
+  expect(en.stdout).toBe('');
+  expect(JSON.parse(en.stderr)).toEqual({
+    error: {
+      code: 'not_found',
+      message: 'The Backstube is not set up for backlog acme',
+      hint: 'Set it up with `backe loop init`',
+    },
+  });
+  const de = await cli(['loop', 'status', '--format', 'json'], {
+    ...s,
+    env: { ...s.env, BACKE_LANG: 'de' },
+  });
+  expect(de.code).toBe(3);
+  expect(JSON.parse(de.stderr)).toEqual({
+    error: {
+      code: 'not_found',
+      message: 'Die Backstube ist für den Backlog acme nicht eingerichtet',
+      hint: 'Mit `backe loop init` einrichten',
+    },
+  });
+});
+
+test('status with config and an empty state.db', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const { db } = openStateDb(s.paths.stateDb);
+  db.close();
+  const json = await cli(['loop', 'status', '--format', 'json'], s);
+  expect(json.code).toBe(0);
+  await expect(normalize(json.stdout, s.names)).toMatchFileSnapshot(
+    'golden/loop-status-empty.json',
+  );
+  const text = await cli(['loop', 'status'], s);
+  expect(text.code).toBe(0);
+  await expect(transcript(text, s.names)).toMatchFileSnapshot('golden/loop-status-empty.txt');
+});
+
+test('plan shows a claim by rule 3.2 for a ready issue in a sprint order', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const id = await readyIssue(s);
+  const json = await cli(['loop', 'plan', '--format', 'json'], s);
+  expect(json.code).toBe(0);
+  await expect(normalize(json.stdout, { ...s.names, [id]: '<issue>' })).toMatchFileSnapshot(
+    'golden/loop-plan.json',
+  );
+  const text = await cli(['loop', 'plan'], s);
+  expect(text.stdout).toBe('3.2  claim  bs-w1  orders 1\n');
+});
+
+test('tick runs once; log lists the start that follows the claim and fails without a runtime', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const id = await readyIssue(s);
+  const tick = await cli(['loop', 'tick', '--format', 'json'], s);
+  expect(tick.code).toBe(0);
+  expect(JSON.parse(tick.stdout)).toEqual({
+    actions: [{ rule: '3.2', action: 'claim', slot: 'bs-w1', detail: 'orders 1' }],
+  });
+  const log = await cli(['loop', 'log', id], s);
+  expect(log.code).toBe(0);
+  const rows = normalize(log.stdout, s.names)
+    .trimEnd()
+    .split('\n')
+    .map((line) => line.split(/\s{2,}/));
+  // Der Claim kennt sein Issue erst nach dem Zuschlag; im Journal des Issues steht der Start, den
+  // er auslöst, unter derselben Regel.
+  expect(rows).toContainEqual(['<ts>', 'start_phase', '3.2', 'started']);
+  expect(rows).toContainEqual(['<ts>', 'start_phase', '3.2', 'failed']);
+  const events = JSON.parse((await cli(['loop', 'log', id, '--limit', '1', '--json'], s)).stdout);
+  expect(events.events).toHaveLength(1);
+  expect(events.next_before).toEqual(expect.any(Number));
+});
