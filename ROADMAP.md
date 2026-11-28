@@ -12,6 +12,8 @@ sonst.
 
 Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6; der Tab Loop in `backe ui` (UI §2.18) braucht nur das Lesemodell und kann ab dem ersten Modul entstehen.
 
+Stand: Modul 1 (Engine) ist gebaut; als Nächstes kommt Modul 2 (Aufträge und Einrichtung) nach BS §6.
+
 ## Offene Entscheidungen
 
 | Frage                                            | Proposal      | Stand                             |
