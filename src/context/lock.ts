@@ -37,16 +37,32 @@ function parseHolder(content: string): Holder {
 }
 
 /** Stammt der Lock von einem anderen Host? Ein Lock ohne Host-Zeile (altes Format) zählt als eigener. */
-export function foreignHost(holder: Pick<Holder, 'host'>, host: string): boolean {
+export function foreignHost(holder: { host?: string }, host: string): boolean {
   return holder.host !== undefined && holder.host !== host;
+}
+
+/**
+ * Ob der Halter als lebend gilt: unbekannte PID oder fremder Host (nicht prüfbar) zählt als lebend,
+ * sonst lebt er, wenn sein Eintrag nach dem letzten Boot entstand und die PID läuft.
+ * Die Boot- und PID-Regel steht nur hier; `takeable` und die Instanz-Prüfung der Backstube nutzen sie.
+ */
+export function lockHolderLive(
+  holder: { pid?: number; time: number; host?: string },
+  opts: LockOptions = {},
+): boolean {
+  return holderLive(holder, identity(opts));
+}
+
+function holderLive(holder: { pid?: number; time: number; host?: string }, id: Identity): boolean {
+  if (holder.pid === undefined) return true;
+  if (foreignHost(holder, id.host)) return true;
+  if (holder.time < id.bootTime - BOOT_TOLERANCE_MS) return false;
+  return id.isAlive(holder.pid);
 }
 
 /** Ein Lock ist übernehmbar: gleicher Host und von vor dem Boot oder Halter tot. */
 function takeable(holder: Holder, id: Identity): boolean {
-  if (holder.pid === undefined) return false;
-  if (foreignHost(holder, id.host)) return false;
-  if (holder.time < id.bootTime - BOOT_TOLERANCE_MS) return true;
-  return !id.isAlive(holder.pid);
+  return !holderLive(holder, id);
 }
 
 function identity(opts: LockOptions): Identity {

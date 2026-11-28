@@ -3,7 +3,7 @@ import { chmod, mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
-import { foreignHost, lockHeld, withFileLock } from './lock.ts';
+import { foreignHost, lockHeld, lockHolderLive, withFileLock } from './lock.ts';
 
 let linkError: Error | undefined;
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -364,4 +364,21 @@ test('lockHeld sees a live holder and ignores a missing or takeable lock', async
   expect(await lockHeld(lock, { isAlive: () => false })).toBe(false);
   await writeFile(lock, `999999\n${new Date().toISOString()}\nanderswo\n`);
   expect(await lockHeld(lock, { isAlive: () => false })).toBe(true);
+});
+
+describe('lockHolderLive', () => {
+  const boot = Date.parse('2026-01-01T00:00:00.000Z');
+  const after = boot + 60_000;
+  const opts = (alive: boolean) => ({ isAlive: () => alive, host: 'h1', bootTime: boot });
+
+  test('same host: live only when written after boot and the pid runs', () => {
+    expect(lockHolderLive({ pid: 1, time: after, host: 'h1' }, opts(true))).toBe(true);
+    expect(lockHolderLive({ pid: 1, time: after, host: 'h1' }, opts(false))).toBe(false);
+    expect(lockHolderLive({ pid: 1, time: boot - 60_000, host: 'h1' }, opts(true))).toBe(false);
+  });
+
+  test('a foreign host or an unknown pid counts as live', () => {
+    expect(lockHolderLive({ pid: 1, time: after, host: 'h2' }, opts(false))).toBe(true);
+    expect(lockHolderLive({ time: after }, opts(false))).toBe(true);
+  });
 });
