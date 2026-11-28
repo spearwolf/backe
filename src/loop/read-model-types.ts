@@ -22,6 +22,8 @@ export type LoopState = {
     state: OrderState;
     open: number;
     done: number;
+    /** Umfang des Auftrags: alle seine Issues, auch erledigte, sortiert. */
+    issues: string[];
   }[];
   /** Phasennamen je aufgelöstem Workflow (eingebaut und konfiguriert), in Reihenfolge. */
   workflows: Record<string, string[]>;

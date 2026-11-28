@@ -106,8 +106,16 @@ describe('readLoopState', () => {
     const state = await read();
 
     expect(state?.orders).toEqual([
-      { id, kind: 'issue', ref: parent, state: 'active', open: 2, done: 2 },
-      { id: finished, kind: 'issue', ref: b.id, state: 'done', open: 0, done: 1 },
+      {
+        id,
+        kind: 'issue',
+        ref: parent,
+        state: 'active',
+        open: 2,
+        done: 2,
+        issues: [parent, a.id, b.id, c.id].sort(),
+      },
+      { id: finished, kind: 'issue', ref: b.id, state: 'done', open: 0, done: 1, issues: [b.id] },
     ]);
     // Der Umfang des aktiven Auftrags umfasst auch erledigte und abgebrochene Issues.
     expect(state?.scope).toEqual([parent, a.id, b.id, c.id].sort());

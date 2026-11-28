@@ -225,6 +225,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
         state: order.state,
         open: ids.length - done,
         done,
+        issues: [...ids].sort(),
       });
       if (order.state === 'active' || order.state === 'stuck') for (const id of ids) scope.add(id);
     }

@@ -1,0 +1,286 @@
+import type { LoopState } from '@backe/loop/read-model-types.ts';
+import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
+import { Store } from '../data/store.ts';
+import { testIssue, testState, tid } from '../test/state.ts';
+import { DEP_NODE_LIMIT } from './dep-graph.ts';
+import { type LoopRow, loopGraph, loopRows, mergeStepLabel, sortLoopRows } from './loop-model.ts';
+
+function snapshot(...issues: ReturnType<typeof testIssue>[]): BacklogSnapshot {
+  const store = new Store();
+  store.load(testState(issues));
+  const s = store.toSnapshot();
+  store.dispose();
+  if (s === undefined) throw new Error('no snapshot');
+  return s;
+}
+
+function loop(over: Partial<LoopState> = {}): LoopState {
+  return {
+    instance: { running: true, host: 'h', pid: 1, last_tick: null },
+    paused: { all: false, repos: [] },
+    orders: [],
+    workflows: { direct: ['spec', 'plan', 'build', 'review', 'integrate'] },
+    limits: { review_rounds: 3, integrate_rounds: 5 },
+    scope: [],
+    slots: [],
+    runs: [],
+    rounds: [],
+    queues: [],
+    attention: [],
+    ...over,
+  };
+}
+
+const run = (issue: string, over: Partial<LoopState['runs'][number]> = {}) => ({
+  id: `run-${issue}`,
+  issue,
+  phase: 'build',
+  slot: 'bs-w1',
+  harness: null,
+  status: 'running' as const,
+  started_at: '2026-11-28T10:00:00Z',
+  heartbeat_at: '2026-11-28T10:00:05Z',
+  ...over,
+});
+
+const plain = { activeOnly: false };
+const ids = (g: { nodes: { id: string }[] }) => g.nodes.map((n) => n.id);
+const T = tid;
+
+test('the scope shows open issues with edges; settled ones only as prerequisite of an open node', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { state: 'done' }),
+    testIssue(3, { depends_on: [T(1)] }),
+    testIssue(4, { depends_on: [T(3)], parent: T(5) }),
+    testIssue(5),
+  );
+  const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3), T(4), T(5)] }), plain);
+  // Issue 2 ist erledigt und keine Voraussetzung eines offenen Knotens: fällt weg.
+  expect(ids(g)).toEqual([T(3), T(4), T(5), T(1)]);
+  expect(g.nodes.map((n) => n.faded)).toEqual([false, false, false, true]);
+  expect(g.edges).toEqual([
+    { from: T(1), to: T(3), kind: 'depends_on' },
+    { from: T(3), to: T(4), kind: 'depends_on' },
+    { from: T(4), to: T(5), kind: 'parent' },
+  ]);
+  expect(g.more).toBe(0);
+});
+
+test('a settled prerequisite of a settled node stays out', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { state: 'done', depends_on: [T(1)] }),
+    testIssue(3),
+  );
+  expect(ids(loopGraph(s, loop({ scope: [T(1), T(2), T(3)] }), plain))).toEqual([T(3)]);
+});
+
+test('an order restricts the scope to its issues', () => {
+  const s = snapshot(testIssue(1), testIssue(2), testIssue(3));
+  const l = loop({
+    scope: [T(1), T(2), T(3)],
+    orders: [
+      { id: 7, kind: 'issue', ref: T(2), state: 'active', open: 1, done: 0, issues: [T(2)] },
+    ],
+  });
+  expect(ids(loopGraph(s, l, { order: 7, activeOnly: false }))).toEqual([T(2)]);
+  expect(ids(loopGraph(s, l, plain))).toEqual([T(1), T(2), T(3)]);
+  expect(ids(loopGraph(s, l, { order: 99, activeOnly: false }))).toEqual([]);
+});
+
+test('active only keeps issues with a running run and their direct neighbours', () => {
+  const s = snapshot(
+    testIssue(1),
+    testIssue(2, { depends_on: [T(1)] }),
+    testIssue(3, { depends_on: [T(2)] }),
+    testIssue(4),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3), T(4)],
+    runs: [run(T(2)), run(T(4), { status: 'done' })],
+  });
+  const g = loopGraph(s, l, { activeOnly: true });
+  expect(ids(g)).toEqual([T(1), T(2), T(3)]);
+  expect(g.edges).toHaveLength(2);
+});
+
+test('a faded prerequisite shows only while its dependent is open', () => {
+  const done = testIssue(1, { state: 'done' });
+  const withOpen = snapshot(done, testIssue(2, { depends_on: [T(1)] }));
+  expect(ids(loopGraph(withOpen, loop({ scope: [T(1), T(2)] }), plain))).toEqual([T(2), T(1)]);
+  const settled = snapshot(done, testIssue(2, { state: 'done', depends_on: [T(1)] }));
+  expect(ids(loopGraph(settled, loop({ scope: [T(1), T(2)] }), plain))).toEqual([]);
+});
+
+test('the stepper marks done phases, the current one with its status, and the rest todo', () => {
+  const s = snapshot(
+    testIssue(1, {
+      props: {
+        'backstube.workflow': 'direct',
+        'backstube.phase': 'build',
+        'backstube.status': 'running',
+      },
+    }),
+    testIssue(2),
+    testIssue(3, { props: { 'backstube.workflow': 'unknown', 'backstube.phase': 'x' } }),
+  );
+  const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3)] }), plain);
+  expect(g.nodes[0]?.stepper).toEqual([
+    { phase: 'spec', state: 'done' },
+    { phase: 'plan', state: 'done' },
+    { phase: 'build', state: 'current', status: 'running' },
+    { phase: 'review', state: 'todo' },
+    { phase: 'integrate', state: 'todo' },
+  ]);
+  expect(g.nodes[1]?.stepper).toEqual([]);
+  expect(g.nodes[2]?.stepper).toEqual([]);
+});
+
+test('the round uses review_rounds, in integrate integrate_rounds, and starts at 1', () => {
+  const props = (phase: string, round: number) => ({
+    'backstube.workflow': 'direct',
+    'backstube.phase': phase,
+    'backstube.round': round,
+  });
+  const s = snapshot(
+    testIssue(1, { props: props('review', 1) }),
+    testIssue(2, { props: props('integrate', 2) }),
+    testIssue(3, { props: props('review', 0) }),
+  );
+  const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3)] }), plain);
+  expect(g.nodes.map((n) => n.round)).toEqual(['r1/3', 'r2/5', undefined]);
+});
+
+test('holder, phase start and marks come from the read model and the issue state', () => {
+  const s = snapshot(
+    testIssue(1),
+    testIssue(2, { state: 'blocked', blocked_by: [T(1)] }),
+    testIssue(3),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3)],
+    slots: [{ handle: 'bs-rv', role: 'reviewer', issue: T(1), phase: 'review' }],
+    runs: [run(T(1), { started_at: '2026-11-28T09:00:00Z' })],
+    attention: [
+      { issue: T(1), kind: 'escalated', reason: 'x' },
+      { issue: T(1), kind: 'merge_approval', reason: 'y' },
+      { issue: T(3), kind: 'on_hold', reason: 'z' },
+    ],
+    queues: [
+      {
+        repo: 'webapp',
+        target: 'main',
+        paused: false,
+        pending: [
+          { id: 1, issue: T(9), kind: 'issue' },
+          { id: 2, issue: T(3), kind: 'issue' },
+        ],
+      },
+    ],
+  });
+  const [a, b, c] = loopGraph(s, l, plain).nodes;
+  expect(a?.holder).toEqual({ handle: 'bs-rv', role: 'reviewer' });
+  expect(a?.phaseStartedAt).toBe('2026-11-28T09:00:00Z');
+  expect(a?.marks).toEqual([{ kind: 'escalated' }, { kind: 'merge_approval' }]);
+  expect(b?.marks).toEqual([{ kind: 'blocked' }]);
+  expect(c?.marks).toEqual([{ kind: 'on_hold' }, { kind: 'queued', position: 2, repo: 'webapp' }]);
+});
+
+test('a split issue carries the progress of its children', () => {
+  const kids = Array.from({ length: 8 }, (_, i) =>
+    testIssue(10 + i, { parent: T(1), state: i < 3 ? 'done' : 'todo' }),
+  );
+  const s = snapshot(testIssue(1), ...kids);
+  const g = loopGraph(s, loop({ scope: [T(1)] }), plain);
+  expect(g.nodes[0]?.progress).toEqual({ done: 3, total: 8 });
+  expect(g.nodes[0]?.faded).toBe(false);
+});
+
+test('a scope id missing from the store becomes a node with just its id', () => {
+  const s = snapshot(testIssue(1));
+  const g = loopGraph(s, loop({ scope: [T(99), T(1)] }), plain);
+  expect(g.nodes[0]).toEqual({ id: T(99), faded: false, stepper: [], marks: [] });
+});
+
+test('beyond the node limit the rest goes into the collector', () => {
+  const issues = Array.from({ length: DEP_NODE_LIMIT + 5 }, (_, i) => testIssue(i + 1));
+  const s = snapshot(...issues);
+  const scope = issues.map((i) => i.id);
+  const g = loopGraph(s, loop({ scope }), plain);
+  expect(g.nodes).toHaveLength(DEP_NODE_LIMIT);
+  expect(g.more).toBe(5);
+  expect(loopRows(s, loop({ scope }), plain).more).toBe(5);
+});
+
+test('the list has the same issues as the graph, with and without filters', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { depends_on: [T(1)] }),
+    testIssue(3),
+    testIssue(4, { state: 'done' }),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3), T(4)],
+    runs: [run(T(2))],
+    orders: [
+      { id: 1, kind: 'sprint', ref: 's', state: 'active', open: 1, done: 1, issues: [T(2), T(3)] },
+    ],
+  });
+  for (const opts of [
+    plain,
+    { activeOnly: true },
+    { order: 1, activeOnly: false },
+    { order: 1, activeOnly: true },
+  ]) {
+    expect(loopRows(s, l, opts).rows.map((r) => r.id)).toEqual(ids(loopGraph(s, l, opts)));
+  }
+});
+
+test('rows carry phase, status, slot and round; sorting handles every column', () => {
+  const props = (phase: string, status: string, round: number) => ({
+    'backstube.workflow': 'direct',
+    'backstube.phase': phase,
+    'backstube.status': status,
+    'backstube.round': round,
+  });
+  const s = snapshot(
+    testIssue(1, { title: 'Charlie', props: props('review', 'waiting', 2) }),
+    testIssue(2, { title: 'Alpha', props: props('build', 'running', 1) }),
+    testIssue(3, { title: 'Bravo' }),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3)],
+    slots: [
+      { handle: 'bs-w2', role: 'slot', issue: T(1) },
+      { handle: 'bs-w1', role: 'slot', issue: T(2) },
+    ],
+  });
+  const { rows } = loopRows(s, l, plain);
+  expect(rows[0]).toMatchObject({
+    id: T(1),
+    phase: 'review',
+    status: 'waiting',
+    slot: 'bs-w2',
+    round: 'r2/3',
+    roundNumber: 2,
+  });
+  const order = (key: Parameters<typeof sortLoopRows>[1], dir: 'asc' | 'desc') =>
+    sortLoopRows(rows, key, dir).map((r: LoopRow) => r.id);
+  expect(order('id', 'desc')).toEqual([T(3), T(2), T(1)]);
+  expect(order('title', 'asc')).toEqual([T(2), T(3), T(1)]);
+  expect(order('phase', 'asc')).toEqual([T(2), T(1), T(3)]);
+  expect(order('status', 'asc')).toEqual([T(2), T(1), T(3)]);
+  expect(order('slot', 'asc')).toEqual([T(2), T(1), T(3)]);
+  expect(order('round', 'asc')).toEqual([T(2), T(1), T(3)]);
+  // Zeilen ohne Wert bleiben auch absteigend hinten.
+  expect(order('round', 'desc')).toEqual([T(1), T(2), T(3)]);
+  expect(rows.map((r) => r.id)).toEqual([T(1), T(2), T(3)]);
+});
+
+test('merge step labels count from 1 of 6', () => {
+  expect(mergeStepLabel('verify')).toBe('4/6 verify');
+  expect(mergeStepLabel('base')).toBe('1/6 base');
+  expect(mergeStepLabel(null)).toBeUndefined();
+  expect(mergeStepLabel('bogus')).toBeUndefined();
+});

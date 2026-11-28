@@ -1,0 +1,263 @@
+/**
+ * Graph und Liste des Tabs Loop (ui.md §2.18): die Issues im Bereich des Loops aus dem Store-Snapshot
+ * und dem Lesemodell der Backstube (backstube.md §2.14), rein und ohne Ansicht. Kanten, Sammelknoten
+ * und Voraussetzungen kommen aus `dep-graph.ts`, damit Graph und Abschnitt Abhängigkeiten
+ * (ui.md §2.9.5) dieselben Regeln teilen.
+ */
+import type { Issue } from '@backe/core/schemas.ts';
+import { isSettled } from '@backe/core/state.ts';
+import { backstubeView, type PhaseStatus } from '@backe/loop/issue-view.ts';
+import { graphOf } from '@backe/ops/graph.ts';
+import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
+import type { LoopJson } from '@backe/ui/api.ts';
+import { DEP_NODE_LIMIT, type DepEdge, dependentsOf, prerequisitesOf } from './dep-graph.ts';
+
+/** Schritte eines Merge-Jobs in Reihenfolge (backstube.md §2.6.3). */
+export const MERGE_STEPS = ['base', 'apply', 'gate', 'verify', 'publish', 'finish'] as const;
+
+/** `'4/6 verify'` für `verify`; `undefined` ohne Schritt oder für einen unbekannten. */
+export function mergeStepLabel(step: string | null): string | undefined {
+  const i = (MERGE_STEPS as readonly string[]).indexOf(step ?? '');
+  return i < 0 ? undefined : `${i + 1}/${MERGE_STEPS.length} ${MERGE_STEPS[i]}`;
+}
+
+export type LoopMark =
+  | {
+      kind: 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'blocked' | 'merge_approval';
+    }
+  | { kind: 'queued'; position: number; repo: string };
+
+export type StepperPhase = {
+  phase: string;
+  state: 'done' | 'current' | 'todo';
+  /** Nur an der aktuellen Phase. */
+  status?: PhaseStatus;
+};
+
+export type LoopNode = {
+  id: string;
+  /** `undefined`: das Issue fehlt im Store (Knoten nur mit ID). */
+  title?: string;
+  /** Erledigte direkte Voraussetzung eines offenen Knotens. */
+  faded: boolean;
+  /** Leer ohne `backstube.workflow` oder bei einem Workflow, den das Lesemodell nicht kennt. */
+  stepper: StepperPhase[];
+  holder?: { handle: string; role: 'slot' | 'reviewer' | 'triage' };
+  /** Start des laufenden Phasenlaufs. */
+  phaseStartedAt?: string;
+  /** `r1/3`, ab `backstube.round ≥ 1`. */
+  round?: string;
+  marks: LoopMark[];
+  /** Nur bei Issues mit Sub-Issues: erledigte von allen. */
+  progress?: { done: number; total: number };
+};
+
+export type LoopScopeOpts = {
+  /** ID eines Auftrags aus `loop.orders`; ohne gilt der ganze `scope`. */
+  order?: number;
+  /** Nur Issues mit laufendem Run und ihre direkten Nachbarn. */
+  activeOnly: boolean;
+};
+
+const ATTENTION_MARKS = ['escalated', 'stalled', 'decision', 'merge_approval', 'on_hold'] as const;
+
+/** Ein Issue, das im Store fehlt, zählt als offen. */
+const isOpen = (s: BacklogSnapshot, id: string): boolean => {
+  const issue = s.issues.get(id)?.data;
+  return issue === undefined || !isSettled(issue.state);
+};
+
+/** Die IDs im Bild: offene aus dem Bereich in dessen Reihenfolge, abgeschwächte Voraussetzungen hinten. */
+function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): string[] {
+  const base =
+    opts.order === undefined
+      ? loop.scope
+      : (loop.orders.find((o) => o.id === opts.order)?.issues ?? []);
+  const open = base.filter((id) => isOpen(s, id));
+  const shown = new Set(open);
+  const faded: string[] = [];
+  for (const id of open) {
+    for (const { id: pre } of prerequisitesOf(s, id, false)) {
+      if (shown.has(pre) || !s.issues.has(pre) || isOpen(s, pre)) continue;
+      shown.add(pre);
+      faded.push(pre);
+    }
+  }
+  const ids = [...open, ...faded];
+  if (!opts.activeOnly) return ids;
+
+  const active = new Set(loop.runs.filter((r) => r.status === 'running').map((r) => r.issue));
+  const keep = new Set<string>();
+  for (const id of ids) {
+    if (!active.has(id)) continue;
+    keep.add(id);
+    for (const n of [...prerequisitesOf(s, id, true), ...dependentsOf(s, id, true)]) keep.add(n.id);
+  }
+  return ids.filter((id) => keep.has(id));
+}
+
+function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
+  const issue: Issue | undefined = s.issues.get(id)?.data;
+  const view = issue === undefined ? undefined : backstubeView(issue);
+  const node: LoopNode = {
+    id,
+    faded: issue !== undefined && isSettled(issue.state),
+    stepper: [],
+    marks: [],
+  };
+  if (issue !== undefined) node.title = issue.title;
+
+  const phases = view?.workflow === undefined ? undefined : loop.workflows[view.workflow];
+  if (view !== undefined && phases !== undefined) {
+    const current = view.phase === undefined ? -1 : phases.indexOf(view.phase);
+    node.stepper = phases.map((phase, i): StepperPhase => {
+      if (i < current) return { phase, state: 'done' };
+      if (i > current) return { phase, state: 'todo' };
+      return view.status === undefined
+        ? { phase, state: 'current' }
+        : { phase, state: 'current', status: view.status };
+    });
+  }
+
+  const slot = loop.slots.find((x) => x.issue === id);
+  if (slot !== undefined) node.holder = { handle: slot.handle, role: slot.role };
+
+  const started = loop.runs
+    .filter((r) => r.issue === id && r.status === 'running')
+    .map((r) => r.started_at)
+    .sort()
+    .at(-1);
+  if (started !== undefined) node.phaseStartedAt = started;
+
+  if (view !== undefined && view.round >= 1) {
+    const limit =
+      view.phase === 'integrate' ? loop.limits.integrate_rounds : loop.limits.review_rounds;
+    node.round = `r${view.round}/${limit}`;
+  }
+
+  const kinds = new Set(loop.attention.filter((a) => a.issue === id).map((a) => a.kind));
+  for (const kind of ATTENTION_MARKS) if (kinds.has(kind)) node.marks.push({ kind });
+  if (issue?.state === 'blocked') node.marks.push({ kind: 'blocked' });
+  for (const q of loop.queues) {
+    const at = q.pending.findIndex((p) => p.issue === id);
+    if (at >= 0) node.marks.push({ kind: 'queued', position: at + 1, repo: q.repo });
+  }
+
+  const children = graphOf(s).children.get(id) ?? [];
+  if (children.length > 0) {
+    node.progress = {
+      done: children.filter((c) => !isOpen(s, c)).length,
+      total: children.length,
+    };
+  }
+  return node;
+}
+
+/** Knoten im Bild und die Zahl im Sammelknoten; Graph und Liste teilen sich diese Auswahl. */
+function pick(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts) {
+  const ids = scopeIds(s, loop, opts);
+  const kept = ids.slice(0, DEP_NODE_LIMIT);
+  return { nodes: kept.map((id) => nodeOf(s, loop, id)), kept, more: ids.length - kept.length };
+}
+
+export function loopGraph(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  opts: LoopScopeOpts,
+): { nodes: LoopNode[]; edges: DepEdge[]; more: number } {
+  const { nodes, kept, more } = pick(s, loop, opts);
+  const inGraph = new Set(kept);
+  const edges: DepEdge[] = [];
+  const seen = new Set<string>();
+  for (const to of kept) {
+    for (const { id: from, kind } of prerequisitesOf(s, to, true)) {
+      const key = `${from}>${to}:${kind}`;
+      if (!inGraph.has(from) || seen.has(key)) continue;
+      seen.add(key);
+      edges.push({ from, to, kind });
+    }
+  }
+  return { nodes, edges, more };
+}
+
+export type LoopRow = {
+  id: string;
+  title?: string;
+  faded: boolean;
+  phase?: string;
+  status?: PhaseStatus;
+  slot?: string;
+  /** Zahl für die Sortierung; 0 ohne Runde. */
+  roundNumber: number;
+  /** `r1/3` wie am Knoten. */
+  round?: string;
+  marks: LoopMark[];
+};
+
+/** Dieselben Issues wie `loopGraph` bei gleichen `opts`, ohne Kanten. */
+export function loopRows(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  opts: LoopScopeOpts,
+): { rows: LoopRow[]; more: number } {
+  const { nodes, more } = pick(s, loop, opts);
+  const rows = nodes.map((n): LoopRow => {
+    const issue = s.issues.get(n.id)?.data;
+    const view = issue === undefined ? undefined : backstubeView(issue);
+    const row: LoopRow = {
+      id: n.id,
+      faded: n.faded,
+      roundNumber: view?.round ?? 0,
+      marks: n.marks,
+    };
+    if (n.title !== undefined) row.title = n.title;
+    if (view?.phase !== undefined) row.phase = view.phase;
+    if (view?.status !== undefined) row.status = view.status;
+    if (n.holder !== undefined) row.slot = n.holder.handle;
+    if (n.round !== undefined) row.round = n.round;
+    return row;
+  });
+  return { rows, more };
+}
+
+export type LoopSortKey = 'id' | 'title' | 'phase' | 'status' | 'slot' | 'round';
+
+const STATUS_ORDER: readonly string[] = ['running', 'waiting', 'stalled', 'failed', 'done'];
+
+/** `undefined`: die Zeile hat für die Spalte keinen Wert. */
+function sortValue(key: LoopSortKey, r: LoopRow): string | number | undefined {
+  switch (key) {
+    case 'id':
+      return r.id;
+    case 'title':
+      return r.title;
+    case 'phase':
+      return r.phase;
+    case 'status':
+      return r.status === undefined ? undefined : STATUS_ORDER.indexOf(r.status);
+    case 'slot':
+      return r.slot;
+    case 'round':
+      return r.roundNumber === 0 ? undefined : r.roundNumber;
+  }
+}
+
+/** Neue Reihenfolge; Zeilen ohne Wert stehen in beide Richtungen hinten, Gleiche nach ID. */
+export function sortLoopRows(
+  rows: readonly LoopRow[],
+  key: LoopSortKey,
+  dir: 'asc' | 'desc',
+): LoopRow[] {
+  const sign = dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const va = sortValue(key, a);
+    const vb = sortValue(key, b);
+    if ((va === undefined) !== (vb === undefined)) return va === undefined ? 1 : -1;
+    if (va === undefined || vb === undefined) return a.id.localeCompare(b.id);
+    const order =
+      typeof va === 'number' && typeof vb === 'number'
+        ? va - vb
+        : String(va).localeCompare(String(vb));
+    return sign * order || a.id.localeCompare(b.id);
+  });
+}
