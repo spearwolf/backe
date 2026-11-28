@@ -146,4 +146,9 @@ test('tick runs once; log lists the start that follows the claim and fails witho
   const events = JSON.parse((await cli(['loop', 'log', id, '--limit', '1', '--json'], s)).stdout);
   expect(events.events).toHaveLength(1);
   expect(events.next_before).toEqual(expect.any(Number));
+  const all = await cli(['loop', 'log', id, '--json'], s);
+  expect(all.code).toBe(0);
+  await expect(normalize(all.stdout, { ...s.names, [id]: '<issue>' })).toMatchFileSnapshot(
+    'golden/loop-log.json',
+  );
 });

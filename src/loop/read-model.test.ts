@@ -441,7 +441,7 @@ describe('readJournalPage', () => {
     const first = readJournalPage({ homes: f.b.homes, backlog, limit: 2 });
     expect(first.events.map((e) => e.id)).toEqual([3, 2]);
     expect(first.next_before).toBe(2);
-    expect(first.events[0]).toHaveProperty('issue_id', 'x');
+    expect(first.events[0]).toHaveProperty('issue', 'x');
 
     const second = readJournalPage({
       homes: f.b.homes,
@@ -453,5 +453,58 @@ describe('readJournalPage', () => {
 
     const filtered = readJournalPage({ homes: f.b.homes, backlog, issue: 'x' });
     expect(filtered.events.map((e) => e.id)).toEqual([3, 1]);
+  });
+
+  test('maps rows to issue, run and a parsed payload with snake_case keys', () => {
+    const payload = {
+      rule: '3.1',
+      kind: 'start_phase',
+      resetAttempts: true,
+      plan: { workflowSource: 'issue', phase: { name: 'run' } },
+      runs: [{ heartbeatAt: 'x' }],
+      env: { BACKE_USER: 'bs-w1' },
+    };
+    f.db
+      .prepare(
+        "INSERT INTO step_events (tick, issue_id, run_id, action, rule, status, payload_json, created_at) VALUES (4, 'x', NULL, 'start_phase', '3.1', 'started', ?, '2026-06-01T10:00:00.000Z')",
+      )
+      .run(JSON.stringify(payload));
+    f.db
+      .prepare(
+        "INSERT INTO step_events (tick, issue_id, action, rule, status, created_at) VALUES (4, NULL, 'claim', '3.2', 'skipped', '2026-06-01T10:00:01.000Z')",
+      )
+      .run();
+
+    expect(readJournalPage({ homes: f.b.homes, backlog }).events).toEqual([
+      {
+        id: 2,
+        tick: 4,
+        issue: null,
+        run: null,
+        action: 'claim',
+        rule: '3.2',
+        status: 'skipped',
+        payload: null,
+        created_at: '2026-06-01T10:00:01.000Z',
+      },
+      {
+        id: 1,
+        tick: 4,
+        issue: 'x',
+        run: null,
+        action: 'start_phase',
+        rule: '3.1',
+        status: 'started',
+        payload: {
+          rule: '3.1',
+          kind: 'start_phase',
+          reset_attempts: true,
+          plan: { workflow_source: 'issue', phase: { name: 'run' } },
+          runs: [{ heartbeat_at: 'x' }],
+          env: { BACKE_USER: 'bs-w1' },
+        },
+        created_at: '2026-06-01T10:00:00.000Z',
+      },
+    ]);
   });
 });

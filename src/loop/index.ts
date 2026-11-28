@@ -5,4 +5,9 @@
  */
 export type { Action, RuleId } from './actions.ts';
 export { type Engine, type EngineInput, planOnce, startEngine, type TickResult } from './engine.ts';
-export { type LoopState, readJournalPage, readLoopState } from './read-model.ts';
+export {
+  type JournalEvent,
+  type LoopState,
+  readJournalPage,
+  readLoopState,
+} from './read-model.ts';

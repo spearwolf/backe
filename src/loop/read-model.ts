@@ -27,6 +27,7 @@ import {
   type RunRow,
   type RunStatus,
   type StepEventRow,
+  type StepStatus,
 } from './db/tables.ts';
 import { instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
@@ -302,6 +303,44 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
 
 const DEFAULT_LIMIT = 50;
 
+/** Ein Journal-Eintrag für `loop log`: `payload` geparst, alle Keys snake_case. */
+export type JournalEvent = {
+  id: number;
+  tick: number;
+  issue: string | null;
+  run: string | null;
+  action: string;
+  rule: string;
+  status: StepStatus;
+  payload: unknown;
+  created_at: string;
+};
+
+/** `workflowSource` → `workflow_source`; Keys ohne Kleinbuchstaben vor dem Großbuchstaben bleiben. */
+const snakeKey = (key: string): string =>
+  key.replace(/(?<=[a-z0-9])[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+
+function snakeKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(snakeKeys);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [snakeKey(k), snakeKeys(v)]));
+}
+
+/** Die Zeile aus `step_events` ohne ihr Speicherformat (`payload_json`, `*_id`). */
+function journalEvent(row: StepEventRow): JournalEvent {
+  return {
+    id: row.id,
+    tick: row.tick,
+    issue: row.issue_id,
+    run: row.run_id,
+    action: row.action,
+    rule: row.rule,
+    status: row.status,
+    payload: row.payload_json === null ? null : snakeKeys(JSON.parse(row.payload_json)),
+    created_at: row.created_at,
+  };
+}
+
 /** Eine Seite des Journals, neueste zuerst (`backstube.md §2.9.2`); ohne `state.db` leer. */
 export function readJournalPage(input: {
   homes: Homes;
@@ -309,17 +348,18 @@ export function readJournalPage(input: {
   issue?: string;
   before?: number;
   limit?: number;
-}): { events: StepEventRow[]; next_before?: number } {
+}): { events: JournalEvent[]; next_before?: number } {
   const path = loopPaths(input.homes, input.backlog).stateDb;
   if (!existsSync(path)) return { events: [] };
   const db = openStateDbReadOnly(path);
   if (db === undefined) return { events: [] };
   try {
-    return readJournal(db, {
+    const page = readJournal(db, {
       ...(input.issue === undefined ? {} : { issue: input.issue }),
       ...(input.before === undefined ? {} : { before: input.before }),
       limit: input.limit ?? DEFAULT_LIMIT,
     });
+    return { ...page, events: page.events.map(journalEvent) };
   } finally {
     db.close();
   }
