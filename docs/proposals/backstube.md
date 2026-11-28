@@ -154,7 +154,7 @@ Alle Rollen sind Agent-Identitäten mit dem Menschen als `operator`, angelegt pe
 
 **Slot gleich Identität.** Der Assignee eines Issues sagt, welcher Slot es hält. Darüber gleicht die Backstube Issues mit laufenden Sessions ab, ohne Lease in `backe` (§3.5). Die Zahl der Keys bleibt dadurch auf die Zahl der Slots begrenzt. Ein Slot kann mehrere Issues halten (eins in Arbeit, weitere in `review`, `blocked` oder in der Merge-Queue), aber nur eine Session gleichzeitig. Die Kapazität zählt Sessions, nicht Issues. Dass `backe next` das eigene laufende Issue zuerst liefert (BK §2.22), passt zur Regel »erst fertig machen, dann neu anfangen« (§2.9.3).
 
-**Harness ist keine Identität.** Ob `bs-w1` gerade über Remote Control oder über ACP läuft, und später mit welchem Harness, ändert nichts an der Zurechnung: Signiert wird mit dem Key des Slots, den die Backstube der Session über `BACKE_USER` und den mitgegebenen `backe mcp` setzt (§2.11.3). Welcher Harness eine Phase bearbeitet hat, steht in `backstube.harness` und im Ergebnis-Kommentar.
+**Harness ist keine Identität.** Ob `bs-w1` gerade über Remote Control oder über ACP läuft, und später mit welchem Harness, ändert nichts an der Zurechnung: Signiert wird mit dem Key des Slots, den die Backstube der Session über `BACKE_USER` und den mitgegebenen `backe mcp` setzt (§2.11.3). Welcher Harness eine Phase bearbeitet hat, steht in `runs.harness` der Ausführungsdatenbank und im Ergebnis-Kommentar; `backstube.harness` setzt nur der Mensch (§2.4).
 
 ### 2.3 Aufträge und Konfiguration
 

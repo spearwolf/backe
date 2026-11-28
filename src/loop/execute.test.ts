@@ -128,12 +128,14 @@ describe('start_phase', () => {
     expect(spec?.env.BACKE_USER).toBe('bs-w1');
     expect(spec).toMatchObject({ run: run?.id, issue: id, phase: 'run', harness: 'fake' });
     expect(spec?.prompt).toContain(`Issue \`${id}\``);
-    expect((await seen('backstube', id)).props).toMatchObject({
+    const props = (await seen('backstube', id)).props;
+    expect(props).toMatchObject({
       'backstube.status': 'running',
       'backstube.session': run?.id,
-      'backstube.harness': 'fake',
       'backstube.attempts': 0,
     });
+    // Den Harness hält die Run-Zeile fest; `backstube.harness` setzt nur der Mensch (backstube.md §2.4).
+    expect(props).not.toHaveProperty(['backstube.harness']);
     const started = journal().filter((e) => e.action === 'start_phase');
     expect(started.map((e) => [e.status, e.run_id])).toEqual([
       ['started', null],
@@ -237,7 +239,12 @@ describe('start_phase', () => {
 
     expect(runOf(orphan?.id as string)).toMatchObject({ status: 'killed', ended_at: T2 });
     const runs = listRuns(f.db);
-    expect(runs.at(-1)).toMatchObject({ status: 'running', handle: 'fake-1', started_at: T2 });
+    expect(runs.at(-1)).toMatchObject({
+      status: 'running',
+      handle: 'fake-1',
+      harness: 'fake',
+      started_at: T2,
+    });
     expect((await seen('backstube', id)).props).toMatchObject({
       'backstube.attempts': 0,
       'backstube.session': runs.at(-1)?.id,

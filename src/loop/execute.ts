@@ -324,7 +324,9 @@ type Start = {
 
 /**
  * Startet eine Phase: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Run-Zeile ohne Handle,
- * Props als `backstube`, `spawn`, Handle. `s.slot` ist die Identität der Session. Scheitert der
+ * Props als `backstube`, `spawn`, Handle. `s.slot` ist die Identität der Session. Den Harness hält
+ * `runs.harness` fest, nicht `backstube.harness`: Die setzt nur der Mensch, und `resolveStart`
+ * liest sie zuerst, sie hielte sonst jede spätere Phase fest (`backstube.md §2.4`). Scheitert der
  * Backlog-Write, schließt der Run als `failed`; scheitert `spawn`, auch, und der Fehlversuch wird
  * gebucht. Ein ersetzter Run schließt erst nach dem neuen `insertRun`: Bräche es dazwischen ab,
  * sähe Regel 2.3 `running` ohne laufenden Run und buchte einen Fehlversuch, den es nicht gab.
@@ -363,7 +365,6 @@ async function startPhase(
       return editProps(current, {
         'backstube.status': 'running',
         'backstube.session': run.id,
-        'backstube.harness': s.plan.harness,
         ...(s.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(s.bumpRound ? { 'backstube.round': backstubeView(current).round + 1 } : {}),
       });
