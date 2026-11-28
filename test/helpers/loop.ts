@@ -10,6 +10,7 @@ import { type LoopPaths, loopPaths } from '../../src/loop/paths.ts';
 import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
 import { createAgent } from '../../src/services/agent.ts';
 import { createIssue, type IssueCreateInput } from '../../src/services/issues.ts';
+import { syncNow } from '../../src/services/sync.ts';
 import { ensureWorkingCopy } from '../../src/services/working-copy.ts';
 import { type TestBacklog, testBacklog } from './git.ts';
 import { FakeRuntime, type FakeStep } from './loop-runtime.ts';
@@ -59,12 +60,13 @@ export async function loopFixture(
     let ctx = contexts.get(role);
     if (!ctx) {
       ctx = (async () => {
-        let resolved = await b.context({ as: role });
-        if (resolved.backlog.workingCopy === undefined || resolved.backlog.root === undefined) {
-          await ensureWorkingCopy(resolved, role);
-          resolved = await b.context({ as: role });
-        }
-        return resolved;
+        // Fern vom Backlog auflösen (sonst bindet der cwd jede Rolle an die Arbeitskopie des
+        // Owners) und die Arbeitskopie der Rolle anlegen, falls es sie noch nicht gibt.
+        // Der Clone prüft, dass die Rolle schon gepusht ist: der Owner pusht ohne Hintergrundprozess.
+        await syncNow(owner, { sleep: async () => {}, spawn: () => {} });
+        const resolve = () => b.context({ as: role }, b.homes.backeHome);
+        await ensureWorkingCopy(await resolve(), role);
+        return resolve();
       })();
       contexts.set(role, ctx);
     }

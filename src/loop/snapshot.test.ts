@@ -1,0 +1,191 @@
+import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import type { ResolvedContext } from '../context/resolve.ts';
+import { editIssue, moveIssue } from '../services/issues.ts';
+import { createProject } from '../services/projects.ts';
+import { createSprint } from '../services/sprints.ts';
+import { syncNow } from '../services/sync.ts';
+import { insertRun, kvSet, setOrderState, updateRun } from './db/tables.ts';
+import { backstubeView } from './issue-view.ts';
+import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
+
+const noSpawn = { sleep: async () => {}, spawn: () => {} };
+
+let f: LoopFixture;
+
+beforeEach(async () => {
+  f = await loopFixture({ script: () => ({ kind: 'hang' }) });
+});
+
+/** Owner pusht, die Rollen holen den Stand; kein Hintergrundprozess. */
+async function syncAll(...roles: string[]): Promise<void> {
+  await syncNow(await f.b.context(), noSpawn);
+  for (const role of roles) await syncNow(await f.as(role), noSpawn);
+}
+
+function deps(over: Partial<SnapshotDeps> = {}): SnapshotDeps {
+  return {
+    db: f.db,
+    cfg: f.cfg,
+    runtimes: { acp: f.runtime },
+    as: f.as,
+    instanceStartedAt: '2026-01-01T00:00:00.000Z',
+    activeJobs: new Set(),
+    ...over,
+  };
+}
+
+/** Wie `f.as(role)`, aber mit `sync.mode manual`: Writes bleiben lokal. */
+async function manual(role: string): Promise<ResolvedContext> {
+  const ctx = await f.as(role);
+  return {
+    ...ctx,
+    userConfig: {
+      ...ctx.userConfig,
+      backlogs: { ...ctx.userConfig.backlogs, [ctx.backlog.value]: { sync: { mode: 'manual' } } },
+    },
+  };
+}
+
+const run = (issue: string, handle: string | null, harness: string | null = 'fake') =>
+  insertRun(f.db, {
+    issue_id: issue,
+    phase: 'build',
+    slot: 'bs-w1',
+    harness,
+    cwd: '/x',
+    handle,
+    status: 'running',
+    started_at: '2026-01-01T00:00:00.000Z',
+    heartbeat_at: '2026-01-01T00:00:00.000Z',
+  });
+
+describe('buildSnapshot', () => {
+  test('a sprint order covers exactly the sprint issues, plus slot issues outside', async () => {
+    for (const slug of ['s1', 's2']) await createSprint(await f.b.context(), { slug });
+    const inSprint = await f.issue({ title: 'a', sprints: ['s1'] });
+    const other = await f.issue({ title: 'b', sprints: ['s2'] });
+    const slotIssue = await f.issue({ title: 'c', assignee: 'bs-w1' });
+    const unrelated = await f.issue({ title: 'd' });
+    const order = f.order('sprint', 's1');
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 7);
+
+    expect(snap.tick).toBe(7);
+    expect(snap.instanceStartedAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(snap.orderIssues.get(order)).toEqual([inSprint]);
+    expect([...snap.issues.keys()].sort()).toEqual([inSprint, slotIssue].sort());
+    expect(snap.issues.has(other)).toBe(false);
+    expect(snap.issues.has(unrelated)).toBe(false);
+  });
+
+  test('an issue order covers the issue and sub-issues of the second level', async () => {
+    const top = await f.issue({ title: 'top' });
+    const child = await f.issue({ title: 'child', parent: top });
+    const grand = await f.issue({ title: 'grand', parent: child });
+    const order = f.order('issue', top);
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...(snap.orderIssues.get(order) ?? [])].sort()).toEqual([top, child, grand].sort());
+  });
+
+  test('a project order covers the project issues; finished orders are ignored', async () => {
+    await createProject(await f.b.context(), { path: 'p1' });
+    const a = await f.issue({ title: 'a', projects: ['p1'] });
+    const done = f.order('project', 'p1');
+    const stopped = f.order('sprint', 's9');
+    setOrderState(f.db, stopped, 'stopped');
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(snap.orders.map((o) => o.id)).toEqual([done]);
+    expect(snap.orderIssues.get(done)).toEqual([a]);
+  });
+
+  test('a dead handle, an unknown harness and a non-running run are not live', async () => {
+    const issue = await f.issue({ title: 'x' });
+    const alive = await f.runtime.spawn({
+      run: 'r',
+      issue,
+      phase: 'build',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+    });
+    const livingRun = run(issue, alive);
+    const deadRun = run(issue, 'gone');
+    const unknownHarness = run(issue, alive, 'nope');
+    const noHandle = run(issue, null);
+    const finished = run(issue, alive);
+    updateRun(f.db, finished.id, { status: 'done' });
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(snap.live).toEqual(new Set([livingRun.id]));
+    expect(snap.runs.map((r) => r.id).sort()).toEqual(
+      [livingRun, deadRun, unknownHarness, noHandle, finished].map((r) => r.id).sort(),
+    );
+    expect((await buildSnapshot(deps({ runtimes: {} }), 2)).live.size).toBe(0);
+  });
+
+  test('a completion only bs-w1 wrote locally is in slotViews, not in issues', async () => {
+    const id = await f.issue({ title: 'x', assignee: 'bs-w1' });
+    f.order('issue', id);
+    await syncAll('backstube', 'bs-w1');
+    await editIssue(await manual('bs-w1'), id, { props: ['backstube.status=done'] });
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(backstubeView(snap.issues.get(id) as never).status).toBeUndefined();
+    expect(backstubeView(snap.slotViews.get(id) as never).status).toBe('done');
+  });
+
+  test('unblockable keeps only observed issues', async () => {
+    const blocker = await f.issue({ title: 'blocker', state: 'todo' });
+    const watched = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const outside = await f.issue({ title: 'o', state: 'todo' });
+    const owner = await f.b.context();
+    for (const id of [watched, outside])
+      await moveIssue(owner, id, { to: 'blocked', blockedBy: [blocker] });
+    await moveIssue(owner, blocker, { to: 'done' });
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(snap.unblockable).toEqual(new Set([watched]));
+    expect(snap.issues.has(outside)).toBe(false);
+  });
+
+  test('paused defaults, parses and survives garbage', async () => {
+    await syncAll('backstube');
+    expect((await buildSnapshot(deps(), 1)).paused).toEqual({ all: false, repos: [] });
+    kvSet(f.db, 'paused', JSON.stringify({ all: true, repos: ['r', 3] }));
+    expect((await buildSnapshot(deps(), 2)).paused).toEqual({ all: true, repos: ['r'] });
+    kvSet(f.db, 'paused', '{kaputt');
+    expect((await buildSnapshot(deps(), 3)).paused).toEqual({ all: false, repos: [] });
+    kvSet(f.db, 'paused', '{}');
+    expect((await buildSnapshot(deps(), 4)).paused).toEqual({ all: false, repos: [] });
+  });
+
+  test('merge jobs, failures and active jobs pass through', async () => {
+    const id = await f.issue({ title: 'x', assignee: 'bs-w1' });
+    await syncAll('backstube');
+    const { insertFailure, insertMergeJob } = await import('./db/tables.ts');
+    const job = insertMergeJob(f.db, { issue_id: id, repo: 'r', target: 'main', branch: 'b' });
+    insertFailure(f.db, { issue_id: id, round: 1, kind: 'conflict', fingerprint: 'fp' });
+
+    const snap = await buildSnapshot(deps({ activeJobs: new Set([job.id]) }), 1);
+
+    expect(snap.mergeJobs.map((j) => j.id)).toEqual([job.id]);
+    expect(snap.failures.map((x) => x.fingerprint)).toEqual(['fp']);
+    expect(snap.activeJobs).toEqual(new Set([job.id]));
+  });
+});

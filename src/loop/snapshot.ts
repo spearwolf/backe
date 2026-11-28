@@ -1,0 +1,158 @@
+/**
+ * Der Snapshot eines Ticks (`backstube.md §2.9.3` Punkt 1): beauftragte und Rollen-Issues aus der
+ * Arbeitskopie von `backstube`, die Tabellen der `state.db` und die lebenden Sessions der Runtimes.
+ * Gesynct wird vorher (vom Tick); `buildSnapshot` liest nur.
+ */
+import type { DatabaseSync } from 'node:sqlite';
+import type { ResolvedContext } from '../context/resolve.ts';
+import type { Issue } from '../core/schemas.ts';
+import { listIssues } from '../services/issue-list.ts';
+import { openSnapshot } from '../services/read.ts';
+import type { LoopConfig } from './config.ts';
+import {
+  type FailureRow,
+  kvGet,
+  listFailures,
+  listMergeJobs,
+  listOrders,
+  listRuns,
+  type MergeJobRow,
+  type OrderRow,
+  type RunRow,
+} from './db/tables.ts';
+import type { Runtimes } from './runtime/types.ts';
+
+export type LoopSnapshot = {
+  tick: number;
+  instanceStartedAt: string;
+  orders: OrderRow[];
+  /** Alle beobachteten Issues aus der Arbeitskopie von `backstube`. */
+  issues: Map<string, Issue>;
+  /** Auftrags-ID → IDs der Issues im Umfang des Auftrags. */
+  orderIssues: Map<number, string[]>;
+  unblockable: Set<string>;
+  runs: RunRow[];
+  /** IDs der Runs, deren Session lebt. */
+  live: Set<string>;
+  mergeJobs: MergeJobRow[];
+  activeJobs: Set<number>;
+  failures: FailureRow[];
+  /** Issue-ID → das Issue, wie es die Arbeitskopie seines Assignees (einer Rolle) sieht. */
+  slotViews: Map<string, Issue>;
+  paused: { all: boolean; repos: string[] };
+};
+
+export type SnapshotDeps = {
+  db: DatabaseSync;
+  cfg: LoopConfig;
+  runtimes: Runtimes;
+  as(role: string): Promise<ResolvedContext>;
+  instanceStartedAt: string;
+  activeJobs: Set<number>;
+};
+
+/** `paused` aus `kv`: `{ all, repos }`; fehlt der Key oder ist er kaputt, ist nichts pausiert. */
+function readPaused(db: DatabaseSync): LoopSnapshot['paused'] {
+  const raw = kvGet(db, 'paused');
+  if (raw === undefined) return { all: false, repos: [] };
+  try {
+    const v = JSON.parse(raw) as { all?: unknown; repos?: unknown };
+    return {
+      all: v.all === true,
+      repos: Array.isArray(v.repos)
+        ? v.repos.filter((r): r is string => typeof r === 'string')
+        : [],
+    };
+  } catch {
+    return { all: false, repos: [] };
+  }
+}
+
+async function orderScope(ctx: ResolvedContext, order: OrderRow): Promise<string[]> {
+  const ids = (items: { issue: Issue }[]) => items.map((i) => i.issue.id as string);
+  switch (order.kind) {
+    case 'sprint':
+      return ids((await listIssues(ctx, { sprints: [order.ref], all: true })).items);
+    case 'project':
+      return ids((await listIssues(ctx, { projects: [order.ref], all: true })).items);
+    case 'issue': {
+      // `--tree` ordnet nur; die Ebenen darunter holt erst die Rekursion über `parent`.
+      const found = [order.ref];
+      for (let i = 0; i < found.length; i++) {
+        const level = await listIssues(ctx, { parent: found[i] as string, all: true });
+        for (const id of ids(level.items)) if (!found.includes(id)) found.push(id);
+      }
+      return found;
+    }
+  }
+}
+
+async function liveRuns(deps: SnapshotDeps, runs: RunRow[]): Promise<Set<string>> {
+  const live = new Set<string>();
+  for (const run of runs) {
+    if (run.status !== 'running' || run.handle === null || run.harness === null) continue;
+    const kind = deps.cfg.harnesses[run.harness]?.runtime;
+    const runtime = kind === undefined ? undefined : deps.runtimes[kind];
+    if (runtime && (await runtime.alive(run.handle))) live.add(run.id);
+  }
+  return live;
+}
+
+export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<LoopSnapshot> {
+  const { db, cfg } = deps;
+  const orders = listOrders(db, { state: ['active', 'stuck'] }).sort((a, b) => a.id - b.id);
+  const backstube = await deps.as('backstube');
+  const { snapshot } = await openSnapshot(backstube);
+  const all = new Map<string, Issue>();
+  for (const [id, stored] of snapshot.issues) all.set(id, stored.data);
+
+  const issues = new Map<string, Issue>();
+  const orderIssues = new Map<number, string[]>();
+  for (const order of orders) {
+    const ids = (await orderScope(backstube, order)).filter((id) => all.has(id));
+    orderIssues.set(order.id, ids);
+    for (const id of ids) issues.set(id, all.get(id) as Issue);
+  }
+
+  const roles = new Set([...cfg.slots, cfg.reviewer, ...(cfg.triage === null ? [] : [cfg.triage])]);
+  for (const [id, issue] of all) {
+    if (issue.assignee !== undefined && roles.has(issue.assignee)) issues.set(id, issue);
+  }
+
+  const unblockable = new Set(
+    (await listIssues(backstube, { mode: 'unblockable', all: true })).items
+      .map((i) => i.issue.id as string)
+      .filter((id) => issues.has(id)),
+  );
+
+  const byRole = new Map<string, Issue[]>();
+  for (const issue of issues.values()) {
+    if (issue.assignee === undefined || !roles.has(issue.assignee)) continue;
+    byRole.set(issue.assignee, [...(byRole.get(issue.assignee) ?? []), issue]);
+  }
+  const slotViews = new Map<string, Issue>();
+  for (const [role, assigned] of byRole) {
+    const { snapshot: view } = await openSnapshot(await deps.as(role));
+    for (const issue of assigned) {
+      const seen = view.issues.get(issue.id as string);
+      if (seen) slotViews.set(issue.id as string, seen.data);
+    }
+  }
+
+  const runs = listRuns(db);
+  return {
+    tick,
+    instanceStartedAt: deps.instanceStartedAt,
+    orders,
+    issues,
+    orderIssues,
+    unblockable,
+    runs,
+    live: await liveRuns(deps, runs),
+    mergeJobs: listMergeJobs(db),
+    activeJobs: deps.activeJobs,
+    failures: [...issues.keys()].flatMap((id) => listFailures(db, id)),
+    slotViews,
+    paused: readPaused(db),
+  };
+}
