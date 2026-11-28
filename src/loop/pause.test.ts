@@ -1,0 +1,97 @@
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
+import { BackeError } from '../core/errors.ts';
+import { openStateDb, openStateDbReadOnly } from './db/open.ts';
+import { SCHEMA_VERSION } from './db/schema.ts';
+import { kvGet } from './db/tables.ts';
+import { loopPaths } from './paths.ts';
+import { setPaused } from './pause.ts';
+import { readPaused } from './snapshot.ts';
+
+const BACKLOG = 'acme';
+
+async function homes(withConfig = true) {
+  const backeHome = await tempDir();
+  const h = { home: backeHome, backeHome };
+  if (withConfig) {
+    const { config } = loopPaths(h, BACKLOG);
+    await mkdir(dirname(config), { recursive: true });
+    await writeFile(
+      config,
+      JSON.stringify({
+        human: 'spw',
+        harness: 'fake',
+        harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+      }),
+    );
+  }
+  return h;
+}
+
+function stored(h: Awaited<ReturnType<typeof homes>>) {
+  const db = openStateDbReadOnly(loopPaths(h, BACKLOG).stateDb);
+  if (db === undefined) throw new Error('state.db fehlt');
+  try {
+    return readPaused(db);
+  } finally {
+    db.close();
+  }
+}
+
+test('pause without repo sets all', async () => {
+  const h = await homes();
+  const r = await setPaused({ homes: h, backlog: BACKLOG, pause: true });
+  expect(r).toEqual({ paused: { all: true, repos: [] } });
+  expect(stored(h)).toEqual(r.paused);
+});
+
+test('pause with repo adds it once, sorted', async () => {
+  const h = await homes();
+  const pause = (repo: string) => setPaused({ homes: h, backlog: BACKLOG, pause: true, repo });
+  await pause('webapp');
+  await pause('webapp');
+  const r = await pause('api');
+  expect(r).toEqual({ paused: { all: false, repos: ['api', 'webapp'] } });
+  expect(stored(h)).toEqual(r.paused);
+});
+
+test('resume without repo clears everything', async () => {
+  const h = await homes();
+  await setPaused({ homes: h, backlog: BACKLOG, pause: true });
+  await setPaused({ homes: h, backlog: BACKLOG, pause: true, repo: 'x' });
+  const r = await setPaused({ homes: h, backlog: BACKLOG, pause: false });
+  expect(r).toEqual({ paused: { all: false, repos: [] } });
+  expect(stored(h)).toEqual(r.paused);
+});
+
+test('resume with repo removes only that repo and keeps all', async () => {
+  const h = await homes();
+  await setPaused({ homes: h, backlog: BACKLOG, pause: true });
+  await setPaused({ homes: h, backlog: BACKLOG, pause: true, repo: 'x' });
+  const r = await setPaused({ homes: h, backlog: BACKLOG, pause: false, repo: 'x' });
+  expect(r).toEqual({ paused: { all: true, repos: [] } });
+});
+
+test('missing state.db is created', async () => {
+  const h = await homes();
+  const { stateDb } = loopPaths(h, BACKLOG);
+  expect(existsSync(stateDb)).toBe(false);
+  await setPaused({ homes: h, backlog: BACKLOG, pause: true });
+  expect(existsSync(stateDb)).toBe(true);
+  const { db } = openStateDb(stateDb);
+  try {
+    expect(kvGet(db, 'schema_version')).toBe(String(SCHEMA_VERSION));
+  } finally {
+    db.close();
+  }
+});
+
+test('missing config.jsonc is not_found and creates nothing', async () => {
+  const h = await homes(false);
+  const err = await setPaused({ homes: h, backlog: BACKLOG, pause: true }).catch((e) => e);
+  expect(err).toBeInstanceOf(BackeError);
+  expect((err as BackeError).code).toBe('not_found');
+  expect(existsSync(loopPaths(h, BACKLOG).stateDb)).toBe(false);
+});

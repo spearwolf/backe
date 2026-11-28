@@ -171,3 +171,35 @@ test('tick runs once; log lists the start that follows the claim and fails witho
     'no_session',
   ]);
 });
+
+test('pause and resume print the paused state as text and json, in en and de', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const run = (args: string[], env: Record<string, string> = s.env) =>
+    cli(['loop', ...args], { ...s, env });
+
+  const all = await run(['pause']);
+  expect(all.code).toBe(0);
+  expect(all.stdout.trim()).toBe('paused: all');
+  const repo = await run(['pause', '--repo', 'webapp', '--format', 'json']);
+  expect(JSON.parse(repo.stdout)).toEqual({ paused: { all: true, repos: ['webapp'] } });
+  const de = await run(['pause', '--repo', 'api'], { ...s.env, BACKE_LANG: 'de' });
+  expect(de.stdout.trim()).toBe('pausiert: alles, api, webapp');
+  expect((await run(['resume', '--repo', 'api'])).stdout.trim()).toBe('paused: all, webapp');
+  expect((await run(['resume', '--repo', 'webapp'])).stdout.trim()).toBe('paused: all');
+  expect((await run(['resume'])).stdout.trim()).toBe('not paused');
+  expect(JSON.parse((await run(['resume', '--format', 'json'])).stdout)).toEqual({
+    paused: { all: false, repos: [] },
+  });
+  expect(JSON.parse((await run(['status', '--format', 'json'])).stdout).paused).toEqual({
+    all: false,
+    repos: [],
+  });
+});
+
+test('pause without config is not_found', async () => {
+  const s = await setup();
+  const r = await cli(['loop', 'pause', '--format', 'json'], s);
+  expect(r.code).toBe(3);
+  expect(JSON.parse(r.stderr).error.code).toBe('not_found');
+});

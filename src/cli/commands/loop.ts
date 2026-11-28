@@ -1,5 +1,5 @@
 /**
- * `backe loop plan|tick|status|log` (backstube.md §2.13). Die Engine lädt nur per `await import()`
+ * `backe loop plan|tick|status|log|pause|resume` (backstube.md §2.13). Die Engine lädt nur per `await import()`
  * aus `src/loop/index.ts`, damit `node:sqlite` in einem eigenen Chunk bleibt (§2.14); Typen
  * kommen per `import type`.
  */
@@ -121,6 +121,12 @@ function statusText(s: LoopState): string {
   ]);
 }
 
+/** `paused: all` / `paused: webapp, api` / `not paused`; `loop status` zeigt dieselbe Aufzählung. */
+function pausedText(p: { all: boolean; repos: string[] }): string {
+  const parts = [...(p.all ? [m.pausedAll] : []), ...p.repos];
+  return parts.length === 0 ? m.notPaused : `${m.paused}: ${parts.join(', ')}`;
+}
+
 function beforeArg(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   if (!/^[1-9]\d*$/.test(value)) {
@@ -176,6 +182,31 @@ export function loopCommands(program: Command, rt: Runtime): void {
       { read: true, statusLine: () => false },
     ),
   );
+
+  for (const [name, pause, description] of [
+    ['pause', true, m.pauseDescription],
+    ['resume', false, m.resumeDescription],
+  ] as const) {
+    subcommand(loop, name, description)
+      .option('--repo <name>', m.repoOption)
+      .action(
+        action(
+          rt,
+          async (env, opts: { repo?: string }) => {
+            const { setPaused } = await loadLoop();
+            const { input } = await engineInput(env);
+            const result = await setPaused({
+              homes: input.homes,
+              backlog: input.backlog,
+              pause,
+              ...(opts.repo === undefined ? {} : { repo: opts.repo }),
+            });
+            emit(env, result, () => pausedText(result.paused));
+          },
+          { statusLine: () => false },
+        ),
+      );
+  }
 
   subcommand(loop, 'log <id>', m.logDescription)
     .option('--limit <n>', m.limitOption)
