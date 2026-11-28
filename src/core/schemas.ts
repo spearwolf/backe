@@ -51,7 +51,7 @@ export const KEY_ORDER: Readonly<Record<EntityKind, readonly string[]>> = {
 
 // --- Primitive -------------------------------------------------------------
 
-const STATES = [
+export const STATES = [
   'backlog',
   'todo',
   'in_progress',

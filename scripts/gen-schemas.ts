@@ -6,12 +6,14 @@ import {
   ProjectLocalConfigSchema,
   UserConfigSchema,
 } from '../src/core/schemas.ts';
+import { LoopConfigSchema } from '../src/loop/config.ts';
 
 export const SCHEMA_FILES: ReadonlyArray<readonly [string, z.ZodType]> = [
   ['backlog.schema.json', BacklogConfigSchema],
   ['user-config.schema.json', UserConfigSchema],
   ['project-config.schema.json', ProjectConfigSchema],
   ['project-local-config.schema.json', ProjectLocalConfigSchema],
+  ['loop-config.schema.json', LoopConfigSchema],
 ];
 
 if (import.meta.main) {

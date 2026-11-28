@@ -1,0 +1,133 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
+import type { BackeError } from '../core/errors.ts';
+import { setLocale } from '../i18n/locale.ts';
+import { LoopConfigSchema, readLoopConfig } from './config.ts';
+
+async function write(text: string): Promise<string> {
+  const file = join(await tempDir(), 'config.jsonc');
+  await writeFile(file, text);
+  return file;
+}
+
+async function failure(text: string): Promise<BackeError> {
+  const error = await readLoopConfig(await write(text)).then(
+    () => undefined,
+    (e: unknown) => e as BackeError,
+  );
+  if (!error) throw new Error('expected a failure');
+  return error;
+}
+
+test('a missing file yields undefined', async () => {
+  expect(await readLoopConfig(join(await tempDir(), 'config.jsonc'))).toBeUndefined();
+});
+
+test('a minimal file yields the defaults', async () => {
+  const config = await readLoopConfig(await write('{ "human": "spw" }'));
+  expect(config).toMatchObject({
+    target: 'default',
+    merge: { strategy: 'squash', via: 'git' },
+    workflow: 'direct',
+    workflows: {},
+    harness: 'claude-acp',
+    harnesses: {},
+    repos: {},
+    slots: ['bs-w1', 'bs-w2'],
+    reviewer: 'bs-review',
+    triage: null,
+    triage_targets: { relief_min: 0.3, veto_max: 0.1 },
+    questions: { via: 'remote-control', as: 'bs-ask' },
+    human: 'spw',
+    gates: { plan: false, split: true, sprint: false, paths: [] },
+    ports: { base: 41000, span: 100 },
+    limits: {
+      attempts: 2,
+      review_rounds: 3,
+      integrate_rounds: 3,
+      push_retries: 3,
+      plan_tasks: 15,
+      split_parts: 12,
+      phase_timeout_min: 240,
+      verify_timeout_min: 30,
+      verify_concurrency: 1,
+      tick_s: 60,
+    },
+    session_title: '{id} · {phase} · {title}',
+  });
+  expect(config?.worktrees).toBeUndefined();
+  expect(config?.notify).toBeUndefined();
+});
+
+test('JSONC with comments and trailing commas is read', async () => {
+  const config = await readLoopConfig(
+    await write(
+      '{\n  // wer entscheidet\n  "human": "spw", /* x */\n  "limits": { "tick_s": 5, },\n}',
+    ),
+  );
+  expect(config?.limits.tick_s).toBe(5);
+  expect(config?.limits.attempts).toBe(2);
+});
+
+test('repos, harnesses and workflows are parsed with their defaults', async () => {
+  const config = await readLoopConfig(
+    await write(`{
+      "human": "spw",
+      "harnesses": { "h": { "runtime": "acp", "command": ["x"] } },
+      "repos": { "webapp": { "verify": ["pnpm test"], "prepare": { "run": ["a"] } } },
+      "workflows": { "w": { "repo": "none", "cwd": "scratch", "phases": [{ "name": "run" }] } },
+      "notify": { "command": ["ntfy"] }
+    }`),
+  );
+  expect(config?.harnesses.h).toEqual({ runtime: 'acp', command: ['x'] });
+  expect(config?.repos.webapp).toEqual({
+    local_files: [],
+    prepare: { run: ['a'], when_changed: [] },
+    verify: ['pnpm test'],
+    keep: [],
+    add_dirs: [],
+    sources: {},
+  });
+  expect(config?.workflows.w?.phases[0]).toEqual({ name: 'run', role: 'slot', skills: [] });
+  expect(config?.notify).toEqual({ command: ['ntfy'] });
+});
+
+test('limits.attempts of 0 is a validation error with the key path', async () => {
+  const error = await failure('{ "human": "spw", "limits": { "attempts": 0 } }');
+  expect(error.code).toBe('validation');
+  expect(error.message).toContain('limits.attempts');
+});
+
+test('an unknown key is a validation error with its path', async () => {
+  const error = await failure('{ "human": "spw", "limitz": {} }');
+  expect(error.code).toBe('validation');
+  expect(error.message).toContain('limitz');
+  const nested = await failure('{ "human": "spw", "limits": { "tickk": 1 } }');
+  expect(nested.message).toContain('limits');
+  expect(nested.message).toContain('tickk');
+});
+
+test('a missing human is a validation error', async () => {
+  const error = await failure('{}');
+  expect(error.code).toBe('validation');
+  expect(error.message).toContain('human');
+});
+
+test('a syntax error names file and line', async () => {
+  setLocale('en');
+  const error = await failure('{\n  "human": \n');
+  expect(error.code).toBe('validation');
+  expect(error.message).toMatch(/config\.jsonc:\d+:/);
+});
+
+test('a workflow needs at least one phase and a valid state_after', () => {
+  const ok = (w: unknown) => LoopConfigSchema.safeParse({ human: 'spw', workflows: { w } }).success;
+  expect(ok({ repo: 'none', cwd: 'scratch', phases: [] })).toBe(false);
+  expect(ok({ repo: 'none', cwd: 'scratch', phases: [{ name: 'a', state_after: 'nope' }] })).toBe(
+    false,
+  );
+  expect(ok({ repo: 'none', cwd: 'scratch', phases: [{ name: 'a', state_after: 'review' }] })).toBe(
+    true,
+  );
+});

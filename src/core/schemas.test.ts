@@ -549,6 +549,7 @@ test('generated JSON schemas are up to date', async () => {
     'user-config.schema.json',
     'project-config.schema.json',
     'project-local-config.schema.json',
+    'loop-config.schema.json',
   ]);
   for (const [file, schema] of SCHEMA_FILES) {
     const text = await readFile(`schemas/${file}`, 'utf8');

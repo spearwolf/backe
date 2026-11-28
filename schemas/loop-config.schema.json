@@ -1,0 +1,499 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "target": {
+      "default": "default",
+      "type": "string",
+      "enum": [
+        "default",
+        "sprint"
+      ]
+    },
+    "merge": {
+      "default": {
+        "strategy": "squash",
+        "via": "git"
+      },
+      "type": "object",
+      "properties": {
+        "strategy": {
+          "default": "squash",
+          "type": "string",
+          "enum": [
+            "squash",
+            "rebase",
+            "merge"
+          ]
+        },
+        "via": {
+          "default": "git",
+          "type": "string",
+          "enum": [
+            "git",
+            "github-pr"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow": {
+      "default": "direct",
+      "type": "string"
+    },
+    "workflows": {
+      "default": {},
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "enum": [
+              "required",
+              "optional",
+              "none"
+            ]
+          },
+          "cwd": {
+            "type": "string",
+            "enum": [
+              "worktree",
+              "repo",
+              "scratch"
+            ]
+          },
+          "phases": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "role": {
+                  "default": "slot",
+                  "type": "string",
+                  "enum": [
+                    "slot",
+                    "reviewer",
+                    "backstube"
+                  ]
+                },
+                "skills": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "skills_from": {
+                  "type": "string"
+                },
+                "harness": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "state_after": {
+                  "type": "string",
+                  "enum": [
+                    "backlog",
+                    "todo",
+                    "in_progress",
+                    "review",
+                    "done",
+                    "blocked",
+                    "on_hold",
+                    "cancelled",
+                    "rejected"
+                  ]
+                },
+                "gate": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "choices": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "repo",
+          "cwd",
+          "phases"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "harness": {
+      "default": "claude-acp",
+      "type": "string"
+    },
+    "harnesses": {
+      "default": {},
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "runtime": {
+            "type": "string",
+            "enum": [
+              "acp",
+              "remote-control"
+            ]
+          },
+          "command": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "project_mcp": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "runtime",
+          "command"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "repos": {
+      "default": {},
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "local_files": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "prepare": {
+            "type": "object",
+            "properties": {
+              "run": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "when_changed": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "verify": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keep": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "add_dirs": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sources": {
+            "default": {},
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "worktrees": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "slots": {
+      "default": [
+        "bs-w1",
+        "bs-w2"
+      ],
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reviewer": {
+      "default": "bs-review",
+      "type": "string"
+    },
+    "triage": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "triage_targets": {
+      "default": {
+        "relief_min": 0.3,
+        "veto_max": 0.1
+      },
+      "type": "object",
+      "properties": {
+        "relief_min": {
+          "default": 0.3,
+          "type": "number"
+        },
+        "veto_max": {
+          "default": 0.1,
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "questions": {
+      "default": {
+        "via": "remote-control",
+        "as": "bs-ask"
+      },
+      "type": "object",
+      "properties": {
+        "via": {
+          "default": "remote-control",
+          "type": "string",
+          "enum": [
+            "remote-control",
+            "backlog"
+          ]
+        },
+        "as": {
+          "default": "bs-ask",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "notify": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "human": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gates": {
+      "default": {
+        "plan": false,
+        "split": true,
+        "sprint": false,
+        "paths": []
+      },
+      "type": "object",
+      "properties": {
+        "plan": {
+          "default": false,
+          "type": "boolean"
+        },
+        "split": {
+          "default": true,
+          "type": "boolean"
+        },
+        "sprint": {
+          "default": false,
+          "type": "boolean"
+        },
+        "paths": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "worktrees": {
+      "type": "string"
+    },
+    "ports": {
+      "default": {
+        "base": 41000,
+        "span": 100
+      },
+      "type": "object",
+      "properties": {
+        "base": {
+          "default": 41000,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "span": {
+          "default": 100,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "limits": {
+      "default": {
+        "attempts": 2,
+        "review_rounds": 3,
+        "integrate_rounds": 3,
+        "push_retries": 3,
+        "plan_tasks": 15,
+        "split_parts": 12,
+        "phase_timeout_min": 240,
+        "verify_timeout_min": 30,
+        "verify_concurrency": 1,
+        "tick_s": 60
+      },
+      "type": "object",
+      "properties": {
+        "attempts": {
+          "default": 2,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "review_rounds": {
+          "default": 3,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "integrate_rounds": {
+          "default": 3,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "push_retries": {
+          "default": 3,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "plan_tasks": {
+          "default": 15,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "split_parts": {
+          "default": 12,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "phase_timeout_min": {
+          "default": 240,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "verify_timeout_min": {
+          "default": 30,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "verify_concurrency": {
+          "default": 1,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "tick_s": {
+          "default": 60,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "session_title": {
+      "default": "{id} · {phase} · {title}",
+      "type": "string"
+    }
+  },
+  "required": [
+    "human"
+  ],
+  "additionalProperties": false
+}

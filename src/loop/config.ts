@@ -1,0 +1,137 @@
+import { type ParseError, parse, printParseErrorCode } from 'jsonc-parser';
+import { z } from 'zod';
+import { readConfigText } from '../context/user-config.ts';
+import { BackeError, schemaError } from '../core/errors.ts';
+import { STATES } from '../core/schemas.ts';
+import { m } from './config.messages.ts';
+
+/** Eine Phase eines Workflows (`backstube.md §2.5.1`). */
+export const PhaseDefSchema = z.strictObject({
+  name: z.string().min(1),
+  role: z.enum(['slot', 'reviewer', 'backstube']).default('slot'),
+  skills: z.array(z.string()).default([]),
+  skills_from: z.string().optional(),
+  harness: z.string().optional(),
+  model: z.string().optional(),
+  state_after: z.enum(STATES).optional(),
+  gate: z.string().optional(),
+});
+
+/** Ein Workflow; die Querprüfung (Merge-Phase, reservierte Namen) geschieht bei der Auflösung. */
+export const WorkflowDefSchema = z.strictObject({
+  repo: z.enum(['required', 'optional', 'none']),
+  cwd: z.enum(['worktree', 'repo', 'scratch']),
+  phases: z.array(PhaseDefSchema).min(1),
+  choices: z.record(z.string(), z.unknown()).optional(),
+});
+
+export type PhaseDef = z.infer<typeof PhaseDefSchema>;
+export type WorkflowDef = z.infer<typeof WorkflowDefSchema>;
+
+const HarnessSchema = z.strictObject({
+  runtime: z.enum(['acp', 'remote-control']),
+  command: z.array(z.string()).min(1),
+  allow: z.array(z.string()).optional(),
+  context: z.array(z.string()).optional(),
+  project_mcp: z.boolean().optional(),
+});
+
+const RepoSchema = z.strictObject({
+  local_files: z.array(z.string()).default([]),
+  prepare: z
+    .strictObject({
+      run: z.array(z.string()).default([]),
+      when_changed: z.array(z.string()).default([]),
+    })
+    .optional(),
+  verify: z.array(z.string()).default([]),
+  keep: z.array(z.string()).default([]),
+  add_dirs: z.array(z.string()).default([]),
+  sources: z.record(z.string(), z.string()).default({}),
+  worktrees: z.string().optional(),
+});
+
+const positive = z.number().int().positive();
+
+const LimitsSchema = z.strictObject({
+  attempts: positive.default(2),
+  review_rounds: positive.default(3),
+  integrate_rounds: positive.default(3),
+  push_retries: positive.default(3),
+  plan_tasks: positive.default(15),
+  split_parts: positive.default(12),
+  phase_timeout_min: positive.default(240),
+  verify_timeout_min: positive.default(30),
+  verify_concurrency: positive.default(1),
+  tick_s: positive.default(60),
+});
+
+/** Host-Config der Backstube nach `backstube.md §2.3.5`; `worktrees` löst `loopPaths` auf. */
+export const LoopConfigSchema = z.strictObject({
+  target: z.enum(['default', 'sprint']).default('default'),
+  merge: z
+    .strictObject({
+      strategy: z.enum(['squash', 'rebase', 'merge']).default('squash'),
+      via: z.enum(['git', 'github-pr']).default('git'),
+    })
+    .default({ strategy: 'squash', via: 'git' }),
+  workflow: z.string().default('direct'),
+  workflows: z.record(z.string(), WorkflowDefSchema).default({}),
+  harness: z.string().default('claude-acp'),
+  harnesses: z.record(z.string(), HarnessSchema).default({}),
+  repos: z.record(z.string(), RepoSchema).default({}),
+  slots: z.array(z.string()).min(1).default(['bs-w1', 'bs-w2']),
+  reviewer: z.string().default('bs-review'),
+  triage: z.string().nullable().default(null),
+  triage_targets: z
+    .strictObject({
+      relief_min: z.number().default(0.3),
+      veto_max: z.number().default(0.1),
+    })
+    .default({ relief_min: 0.3, veto_max: 0.1 }),
+  questions: z
+    .strictObject({
+      via: z.enum(['remote-control', 'backlog']).default('remote-control'),
+      as: z.string().default('bs-ask'),
+    })
+    .default({ via: 'remote-control', as: 'bs-ask' }),
+  notify: z
+    .strictObject({
+      command: z.array(z.string()).min(1),
+      events: z.array(z.string()).optional(),
+    })
+    .optional(),
+  human: z.string().min(1),
+  gates: z
+    .strictObject({
+      plan: z.boolean().default(false),
+      split: z.boolean().default(true),
+      sprint: z.boolean().default(false),
+      paths: z.array(z.string()).default([]),
+    })
+    .default({ plan: false, split: true, sprint: false, paths: [] }),
+  worktrees: z.string().optional(),
+  ports: z
+    .strictObject({ base: positive.default(41000), span: positive.default(100) })
+    .default({ base: 41000, span: 100 }),
+  limits: LimitsSchema.default(LimitsSchema.parse({})),
+  session_title: z.string().default('{id} · {phase} · {title}'),
+});
+
+export type LoopConfig = z.infer<typeof LoopConfigSchema>;
+
+/** Liest die Host-Config; ohne Datei `undefined`, Syntax- und Schemafehler als `validation`. */
+export async function readLoopConfig(path: string): Promise<LoopConfig | undefined> {
+  const text = await readConfigText(path);
+  if (text === undefined) return undefined;
+  const errors: ParseError[] = [];
+  const value: unknown = parse(text, errors, { allowTrailingComma: true });
+  const first = errors[0];
+  if (first) {
+    const line = text.slice(0, first.offset).split('\n').length;
+    throw new BackeError('validation', m.syntax(path, line, printParseErrorCode(first.error)));
+  }
+  const result = LoopConfigSchema.safeParse(value);
+  if (!result.success) throw schemaError(path, result.error);
+  return result.data;
+}
