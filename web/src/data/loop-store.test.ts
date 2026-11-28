@@ -213,3 +213,37 @@ describe('LoopStore journal', () => {
     expect(s.journal.value.map((e) => e.id)).toEqual([9, 8, 7, 2, 1]);
   });
 });
+
+describe('LoopStore.toJson', () => {
+  it('is undefined before the first state and the whole state after it', () => {
+    const s = new LoopStore();
+    expect(s.toJson()).toBeUndefined();
+    const rounds = [
+      { issue: 'bk-1', round: 1, kind: 'conflict' as const, fingerprint: 'f1', created_at: 't1' },
+      {
+        issue: 'bk-1',
+        round: 2,
+        kind: 'verify_failed' as const,
+        fingerprint: 'f2',
+        created_at: 't2',
+      },
+    ];
+    const next = state({ rounds });
+    s.apply(next);
+    expect(s.toJson()).toEqual(next);
+    s.dispose();
+  });
+
+  it('follows a new state', () => {
+    const s = new LoopStore();
+    s.apply(state());
+    const seen: (string[] | undefined)[] = [];
+    const effect = createEffect(() => {
+      seen.push(s.toJson()?.slots.map((x) => x.handle));
+    });
+    s.apply(state({ slots: [{ handle: 'c', role: 'reviewer' }] }));
+    expect(seen).toEqual([['a', 'b'], ['c']]);
+    effect.destroy();
+    s.dispose();
+  });
+});

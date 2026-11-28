@@ -15,7 +15,9 @@ import { WriteContext } from '../data/write-context.tsx';
 import { Writes } from '../data/writes.ts';
 import type { Clock } from '../lib/use-now.ts';
 import LoopView from '../views/LoopView.tsx';
+import { preload } from './chunks.ts';
 import { testState } from './state.ts';
+import { flushFrames, installXyflowStubs } from './xyflow.ts';
 
 export const call = vi.fn<(name: string, args: unknown) => Promise<unknown>>();
 
@@ -23,15 +25,32 @@ export const call = vi.fn<(name: string, args: unknown) => Promise<unknown>>();
 export const NOW = Date.parse('2026-11-28T10:00:12Z');
 export const clock: Clock = { now: () => NOW };
 
-export function registerLoopViewHarness(): void {
+/**
+ * `graph: false` lädt den Graph-Chunk nicht vor; für einen Test, der ihn per Mock scheitern lässt.
+ */
+export function registerLoopViewHarness(opts: { graph?: boolean } = {}): void {
+  if (opts.graph !== false) preload(() => import('../components/loop/LoopGraph.tsx'));
+  let uninstall = () => {};
   beforeEach(() => {
+    uninstall = installXyflowStubs();
     call.mockReset();
     call.mockResolvedValue({ paused: { all: true, repos: [] } });
   });
   afterEach(() => {
+    // Erst abbauen, dann die Stubs zurück: xyflow räumt beim Unmount noch mit ihnen auf.
     cleanup();
+    uninstall();
     localStorage.clear();
   });
+}
+
+/**
+ * Lässt den Graph-Chunk auflösen und xyflow vermessen; Folge-Updates im nächsten Frame führt
+ * `flushFrames` aus, statt auf einen echten Frame zu warten.
+ */
+export async function settle(): Promise<void> {
+  await act(async () => {});
+  await act(async () => flushFrames());
 }
 
 export function loopState(over: Partial<LoopState> = {}): LoopState {

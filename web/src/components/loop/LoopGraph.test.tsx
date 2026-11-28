@@ -1,0 +1,141 @@
+import { cleanup, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
+import { entry, registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
+import { m as deps } from '../../views/deps.messages.ts';
+import { m } from '../../views/loop.messages.ts';
+
+registerLoopViewHarness();
+
+const nodeIds = () =>
+  [...document.querySelectorAll('[data-loop-node]')].map((el) => el.getAttribute('data-loop-node'));
+const rowIds = () =>
+  [...document.querySelectorAll('[data-loop-row]')].map((el) => el.getAttribute('data-loop-row'));
+const nodeButton = (id: string) => {
+  const el = document.querySelector(`[data-loop-node="${id}"] button`);
+  if (!(el instanceof HTMLElement)) throw new Error(`no node ${id}`);
+  return el;
+};
+const journal = () => screen.getByRole('region', { name: m.journal });
+const journalIssues = () =>
+  within(journal())
+    .getAllByRole('row')
+    .slice(1)
+    .map((row) => within(row).queryAllByRole('link')[0]?.textContent);
+
+async function show(opts: Parameters<typeof view>[0] = {}) {
+  const v = view({ state: scopeState(), issues: scopeIssues(), ...opts });
+  await settle();
+  return v;
+}
+
+test('graph and list show the same issues of the scope', async () => {
+  const user = userEvent.setup();
+  await show();
+  expect(nodeIds()).toEqual([T1, T2, T3]);
+  await user.click(screen.getByRole('button', { name: m.viewList }));
+  expect(rowIds()).toEqual([T1, T2, T3]);
+  expect(document.querySelector('[data-loop-node]')).toBeNull();
+});
+
+test('the graph shares the dependency graph: edges, legend and controls', async () => {
+  await show();
+  const graph = screen.getByRole('application', { name: m.graphLabel });
+  expect(within(graph).getByRole('button', { name: deps.fitView })).toBeTruthy();
+  expect(screen.getByRole('list', { name: deps.legend })).toBeTruthy();
+  expect(
+    document.querySelector(`[data-id="${T1}>${T3}:depends_on"] path.react-flow__edge-path`),
+  ).toBeTruthy();
+  expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(1);
+});
+
+test('a click on a node filters the journal and opens the details', async () => {
+  const user = userEvent.setup();
+  await show({ journal: [entry(1, { issue: T1 }), entry(2, { issue: T2 })] });
+  expect(journalIssues()).toEqual([T2, T1]);
+  await user.click(nodeButton(T2));
+  expect(journalIssues()).toEqual([T2]);
+  expect(
+    (within(journal()).getByRole('combobox', { name: m.journalFilter }) as HTMLSelectElement).value,
+  ).toBe(T2);
+  expect(screen.getByRole('region', { name: m.detailsOf(T2) })).toBeTruthy();
+  expect(nodeButton(T2).getAttribute('aria-pressed')).toBe('true');
+  expect(nodeButton(T1).getAttribute('aria-pressed')).toBe('false');
+
+  await user.click(screen.getByRole('button', { name: m.closeDetails }));
+  expect(screen.queryByRole('region', { name: m.detailsOf(T2) })).toBeNull();
+});
+
+test('graph or list stays per backlog after the view is rebuilt', async () => {
+  const user = userEvent.setup();
+  await show();
+  await user.click(screen.getByRole('button', { name: m.viewList }));
+  expect(localStorage.getItem('backe-ui:acme:loop-view')).toBe('list');
+  cleanup();
+
+  await show();
+  expect(screen.getByRole('button', { name: m.viewList }).getAttribute('aria-pressed')).toBe(
+    'true',
+  );
+  expect(rowIds()).toEqual([T1, T2, T3]);
+  cleanup();
+
+  // Ein anderes Backlog hat seinen eigenen Stand; ein kaputter Wert fällt auf den Graphen zurück.
+  await show({ backlog: 'other' });
+  expect(nodeIds()).toEqual([T1, T2, T3]);
+  cleanup();
+  localStorage.setItem('backe-ui:acme:loop-view', 'kaputt');
+  await show();
+  expect(nodeIds()).toEqual([T1, T2, T3]);
+});
+
+test('the order select and only-active narrow graph and list alike', async () => {
+  const user = userEvent.setup();
+  await show();
+  await user.selectOptions(screen.getByRole('combobox', { name: m.order }), '1');
+  expect(nodeIds()).toEqual([T2]);
+  await user.selectOptions(screen.getByRole('combobox', { name: m.order }), '');
+  expect(nodeIds()).toEqual([T1, T2, T3]);
+
+  // Nur T1 läuft; T3 hängt an ihm und bleibt als direkter Nachbar.
+  await user.click(screen.getByRole('checkbox', { name: m.activeOnly }));
+  expect(nodeIds()).toEqual([T1, T3]);
+  await user.click(screen.getByRole('button', { name: m.viewList }));
+  expect(rowIds()).toEqual([T1, T3]);
+});
+
+test('an empty scope says so and loads no graph', async () => {
+  await show({ state: scopeState({ scope: [], slots: [], runs: [] }) });
+  expect(screen.getByText(m.emptyScope)).toBeTruthy();
+  expect(document.querySelector('.react-flow')).toBeNull();
+});
+
+test('a new loop state updates the nodes live', async () => {
+  const { apply } = await show();
+  expect(nodeIds()).toEqual([T1, T2, T3]);
+  apply(scopeState({ scope: [T2, T3], slots: [], runs: [] }));
+  await settle();
+  expect(nodeIds()).toEqual([T2, T3]);
+});
+
+test('a node whose content changes stands out, the others do not', async () => {
+  const { apply } = await show();
+  const live = (id: string) =>
+    document.querySelector(`[data-loop-node="${id}"]`)?.getAttribute('data-live');
+  expect(live(T2)).toBeNull();
+  apply(
+    scopeState({
+      slots: [
+        { handle: 'bs-w1', role: 'slot', issue: T1, phase: 'build', run: 'r1' },
+        { handle: 'bs-rv', role: 'reviewer', issue: T2 },
+      ],
+    }),
+  );
+  await settle();
+  expect(live(T2)).toBe('fresh');
+  expect(
+    within(document.querySelector(`[data-loop-node="${T2}"]`) as HTMLElement).getByText('bs-rv'),
+  ).toBeTruthy();
+  expect(live(T1)).toBeNull();
+  expect(live(T3)).toBeNull();
+});

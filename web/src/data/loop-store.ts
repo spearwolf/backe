@@ -1,6 +1,13 @@
 import type { JournalEvent, LoopState } from '@backe/loop/read-model-types.ts';
 import type { LoopJson } from '@backe/ui/api.ts';
-import { batch, createSignal, type Signal, SignalGroup } from '@spearwolf/signalize';
+import {
+  batch,
+  createMemo,
+  createSignal,
+  type Signal,
+  SignalGroup,
+  type SignalReader,
+} from '@spearwolf/signalize';
 import { ApiError, type Fetch, loopJournal, loopState } from './api-client.ts';
 import { EntityTable } from './store.ts';
 
@@ -38,6 +45,31 @@ export class LoopStore {
   readonly rounds = new EntityTable<{ issue: string; rounds: Round[] }>((r) => r.issue, this);
   /** Neueste zuerst. */
   readonly journal = createSignal<readonly JournalEvent[]>([], { attach: this });
+
+  /**
+   * Der ganze Stand als `LoopJson` für Graph und Liste (`loop-model.ts`), neu bei jeder Änderung
+   * eines Signals; `undefined` vor dem ersten Stand.
+   */
+  readonly toJson: SignalReader<LoopJson | undefined> = createMemo(
+    (): LoopJson | undefined => {
+      const instance = this.instance.get();
+      const paused = this.paused.get();
+      const limits = this.limits.get();
+      const state = {
+        orders: this.orders.get(),
+        scope: this.scope.get(),
+        workflows: this.workflows.get(),
+        attention: this.attention.get(),
+        slots: this.slots.list(),
+        queues: this.queues.list(),
+        runs: this.runs.list(),
+        rounds: this.rounds.list().flatMap((r) => r.rounds),
+      };
+      if (instance === undefined || paused === undefined || limits === undefined) return undefined;
+      return { instance, paused, limits, ...state };
+    },
+    { attach: this },
+  );
 
   readonly #json = new Map<string, string>();
   readonly #changed = new Map<string, Signal<number>>();

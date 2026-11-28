@@ -1,8 +1,11 @@
 import dagre from '@dagrejs/dagre';
-import type { DepGraph } from '../../app/dep-graph.ts';
+import type { DepEdge } from '../../app/dep-graph.ts';
 
 export const DEP_NODE_WIDTH = 224;
 export const DEP_NODE_HEIGHT = 64;
+/** Maße eines Knotens; jeder Graph hat eine feste Größe für alle seine Knoten. */
+export type NodeSize = { readonly width: number; readonly height: number };
+export const DEP_NODE_SIZE: NodeSize = { width: DEP_NODE_WIDTH, height: DEP_NODE_HEIGHT };
 /** Id des Sammelknotens; kann keine Issue-ID sein. */
 export const DEP_MORE_ID = '…more';
 
@@ -19,13 +22,19 @@ const RANK_SEP = 56;
  * dieser Reihe, bei 150 Knoten jeweils weit seitlich und außer Sicht.
  */
 export function layoutDeps(
-  graph: Pick<DepGraph, 'nodes' | 'edges' | 'more'>,
+  graph: {
+    readonly nodes: readonly { id: string }[];
+    readonly edges: readonly DepEdge[];
+    readonly more: number;
+  },
+  size: NodeSize = DEP_NODE_SIZE,
 ): ReadonlyMap<string, { x: number; y: number }> {
+  const { width, height } = size;
   const g = new dagre.graphlib.Graph({ multigraph: true });
   g.setGraph({ rankdir: 'TB', nodesep: 24, ranksep: RANK_SEP });
   g.setDefaultEdgeLabel(() => ({}));
 
-  for (const n of graph.nodes) g.setNode(n.id, { width: DEP_NODE_WIDTH, height: DEP_NODE_HEIGHT });
+  for (const n of graph.nodes) g.setNode(n.id, { width, height });
   for (const e of graph.edges) g.setEdge(e.from, e.to, {}, e.kind);
 
   dagre.layout(g);
@@ -33,14 +42,15 @@ export function layoutDeps(
   const out = new Map<string, { x: number; y: number }>();
   for (const id of g.nodes()) {
     const p = g.node(id);
-    out.set(id, { x: p.x - DEP_NODE_WIDTH / 2, y: p.y - DEP_NODE_HEIGHT / 2 });
+    out.set(id, { x: p.x - width / 2, y: p.y - height / 2 });
   }
 
-  // `depGraph` liefert die Mitte immer als ersten Knoten; ohne Knoten gibt es nichts anzuhängen.
+  // `depGraph` liefert die Mitte immer als ersten Knoten, der Tab Loop das erste Issue seines
+  // Bereichs; ohne Knoten gibt es nichts anzuhängen.
   const centre = graph.nodes[0] && out.get(graph.nodes[0].id);
   if (graph.more > 0 && centre !== undefined) {
     const bottom = Math.max(...[...out.values()].map((p) => p.y));
-    out.set(DEP_MORE_ID, { x: centre.x, y: bottom + DEP_NODE_HEIGHT + RANK_SEP });
+    out.set(DEP_MORE_ID, { x: centre.x, y: bottom + height + RANK_SEP });
   }
   return out;
 }

@@ -33,7 +33,7 @@ export type MoreFlowNode = Node<{ count: number }, 'more'>;
  * xyflow setzt `pointer-events: none` auf Knoten, die weder ziehbar noch auswählbar sind; Links
  * und Knöpfe darin brauchen die Ereignisse zurück. Inline, weil auch jsdom es lesen muss.
  */
-const POINTER: CSSProperties = { pointerEvents: 'auto' };
+export const POINTER: CSSProperties = { pointerEvents: 'auto' };
 
 const BOX = 'flex h-full w-full items-stretch rounded-md border bg-card text-card-foreground';
 const BUTTON =
@@ -57,7 +57,7 @@ export const HANDLE_STYLE: CSSProperties = {
 };
 
 /** Kanten kommen oben an und gehen unten ab. */
-function Handles() {
+export function Handles() {
   return (
     <>
       <Handle type="target" position={Position.Top} isConnectable={false} style={HANDLE_STYLE} />
@@ -82,7 +82,7 @@ function keyboardFocus(el: Element): boolean {
  * Das Scrollen des Browsers zum Fokus setzt xyflow zurück, sonst bliebe der Fokus unsichtbar.
  * Wie bei xyflow nur für die Tastatur: Wer mit der Maus am Rand greift, will ziehen.
  */
-function useReveal(x: number, y: number, width: number, height: number) {
+export function useReveal(x: number, y: number, width: number, height: number) {
   const { setCenter } = useReactFlow();
   const { viewportStore } = useReactFlowStoreApi();
   return (event: FocusEvent<HTMLElement>) => {

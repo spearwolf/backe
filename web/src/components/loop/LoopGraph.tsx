@@ -1,0 +1,54 @@
+/**
+ * Einstieg des Graph-Chunks im Tab Loop (ui.md §2.18): dieselbe Graph-Fläche wie im Abschnitt
+ * Abhängigkeiten (`FlowGraph`, ui.md §2.9.5) mit den Knoten des Loops. `LoopView` lädt das Modul
+ * per `React.lazy`; nichts im Chunk des Tabs importiert es statisch, sonst zögen `@xyflow/react`
+ * und dagre mit hinein.
+ */
+import { useCallback, useMemo } from 'react';
+import type { DepEdge } from '../../app/dep-graph.ts';
+import type { LoopNode } from '../../app/loop-model.ts';
+import type { Clock } from '../../lib/use-now.ts';
+import { m } from '../../views/loop.messages.ts';
+import { FlowGraph } from '../deps/DepGraph.tsx';
+import { LOOP_NODE_SIZE, LoopIssueNode, type LoopNodeData, sameLoopNode } from './LoopNode.tsx';
+
+/** Struktur des Graphen: Knoten, Kanten und Sammelknoten; Inhalte der Knoten zählen nicht. */
+function structureKey(graph: { nodes: LoopNode[]; edges: DepEdge[]; more: number }): string {
+  return [
+    graph.nodes.map((n) => n.id).join(','),
+    graph.edges.map((e) => `${e.from}>${e.to}:${e.kind}`).join(','),
+    graph.more,
+  ].join('|');
+}
+
+export function LoopGraph(props: {
+  graph: { nodes: LoopNode[]; edges: DepEdge[]; more: number };
+  selected: string | undefined;
+  /** Stabil (etwa per `useCallback`), sonst baut der Graph alle Knotenobjekte neu. */
+  onSelect: (id: string) => void;
+  clock: Clock;
+}) {
+  const { graph, selected, onSelect, clock } = props;
+  const flow = useMemo(() => ({ ...graph, key: structureKey(graph) }), [graph]);
+  const dataOf = useCallback(
+    (node: LoopNode): LoopNodeData => ({
+      node,
+      sig: JSON.stringify(node),
+      selected: node.id === selected,
+      onSelect,
+      clock,
+    }),
+    [selected, onSelect, clock],
+  );
+  return (
+    <FlowGraph
+      graph={flow}
+      label={m.graphLabel}
+      centre={graph.nodes[0]?.id ?? ''}
+      size={LOOP_NODE_SIZE}
+      renderer={LoopIssueNode}
+      dataOf={dataOf}
+      same={sameLoopNode}
+    />
+  );
+}

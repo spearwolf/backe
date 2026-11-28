@@ -1,0 +1,100 @@
+import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
+import { entry, registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
+import { testIssue } from '../../test/state.ts';
+import { m } from '../../views/loop.messages.ts';
+
+registerLoopViewHarness();
+
+const rowIds = () =>
+  [...document.querySelectorAll('[data-loop-row]')].map((el) => el.getAttribute('data-loop-row'));
+const header = (name: string) => screen.getByRole('columnheader', { name });
+
+async function showList(opts: Parameters<typeof view>[0] = {}) {
+  localStorage.setItem('backe-ui:acme:loop-view', 'list');
+  const v = view({ state: scopeState(), issues: scopeIssues(), ...opts });
+  await settle();
+  return v;
+}
+
+test('the list has id, title, phase, status, slot, round and marks', async () => {
+  const issues = scopeIssues();
+  issues[0] = testIssue(1, {
+    title: 'Build the oven',
+    state: 'blocked',
+    props: {
+      'backstube.workflow': 'default',
+      'backstube.phase': 'build',
+      'backstube.status': 'running',
+      'backstube.round': 2,
+    },
+  });
+  await showList({ issues });
+  const table = screen.getByRole('table', { name: m.listLabel });
+  expect(
+    within(table)
+      .getAllByRole('columnheader')
+      .map((h) => h.textContent),
+  ).toEqual([m.colId, m.colTitle, m.colPhase, m.colStatus, m.colSlot, m.colRound, m.colMarks]);
+  const row = document.querySelector(`[data-loop-row="${T1}"]`) as HTMLElement;
+  const cells = within(row)
+    .getAllByRole('cell')
+    .map((c) => c.textContent);
+  expect(cells.slice(0, 6)).toEqual([
+    T1,
+    'Build the oven',
+    'build',
+    m.statusRunning,
+    'bs-w1',
+    'r2/3',
+  ]);
+  expect(cells[6]).toContain(m.markBlocked);
+});
+
+test('a column header sorts the list, a second click reverses it', async () => {
+  const user = userEvent.setup();
+  await showList();
+  expect(rowIds()).toEqual([T1, T2, T3]);
+  expect(header(m.colTitle).getAttribute('aria-sort')).toBe('none');
+
+  await user.click(within(header(m.colTitle)).getByRole('button'));
+  // Bake, Build, Knead
+  expect(rowIds()).toEqual([T3, T1, T2]);
+  expect(header(m.colTitle).getAttribute('aria-sort')).toBe('ascending');
+
+  await user.click(within(header(m.colTitle)).getByRole('button'));
+  expect(rowIds()).toEqual([T2, T1, T3]);
+  expect(header(m.colTitle).getAttribute('aria-sort')).toBe('descending');
+
+  // Eine andere Spalte beginnt wieder aufsteigend; Zeilen ohne Wert stehen hinten.
+  await user.click(within(header(m.colSlot)).getByRole('button'));
+  expect(rowIds()).toEqual([T1, T2, T3]);
+  expect(header(m.colSlot).getAttribute('aria-sort')).toBe('ascending');
+  expect(header(m.colTitle).getAttribute('aria-sort')).toBe('none');
+});
+
+test('a click on a row filters the journal and opens the details', async () => {
+  const user = userEvent.setup();
+  await showList({ journal: [entry(1, { issue: T1 }), entry(2, { issue: T3 })] });
+  await user.click(
+    within(document.querySelector(`[data-loop-row="${T3}"]`) as HTMLElement).getByRole('button', {
+      name: T3,
+    }),
+  );
+  const journal = screen.getByRole('region', { name: m.journal });
+  expect((within(journal).getByRole('combobox') as HTMLSelectElement).value).toBe(T3);
+  expect(screen.getByRole('region', { name: m.detailsOf(T3) })).toBeTruthy();
+  expect(screen.getByRole('button', { name: T3 }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('button', { name: T1 }).getAttribute('aria-pressed')).toBe('false');
+});
+
+test('the list names how many issues it leaves out', async () => {
+  const many = Array.from({ length: 152 }, (_, i) => testIssue(i + 1));
+  await showList({
+    issues: many,
+    state: scopeState({ scope: many.map((i) => i.id), slots: [], runs: [] }),
+  });
+  expect(rowIds()).toHaveLength(150);
+  expect(screen.getByText(m.moreIssues(2))).toBeTruthy();
+});

@@ -1,24 +1,8 @@
-import type { AttentionKind } from '@backe/loop/read-model-types.ts';
-import {
-  CirclePause,
-  GitMerge,
-  Hourglass,
-  type LucideIcon,
-  MessageCircleQuestion,
-  TriangleAlert,
-} from 'lucide-react';
 import type { LoopStore } from '../../data/loop-store.ts';
 import { useSignal } from '../../data/use-signal.ts';
 import { m } from '../../views/loop.messages.ts';
 import { IssueLink } from './IssueLink.tsx';
-
-const KINDS: Record<AttentionKind, { icon: LucideIcon; label: () => string }> = {
-  escalated: { icon: TriangleAlert, label: () => m.attentionEscalated },
-  stalled: { icon: Hourglass, label: () => m.attentionStalled },
-  decision: { icon: MessageCircleQuestion, label: () => m.attentionDecision },
-  merge_approval: { icon: GitMerge, label: () => m.attentionMergeApproval },
-  on_hold: { icon: CirclePause, label: () => m.attentionOnHold },
-};
+import { ATTENTION_KINDS } from './loop-badges.tsx';
 
 /** Was den Menschen braucht, mit Grund und Link auf den Issue-Tab (ui.md §2.18). Icon und Text, nie nur Farbe. */
 export function AttentionPanel({ backlog, loop }: { backlog: string; loop: LoopStore }) {
@@ -33,7 +17,7 @@ export function AttentionPanel({ backlog, loop }: { backlog: string; loop: LoopS
       ) : (
         <ul>
           {items.map((a) => {
-            const { icon: Icon, label } = KINDS[a.kind];
+            const { icon: Icon, label } = ATTENTION_KINDS[a.kind];
             return (
               <li key={`${a.issue}:${a.kind}`} className="border-b px-2 py-1.5 text-sm">
                 <div className="flex flex-wrap items-center gap-x-2">

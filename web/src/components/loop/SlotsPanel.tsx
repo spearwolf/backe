@@ -16,7 +16,7 @@ const ROLES = {
 };
 
 /** Session des gehaltenen Issues (`backstube.session`): ein Link, wenn sie eine URL ist, sonst der Name. */
-function SessionRef({ value }: { value: string }) {
+export function SessionRef({ value }: { value: string }) {
   return (
     <span>
       {m.session}:{' '}

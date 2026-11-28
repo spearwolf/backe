@@ -24,5 +24,20 @@ export function useFlash(version: number, onMount = false): boolean {
   return epoch > 0;
 }
 
+/**
+ * Wie `useFlash`, aber für einen Wert ohne eigenen Zähler im Store (ein Knoten oder eine Zeile aus
+ * `loop-model.ts`): Jede Änderung von `value` zählt als Änderung.
+ */
+export function useFlashOnChange(value: string): boolean {
+  const last = useRef(value);
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (last.current === value) return;
+    last.current = value;
+    setVersion((n) => n + 1);
+  }, [value]);
+  return useFlash(version);
+}
+
 /** Klassen einer hervorgehobenen Zeile; `data-live` trägt dasselbe für Hilfsmittel und Tests. */
 export const FLASH_CLASS = 'bg-accent border-l-foreground/60';

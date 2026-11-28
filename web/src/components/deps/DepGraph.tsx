@@ -1,6 +1,8 @@
 /**
  * Abhängigkeitsgraph eines Issues (ui.md §2.9.5) mit xyflow. Das Modul lädt erst, wenn der
- * Abschnitt sichtbar wird; darum steht auch das Stylesheet von xyflow nur hier.
+ * Abschnitt sichtbar wird; darum steht auch das Stylesheet von xyflow nur hier. `FlowGraph` ist
+ * dieselbe Fläche ohne die Knoten des Abschnitts: Der Graph des Tabs Loop (ui.md §2.18) gibt seinen
+ * eigenen Knoten-Renderer und seine Knotengröße hinein und teilt so Komponente und Chunk.
  */
 import '@xyflow/react/dist/style.css';
 import { type Locale, locale } from '@backe/i18n/locale.ts';
@@ -10,7 +12,9 @@ import {
   type EdgeMarker,
   getViewportForBounds,
   MarkerType,
+  type Node,
   type NodeHandle,
+  type NodeProps,
   type NodeTypes,
   Position,
   ReactFlow,
@@ -19,21 +23,19 @@ import {
   useViewportStore,
   type Viewport,
 } from '@xyflow/react';
-import { type CSSProperties, useEffect, useMemo, useRef } from 'react';
-import type { DepEdgeKind, DepNode, DepGraph as Graph } from '../../app/dep-graph.ts';
+import {
+  type ComponentType,
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from 'react';
+import type { DepEdge, DepEdgeKind, DepNode, DepGraph as Graph } from '../../app/dep-graph.ts';
 import { useResolvedTheme } from '../../lib/use-resolved-theme.ts';
 import { m } from '../../views/deps.messages.ts';
-import {
-  DepIssueNode,
-  DepMoreNode,
-  type IssueFlowNode,
-  type IssueNodeData,
-  type MoreFlowNode,
-} from './DepNode.tsx';
-import { DEP_MORE_ID, DEP_NODE_HEIGHT, DEP_NODE_WIDTH, layoutDeps } from './dep-layout.ts';
-
-// Außerhalb der Komponente: xyflow warnt, wenn sich `nodeTypes` je Render ändert.
-const NODE_TYPES: NodeTypes = { issue: DepIssueNode, more: DepMoreNode } as NodeTypes;
+import { DepIssueNode, DepMoreNode, type IssueNodeData, type MoreFlowNode } from './DepNode.tsx';
+import { DEP_MORE_ID, DEP_NODE_SIZE, layoutDeps, type NodeSize } from './dep-layout.ts';
 
 const STROKE = 'var(--muted-foreground)';
 /** Linienmuster je Kantenart; `depends_on` durchgezogen. */
@@ -54,33 +56,29 @@ const FIT = { maxZoom: 1, padding: '10%' } as const;
  * Feste Maße und Andockpunkte (Mitte oben, Mitte unten) gleich am Knoten: Ohne sie verwirft
  * xyflow bei jedem neuen Knotenobjekt die Messung, und die Kanten fehlen, bis neu gemessen ist.
  * Die `Handle`s im DOM sind auf dieselben Punkte gebracht (siehe `HANDLE_STYLE` in
- * `DepNode.tsx`), sonst springen die Kanten zwischen Vorgabe und Messung.
+ * `DepNode.tsx`), sonst springen die Kanten zwischen Vorgabe und Messung. Je Größe einmal gebaut.
  */
-const SIZE = {
-  width: DEP_NODE_WIDTH,
-  height: DEP_NODE_HEIGHT,
-  measured: { width: DEP_NODE_WIDTH, height: DEP_NODE_HEIGHT },
+type Fixed = {
+  size: { width: number; height: number; measured: { width: number; height: number } };
+  handles: NodeHandle[];
 };
-const HANDLES: NodeHandle[] = [
-  {
-    id: null,
-    type: 'target',
-    position: Position.Top,
-    x: DEP_NODE_WIDTH / 2,
-    y: 0,
-    width: 0,
-    height: 0,
-  },
-  {
-    id: null,
-    type: 'source',
-    position: Position.Bottom,
-    x: DEP_NODE_WIDTH / 2,
-    y: DEP_NODE_HEIGHT,
-    width: 0,
-    height: 0,
-  },
-];
+const fixedCache = new WeakMap<NodeSize, Fixed>();
+function fixedOf(size: NodeSize): Fixed {
+  let fixed = fixedCache.get(size);
+  if (fixed === undefined) {
+    const { width, height } = size;
+    const handle = { id: null, x: width / 2, width: 0, height: 0 } as const;
+    fixed = {
+      size: { width, height, measured: { width, height } },
+      handles: [
+        { ...handle, type: 'target', position: Position.Top, y: 0 },
+        { ...handle, type: 'source', position: Position.Bottom, y: height },
+      ],
+    };
+    fixedCache.set(size, fixed);
+  }
+  return fixed;
+}
 
 /** Farben von xyflow auf die Tokens aus `styles.css`, damit beide Themes AA-Kontrast halten. */
 const THEME = {
@@ -127,7 +125,13 @@ type Positions = ReadonlyMap<string, { x: number; y: number }>;
  * Mitte in der Mitte der Fläche. Ein großer Graph zeigt so das Issue selbst statt eines
  * unlesbaren Ausschnitts irgendwo in einer langen Reihe.
  */
-function startViewport(positions: Positions, centre: string, width: number, height: number) {
+function startViewport(
+  positions: Positions,
+  centre: string,
+  size: NodeSize,
+  width: number,
+  height: number,
+) {
   const all = [...positions.values()];
   if (all.length === 0) return { x: 0, y: 0, zoom: 1 };
   const x = Math.min(...all.map((p) => p.x));
@@ -135,16 +139,16 @@ function startViewport(positions: Positions, centre: string, width: number, heig
   const bounds = {
     x,
     y,
-    width: Math.max(...all.map((p) => p.x)) + DEP_NODE_WIDTH - x,
-    height: Math.max(...all.map((p) => p.y)) + DEP_NODE_HEIGHT - y,
+    width: Math.max(...all.map((p) => p.x)) + size.width - x,
+    height: Math.max(...all.map((p) => p.y)) + size.height - y,
   };
   const fit = getViewportForBounds(bounds, width, height, MIN_ZOOM, FIT.maxZoom, FIT.padding);
   const c = positions.get(centre);
   if (fit.zoom >= READABLE_ZOOM || c === undefined) return fit;
   const zoom = READABLE_ZOOM;
   return {
-    x: width / 2 - (c.x + DEP_NODE_WIDTH / 2) * zoom,
-    y: height / 2 - (c.y + DEP_NODE_HEIGHT / 2) * zoom,
+    x: width / 2 - (c.x + size.width / 2) * zoom,
+    y: height / 2 - (c.y + size.height / 2) * zoom,
     zoom,
   } satisfies Viewport;
 }
@@ -155,8 +159,13 @@ function startViewport(positions: Positions, centre: string, width: number, heig
  * beim Einhängen soll nicht die Reihenfolge der Effekte entscheiden. »Graph einpassen« in der
  * Steuerung passt dagegen immer alles ein; das ist ausdrücklich gewollt.
  */
-function StartView(props: { graphKey: string; positions: Positions; centre: string }) {
-  const { graphKey, positions, centre } = props;
+function StartView(props: {
+  graphKey: string;
+  positions: Positions;
+  centre: string;
+  size: NodeSize;
+}) {
+  const { graphKey, positions, centre, size } = props;
   const { setViewport } = useReactFlow();
   const ready = useOptionsStore((s) => s.panZoom !== null);
   const width = useViewportStore((s) => s.width);
@@ -165,27 +174,22 @@ function StartView(props: { graphKey: string; positions: Positions; centre: stri
   useEffect(() => {
     if (!ready || width === 0 || height === 0 || placed.current === graphKey) return;
     placed.current = graphKey;
-    void setViewport(startViewport(positions, centre, width, height));
-  }, [ready, width, height, graphKey, positions, centre, setViewport]);
+    void setViewport(startViewport(positions, centre, size, width, height));
+  }, [ready, width, height, graphKey, positions, centre, size, setViewport]);
   return null;
 }
 
-type FlowNode = IssueFlowNode | MoreFlowNode;
-type Point = { x: number; y: number };
+/** Ein Issue-Knoten mit den Daten seines Renderers. */
+export type FlowIssueNode<D extends Record<string, unknown>> = Node<D, 'issue'>;
+type FlowNode<D extends Record<string, unknown>> = FlowIssueNode<D> | MoreFlowNode;
 
 /**
  * Darf das Knotenobjekt der letzten Runde bleiben? Nur dann behält xyflow seinen internen Knoten
  * und rendert ihn nicht neu. Das Issue zählt nach Identität: Der Store hält sie für unveränderte
  * Issues, ein Patch ersetzt nur die Objekte der geänderten.
  */
-function keeps(
-  old: FlowNode | undefined,
-  node: DepNode,
-  position: Point,
-  data: Omit<IssueNodeData, 'node'>,
-): old is IssueFlowNode {
-  if (old?.type !== 'issue' || old.position !== position) return false;
-  const d = old.data;
+function sameDepNode(d: IssueNodeData, next: IssueNodeData): boolean {
+  const node = next.node;
   return (
     d.node.issue === node.issue &&
     d.node.role === node.role &&
@@ -193,9 +197,9 @@ function keeps(
     d.node.hidden === node.hidden &&
     d.node.expanded === node.expanded &&
     // Der Knoten fragt nur, ob es einen Sammelknoten gibt; dessen Zahl allein rendert keinen neu.
-    d.more > 0 === data.more > 0 &&
-    d.backlog === data.backlog &&
-    d.onToggle === data.onToggle
+    d.more > 0 === next.more > 0 &&
+    d.backlog === next.backlog &&
+    d.onToggle === next.onToggle
   );
 }
 
@@ -228,44 +232,69 @@ function Legend({ parents }: { parents: boolean }) {
   );
 }
 
-export function DepGraph(props: {
-  graph: Graph;
-  backlog: string;
-  /**
-   * Klappt einen Knoten auf oder zu. Muss stabil sein (etwa per `useCallback`): Ein neuer
-   * Callback baut alle Knotenobjekte neu, und xyflow rendert jeden Knoten neu.
-   */
-  onToggle: (id: string) => void;
+/** Was die Fläche vom Graphen braucht; `key` ändert sich nur mit Knoten und Kanten. */
+export type FlowGraphData<N extends { id: string }> = {
+  readonly key: string;
+  readonly nodes: readonly N[];
+  readonly edges: readonly DepEdge[];
+  readonly more: number;
+};
+
+/**
+ * Die Graph-Fläche beider Ansichten: Layout von oben nach unten, Schwenken, Zoomen, Sammelknoten
+ * und Legende. Der Aufrufer gibt Renderer und Größe seiner Issue-Knoten hinein.
+ */
+export function FlowGraph<N extends { id: string }, D extends Record<string, unknown>>(props: {
+  graph: FlowGraphData<N>;
+  /** Beschriftung der Fläche für Screenreader. */
+  label: string;
+  /** Steht in der Mitte, wenn der eingepasste Graph unlesbar klein würde. */
+  centre: string;
+  /** Feste Größe aller Knoten; stabil (Modulebene), sonst rechnet das Layout bei jedem Render. */
+  size: NodeSize;
+  /** Renderer der Issue-Knoten; stabil (Modulebene), sonst baut xyflow alle Knoten neu ein. */
+  renderer: ComponentType<NodeProps<FlowIssueNode<D>>>;
+  /** Daten je Knoten; ein neuer Callback prüft alle Knoten neu, `same` hält die gleichen. */
+  dataOf: (node: N) => D;
+  /** Gleiche Daten: Das Knotenobjekt der letzten Runde bleibt, xyflow rendert es nicht neu. */
+  same: (old: D, next: D) => boolean;
 }) {
-  const { graph, backlog, onToggle } = props;
+  const { graph, label, centre, size, renderer, dataOf, same } = props;
   const theme = useResolvedTheme();
-  const centre = graph.nodes[0]?.id ?? '';
+  // xyflow warnt, wenn sich `nodeTypes` je Render ändert; der Renderer ist stabil.
+  const nodeTypes = useMemo(
+    () => ({ issue: renderer, more: DepMoreNode }) as NodeTypes,
+    [renderer],
+  );
 
   // Layout nur bei neuer Struktur; `key` fasst Knoten und Kanten zusammen, Titel und States
   // ändern ihn nicht.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `graph.key` ist der Auslöser, nicht `graph`.
-  const positions = useMemo(() => layoutDeps(graph), [graph.key]);
+  const positions = useMemo(() => layoutDeps(graph, size), [graph.key, size]);
 
-  // Knotenobjekte der letzten Runde je ID: `depGraph` baut bei jedem Patch alle `DepNode`s neu,
-  // auch für Issues, die er nicht berührt. Ein unverändertes Knotenobjekt bleibt, sonst renderte
-  // xyflow bei jedem Patch alle (bis zu 150) Knoten neu.
-  const previous = useRef<ReadonlyMap<string, FlowNode>>(new Map());
+  // Knotenobjekte der letzten Runde je ID: Die Modelle bauen bei jedem Patch alle Knoten neu,
+  // auch für Issues, die der Patch nicht berührt. Ein unverändertes Knotenobjekt bleibt, sonst
+  // renderte xyflow bei jedem Patch alle (bis zu 150) Knoten neu.
+  const previous = useRef<ReadonlyMap<string, FlowNode<D>>>(new Map());
   const nodes = useMemo(() => {
     const at = (id: string) => positions.get(id) ?? { x: 0, y: 0 };
+    const fixed = fixedOf(size);
     const last = previous.current;
-    const data = { backlog, more: graph.more, onToggle };
-    const out: FlowNode[] = graph.nodes.map((node) => {
+    const out: FlowNode<D>[] = graph.nodes.map((node): FlowNode<D> => {
       const position = at(node.id);
       const old = last.get(node.id);
-      if (keeps(old, node, position, data)) return old;
+      const data = dataOf(node);
+      if (old?.type === 'issue' && old.position === position && same(old.data as D, data)) {
+        return old;
+      }
       return {
         id: node.id,
         type: 'issue',
         position,
-        ...SIZE,
-        handles: HANDLES,
+        ...fixed.size,
+        handles: fixed.handles,
         domAttributes: NO_ROLE_DESCRIPTION,
-        data: { node, ...data },
+        data,
       };
     });
     if (graph.more > 0) {
@@ -278,7 +307,7 @@ export function DepGraph(props: {
               id: DEP_MORE_ID,
               type: 'more',
               position,
-              ...SIZE,
+              ...fixed.size,
               domAttributes: NO_ROLE_DESCRIPTION,
               data: { count: graph.more },
             },
@@ -286,9 +315,9 @@ export function DepGraph(props: {
     }
     previous.current = new Map(out.map((n) => [n.id, n]));
     return out;
-  }, [graph, positions, backlog, onToggle]);
+  }, [graph, positions, size, dataOf, same]);
 
-  // `depGraph` baut die Kanten bei jedem Aufruf neu; `key` ändert sich nur mit ihnen.
+  // Die Modelle bauen die Kanten bei jedem Aufruf neu; `key` ändert sich nur mit ihnen.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `graph.key` ist der Auslöser, nicht `graph.edges`.
   const edges = useMemo(
     (): Edge[] =>
@@ -309,10 +338,10 @@ export function DepGraph(props: {
     <div className="flex flex-col gap-2">
       <div className="h-96 overflow-hidden rounded-md border">
         <ReactFlow
-          aria-label={m.graphLabel(centre)}
+          aria-label={label}
           nodes={nodes}
           edges={edges}
-          nodeTypes={NODE_TYPES}
+          nodeTypes={nodeTypes}
           nodesDraggable={false}
           nodesConnectable={false}
           elementsSelectable={false}
@@ -335,11 +364,40 @@ export function DepGraph(props: {
           // denselben Text sieht wie der Browser (`\_` hält den Unterstrich wörtlich).
           className="[&_.react-flow\_\_attribution_a]:text-muted-foreground!"
         >
-          <StartView graphKey={graph.key} positions={positions} centre={centre} />
+          <StartView graphKey={graph.key} positions={positions} centre={centre} size={size} />
           <Controls showInteractive={false} fitViewOptions={FIT} />
         </ReactFlow>
       </div>
       <Legend parents={graph.edges.some((e) => e.kind === 'parent')} />
     </div>
+  );
+}
+
+export function DepGraph(props: {
+  graph: Graph;
+  backlog: string;
+  /**
+   * Klappt einen Knoten auf oder zu. Muss stabil sein (etwa per `useCallback`): Ein neuer
+   * Callback baut alle Knotenobjekte neu, und xyflow rendert jeden Knoten neu.
+   */
+  onToggle: (id: string) => void;
+}) {
+  const { graph, backlog, onToggle } = props;
+  const centre = graph.nodes[0]?.id ?? '';
+  const more = graph.more;
+  const dataOf = useCallback(
+    (node: DepNode): IssueNodeData => ({ node, backlog, more, onToggle }),
+    [backlog, more, onToggle],
+  );
+  return (
+    <FlowGraph
+      graph={graph}
+      label={m.graphLabel(centre)}
+      centre={centre}
+      size={DEP_NODE_SIZE}
+      renderer={DepIssueNode}
+      dataOf={dataOf}
+      same={sameDepNode}
+    />
   );
 }
