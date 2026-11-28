@@ -23,6 +23,7 @@ Der Name: In der Backstube wird gebacken (BK, »Der Name«).
 - **Harness- und modellagnostisch.** Die Backstube steuert Harnesses über das Agent Client Protocol (ACP) an und gibt ihnen Werkzeuge über MCP mit, allen voran den MCP-Server von `backe` (§2.11, §3.15). Referenz-Harness der ersten Version ist Claude Code mit Superpowers; weitere Harnesses kommen ohne Umbau dazu (§4.2). Stufe 1 nutzt Claude Code mit Remote Control, weil nur dort der Rückkanal zum Handy existiert (§2.10.1).
 - **Fertig heißt gemergt.** Ein Issue ist erst `done`, wenn sein Code im Ziel-Branch liegt und dort die Verifikation des Repos besteht. Die Backstube merged selbst, seriell über eine Merge-Queue je Ziel-Branch, in einem eigenen Merge-Worktree (§2.6). Abhängige Issues starten damit auf einem Stand, der ihre Abhängigkeiten enthält.
 - **Keine Endlosschleifen.** Harte Rundengrenzen, Fingerprints von Fehlern und eine Oszillationserkennung beenden wirkungslose Fix-Runden früh und eskalieren sauber an den Menschen (§2.7).
+- **Erst nachschlagen, dann fragen.** Was das Projekt schon entschieden hat, in einer menschlichen Entscheidung, einem Proposal, einer ADR oder einer Leitplanke, beantwortet der Worker selbst und belegt es. Den Menschen erreicht nur, was keine bindende Quelle entscheidet oder ausdrücklich offen ist (§2.10.4).
 - Jede Rückfrage erreicht den Menschen mit einer Benachrichtigung auf dem Handy. In Stufe 1 bleiben die Rückfragen interaktiv in der Session (§2.10.1), ab Stufe 2 werden sie zu Issues (§2.10.2), und in Stufe 3 sortiert eine Triage vor, was wirklich nur der Mensch entscheiden kann (§2.10.3).
 - Jeder Write ist einer Rollen-Identität zurechenbar (BK §2.12): Orchestrator, Worker-Slot, Reviewer, Triage.
 - Nicht jedes Issue braucht Superpowers. Ein Issue wählt per `backstube.workflow` seinen Workflow, also die Folge seiner Phasen, die Skills darin und den Harness je Phase (§2.5.1).
@@ -48,7 +49,8 @@ Das Projekt ist gescheitert, auch wenn alles technisch funktioniert, wenn …
 - … ein Merge den Checkout verändert, in dem ein Mensch arbeitet;
 - … ein Agent denselben Fehler ein drittes Mal zu fixen versucht oder zwischen zwei Fehlern hin- und herpendelt, statt zu eskalieren;
 - … der Mensch täglich mehr als eine Handvoll Pings bekommt, die er ohne Nachdenken beantwortet. Solche Fragen gehören in die Triage, in eine Regel oder in die Permission-Allowlist;
-- … eine Triage-Antwort Arbeit in eine Richtung lenkt, ohne dass das im Backlog nachvollziehbar ist;
+- … eine Triage-Antwort oder eine Vorab-Entscheidung des Workers Arbeit in eine Richtung lenkt, ohne dass das samt Beleg im Backlog nachvollziehbar ist;
+- … der Mensch eine Frage beantworten muss, deren Antwort in einem spezifizierten Proposal oder einer ADR des Repos steht;
 - … man das Log eines Sprachmodells lesen muss, um zu verstehen, warum die Backstube Issue X gestartet hat;
 - … ein Issue nach einem Absturz still auf `in_progress` liegen bleibt.
 
@@ -171,7 +173,8 @@ Host-lokal je Backlog unter `<BACKE_HOME>/loop/<backlog>/config.jsonc` (§3.9). 
       "prepare": { "run": ["pnpm install --frozen-lockfile"], "when_changed": ["pnpm-lock.yaml"] },
       "verify": ["pnpm lint", "pnpm test"],  // Pflicht für Auto-Merge
       "keep": ["node_modules", ".cache"],    // bleibt beim Reset des Merge-Worktrees liegen
-      "add_dirs": []
+      "add_dirs": [],
+      "sources": {}                          // Ablage des Projekt-Harness, nur falls abweichend (§2.10.4)
     }
   },
   "slots": ["bs-w1", "bs-w2", "bs-w3"],
@@ -226,10 +229,11 @@ Deklariert in `backlog.jsonc` (BK §2.24), alle unter dem Präfix `backstube.`:
 | `backstube.round` | integer | Zähler der laufenden Schleife: Rückweisungen im Review bzw. Fix-Runden in `integrate` | Backstube |
 | `backstube.session` | string | Session-Name bzw. Link zur Remote-Control-Session | Backstube |
 | `backstube.target` | enum `default`, `sprint` | Ziel-Branch dieses Issues, überschreibt die Config (§2.6.1) | Mensch |
-| `backstube.merge` | enum `auto`, `manual` | `manual`: vor dem Merge eine Freigabe einholen (§2.6.5) | Mensch, Triage, Backstube bei `gates.paths` |
+| `backstube.merge` | enum `auto`, `manual` | `manual`: vor dem Merge eine Freigabe einholen (§2.6.5) | Mensch; Worker und Triage bei Pflicht-Eskalation (§2.10.4); Backstube bei `gates.paths` |
 | `backstube.pr` | string | URL des PRs, nur bei `merge.via: github-pr` | Backstube |
 | `backstube.gate` | enum `none`, `plan` | überschreibt `gates.plan` für dieses Issue | Mensch |
 | `backstube.skip` | boolean | Issue nicht anfassen | Mensch |
+| `backstube.predecided` | integer | Fragen, die Worker dieses Issues per Vorab-Klärung selbst beantwortet haben (§2.10.4) | Worker, addiert im Abschluss-Batch |
 | `backstube.asked_by` | string | ab Stufe 2: Issue, dessen Arbeit die Frage gestellt hat | Worker |
 | `backstube.route` | enum `answered`, `escalated`, `invalid` | Stufe 3: Ergebnis der Triage | Triage; Backstube beim Veto |
 | `backstube.vetoed` | boolean | Stufe 3: Der Mensch hat die Antwort der Triage verworfen; bleibt gesetzt, was auch danach mit der Frage geschieht (§2.10.3) | Backstube |
@@ -276,7 +280,7 @@ Jedem Workflow lässt sich `intake` als erste Phase voranstellen (§2.5.4). Ein 
 
 | Phase | Identität | Superpowers-Skills | Artefakt | Erfolg → |
 | --- | --- | --- | --- | --- |
-| `spec` | Slot | `brainstorming` | Spec unter `docs/superpowers/specs/` im Branch, Kurzfassung als Kommentar | `plan` |
+| `spec` | Slot | `brainstorming`, `backstube-clarify` | Spec unter `docs/superpowers/specs/` im Branch mit dem Abschnitt »Vorgaben« (§2.10.4), Kurzfassung als Kommentar | `plan` |
 | `plan` | Slot | `writing-plans`; beantwortet die Prozessfrage `execution` | ein Plan oder ein Plansatz unter `docs/superpowers/plans/` im Branch; bei mehr als einem Plan das Manifest `split.json` als Anhang | ein Plan: `build`; Plansatz: Split (§2.5.5); bei aktivem Gate jeweils erst nach der Freigabe |
 | `build` | Slot | je nach Prozessfrage `execution` (§2.5.6) `subagent-driven-development` oder `executing-plans`, dazu `test-driven-development`, `systematic-debugging`, `verification-before-completion` | Commits im Branch | `review`; State → `review` |
 | `review` | `bs-review` | `requesting-code-review`, `verification-before-completion` | Urteil als Kommentar | »approve« → `merge`; »changes« → `build`, State → `in_progress`, `round + 1` |
@@ -316,7 +320,8 @@ Die äußeren Kästen sind die `backe`-States, die inneren die Phasen. Ein Plans
 - **States:** Der Claim setzt `in_progress` (BK §2.16.5); `spec`, `plan` und `build` laufen darin. `build` endet mit `review`. Eine Rückweisung im Review geht zurück auf `in_progress`, das erlaubt die Hauptlinie ohne `workflow.strict` (BK §2.6). Während `merge` bleibt das Issue auf `review`; scheitert der Merge, geht es mit `integrate` zurück auf `in_progress`. `done` setzt die Backstube im selben Batch, der den Merge-Commit einträgt.
 - **Worktree:** `superpowers` arbeitet mit `cwd: worktree` (§2.5.3). Spec und Plan liegen dort als Dateien; jede neue Session findet so die Arbeit der vorigen.
 - **Overrides:** Was `using-git-worktrees` und `finishing-a-development-branch` fragen würden, beantworten die Prozessfragen `worktree` und `finish` fest: Der Worktree existiert schon, und gemergt wird ausschließlich über die Merge-Queue (§2.5.6). Eine Regel bleibt ohne Prozessfrage: `brainstorming` reicht nicht von sich aus an `writing-plans` weiter, die Phase endet mit der committeten Spec.
-- **Review-Unabhängigkeit:** Der Reviewer ist eine eigene Identität in einer frischen Session, wahlweise mit einem anderen Modell als der Build. Er sieht Spec, Plan und Diff, aber nicht den Verlauf der Build-Session.
+- **Vorgaben vor dem Brainstorming:** Bevor `brainstorming` die erste Frage stellt, sammelt die `spec`-Session die bindenden Vorgaben für das Issue aus den Quellen nach §2.10.4 und stellt sie als Abschnitt »Vorgaben« mit Verweis je Punkt (Datei und Abschnitt, ADR-Nummer, Entscheidungs-ID) an den Anfang der Spec. `brainstorming` fragt danach nur, was die Vorgaben nicht entscheiden; was eine Quelle ausdrücklich offen lässt, wird eine Rückfrage, keine Vorgabe.
+- **Review-Unabhängigkeit:** Der Reviewer ist eine eigene Identität in einer frischen Session, wahlweise mit einem anderen Modell als der Build. Er sieht Spec, Plan und Diff, aber nicht den Verlauf der Build-Session. Er prüft auch die Belege der »Vorgaben« und jeder Vorab-Entscheidung (§2.10.4); ein Beleg, der die Antwort nicht trägt, ist ein Befund wie ein Fehler im Code.
 - **Review-Schleife:** Erreicht `round` den Wert `limits.review_rounds`, eskaliert die Backstube statt eines weiteren Builds (§2.7.4).
 - **Plan-Gate:** Ist das Gate aktiv, stellt die `plan`-Session am Ende die Frage »Plan freigeben?« mit den Optionen Freigeben, Überarbeiten (mit Hinweis) und Abbrechen. Bei einem Plansatz gilt die Freigabe für den ganzen Satz, nicht je Plan. Das Gate ist eine gewöhnliche Rückfrage und folgt dem Modus aus `questions` (§3.8).
 - **Plansatz:** Schreibt `writing-plans` mehrere aufeinander aufbauende Pläne, wird jeder Plan ein eigenes Sub-Issue mit eigenem Build, Review und Merge (§2.5.5). Ein Issue setzt höchstens einen Plan um.
@@ -344,7 +349,7 @@ Die optionale Phase `intake` prüft ein Issue, bevor Arbeit hineinfließt. Sie l
 | --- | --- | --- |
 | `proceed` | Ziel, Scope und prüfbare Akzeptanzkriterien sind erkennbar | Kommentar mit den Akzeptanzkriterien, wie die Session sie versteht; nächste Phase |
 | `split` | Das Issue ist für eine Session zu groß oder berührt mehrere Repos | Manifest `split.json` mit den Teilen (Titel, Body, optional Repo, Workflow, Abhängigkeiten) als Anhang; den Split führt die Backstube aus (§2.5.5) |
-| `ask` | Anforderungen sind unklar oder widersprüchlich | Rückfrage nach dem Modus aus `questions` (§2.10) |
+| `ask` | Anforderungen sind unklar oder widersprüchlich, und die Vorab-Klärung (§2.10.4) löst das nicht | Rückfrage nach dem Modus aus `questions` (§2.10) |
 
 Ein aufgeteiltes Issue trägt selbst keinen Code; es endet mit `close`, sobald seine Sub-Issues erledigt sind (§2.5.5).
 
@@ -518,7 +523,7 @@ Jede `integrate`-Runde erhöht `backstube.round`. Grenze, Wiederholung und Pende
 
 #### 2.6.5 Wo der Mensch bleibt
 
-- **Freigabe je Issue:** `backstube.merge: manual` hält das Issue vor der Queue an und stellt die Rückfrage »Mergen?«. Gesetzt vom Menschen für heikle Änderungen, von der Triage bei den Themen ihrer Pflicht-Eskalation (§2.10.3) und von der Backstube selbst, wenn der Diff einen Pfad aus `gates.paths` berührt (§2.6.3, Schritt 3). Die Pfadliste ist deterministisch: Schema-Migrationen, Lockfiles, CI-Konfiguration oder sicherheitsrelevante Verzeichnisse erzwingen eine Freigabe, ohne dass ein Modell das erkennen muss.
+- **Freigabe je Issue:** `backstube.merge: manual` hält das Issue vor der Queue an und stellt die Rückfrage »Mergen?«. Gesetzt vom Menschen für heikle Änderungen, von Worker oder Triage bei den Themen der Pflicht-Eskalation (§2.10.4) und von der Backstube selbst, wenn der Diff einen Pfad aus `gates.paths` berührt (§2.6.3, Schritt 3). Die Pfadliste ist deterministisch: Schema-Migrationen, Lockfiles, CI-Konfiguration oder sicherheitsrelevante Verzeichnisse erzwingen eine Freigabe, ohne dass ein Modell das erkennen muss.
 - **Freigabe je Sprint:** `gates.sprint` mit Ziel `sprint` (§2.6.1).
 - **Notbremse:** `backe loop pause [--repo <name>]` hält Queues und Dispatch an; laufende Jobs enden vor dem Veröffentlichen. Der Pause-Zustand steht in `kv` der Datenbank (§2.9.1), die Schleife liest ihn vor jedem Dispatch und vor jedem Veröffentlichen. Er wirkt damit auch, wenn `backe loop run` gerade nicht läuft, und dieselbe Funktion bedient den Knopf im Tab Loop (UI §2.18).
 - **Rückgängig:** `backe loop revert <id>` erzeugt über dieselbe Queue einen Revert-Commit des Squash-Commits und öffnet das Issue wieder (`backe issue reopen`). Hängen erledigte Issues per `depends_on` daran, nennt die Backstube sie und revertiert nichts ohne `--cascade`.
@@ -605,7 +610,7 @@ Die Backstube startet jede Session mit einem minimalen Prompt: »Worker der Back
 4. **Abschluss als ein Batch** (BK §2.16.6): Ergebnis-Kommentar mit Harness und Modell, `backstube.phase` = nächste Phase, `backstube.status: done`, gegebenenfalls der State-Move. Atomar, damit die Backstube nie einen halben Abschluss sieht.
 5. **Scheitern:** `backstube.status: failed` plus Kommentar mit Grund und letztem Stand. Kein State-Move, die Wiederholung entscheidet die Backstube.
 6. **Nie:** fremde Issues claimen oder ändern (Ausnahme: Fragen anlegen, §2.10.2), Sub-Issues selbst anlegen (aufgeteilt wird nur per Manifest, §2.5.5), mergen oder auf den Ziel-Branch pushen (das macht allein die Merge-Queue, §2.6.3), eigene Phasen überspringen, Tests abschalten.
-7. **Rückfragen** nach dem Modus aus `questions` (§2.10). In Stufe 1 hält der Ergebnis-Kommentar zusätzlich jede gestellte Frage samt Antwort fest. Was am Handy entschieden wurde, landet so trotzdem im Backlog.
+7. **Rückfragen** erst nach der Vorab-Klärung (§2.10.4) mit dem Skill `backstube-clarify`, auch dort, wo ein Skill in Stufe 1 von sich aus fragen würde: Was eine Quelle belegbar entscheidet, beantwortet die Session selbst, hält es im Ergebnis-Kommentar unter »Vorab entschieden« fest und addiert die Zahl auf `backstube.predecided`. Nur der Rest geht nach dem Modus aus `questions` (§2.10). In Stufe 1 hält der Ergebnis-Kommentar zusätzlich jede gestellte Frage samt Antwort fest. Was am Handy entschieden wurde, landet so trotzdem im Backlog.
 8. **Prozessfragen** (§2.5.6) beantwortet die Session selbst nach deren `policy` und schreibt die Wahl nach `backstube.choices`. Sie gelten nicht als Rückfrage.
 
 ### 2.9 Workflow-Engine
@@ -742,7 +747,7 @@ Alle `tick_s` Sekunden:
 
 ### 2.10 Rückfragen
 
-Ab Stufe 2 läuft jede Rückfrage über das Backlog, ab Stufe 3 sortiert die Triage vor:
+In jeder Stufe beantwortet der Worker zuerst selbst, was das Projekt schon entschieden hat (§2.10.4). Ab Stufe 2 läuft jede übrige Rückfrage über das Backlog, ab Stufe 3 sortiert die Triage vor:
 
 ```mermaid
 sequenceDiagram
@@ -752,7 +757,8 @@ sequenceDiagram
   participant L as backe loop
   participant T as bs-triage
   actor M as Mensch
-  W->>B: Batch: Fragen als Issues, Arbeits-Issue blocked, status waiting
+  W->>W: Vorab-Klärung: Belegbares selbst beantworten
+  W->>B: Batch: übrige Fragen als Issues, Arbeits-Issue blocked, status waiting
   L->>W: Session beenden, Slot frei
   alt Stufe 3 mit Triage
     L->>T: Triage-Session je Frage
@@ -800,27 +806,15 @@ Mit `questions: "issues"` übersteuert `backstube-worker` jede Stelle, an der ei
 
 #### 2.10.3 Stufe 3: Triage
 
-Nicht jede Frage eines Agents ist eine Entscheidung, die nur der Mensch treffen kann. Viele lassen sich aus dem Code, der Spec, den Konventionen des Repos oder einer früheren Entscheidung beantworten. Mit `triage: "bs-triage"` legt der Worker Fragen deshalb als `kind: question` mit Assignee `bs-triage` an statt direkt beim Menschen. Die Backstube startet für jede offene Frage eine Triage-Session.
+Was der Worker in der Vorab-Klärung nicht belegen konnte, ist noch nicht zwingend Sache des Menschen: Der Worker urteilt in eigener Sache, sieht nur den Kontext seiner Phase und neigt dazu, im Zweifel zu fragen oder sich selbst grünes Licht zu geben. Mit `triage: "bs-triage"` legt der Worker Fragen deshalb als `kind: question` mit Assignee `bs-triage` an statt direkt beim Menschen. Die Backstube startet für jede offene Frage eine Triage-Session.
 
-**Quellen, in dieser Reihenfolge:** menschliche Entscheidungen im Projekt (`backe issue list --prop kind=decision --state done -p <projekt>`), Spec und Plan im Branch, die Kontextdateien, README und Proposals des Repos, der Code, das Arbeits-Issue samt Kommentaren.
+**Quellen und Regeln** sind die der Vorab-Klärung (§2.10.4); die Triage lädt dafür ebenfalls `backstube-clarify`. Sie prüft unabhängig: in einer frischen Session ohne den Verlauf des Workers, mit Zugriff auf den Branch und die Quellen.
 
 | Ergebnis | Wann | Write |
 | --- | --- | --- |
-| `answered` | Die Antwort folgt zwingend aus einer Quelle | Kommentar mit Antwort und Beleg (Pfad, Zeile, Entscheidungs-ID), `backstube.route: answered`, `done` |
+| `answered` | Die Antwort folgt zwingend aus einer Quelle und ist belegt (§2.10.4) | Kommentar mit Antwort und Beleg (Pfad, Zeile, Entscheidungs-ID), `backstube.route: answered`, `done` |
 | `invalid` | Die Frage beruht auf einem Missverständnis oder liegt außerhalb des Issue-Scopes | Kommentar mit Begründung, `rejected`. Der Worker bekommt die Begründung beim Wiedereinstieg |
-| `escalated` | alles andere, insbesondere die Pflichtfälle unten | Body als Entscheidungsvorlage mit dem Vorschlag der Triage, `kind: decision`, Assignee `human`, `backstube.route: escalated` |
-
-**Pflicht-Eskalation.** Die Triage beantwortet niemals Fragen, die …
-
-- den Scope des Issues ändern;
-- öffentliche APIs, Datenformate oder Migrationen festlegen;
-- Sicherheit, Lizenzen, Kosten, Dependencies oder externe Dienste betreffen;
-- einer menschlichen Entscheidung widersprechen oder sie erweitern;
-- Geschmack ohne Präzedenzfall verlangen (Produkt, UX, Naming nach außen).
-
-Bei den ersten drei Punkten setzt sie zusätzlich `backstube.merge: manual` am Arbeits-Issue.
-
-Eine selbst gemeldete Konfidenz des Modells ist als Schwelle schwach. Die harten Regeln oben tragen die Last, die Konfidenz ist höchstens ein zusätzlicher Filter.
+| `escalated` | alles, was §2.10.4 offen hält, und jeder Zweifel | Body als Entscheidungsvorlage mit dem Vorschlag der Triage, `kind: decision`, Assignee `human`, `backstube.route: escalated` |
 
 **Nur Menschen setzen Regeln.** `kind: decision` mit State `done` gilt als Präzedenzfall, eine Triage-Antwort nie. Die Triage kann damit nicht auf ihren eigenen Fehlern aufbauen (§3.7).
 
@@ -837,8 +831,38 @@ Eine selbst gemeldete Konfidenz des Modells ist als Schwelle schwach. Die harten
 - **Fragen:** alle Issues mit `backstube.asked_by`, aufgeteilt nach Route und Vetos.
 - **Entlastungsquote:** Anteil der Fragen, die ohne den Menschen erledigt sind, also `answered` oder `invalid` ohne `backstube.vetoed`.
 - **Veto-Quote:** Anteil der Vetos an allen Fragen, die die Triage selbst erledigt hat (`answered`, `invalid` oder `backstube.vetoed`).
+- **Vorab entschieden:** Summe von `backstube.predecided` über die Arbeits-Issues. Diese Fragen wurden nie ein Issue; die Zahl zeigt, was die Vorab-Klärung schon vor der Triage abfängt, und gilt ab F1.
 
 `triage_targets` in der Config (§2.3) setzt die Zielwerte: `relief_min` für die Entlastungsquote, `veto_max` für die Veto-Quote. Die Vorgaben sind ein Startpunkt, die Werte legt der Mensch fest. `stats` markiert eine verfehlte Zielmarke; das Verhalten der Backstube ändert sich dadurch nicht, denn die Abhilfe sind Regeln, also Entscheidungen des Menschen.
+
+#### 2.10.4 Vorab-Klärung
+
+Viele Fragen eines Agents hat das Projekt längst beantwortet: in einer menschlichen Entscheidung, einem Proposal, einer ADR, einer Leitplanke. Die Vorab-Klärung macht daraus eine Antwort mit Beleg, bevor jemand den Menschen fragt. Sie läuft ab F1 in jeder Stufe im Worker selbst (§2.8, Punkt 7), in der Phase `spec` schon vor dem Brainstorming (§2.5.2), und ab Stufe 3 ein zweites Mal unabhängig in der Triage (§2.10.3). Beide nutzen dieselben Regeln aus dem mitgelieferten Skill `backstube-clarify` (§2.14).
+
+**Quellen, in dieser Reihenfolge gesucht:**
+
+1. Menschliche Entscheidungen im Projekt (`backe issue list --prop kind=decision --state done -p <projekt>`).
+2. Proposals mit Status `spezifiziert`, `in Umsetzung` oder `gebaut`; welches für eine Aussage gilt, entscheiden Zuständigkeit und Vorrangregel aus dem Proposal-Index.
+3. ADRs mit Status `akzeptiert`, nur in ihrem Geltungsbereich.
+4. Ziele, Nicht-Ziele und Leitplanken des Masterplans.
+5. Spec und Plan im Branch, Kontextdateien und README, Konventionen im Code.
+6. Das Arbeits-Issue samt Kommentaren.
+
+Die Ablage folgt dem Layout des Projekt-Harness (`docs/proposals/` mit Index, `docs/adr/`, `docs/masterplan/`, `ROADMAP.md`); ein Repo mit anderer Ablage nennt sie unter `repos.<name>.sources` (§2.3). Fehlt ein Harness, bleiben die Quellen 1, 5 und 6. Die Reihenfolge ist eine Suchreihenfolge, keine Vorrangregel: Widersprechen sich zwei bindende Quellen (1 bis 4), wählt die Vorab-Klärung nicht aus, sie eskaliert.
+
+**Vorab entschieden** ist eine Frage nur, wenn die Antwort zwingend aus einer Quelle folgt und sich belegen lässt: Datei und Abschnitt, ADR-Nummer oder Entscheidungs-ID. »Naheliegend« oder »so macht es der Code meistens« reicht nicht. Eine selbst gemeldete Konfidenz des Modells ist als Schwelle schwach; die Regeln hier tragen die Last, die Konfidenz ist höchstens ein zusätzlicher Filter.
+
+**Immer offen, also Rückfrage:**
+
+- Was eine Quelle ausdrücklich offen lässt: offene Entscheidungen eines Proposals, die offenen Entscheidungen der Roadmap, ein Vorschlag mit Kipp-Punkt, der noch nicht entschieden ist.
+- Was nur ein Proposal im Status `Pre-Proposal` oder `Entwurf` sagt: Es stützt einen Vorschlag in der Entscheidungsvorlage, keine Antwort.
+- Widersprüche zwischen bindenden Quellen, die Zuständigkeit und Vorrangregel nicht auflösen, und jede Antwort, die einer ADR in ihrem Geltungsbereich widerspräche.
+- **Pflicht-Eskalation**, unabhängig von den Quellen: Fragen, die den Scope des Issues ändern, einer menschlichen Entscheidung widersprechen oder sie erweitern oder Geschmack ohne Präzedenzfall verlangen (Produkt, UX, Naming nach außen).
+- **Pflicht-Eskalation, wo keine bindende Quelle entscheidet:** öffentliche APIs, Datenformate und Migrationen; Sicherheit, Lizenzen, Kosten, Dependencies und externe Dienste. Legt ein spezifiziertes Proposal oder eine ADR das schon fest, ist die Antwort Umsetzung, keine neue Festlegung.
+
+Eskaliert eine Frage wegen Scope, Schnittstellen und Formaten oder Sicherheit, Lizenzen und Kosten, setzt, wer eskaliert (Worker oder Triage), zusätzlich `backstube.merge: manual` am Arbeits-Issue.
+
+**Festhalten und widersprechen.** Der Worker schreibt jede Vorab-Entscheidung als Block »Vorab entschieden« mit Frage, Antwort und Beleg in den Ergebnis-Kommentar, in der Phase `spec` zusätzlich als »Vorgaben« in die Spec; das Review prüft die Belege (§2.5.2). Wer einer Vorab-Entscheidung widerspricht, legt eine `kind: decision` im Projekt an. Sie ist Quelle 1 und gilt ab der nächsten Phase; ist die Arbeit darauf schon gebaut, setzt `backe loop kick <id> --phase <p>` sie zurück.
 
 ### 2.11 Harness-Runtime
 
@@ -903,7 +927,7 @@ Die Backstube selbst ruft den Service-Layer im Prozess auf (§3.3); MCP ist die 
 | `backe loop tick` | genau ein Durchlauf, für Tests und Cron |
 | `backe loop plan` | Trockenlauf: die Aktionen des nächsten Ticks samt auslösender Regel, ohne sie auszuführen |
 | `backe loop status` | Slots, Sessions, Harnesses, Phasen, Runden, Links, Queues, `stalled`- und eskalierte Issues; mit `--format json` das Lesemodell aus §2.14 |
-| `backe loop stats [--since <dauer>] [-p <projekt>]` | Kennzahlen der Triage aus dem Backlog: Fragen je Route, Vetos, Entlastungs- und Veto-Quote gegen `triage_targets` (§2.10.3); mit `--format json` dieselben Zahlen |
+| `backe loop stats [--since <dauer>] [-p <projekt>]` | Kennzahlen der Rückfragen aus dem Backlog: vorab entschiedene Fragen, Fragen je Route, Vetos, Entlastungs- und Veto-Quote gegen `triage_targets` (§2.10.3); mit `--format json` dieselben Zahlen |
 | `backe loop log <id>` | Journal eines Issues: welche Regel welche Aktion ausgelöst hat, mit Ergebnis (§2.9.2) |
 | `backe loop kick <id> [--workflow <w>] [--phase <p>] [--harness <h>]` | Phase von Hand starten oder zurücksetzen; `attempts`, `round` und Fingerprint-Historie auf 0 |
 | `backe loop queue [--repo <name>]` | Merge-Queues: wartende Jobs, laufender Job mit `baseSha`, letzter Merge |
@@ -920,7 +944,7 @@ Die Backstube selbst ruft den Service-Layer im Prozess auf (§3.3); MCP ist die 
 - **Steuerung von außen:** `pause` und `resume` sind eine Funktion des Moduls, die nur den Pause-Zustand in `kv` schreibt (§2.6.5). Die UI ruft sie als Tools `loop_pause` und `loop_resume` auf (UI §2.3.2); weitere Endpunkte für den Loop hat sie nicht.
 - **Identitäten im Prozess:** Jede Operation löst ihren Kontext mit der Rolle auf, als die sie schreibt, wie `--as <handle>` (BK §2.14). Jede Rolle schreibt in ihre eigene Arbeitskopie (BK §2.16.1); der Prozess hält keine eigenen Keys, sondern nutzt die `identities` der User-Config.
 - **Kosten für alle anderen:** Der Loop ist ein eigener Chunk im Bundle, den nur `backe loop` lädt. Andere Befehle starten nicht langsamer, und `node:sqlite` wird nur dort geöffnet. Neue Runtime-Abhängigkeiten kommen nur, wo Node keine Bordmittel hat; ob der ACP-Client ein SDK braucht oder ein schlanker eigener JSON-RPC-Client über stdio genügt, entscheidet F2 nach BK §2.20 (»klein halten«).
-- **Skills im Paket:** `backstube-worker` und `backstube-intake` liegen im Paket unter `skills/`. `backe loop doctor` prüft, ob die installierte Fassung je Harness zur Paketversion passt; `--fix` kopiert sie nur nach ausdrücklicher Bestätigung in das Skill-Verzeichnis des Harness, denn das ist Konfiguration des Menschen.
+- **Skills im Paket:** `backstube-worker`, `backstube-intake` und `backstube-clarify` (Regeln der Vorab-Klärung, §2.10.4) liegen im Paket unter `skills/`. `backe loop doctor` prüft, ob die installierte Fassung je Harness zur Paketversion passt; `--fix` kopiert sie nur nach ausdrücklicher Bestätigung in das Skill-Verzeichnis des Harness, denn das ist Konfiguration des Menschen.
 - **Sprache und Ausgabe:** Texte, JSON-Ausgaben und Exit-Codes folgen den Regeln des CLI (BK §2.18).
 - **Reine Hülle unberührt:** `src/loop/` nutzt `node:`-Module und gehört nicht zur Hülle, die das Web-Bundle importiert (BK §2.20).
 
@@ -957,7 +981,7 @@ Ein abgestürzter Worker hinterlässt ein Issue auf `in_progress`. Auf einem Hos
 
 ### 3.6 Rückfragen in Stufen
 
-Stufe 1 zuerst, weil sie Superpowers unverändert lässt, am schnellsten trägt und das Material liefert, aus dem die Triage-Regeln entstehen. Stufe 2 ist Voraussetzung für Stufe 3 und für jeden Harness außer Claude Code: Eine Frage, die nur in einer Session existiert, ist nicht adressierbar, also kann niemand sie abfangen, bündeln oder vorbeantworten.
+Die Vorab-Klärung (§2.10.4) läuft quer zu allen Stufen; die Stufen regeln nur, wohin eine Frage geht, die sie nicht belegen kann. Stufe 1 zuerst, weil sie Superpowers unverändert lässt, am schnellsten trägt und das Material liefert, aus dem die Triage-Regeln entstehen. Stufe 2 ist Voraussetzung für Stufe 3 und für jeden Harness außer Claude Code: Eine Frage, die nur in einer Session existiert, ist nicht adressierbar, also kann niemand sie abfangen, bündeln oder vorbeantworten.
 
 ### 3.7 `kind: decision` nur für menschliche Entscheidungen
 
@@ -1017,7 +1041,11 @@ Alles, was ein Mensch sehen, ändern oder später nachvollziehen soll, steht im 
 
 ### 3.18 Prozessfragen folgen der Empfehlung, Designfragen nicht
 
-Bei »Subagents oder inline?« ist die Empfehlung des Skills eine gute Antwort: Der Skill kennt die Abwägung besser als ein Mensch, der am Handy auf »1« tippt, und ob die Wahl taugte, zeigen Review und Verify. Bei einer Designfrage ist die Empfehlung ein Vorschlag, über den der Mensch entscheiden soll; sie automatisch zu übernehmen hieße, die Spec an das Modell abzugeben. Wo die Grenze verläuft, legt die Deklaration in `choices` fest, nicht das Modell. Verworfen: jeder markierten Empfehlung folgen (der Mensch verliert die Spec); Prozessfragen als Freitextregeln im Worker-Vertrag (nicht prüfbar, und die nächste Phase könnte ihre Skills nicht daraus ableiten).
+Bei »Subagents oder inline?« ist die Empfehlung des Skills eine gute Antwort: Der Skill kennt die Abwägung besser als ein Mensch, der am Handy auf »1« tippt, und ob die Wahl taugte, zeigen Review und Verify. Bei einer Designfrage ist die Empfehlung ein Vorschlag, über den der Mensch entscheiden soll; sie automatisch zu übernehmen hieße, die Spec an das Modell abzugeben. Wo die Grenze verläuft, legt die Deklaration in `choices` fest, nicht das Modell. Eine Designfrage, die eine bindende Quelle beantwortet, ist dagegen keine offene Designfrage; sie fällt in die Vorab-Klärung (§2.10.4). Verworfen: jeder markierten Empfehlung folgen (der Mensch verliert die Spec); Prozessfragen als Freitextregeln im Worker-Vertrag (nicht prüfbar, und die nächste Phase könnte ihre Skills nicht daraus ableiten).
+
+### 3.19 Vorab-Klärung im Worker ab F1, Triage als unabhängige zweite Prüfung
+
+Die meisten Fragen entstehen in F1 und F2, lange bevor es eine Triage gibt, und viele davon beantwortet das Projekt-Harness schon. Deshalb prüft der Worker selbst, bevor er fragt. Das Risiko ist, dass er in eigener Sache urteilt. Dagegen stehen die Belegpflicht, die feste Liste dessen, was immer offen bleibt, das Review, das die Belege prüft, und ab Stufe 3 die Triage als unabhängige Session. Die Regeln liegen in einem Skill, den Worker und Triage gleichermaßen laden, damit beide nach demselben Maßstab urteilen. Verworfen: Vorab-Klärung erst mit der Triage (F1 und F2 schickten jede schon beantwortete Frage zum Menschen); Selbstprüfung ohne Beleg (der Agent gibt sich grünes Licht, und niemand kann es prüfen); eine eigene Klärungs-Phase vor `spec` (eine Session mehr je Issue für Arbeit, die die `spec`-Session mit demselben Kontext ohnehin erledigt).
 
 ## 4. Was offen bleibt
 
@@ -1054,20 +1082,20 @@ Bei »Subagents oder inline?« ist die Empfehlung des Skills eine gute Antwort: 
 - **Reconcile tabellengetrieben:** jede Regel aus §2.9.3 als Fall `Snapshot → Aktionen`, inklusive Neustart der Backstube mitten in jeder Phase und Widerspruch zwischen Backlog und Datenbank.
 - **Workflows und Arbeitsverzeichnis tabellengetrieben:** Auflösung von Workflow, Harness (Issue, Phase, global) und Phase, Rücksprung bei »changes«, Wechsel des Workflows, `intake` mit allen drei Ergebnissen; Prozessfragen (Wert am Issue, `recommended` mit und ohne Empfehlung, `fixed`, `ask`, unbekannter Wert), Skills aus `skills_from` samt Default und Vererbung beim Split; Auflösung von Haupt-Repo, Modus, `backstube.dir`, `local_files` und `add_dirs`, inklusive fehlender lokaler Pfade und `repo: none`.
 - **Split tabellengetrieben:** Prüfung des Manifests (doppelte Keys, unbekannte Abhängigkeit, Zyklus, fehlender Plan, zu viele Teile, genau ein Teil), Kette als Default bei Plansätzen, Batch für Teile und Parent, `close` mit allen Teilen `done` und mit einem Teil `cancelled`, Dispatch in `watch`-Einträgen mit `level: top`.
-- **Kennzahlen der Triage tabellengetrieben:** Fragen mit jeder Route, Veto nach `answered` und nach `invalid`, ein Veto, dessen Frage danach eine neue Route bekommt, Fragen ohne Route aus Stufe 2, Zeitraum und Projektfilter, Zielwerte erreicht und verfehlt.
+- **Kennzahlen der Rückfragen tabellengetrieben:** Summe von `backstube.predecided`, Fragen mit jeder Route, Veto nach `answered` und nach `invalid`, ein Veto, dessen Frage danach eine neue Route bekommt, Fragen ohne Route aus Stufe 2, Zeitraum und Projektfilter, Zielwerte erreicht und verfehlt.
 - **Circuit Breaker tabellengetrieben:** Normalisierung der Fingerprints (gleiche Fehler mit anderen Zeitstempeln, Zeilennummern und Pfaden ergeben denselben Hash, verschiedene Fehler verschiedene), Wiederholung, Oszillation A → B → A, jede Rundengrenze.
 - **Engine gegen echtes SQLite:** Absturz nach jedem `started` im Journal (simuliert durch einen Test-Hook, der die Aktion abbricht) und Wiederaufnahme ohne doppelte Wirkung; zweite Instanz wird abgewiesen; verlorene Datenbank wird aus Backlog und Fake-Runtime rekonstruiert, Rundenzähler und Budget bleiben.
 - **Merge-Queue gegen echte Git-Repos** (lokaler Bare-Remote): Konflikt → `integrate` → erneutes Review → Merge; rotes Verify mit Feedback-Anhang; Timeout im Verify; abgelehnter Push durch einen parallelen Push von Hand; CAS per `update-ref` ohne Remote und Verweigerung bei ausgechecktem Ziel-Branch; Pfad-Gate; Abbruch des Jobs nach dem Veröffentlichen und Wiederaufnahme ohne Doppel-Commit; Reset des Merge-Worktrees erhält `keep`-Verzeichnisse; `prepare` nur bei geändertem Lockfile; `revert` mit und ohne abhängige Issues.
 - **ACP-Runtime gegen einen Fake-Agent:** ein kleiner ACP-Server im Test, der Session-Anlage, Prompts, Permission-Anfragen, Lebenszeichen und ein Turn-Ende ohne Abschluss skriptgesteuert liefert; Prozessgruppe samt Kindprozess wird beim `kill` und vom Reaper beendet.
 - **Property-Based** (fast-check, wie in `backe`): Für beliebige Snapshots gibt es nie zwei Sessions für dasselbe Issue, nie mehr Sessions als Slots, nie mehr Verify-Läufe als `verify_concurrency`, je Queue höchstens einen laufenden Job, je Repo höchstens eine Session im Modus `repo`; jedes Issue eines Slots auf `in_progress` hat danach eine lebende Session oder eine Recovery-Aktion; jedes `done`-Issue mit Code-Workflow hat einen Commit im Ziel-Branch, der vom Ziel-Branch aus erreichbar ist; kein Issue bekommt nach einer erkannten Oszillation eine weitere `integrate`-Runde; kein Sub-Issue eines Plansatzes startet, bevor der Doku-Job seines Parents gemergt ist, und keines vor seinen Abhängigkeiten.
 - **E2E gegen echtes `backe`** mit lokalem Hub (BK §2.16.1) und einer Fake-Runtime, deren Worker die `backe`-Writes des Vertrags skriptgesteuert ausführen: ein Issue durch alle Phasen bis in den Ziel-Branch, zwei abhängige Issues in Folge, ein Plansatz mit drei Plänen als Kette bis `close`, eine Rückweisung im Review, ein Absturz, eine Eskalation nach Oszillation, eine Rückfrage (Stufe 2), ein Veto (Stufe 3) bis zur Entscheidung beim Menschen, ohne dass die Triage die Frage ein zweites Mal sieht.
-- **Skill-Vertrag:** ein Sandbox-Repo mit einem kleinen Issue, das ein echter Claude-Code-Worker bearbeitet, je einmal über `remote-control` und `acp`. Nightly und manuell, nicht in der CI: zu teuer und nicht deterministisch.
+- **Skill-Vertrag:** ein Sandbox-Repo mit einem kleinen Issue, das ein echter Claude-Code-Worker bearbeitet, je einmal über `remote-control` und `acp`. Das Repo trägt ein Projekt-Harness mit einem spezifizierten Proposal, einer ADR und einer offenen Entscheidung: Die Frage, die das Proposal beantwortet, erreicht den Menschen nicht und steht mit Beleg unter »Vorab entschieden«; die Frage zur offenen Entscheidung erreicht ihn; eine Frage, auf die nur ein Proposal im Status `Entwurf` antwortet, ebenso. Nightly und manuell, nicht in der CI: zu teuer und nicht deterministisch.
 
 ## 6. Umsetzung in Schritten
 
 | Schritt | Inhalt | Fertig, wenn |
 | --- | --- | --- |
-| **F1 — MVP** | Config, `doctor`, Identitäten, SQLite-Engine mit Journal und Wiederaufnahme, Reconcile und Dispatch, Reaper, Runtime `remote-control`, Skill `backstube-worker` mit `questions: interactive`, Workflows `superpowers` (samt Plansatz-Split und `close`, §2.5.5), `direct` und `task`, Arbeitsverzeichnis nach §2.5.3 samt `local_files` und Vertrauensfreigabe, Merge-Worktree und Merge-Queue mit `verify`, Squash, CAS und Ziel `default`, Phase `integrate` mit Feedback-Objekt und Circuit Breaker, Pfad-Gates, Port-Variablen und Verify-Semaphor, `pause` und `revert`, `status`, `log`, `plan`, `queue` und `workflows`, Lesemodell und Tab Loop in `backe ui` (UI §2.18) | Ein Sprint mit mindestens drei Issues, davon eines per `depends_on` abhängig und zwei mit Überschneidung in denselben Dateien, landet vollständig im Ziel-Branch, ohne einen einzigen Merge von Hand; der Mensch hat dafür nur am Handy Fragen beantwortet und den Lauf im Tab Loop live verfolgt. Ein `direct`-Issue kommt ohne Spec und Plan in den Ziel-Branch; eine `task`-Session nutzt einen repo-lokalen Skill und einen Projekt-MCP-Server. Ein Spec mit drei aufeinander aufbauenden Plänen landet als Doku-Commit und drei Squash-Commits in dieser Reihenfolge im Ziel-Branch, danach ist der Parent `done`. Ein absichtlich unlösbarer Konflikt eskaliert spätestens nach `integrate_rounds` Runden, ein wiederholter Fehler schon in der zweiten. Ein Neustart der Backstube mitten im Merge-Job erzeugt keinen Doppel-Commit |
+| **F1 — MVP** | Config, `doctor`, Identitäten, SQLite-Engine mit Journal und Wiederaufnahme, Reconcile und Dispatch, Reaper, Runtime `remote-control`, Skill `backstube-worker` mit `questions: interactive`, Vorab-Klärung mit `backstube-clarify` samt Abschnitt »Vorgaben« in der Spec (§2.10.4), Workflows `superpowers` (samt Plansatz-Split und `close`, §2.5.5), `direct` und `task`, Arbeitsverzeichnis nach §2.5.3 samt `local_files` und Vertrauensfreigabe, Merge-Worktree und Merge-Queue mit `verify`, Squash, CAS und Ziel `default`, Phase `integrate` mit Feedback-Objekt und Circuit Breaker, Pfad-Gates, Port-Variablen und Verify-Semaphor, `pause` und `revert`, `status`, `log`, `plan`, `queue` und `workflows`, Lesemodell und Tab Loop in `backe ui` (UI §2.18) | Ein Sprint mit mindestens drei Issues, davon eines per `depends_on` abhängig und zwei mit Überschneidung in denselben Dateien, landet vollständig im Ziel-Branch, ohne einen einzigen Merge von Hand; der Mensch hat dafür nur am Handy Fragen beantwortet und den Lauf im Tab Loop live verfolgt. Ein `direct`-Issue kommt ohne Spec und Plan in den Ziel-Branch; eine `task`-Session nutzt einen repo-lokalen Skill und einen Projekt-MCP-Server. Ein Spec mit drei aufeinander aufbauenden Plänen landet als Doku-Commit und drei Squash-Commits in dieser Reihenfolge im Ziel-Branch, danach ist der Parent `done`. Ein absichtlich unlösbarer Konflikt eskaliert spätestens nach `integrate_rounds` Runden, ein wiederholter Fehler schon in der zweiten. Ein Neustart der Backstube mitten im Merge-Job erzeugt keinen Doppel-Commit. Eine Frage, die ein spezifiziertes Proposal des Repos beantwortet, erreicht den Menschen nicht und steht mit Beleg im Ergebnis-Kommentar; eine offene Entscheidung aus demselben Proposal erreicht ihn |
 | **F2 — Fragen als Issues, ACP** | `questions: issues`, Batch-Protokoll, Wiedereinstieg, Runtime `acp` mit Claude Code als Referenz-Harness (§2.11.2), Phase `intake` mit `backstube-intake`, Benachrichtigung nach §4.1 | Eine Rückfrage blockiert nur ihr Issue, nicht ihren Slot, und die Antwort steht als Entscheidung im Backlog. Ein Issue läuft über ACP ohne Terminal und ohne Rückfrage im Session-Kanal durch alle Phasen bis in den Ziel-Branch |
-| **F3 — Triage** | `bs-triage`, Quellen, Pflicht-Eskalation, Veto mit `backstube.vetoed` und Entscheidung an den Menschen, `backe loop stats` mit `triage_targets` | Nach zwei Wochen Betrieb erreicht `backe loop stats --since 14d` beide Zielwerte aus `triage_targets`: Die Triage erledigt mindestens `relief_min` der Fragen ohne den Menschen, und höchstens `veto_max` ihrer Antworten fallen per Veto. Jede Antwort des Menschen auf ein Veto steht als Entscheidung im Backlog |
+| **F3 — Triage** | `bs-triage` als unabhängige zweite Prüfung nach §2.10.4, Veto mit `backstube.vetoed` und Entscheidung an den Menschen, `backe loop stats` mit `triage_targets` | Nach zwei Wochen Betrieb erreicht `backe loop stats --since 14d` beide Zielwerte aus `triage_targets`: Die Triage erledigt mindestens `relief_min` der Fragen ohne den Menschen, und höchstens `veto_max` ihrer Antworten fallen per Veto. Jede Antwort des Menschen auf ein Veto steht als Entscheidung im Backlog |
 | **F4 — Rundum** | Ziel `sprint` mit `gates.sprint`, `merge.via: github-pr`, Batch-Merges, CI als Verify, Container je Worktree, weitere Harnesses, Kosten je Issue, mehrere Hosts nach BK-Lease | je Punkt aus §4.2 |
