@@ -219,6 +219,30 @@ describe('start_phase', () => {
     });
   });
 
+  test('start props dropped by a replay conflict spawn nothing; the run waits for 2.8', async () => {
+    const id = await heldIssue();
+    const d = deps();
+    const actions = await plan(d);
+    // Der Mensch schreibt dieselbe Property, bevor der Start-Commit gepusht ist: Der Replay legt
+    // den Start-Commit in die Konfliktablage, `syncNow` wirft nicht.
+    const human = await f.b.context();
+    await syncNow(human, noSpawn);
+    await editIssue(human, id, { props: ['backstube.session=by-hand'] });
+    await syncNow(human, noSpawn);
+
+    await runAll(actions, d);
+
+    expect(f.runtime.spawned).toEqual([]);
+    const failed = journal().filter((e) => e.action === 'start_phase');
+    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
+    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
+      error: { code: 'conflict' },
+    });
+    const [orphan] = listRuns(f.db);
+    expect(orphan).toMatchObject({ status: 'running', handle: null });
+    expect(backstubeView(await seen('backstube', id)).session).toBe('by-hand');
+  });
+
   test('bumpRound raises backstube.round, resetAttempts false keeps attempts', async () => {
     const id = await heldIssue(['backstube.attempts:=1', 'backstube.round:=1']);
     const d = deps();

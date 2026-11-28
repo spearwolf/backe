@@ -344,10 +344,14 @@ type Start = Target & {
  * Identität, und ein Abschluss gegen einen Stand ohne `backstube.status: running` scheiterte beim
  * Replay an der Vorbedingung. Scheitert der Push, startet keine Session: Der Fehler steht als
  * `failed` der Aktion im Journal, der Run bleibt ohne Handle auf `running`, und Regel 2.8 startet
- * die Phase in einem späteren Tick neu, ohne einen Fehlversuch zu buchen.
+ * die Phase in einem späteren Tick neu, ohne einen Fehlversuch zu buchen. Dasselbe gilt, wenn der
+ * Sync den Start-Commit beim Replay in die Konfliktablage legt, statt zu werfen: Steht danach in
+ * der Arbeitskopie nicht dieser Run als `backstube.session`, gilt der Start als nicht veröffentlicht.
  */
-async function publishStart(deps: EngineDeps): Promise<void> {
+async function publishStart(deps: EngineDeps, issue: string, run: string): Promise<void> {
   await syncNow(await deps.as('backstube'), deps.sync);
+  const session = backstubeView(await readIssue(deps, issue)).session;
+  if (session !== run) throw new BackeError('conflict', m.startNotPublished(issue, run));
 }
 
 /**
@@ -402,7 +406,7 @@ async function startPhase(
     closeRun(deps, run.id, 'failed');
     throw error;
   }
-  await publishStart(deps);
+  await publishStart(deps, s.issue, run.id);
   deps.hooks?.crashPoint?.(a, 'props_written');
   let handle: string;
   try {
