@@ -1,6 +1,6 @@
 # ADR-002: Der Zustand der UI liegt in signalize, React stellt nur dar
 
-- **Status:** akzeptiert
+- **Status:** abgelöst durch `ui.md` §3.6
 - **Datum:** 2026-11-27
 - **Bezug:** `ui.md` §2.5, §3.6
 

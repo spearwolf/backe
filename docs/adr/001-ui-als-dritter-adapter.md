@@ -2,6 +2,7 @@
 
 - **Status:** akzeptiert
 - **Datum:** 2026-11-27
+- **Gilt für:** `backe.md` §2.20 (Schicht `src/tools/`), §3.7; `ui.md` §2.3.2, §3.3; Code `src/tools/`, `src/mcp/`, `src/ui/`
 - **Bezug:** `ui.md` §2.3.2, §3.3; `backe.md` §2.19, §2.20
 
 ## Kontext

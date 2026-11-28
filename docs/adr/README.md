@@ -10,5 +10,10 @@ Was gilt, steht in den Proposals (`docs/proposals/`); die ADRs tragen die Histor
 | ADR | Titel | Status |
 | --- | --- | --- |
 | [ADR-001](./001-ui-als-dritter-adapter.md) | Die UI ist ein dritter Adapter über einen gemeinsamen Tool-Katalog | akzeptiert |
-| [ADR-002](./002-signalize-store-react-view.md) | Der Zustand der UI liegt in signalize, React stellt nur dar | akzeptiert |
+| [ADR-002](./002-signalize-store-react-view.md) | Der Zustand der UI liegt in signalize, React stellt nur dar | abgelöst durch `ui.md` §3.6 |
 | [ADR-003](./003-ui-liest-loop-zustand-ueber-lesemodell.md) | Die UI liest den Loop-Zustand über das Lesemodell der Backstube | akzeptiert |
+| [ADR-004](./004-backlog-als-eigenes-git-repo.md) | Ein Backlog ist ein eigenes Git-Repository | akzeptiert |
+| [ADR-005](./005-markdown-frontmatter-und-jsonc.md) | Entitäten sind Markdown mit YAML-Frontmatter, Configs sind JSONC | akzeptiert |
+| [ADR-006](./006-zufalls-ids-mit-sharding.md) | Issue-IDs sind zufällig, die Ablage ist nach ID geshardet | akzeptiert |
+| [ADR-007](./007-git-native-ssh-signaturen.md) | Writes sind über git-native SSH-Commit-Signaturen zurechenbar | akzeptiert |
+| [ADR-008](./008-entscheidungen-als-issues.md) | Offene Entscheidungen sind eigene Issues | akzeptiert |
