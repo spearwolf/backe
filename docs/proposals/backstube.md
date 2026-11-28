@@ -675,7 +675,7 @@ flowchart TD
 
 ### 2.8 Der Worker-Vertrag: Skill `backstube-worker`
 
-Die Backstube startet jede Session mit einem minimalen Prompt: »Worker der Backstube. Issue `<id>`, Workflow `<workflow>`, Phase `<phase>`. Skills dieser Phase: `<skills>`. Lade den Skill `backstube-worker`.« Den eigentlichen Vertrag trägt der Skill. So bleibt er versioniert und testbar, und Prompts in der Backstube bleiben dünn. Der Skill liegt im Format `SKILL.md` vor und wird für jeden konfigurierten Harness auf User-Ebene installiert; welche Harnesses das Format lesen, wird je Harness geprüft (§4.2).
+Die Backstube startet jede Session mit einem minimalen Prompt: »Backstube worker. Issue `<id>`, workflow `<workflow>`, phase `<phase>`. Skills for this phase: `<skills>`. Load the skill `backstube-worker`.« Der Prompt ist fest und locale-unabhängig englisch, wie die Ausgaben von `backe mcp`. Den eigentlichen Vertrag trägt der Skill. So bleibt er versioniert und testbar, und Prompts in der Backstube bleiben dünn. Der Skill liegt im Format `SKILL.md` vor und wird für jeden konfigurierten Harness auf User-Ebene installiert; welche Harnesses das Format lesen, wird je Harness geprüft (§4.2).
 
 1. **Kontext laden:** `issue_get` mit Kommentaren über `backe mcp`, dazu die Artefakte früherer Phasen im Arbeitsverzeichnis (bei `superpowers` Spec und Plan; ist `backstube.plan` gesetzt, genau dieser Plan) und in `integrate` das jüngste Feedback-Objekt. Beim Wiedereinstieg nach einer Rückfrage zusätzlich die Antworten an den Issues aus dem letzten `blocked_by`.
 2. **Genau eine Phase.** Kein Vorgreifen, auch wenn ein Skill von sich aus weiterreichen will.

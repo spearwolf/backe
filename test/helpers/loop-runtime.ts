@@ -39,7 +39,12 @@ export class FakeRuntime implements HarnessRuntime {
     this.live.add(handle);
     const step = this.script(spec);
     if (step.kind === 'crash') {
-      this.exit(handle);
+      // Ein Prozessende kann nie vor dem Rückgabewert von `spawn` ankommen.
+      // `setImmediate` statt Microtask: so läuft das Ende nach der Fortsetzung des Aufrufers.
+      const job = new Promise<void>((resolve) => setImmediate(resolve))
+        .then(() => this.exit(handle))
+        .finally(() => this.pending.delete(job));
+      this.pending.add(job);
     } else if (step.kind === 'finish') {
       const job = this.finish(handle, spec, step).finally(() => this.pending.delete(job));
       this.pending.add(job);

@@ -47,6 +47,9 @@ test('crash stirbt ohne Write und meldet onExit', async () => {
   const exits: string[] = [];
   fx.runtime.onExit((h) => exits.push(h));
   const handle = await fx.runtime.spawn(spec());
+  expect(exits).toEqual([]);
+  expect(await fx.runtime.alive(handle)).toBe(true);
+  await fx.runtime.settle();
   expect(exits).toEqual([handle]);
   expect(await fx.runtime.alive(handle)).toBe(false);
 });
