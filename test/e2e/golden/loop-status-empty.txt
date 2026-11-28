@@ -8,6 +8,8 @@ Slots
   bs-review  reviewer  idle
 Runs
   -
+Merge queues
+  -
 Needs you
   -
 [stderr]

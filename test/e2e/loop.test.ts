@@ -7,7 +7,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { resolveHomes } from '../../src/context/paths.ts';
 import { openStateDb } from '../../src/loop/db/open.ts';
-import { insertOrder } from '../../src/loop/db/tables.ts';
+import { insertMergeJob, insertOrder, updateMergeJob } from '../../src/loop/db/tables.ts';
 import { journalSkip } from '../../src/loop/journal.ts';
 import { loopPaths } from '../../src/loop/paths.ts';
 import { tempDir } from '../helpers/backlog.ts';
@@ -110,6 +110,24 @@ test('status with config and an empty state.db', async () => {
   const text = await cli(['loop', 'status'], s);
   expect(text.code).toBe(0);
   await expect(transcript(text, s.names)).toMatchFileSnapshot('golden/loop-status-empty.txt');
+});
+
+test('status text lists the running and waiting merge jobs of a queue', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const { db } = openStateDb(s.paths.stateDb);
+  const job = (issue: string, kind?: 'docs') =>
+    insertMergeJob(db, { issue_id: issue, repo: 'app', target: 'main', branch: issue, kind });
+  updateMergeJob(db, job('bck-aaa').id, { status: 'running', step: 'verify' });
+  job('bck-bbb');
+  job('bck-ccc', 'docs');
+  db.close();
+  const text = await cli(['loop', 'status'], s);
+  expect(text.code).toBe(0);
+  expect(text.stdout).toContain('Merge queues\n');
+  expect(text.stdout).toMatch(
+    /app:main\s+bck-aaa \(issue\)\s+waiting: bck-bbb \(issue\), bck-ccc \(docs\)/,
+  );
 });
 
 test('plan shows a claim by rule 3.2 for a ready issue in a sprint order', async () => {
