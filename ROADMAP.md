@@ -10,19 +10,20 @@ sonst.
 
 ### Backstube (BS)
 
-Spec im Entwurf, offene Entscheidungen in BS §4.1; Umsetzung nach BS §6. Der Tab Loop in `backe ui` (UI §2.18) gehört zu F1.
+Spec im Entwurf, offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6; der Tab Loop in `backe ui` (UI §2.18) braucht nur das Lesemodell und kann ab dem ersten Modul entstehen.
 
 ## Offene Entscheidungen
 
 | Frage                                            | Proposal      | Stand                             |
 | ------------------------------------------------ | ------------- | --------------------------------- |
-| Remote Control aus einem Skript starten          | BS §4.1       | wird in F0 geprüft                |
-| Benachrichtigung ab Stufe 2                      | BS §4.1       | Vorschlag (a) Relay-Session       |
+| Claude Code über ACP                             | BS §4.1       | wird vorab geprüft                |
+| Remote Control aus einem Skript starten          | BS §4.1       | wird vorab geprüft                |
 | Sandboxing der Agents                            | BS §4.1       | Vorschlag lokal, Container später |
-| Vertrauen und MCP-Freigabe in frischen Worktrees | BS §4.1       | wird in F0 geprüft                |
+| Vertrauen und MCP-Freigabe in frischen Worktrees | BS §4.1       | wird vorab geprüft                |
 | Kontext aus zusätzlichen Verzeichnissen          | BS §4.1       | zu prüfen                         |
 | Vorgabe für `gates.paths`                        | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
-| Modell je Phase                                  | BS §4.1       | nach Messung in F1                |
+| Startwert für `limits.plan_tasks`                | BS §4.1       | Vorschlag 15                      |
+| Modell je Phase                                  | BS §4.1       | nach Messung im Betrieb           |
 | `.backe/backlog.jsonc` aus der UI bearbeiten     | UI §4.1, §4.2 | erst mit einer Operation in BK    |
 | Fehlertexte in der UI-Sprache                    | UI §4.1       | erst mit Messages je Aufruf       |
 
@@ -40,6 +41,9 @@ Spec im Entwurf, offene Entscheidungen in BS §4.1; Umsetzung nach BS §6. Der T
 | Lease in `backe`                                            | ein zweiter Host im Betrieb                                                                 | BS §4.2       |
 | Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert                          | BS §4.2       |
 | Regelvorschläge der Triage                                  | unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich | BS §4.2       |
+| Triage und `backe loop stats`                               | an mehreren Tagen einer Woche erreichen den Menschen mehr als fünf Fragen am Tag            | BS §6         |
+| Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig            | BS §6         |
+| `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                               | BS §6         |
 
 ## Später — ohne Bedingung
 
@@ -54,4 +58,4 @@ Spec im Entwurf, offene Entscheidungen in BS §4.1; Umsetzung nach BS §6. Der T
 - Weitere Steuerung im Tab Loop: `kick`, `revert` (UI §4.3)
 - `next` mit `--prop`-Filter (BS §4.2)
 - Weitere Harnesses über ACP, Kosten je Issue (BS §4.2)
-- CI als Verify, Container je Worktree, `watch`-Liste ins Backlog (BS §4.2)
+- CI als Verify, Container je Worktree, Aufträge ins Backlog (BS §4.2)
