@@ -1,4 +1,4 @@
-import type { Action, PlanContext, Rule } from './actions.ts';
+import type { Action, Expect, PlanContext, Rule } from './actions.ts';
 import { budget } from './rules/budget.ts';
 import { claim } from './rules/claim.ts';
 import { continuePhases } from './rules/continue.ts';
@@ -10,6 +10,7 @@ import { restart } from './rules/restart.ts';
 import { timeout } from './rules/timeout.ts';
 import { unblocked } from './rules/unblocked.ts';
 import type { LoopSnapshot } from './snapshot.ts';
+import { backstubeView } from './workflows.ts';
 
 /**
  * Reconcile und Dispatch aus `backstube.md §2.9.3` in fester Reihenfolge: 2.1, 2.2, 2.8 (geht
@@ -28,9 +29,25 @@ export const RULES: readonly Rule[] = [
   claim,
 ];
 
+/** Was eine Aktion am Issue bucht, so wie eine spätere Aktion desselben Ticks es vorfindet. */
+function afterBooking(e: Expect, a: Action): Expect {
+  switch (a.kind) {
+    case 'book_crash':
+      return { ...e, status: 'failed', attempts: a.attempts };
+    case 'stall':
+      return { ...e, status: 'stalled', attempts: a.attempts };
+    case 'kill':
+    case 'close_run':
+      return a.attempts === undefined ? e : { ...e, attempts: a.attempts };
+    default:
+      return e;
+  }
+}
+
 /**
  * Der reine Planer: `(Snapshot, jetzt) → Aktionen`, ohne I/O. Jede Regel sieht die Aktionen der
- * früheren und überspringt Issues, für die schon eine geplant ist.
+ * früheren und überspringt Issues, für die schon eine geplant ist. Jede Aktion mit Issue im
+ * Snapshot bekommt `expect`: dessen Stand, fortgeschrieben um die Buchungen früherer Aktionen.
  */
 export function planTick(s: LoopSnapshot, p: Omit<PlanContext, 'planned' | 'touched'>): Action[] {
   const planned: Action[] = [];
@@ -41,5 +58,20 @@ export function planTick(s: LoopSnapshot, p: Omit<PlanContext, 'planned' | 'touc
       if ('issue' in action) touched.add(action.issue);
     }
   }
-  return planned;
+  const expected = new Map<string, Expect>();
+  for (const [id, issue] of s.issues) {
+    const view = backstubeView(issue);
+    expected.set(id, {
+      state: issue.state,
+      ...(view.status === undefined ? {} : { status: view.status }),
+      attempts: view.attempts,
+      round: view.round,
+    });
+  }
+  return planned.map((action) => {
+    const e = 'issue' in action ? expected.get(action.issue) : undefined;
+    if (e === undefined || !('issue' in action)) return action;
+    expected.set(action.issue, afterBooking(e, action));
+    return { ...action, expect: e };
+  });
 }

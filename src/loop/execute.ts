@@ -15,13 +15,12 @@ import type { Issue, PropValue } from '../core/schemas.ts';
 import type { Operation, OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, claimIssue, nextClaim } from '../services/claim.ts';
 import { listIssues } from '../services/issue-list.ts';
-import { resumeIssue } from '../services/issues.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
 import { executeWrite } from '../services/write.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
-import type { Action } from './actions.ts';
+import type { Action, Expect } from './actions.ts';
 import {
   escalationBody,
   escalationComment,
@@ -44,11 +43,18 @@ import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, Skipped } from './journal.ts';
 import type { LoopPaths } from './paths.ts';
 import { spawnEnv, startPrompt } from './prompt.ts';
-import { latestRun } from './rules/shared.ts';
+import { startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import type { SnapshotDeps } from './snapshot.ts';
 import type { Workdirs } from './workdirs.ts';
 import { backstubeView, resolveStart, type StartPlan } from './workflows.ts';
+
+/**
+ * Stellen, an denen ein Test einen Absturz simuliert: nach dem Push eines Claims (`claimed`), nach
+ * der Run-Zeile vor dem Backlog-Write (`run_inserted`), nach dem Backlog-Write vor `spawn`
+ * (`props_written`).
+ */
+export type CrashPoint = 'claimed' | 'run_inserted' | 'props_written';
 
 export type EngineDeps = SnapshotDeps & {
   paths: LoopPaths;
@@ -56,12 +62,8 @@ export type EngineDeps = SnapshotDeps & {
   workflows: Map<string, WorkflowDef>;
   now(): Date;
   tick: number;
-  /**
-   * Testhaken für simulierte Abstürze: läuft, sobald eine Aktion ihren Zustand festgeschrieben hat
-   * und bevor die Folge beginnt. `claim` ruft ihn nach dem Push des Claims, `start_phase` und
-   * `restart` nach Run-Zeile und Backlog-Write, vor `spawn`.
-   */
-  hooks?: { afterStarted?: (a: Action) => void };
+  /** Testhaken für simulierte Abstürze: wirft er, bricht die Aktion an `point` ab. */
+  hooks?: { crashPoint?: (a: Action, point: CrashPoint) => void };
   /** Abhängigkeiten der Sync-Runden von Claim und Slot-Sync. */
   sync?: ClaimDeps;
 };
@@ -108,33 +110,22 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'start_phase':
       return startPhase(a, a, deps);
     case 'restart':
-      return startPhase(
-        {
-          issue: a.issue,
-          slot: a.slot,
-          plan: a.plan,
-          resetAttempts: false,
-          bumpRound: false,
-          replaces: a.run,
-        },
-        a,
-        deps,
-      );
+      return startPhase({ ...a, resetAttempts: false, bumpRound: false, replaces: a.run }, a, deps);
     case 'kill':
       await runtimeFor(deps, harnessOf(deps, a.issue, a.run)).kill(a.handle);
-      return closeAndBook(deps, a.issue, a.run, a.runStatus, a.attempts);
+      return closeAndBook(deps, a, a.runStatus);
     case 'close_run':
-      return closeAndBook(deps, a.issue, a.run, a.runStatus, a.attempts);
+      return closeAndBook(deps, a, a.runStatus);
     case 'book_crash':
       if (a.run !== undefined) closeRun(deps, a.run, 'failed');
-      return writeProps(deps, a.issue, {
+      return writeProps(deps, a, {
         'backstube.attempts': a.attempts,
         'backstube.status': 'failed',
       });
     case 'stall':
       await runtimeFor(deps, harnessOf(deps, a.issue, a.run)).kill(a.handle);
       closeRun(deps, a.run, 'stalled');
-      return writeProps(deps, a.issue, {
+      return writeProps(deps, a, {
         'backstube.attempts': a.attempts,
         'backstube.status': 'stalled',
       });
@@ -149,9 +140,9 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       updateMergeJob(deps.db, a.job, { status: 'pending', step: null }, deps.now());
       return undefined;
     case 'enqueue_merge':
-      return enqueueMerge(a.issue, deps);
+      return enqueueMerge(a, deps);
     case 'hold':
-      return hold(deps, a.issue, a.reason);
+      return hold(deps, a, a.reason);
     default: {
       const unreachable: never = a;
       return unreachable;
@@ -191,19 +182,47 @@ async function writeBackstube(deps: EngineDeps, derive: Derive): Promise<Record<
   return r.refs;
 }
 
-async function writeProps(deps: EngineDeps, id: string, props: Props): Promise<undefined> {
-  await writeBackstube(deps, (s) => editProps(issueIn(s, id), props));
+/** Das Ziel eines Writes: das Issue und der Stand, gegen den die Aktion geplant wurde. */
+type Target = { issue: string; expect?: Expect };
+
+/** Steht das Issue nicht mehr so da, wie die Aktion es vorfand, ist sie überholt: `conflict`. */
+function checkExpect(issue: Issue, expect: Expect | undefined): void {
+  if (expect === undefined) return;
+  const view = backstubeView(issue);
+  const now: Expect = {
+    state: issue.state,
+    ...(view.status === undefined ? {} : { status: view.status }),
+    attempts: view.attempts,
+    round: view.round,
+  };
+  if (!isDeepStrictEqual(now, expect)) {
+    throw new BackeError('conflict', m.changedSincePlan(issue.id), { details: { expect, now } });
+  }
+}
+
+/** Ein Batch als `backstube` für ein Issue, nur solange es dasteht wie geplant. */
+function writeIssue(
+  deps: EngineDeps,
+  t: Target,
+  build: (issue: Issue) => Operation[],
+): Promise<Record<string, string>> {
+  return writeBackstube(deps, (s) => {
+    const issue = issueIn(s, t.issue);
+    checkExpect(issue, t.expect);
+    return build(issue);
+  });
+}
+
+async function writeProps(deps: EngineDeps, t: Target, props: Props): Promise<undefined> {
+  await writeIssue(deps, t, (issue) => editProps(issue, props));
   return undefined;
 }
 
-async function hold(deps: EngineDeps, id: string, reason: string): Promise<{ held: string }> {
-  await writeBackstube(deps, (s) => {
-    const issue = issueIn(s, id);
-    return [
-      { op: 'issue.move', id, from: issue.state, to: 'on_hold' },
-      { op: 'comment.add', id, body: reason },
-    ];
-  });
+async function hold(deps: EngineDeps, t: Target, reason: string): Promise<{ held: string }> {
+  await writeIssue(deps, t, (issue) => [
+    { op: 'issue.move', id: t.issue, from: issue.state, to: 'on_hold' },
+    { op: 'comment.add', id: t.issue, body: reason },
+  ]);
   return { held: reason };
 }
 
@@ -214,8 +233,7 @@ async function escalate(
 ): Promise<{ decision: string | undefined }> {
   const { limits, human } = deps.cfg;
   const limit = a.reason === 'attempts' ? limits.attempts : limits.review_rounds;
-  const refs = await writeBackstube(deps, (s) => {
-    const issue = issueIn(s, a.issue);
+  const refs = await writeIssue(deps, a, (issue) => {
     const decision: OpOf<'issue.create'> = {
       op: 'issue.create',
       ref: '$e1',
@@ -244,12 +262,7 @@ async function resume(
   a: Extract<Action, { kind: 'resume' }>,
   deps: EngineDeps,
 ): Promise<undefined> {
-  if (!a.resetAttempts && !a.resetRound) {
-    await resumeIssue(await deps.as('backstube'), a.issue);
-    return undefined;
-  }
-  await writeBackstube(deps, (s) => {
-    const issue = issueIn(s, a.issue);
+  await writeIssue(deps, a, (issue) => {
     const resumeOp = { op: 'issue.resume', id: a.issue, from: issue.state } as OpOf<'issue.resume'>;
     return [
       resumeOp,
@@ -263,12 +276,13 @@ async function resume(
 }
 
 async function enqueueMerge(
-  id: string,
+  a: Extract<Action, { kind: 'enqueue_merge' }>,
   deps: EngineDeps,
 ): Promise<{ job: number } | { held: string }> {
+  const id = a.issue;
   const issue = await readIssue(deps, id);
   const ref = backstubeView(issue).repo ?? issue.repos?.[0];
-  if (ref === undefined) return hold(deps, id, mergeWithoutRepoText());
+  if (ref === undefined) return hold(deps, a, mergeWithoutRepoText());
   const job = insertMergeJob(
     deps.db,
     {
@@ -302,18 +316,15 @@ function closeRun(deps: EngineDeps, run: string, status: RunStatus): void {
 
 async function closeAndBook(
   deps: EngineDeps,
-  issue: string,
-  run: string,
+  a: Target & { run: string; attempts?: number },
   status: RunStatus,
-  attempts: number | undefined,
 ): Promise<undefined> {
-  closeRun(deps, run, status);
-  if (attempts !== undefined) await writeProps(deps, issue, { 'backstube.attempts': attempts });
+  closeRun(deps, a.run, status);
+  if (a.attempts !== undefined) await writeProps(deps, a, { 'backstube.attempts': a.attempts });
   return undefined;
 }
 
-type Start = {
-  issue: string;
+type Start = Target & {
   slot: string;
   plan: StartPlan;
   resetAttempts: boolean;
@@ -340,7 +351,7 @@ async function startPhase(
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
   const prepared = await deps.workdirs.prepare({ issue, workflow });
   if ('hold' in prepared) {
-    const held = await hold(deps, s.issue, holdText(prepared.hold));
+    const held = await hold(deps, s, holdText(prepared.hold));
     if (s.replaces !== undefined) closeRun(deps, s.replaces, 'killed');
     return held;
   }
@@ -359,21 +370,21 @@ async function startPhase(
     heartbeat_at: stamp,
   });
   if (s.replaces !== undefined) closeRun(deps, s.replaces, 'killed');
+  deps.hooks?.crashPoint?.(a, 'run_inserted');
   try {
-    await writeBackstube(deps, (snap) => {
-      const current = issueIn(snap, s.issue);
-      return editProps(current, {
+    await writeIssue(deps, s, (current) =>
+      editProps(current, {
         'backstube.status': 'running',
         'backstube.session': run.id,
         ...(s.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(s.bumpRound ? { 'backstube.round': backstubeView(current).round + 1 } : {}),
-      });
-    });
+      }),
+    );
   } catch (error) {
     closeRun(deps, run.id, 'failed');
     throw error;
   }
-  deps.hooks?.afterStarted?.(a);
+  deps.hooks?.crashPoint?.(a, 'props_written');
   let handle: string;
   try {
     handle = await runtime.spawn({
@@ -395,13 +406,13 @@ async function startPhase(
     });
   } catch (error) {
     closeRun(deps, run.id, 'failed');
-    await writeBackstube(deps, (snap) => {
-      const current = issueIn(snap, s.issue);
-      return editProps(current, {
+    // Ohne `expect`: Der Stand ist der, den dieser Start eben geschrieben hat.
+    await writeIssue(deps, { issue: s.issue }, (current) =>
+      editProps(current, {
         'backstube.attempts': backstubeView(current).attempts + 1,
         'backstube.status': 'failed',
-      });
-    });
+      }),
+    );
     const reason = error instanceof Error ? error.message : String(error);
     throw new BackeError('unexpected', m.spawnFailed(run.id, reason));
   }
@@ -413,10 +424,15 @@ async function startPhase(
 
 type Claimed = { order: number; issue: string; next?: Action };
 
+/** Ein Claim und ob er das Issue neu übernommen hat (`false`: das eigene, schon gehaltene). */
+type ClaimHit = { issue: Issue; fresh: boolean };
+
 /**
  * Regel 3.2: je aktivem Auftrag in Reihenfolge ein Claim als Slot; ohne Kandidat der nächste
- * Auftrag, ohne Kandidat in allen ein `skipped`. Den Start der Phase plant der Claim gleich mit
- * (`next`); eine Phase, die nicht der Slot ausführt, startet Regel 3.1 im nächsten Tick.
+ * Auftrag, ohne Kandidat in allen ein `skipped`. Nach dem Claim holt `backstube` den Stand, damit
+ * die Folge nicht gegen eine veraltete Arbeitskopie schreibt. Den Start plant der Claim gleich mit
+ * (`next`), nur für ein neu übernommenes Issue mit einer Phase des Slots; alles andere (das eigene
+ * Issue, Reviewer- und Merge-Phasen) entscheidet Regel 3.1 im nächsten Tick mit ihren Prüfungen.
  */
 async function claim(
   a: Extract<Action, { kind: 'claim' }>,
@@ -427,37 +443,56 @@ async function claim(
   for (const id of a.orders) {
     const order = active.get(id);
     if (order === undefined) continue;
-    const issue = await claimIn(ctx, order, a, deps);
-    if (issue === undefined) continue;
-    deps.hooks?.afterStarted?.(a);
-    const next = startAfterClaim(issue, order, a.slot, deps);
-    return { order: id, issue: issue.id, ...(next === undefined ? {} : { next }) };
+    const hit = await claimIn(ctx, order, a, deps);
+    if (hit === undefined) continue;
+    deps.hooks?.crashPoint?.(a, 'claimed');
+    await syncNow(await deps.as('backstube'), deps.sync);
+    const next = hit.fresh ? startAfterClaim(hit.issue, order, a.slot, deps) : undefined;
+    return { order: id, issue: hit.issue.id, ...(next === undefined ? {} : { next }) };
   }
   return new Skipped('no_candidate');
 }
 
-/** Das geclaimte Issue eines Auftrags oder `undefined`, wenn der Auftrag keinen Kandidaten hat. */
+/** Gründe der Ops-Schicht, aus denen ein Claim-Kandidat übergangen wird. */
+const PASSED_OVER = ['occupied', 'not_claimable'];
+
+/** Ist der Kandidat nicht (mehr) claimbar: weg, nicht bereit oder ein Vorfahr belegt? */
+function passedOver(error: unknown): boolean {
+  if (!(error instanceof BackeError)) return false;
+  if (error.code === 'not_found') return true;
+  const reason = (error.details as { reason?: unknown } | undefined)?.reason;
+  return typeof reason === 'string' && PASSED_OVER.includes(reason);
+}
+
+/** Der Claim eines Auftrags oder `undefined`, wenn der Auftrag keinen Kandidaten hat. */
 async function claimIn(
   ctx: ResolvedContext,
   order: OrderRow,
   a: Extract<Action, { kind: 'claim' }>,
   deps: EngineDeps,
-): Promise<Issue | undefined> {
-  try {
-    if (order.kind === 'issue') {
-      const [candidate] = await subtreeCandidates(ctx, order.ref, a, deps);
-      if (candidate === undefined) return undefined;
-      await claimIssue(ctx, candidate, deps.sync);
-      const { snapshot } = await openSnapshot(ctx);
-      return snapshot.issues.get(candidate)?.data;
+): Promise<ClaimHit | undefined> {
+  if (order.kind === 'issue') {
+    for (const candidate of await issueCandidates(ctx, order, a, deps)) {
+      try {
+        const outcome = await claimIssue(ctx, candidate, deps.sync);
+        const { snapshot } = await openSnapshot(ctx);
+        const issue = snapshot.issues.get(candidate)?.data;
+        if (issue !== undefined) return { issue, fresh: outcome.commit !== undefined };
+      } catch (error) {
+        if (!passedOver(error)) throw error;
+      }
     }
-    const q: NextQuery = {
-      [order.kind]: order.ref,
-      exclude: a.exclude,
-      all: true,
-      ...(order.level === 'top' ? { level: 'top' as const } : {}),
-    };
-    return (await nextClaim(ctx, q, deps.sync)).issue;
+    return undefined;
+  }
+  const q: NextQuery = {
+    [order.kind]: order.ref,
+    exclude: a.exclude,
+    all: true,
+    ...(order.level === 'top' ? { level: 'top' as const } : {}),
+  };
+  try {
+    const next = await nextClaim(ctx, q, deps.sync);
+    return { issue: next.issue, fresh: !next.resumed };
   } catch (error) {
     if (error instanceof BackeError && error.code === 'not_found') return undefined;
     throw error;
@@ -465,16 +500,20 @@ async function claimIn(
 }
 
 /**
- * Kandidaten eines Issue-Auftrags in der Arbeitskopie des Slots, frisch gesynct: die bereiten
- * Issues des Teilbaums (`parent` in-memory), das Issue selbst zuerst, sonst in Rang-Reihenfolge;
- * ohne `exclude` und ohne Issues, die schon jemand anderem gehören.
+ * Kandidaten eines Issue-Auftrags. Mit `level: top` ist die Einheit die Wurzel samt Teilbaum, also
+ * die Wurzel selbst (`backe.md §2.23`). Sonst, in der frisch gesyncten Arbeitskopie des Slots, die
+ * bereiten Issues des Teilbaums (`parent` in-memory), das Issue selbst zuerst, dann in
+ * Rang-Reihenfolge; ohne `exclude` und ohne Issues, die schon jemand anderem gehören. Einen
+ * belegten Vorfahren meldet erst der Claim (`occupied`); der Kandidat wird dann übergangen.
  */
-async function subtreeCandidates(
+async function issueCandidates(
   ctx: ResolvedContext,
-  root: string,
+  order: OrderRow,
   a: Extract<Action, { kind: 'claim' }>,
   deps: EngineDeps,
 ): Promise<string[]> {
+  const root = order.ref;
+  if (order.level === 'top') return a.exclude.includes(root) ? [] : [root];
   await syncNow(ctx, deps.sync);
   const { snapshot } = await openSnapshot(ctx);
   const children = new Map<string, string[]>();
@@ -496,7 +535,7 @@ async function subtreeCandidates(
   return ready.includes(root) ? [root, ...ready.filter((id) => id !== root)] : ready;
 }
 
-/** Was nach dem Claim im selben Tick folgt: der Start als Slot, ein Hold oder nichts. */
+/** Was nach einem neuen Claim im selben Tick folgt: der Start als Slot, ein Hold oder nichts. */
 function startAfterClaim(
   issue: Issue,
   order: OrderRow,
@@ -504,19 +543,17 @@ function startAfterClaim(
   deps: EngineDeps,
 ): Action | undefined {
   const plan = resolveStart(issue, order, deps.cfg, deps.workflows);
-  if ('hold' in plan)
+  if ('hold' in plan) {
     return { rule: '3.2', kind: 'hold', issue: issue.id, reason: holdText(plan.hold) };
+  }
   if (plan.phase.role !== 'slot') return undefined;
-  const view = backstubeView(issue);
-  const failed = view.status === 'failed' || view.status === 'stalled';
-  const last = latestRun(listRuns(deps.db, { issues: [issue.id] }), issue.id);
+  const runs = listRuns(deps.db, { issues: [issue.id] });
   return {
     rule: '3.2',
     kind: 'start_phase',
     issue: issue.id,
     slot,
     plan,
-    resetAttempts: last === undefined ? !failed : last.phase !== plan.phase.name,
-    bumpRound: false,
+    ...startFlags(issue, runs, plan, deps.workflows),
   };
 }

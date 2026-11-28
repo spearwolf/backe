@@ -1,7 +1,8 @@
+import type { State } from '../core/state.ts';
 import type { LoopConfig, WorkflowDef } from './config.ts';
 import type { RunStatus } from './db/tables.ts';
 import type { LoopSnapshot } from './snapshot.ts';
-import type { StartPlan } from './workflows.ts';
+import type { PhaseStatus, StartPlan } from './workflows.ts';
 
 /**
  * Aktionen des Planers und die IDs der Regeln aus `backstube.md §2.9.3`, die sie planen. Dieselbe
@@ -28,12 +29,19 @@ export type RuleId =
   | 'reaper';
 
 /**
- * Eine geplante Aktion. `slot` ist bei Starts die Identität der Session: der Slot, der das Issue
+ * Der Stand des Issues, gegen den eine Aktion geplant wurde (Arbeitskopie von `backstube`, nach
+ * den Buchungen früherer Aktionen desselben Ticks). Der Executor schreibt nur, wenn das Issue
+ * unter dem Write-Lock noch so dasteht; sonst `conflict`, und der nächste Tick bewertet neu.
+ */
+export type Expect = { state: State; status?: PhaseStatus; attempts: number; round: number };
+
+/**
+ * Eine geplante Aktion. `expect` setzt `planTick` für jede Aktion mit Issue aus dem Snapshot. `slot` ist bei Starts die Identität der Session: der Slot, der das Issue
  * hält, bzw. `cfg.reviewer` für Phasen mit `role: reviewer`. Ein Fehlversuch wird genau einmal je
  * Run gebucht, wenn seine Zeile geschlossen wird: `attempts` an `kill`, `close_run`, `book_crash`
  * und `stall` ist der neue Stand von `backstube.attempts`.
  */
-export type Action = { rule: RuleId } & (
+export type Action = { rule: RuleId; expect?: Expect } & (
   | {
       kind: 'kill';
       issue: string;

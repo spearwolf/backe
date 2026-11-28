@@ -1,9 +1,9 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, PlanContext } from '../actions.ts';
-import type { LoopConfig } from '../config.ts';
+import type { LoopConfig, WorkflowDef } from '../config.ts';
 import type { OrderRow, RunRow } from '../db/tables.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
-import { backstubeView, type StartPlan } from '../workflows.ts';
+import { backstubeView, previousPhase, type StartPlan } from '../workflows.ts';
 
 /**
  * Begriffe, die mehrere Regeln teilen. *Gehalten* heißt: Assignee ist ein Slot aus `cfg.slots`,
@@ -50,6 +50,56 @@ export function latestRun(runs: readonly RunRow[], issueId: string): RunRow | un
 /** Der jüngste Run eines Issues, gleich welcher Status. */
 export function lastRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
   return latestRun(s.runs, issueId);
+}
+
+/**
+ * Der jüngste Run, aus dem die Zähler eines Starts folgen. Ein Run ohne Handle, der nicht
+ * `backstube.session` ist, hat nie eine Session getragen: Rest eines Absturzes zwischen Run-Zeile
+ * und Backlog-Write. Er zählt nicht, sonst verfälschte er `resetAttempts` und `bumpRound`.
+ */
+export function countedRun(runs: readonly RunRow[], issue: Issue): RunRow | undefined {
+  const session = backstubeView(issue).session;
+  return latestRun(
+    runs.filter((r) => r.handle !== null || r.id === session),
+    issue.id as string,
+  );
+}
+
+/**
+ * Kehrt das Issue nach »changes« eines Reviewers zurück? Der jüngste gezählte Run war eine Phase
+ * mit `role: reviewer`, und `plan` startet deren Vorgänger (`backstube.md §2.5.2`).
+ */
+export function returnsAfterReview(
+  issue: Issue,
+  runs: readonly RunRow[],
+  plan: StartPlan,
+  workflows: Map<string, WorkflowDef>,
+): boolean {
+  const last = countedRun(runs, issue);
+  if (last === undefined) return false;
+  const wf = workflows.get(plan.workflow) as WorkflowDef;
+  const reviewed = wf.phases.find((ph) => ph.name === last.phase)?.role === 'reviewer';
+  return reviewed && previousPhase(wf, last.phase)?.name === plan.phase.name;
+}
+
+/**
+ * Zähler eines Starts (Regel 3.1, auch nach einem Claim): `resetAttempts`, wenn die Phase eine
+ * andere ist als die des letzten gezählten Runs, ohne Run, wenn nichts Gescheitertes vorliegt
+ * (nach einem Verlust von `state.db` bleiben die Zähler, §2.9.4); `bumpRound` nach »changes«.
+ */
+export function startFlags(
+  issue: Issue,
+  runs: readonly RunRow[],
+  plan: StartPlan,
+  workflows: Map<string, WorkflowDef>,
+): { resetAttempts: boolean; bumpRound: boolean } {
+  const view = backstubeView(issue);
+  const failed = view.status === 'failed' || view.status === 'stalled';
+  const last = countedRun(runs, issue);
+  return {
+    resetAttempts: last === undefined ? !failed : last.phase !== plan.phase.name,
+    bumpRound: returnsAfterReview(issue, runs, plan, workflows),
+  };
 }
 
 /** Rollen der Backstube, deren Arbeitskopien der Snapshot liest. */

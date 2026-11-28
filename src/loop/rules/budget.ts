@@ -2,29 +2,20 @@ import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
 import type { LoopConfig, WorkflowDef } from '../config.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
-import { backstubeView, previousPhase, resolveStart, resolveWorkflows } from '../workflows.ts';
-import { hasSession, isHeld, lastRun, orderOf } from './shared.ts';
+import { backstubeView, resolveStart, resolveWorkflows } from '../workflows.ts';
+import { hasSession, isHeld, orderOf, returnsAfterReview } from './shared.ts';
 
 export type EscalationReason = 'attempts' | 'review_rounds';
 
-/**
- * Kehrt das Issue nach »changes« eines Reviewers zurück? Der jüngste Run war eine Phase mit
- * `role: reviewer`, und die Phase, die jetzt ansteht, ist deren Vorgänger (`backstube.md §2.5.2`).
- */
+/** Kehrt das Issue nach »changes« eines Reviewers zurück, mit der Phase, die jetzt ansteht? */
 export function returnsAfterChanges(
   issue: Issue,
   s: LoopSnapshot,
   cfg: LoopConfig,
   workflows: Map<string, WorkflowDef>,
 ): boolean {
-  const id = issue.id as string;
-  const last = lastRun(s, id);
-  if (last === undefined) return false;
-  const plan = resolveStart(issue, orderOf(s, id), cfg, workflows);
-  if ('hold' in plan) return false;
-  const wf = workflows.get(plan.workflow) as WorkflowDef;
-  const reviewed = wf.phases.find((ph) => ph.name === last.phase)?.role === 'reviewer';
-  return reviewed && previousPhase(wf, last.phase)?.name === plan.phase.name;
+  const plan = resolveStart(issue, orderOf(s, issue.id as string), cfg, workflows);
+  return !('hold' in plan) && returnsAfterReview(issue, s.runs, plan, workflows);
 }
 
 /**

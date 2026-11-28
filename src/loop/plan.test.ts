@@ -19,8 +19,9 @@ import type { LoopSnapshot } from './snapshot.ts';
 const A = 'bck-0000a';
 const B = 'bck-0000b';
 
+/** Der Planer ohne `expect`; das prüft der eigene Block am Ende. */
 function plan(s: LoopSnapshot, cfg: LoopConfig = planConfig()): Action[] {
-  return planTick(s, planCtx(cfg));
+  return planTick(s, planCtx(cfg)).map(({ expect: _, ...a }) => a as Action);
 }
 
 const forIssue = (actions: Action[], id: string) =>
@@ -603,4 +604,80 @@ test('every action carries its rule and planning is deterministic', () => {
   const first = plan(s);
   expect(first.every((a) => typeof a.rule === 'string')).toBe(true);
   expect(plan(s)).toEqual(first);
+});
+
+describe('counters ignore runs that never started', () => {
+  const T1 = '2026-06-01T11:00:00.000Z';
+  const T2 = '2026-06-01T11:10:00.000Z';
+  const T3 = '2026-06-01T11:20:00.000Z';
+
+  test('an orphan run of the next phase does not suppress resetAttempts', () => {
+    const i = held(A, { status: 'done', phase: 'review', attempts: 1 }, { state: 'review' });
+    const runs = [
+      run(A, { id: 'r1', phase: 'build', status: 'done', started_at: T1 }),
+      run(A, { id: 'r2', phase: 'review', status: 'done', handle: null, started_at: T2 }),
+    ];
+    expect(forIssue(plan(snapshot({ issues: [i], runs, live: [] })), A)).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        plan: { phase: { name: 'review' } },
+        resetAttempts: true,
+      },
+    ]);
+  });
+
+  test('an orphan run after the review does not suppress bumpRound', () => {
+    const i = held(A, { status: 'done', phase: 'build', round: 0 });
+    const runs = [
+      run(A, { id: 'r1', phase: 'build', status: 'done', started_at: T1 }),
+      run(A, { id: 'r2', phase: 'review', slot: 'bs-review', status: 'done', started_at: T2 }),
+      run(A, { id: 'r3', phase: 'build', status: 'done', handle: null, started_at: T3 }),
+    ];
+    expect(forIssue(plan(snapshot({ issues: [i], runs, live: [] })), A)).toMatchObject([
+      { rule: '3.1', kind: 'start_phase', plan: { phase: { name: 'build' } }, bumpRound: true },
+    ]);
+  });
+
+  test('a run without handle that is the session still counts', () => {
+    const i = held(
+      A,
+      { status: 'done', phase: 'review', attempts: 1, session: 'r2' },
+      { state: 'review' },
+    );
+    const runs = [
+      run(A, { id: 'r1', phase: 'build', status: 'done', started_at: T1 }),
+      run(A, { id: 'r2', phase: 'review', status: 'done', handle: null, started_at: T2 }),
+    ];
+    expect(forIssue(plan(snapshot({ issues: [i], runs, live: [] })), A)).toMatchObject([
+      { kind: 'start_phase', resetAttempts: false },
+    ]);
+  });
+});
+
+describe('expect', () => {
+  test('every issue action carries the planned view; a booking this tick updates later ones', () => {
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 1, round: 2 });
+    const actions = forIssue(planTick(snapshot({ issues: [i], runs: [run(A)] }), planCtx()), A);
+    expect(actions).toMatchObject([
+      {
+        kind: 'kill',
+        attempts: 2,
+        expect: { state: 'in_progress', status: 'failed', attempts: 1, round: 2 },
+      },
+      {
+        kind: 'escalate',
+        expect: { state: 'in_progress', status: 'failed', attempts: 2, round: 2 },
+      },
+    ]);
+  });
+
+  test('an issue the snapshot no longer sees and actions without issue carry none', () => {
+    const actions = planTick(
+      snapshot({ issues: [], runs: [run(A)], mergeJobs: [mergeJob(1, B, 'running')] }),
+      planCtx(),
+    );
+    expect(kinds(actions)).toEqual(expect.arrayContaining(['kill', 'requeue_job', 'claim']));
+    expect(actions.map((a) => a.expect)).toEqual(actions.map(() => undefined));
+  });
 });

@@ -1,15 +1,14 @@
 import type { Action, Rule } from '../actions.ts';
 import { holdText } from '../backlog-texts.ts';
 import { backstubeView, resolveStart } from '../workflows.ts';
-import { returnsAfterChanges } from './budget.ts';
 import {
   busyIdentities,
   hasOpenMergeJob,
   hasSession,
   heldCandidates,
   identityOf,
-  lastRun,
   orderOf,
+  startFlags,
 } from './shared.ts';
 
 /**
@@ -19,8 +18,7 @@ import {
  * Phase mit `role: reviewer` läuft als `cfg.reviewer`, sofern der frei ist; jede Identität trägt
  * eine Session (§2.2). Die Merge-Phase stellt einen Job ein, sofern keiner offen ist.
  *
- * `resetAttempts` gilt, wenn die Phase eine andere ist als die des letzten Runs; ohne Run, wenn
- * nichts Gescheitertes vorliegt, denn nach einem Verlust von `state.db` bleiben die Zähler (§2.9.4).
+ * Die Zähler (`resetAttempts`, `bumpRound`) leitet `startFlags` ab.
  */
 export const continuePhases: Rule = (s, p) => {
   const out: Action[] = [];
@@ -43,15 +41,13 @@ export const continuePhases: Rule = (s, p) => {
     const slot = identityOf(plan, issue, p.cfg);
     if (busy.has(slot)) continue;
     busy.add(slot);
-    const last = lastRun(s, id);
     out.push({
       rule: '3.1',
       kind: 'start_phase',
       issue: id,
       slot,
       plan,
-      resetAttempts: last === undefined ? !failed : last.phase !== plan.phase.name,
-      bumpRound: returnsAfterChanges(issue, s, p.cfg, p.workflows),
+      ...startFlags(issue, s.runs, plan, p.workflows),
     });
   }
   return out;
