@@ -150,6 +150,11 @@ test('flag names are not quoted', async () => {
  */
 const GERMAN_ALLOWED: { file: string; text: string; reason: string }[] = [
   {
+    file: 'loop/db/schema.ts',
+    text: '-- ',
+    reason: 'SQL-Kommentare des DDL, das wörtlich aus backstube.md §2.9.1 stammt; kein Nutzertext',
+  },
+  {
     file: 'ops/delete-op.ts',
     text: 'Blocker ',
     reason:
@@ -320,6 +325,53 @@ test('adapters import each other only through the ui command', async () => {
   for (const file of await sources(SRC)) {
     const rel = relative(SRC, file).split(sep).join('/');
     hits.push(...forbiddenAdapterImports(rel, await readFile(file, 'utf8')));
+  }
+  expect(hits).toEqual([]);
+});
+
+/** Schichtenregel der Backstube: Laufzeit-Importe aus `src/loop/` dürfen nur hierhin zeigen. */
+const LOOP_LAYERS = ['services', 'git', 'context', 'core', 'i18n'];
+const RUNTIME_DEPENDENCIES = Object.keys(
+  JSON.parse(await readFile(join(import.meta.dirname, '..', 'package.json'), 'utf8')).dependencies,
+);
+
+/** Verbotene Laufzeit-Importe einer Quelldatei (Pfad relativ zu `src`); `import type` zählt nicht. */
+function forbiddenLoopImports(rel: string, text: string): string[] {
+  if (!rel.startsWith('loop/')) return [];
+  const dir = posix.dirname(rel);
+  return runtimeImports(text)
+    .filter((spec) => {
+      if (spec.startsWith('node:') || builtinModules.includes(spec)) return false;
+      if (!spec.startsWith('.')) {
+        return !RUNTIME_DEPENDENCIES.some((dep) => spec === dep || spec.startsWith(`${dep}/`));
+      }
+      const target = posix.normalize(posix.join(dir, spec));
+      if (target.startsWith('loop/') || target.endsWith('package.json')) return false;
+      return !LOOP_LAYERS.some((layer) => target.startsWith(`${layer}/`));
+    })
+    .map((spec) => `${rel}: ${spec}`);
+}
+
+test('the loop layer check catches every form it names', () => {
+  const flagged = (rel: string, text: string) => forbiddenLoopImports(rel, text);
+  expect(flagged('loop/a.ts', "import { x } from '../store/x.ts';")).toHaveLength(1);
+  expect(flagged('loop/a.ts', "export { x } from '../ops/x.ts';")).toHaveLength(1);
+  expect(flagged('loop/db/a.ts', "import { x } from '../../cli/x.ts';")).toHaveLength(1);
+  expect(flagged('loop/a.ts', "import { x } from 'vitest';")).toHaveLength(1);
+  expect(flagged('loop/a.ts', "import type { T } from '../store/x.ts';")).toEqual([]);
+  expect(flagged('loop/a.ts', "import { x } from '../services/x.ts';")).toEqual([]);
+  expect(flagged('loop/db/a.ts', "import { x } from '../../core/x.ts';")).toEqual([]);
+  expect(flagged('loop/a.ts', "import { x } from './db/x.ts';")).toEqual([]);
+  expect(flagged('loop/a.ts', "import { DatabaseSync } from 'node:sqlite';")).toEqual([]);
+  expect(flagged('loop/a.ts', "import { z } from 'zod';")).toEqual([]);
+  expect(flagged('store/a.ts', "import { x } from '../ops/x.ts';")).toEqual([]);
+});
+
+test('src/loop imports at runtime only services, git, context, core, i18n', async () => {
+  const hits: string[] = [];
+  for (const file of await sources(SRC)) {
+    const rel = relative(SRC, file).split(sep).join('/');
+    hits.push(...forbiddenLoopImports(rel, await readFile(file, 'utf8')));
   }
   expect(hits).toEqual([]);
 });
