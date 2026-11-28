@@ -8,7 +8,49 @@ export type ReadRoute =
   | { kind: 'issue'; backlog: string; id: string }
   | { kind: 'attachments'; backlog: string; id: string }
   | { kind: 'attachment'; backlog: string; id: string; name: string }
-  | { kind: 'search'; backlog: string; q: string | undefined };
+  | { kind: 'search'; backlog: string; q: string | undefined }
+  | { kind: 'loop'; backlog: string }
+  | {
+      kind: 'loop_journal';
+      backlog: string;
+      issue?: string;
+      before?: number;
+      limit: number;
+      /** Der erste Query-Parameter, der keine gültige Zahl ist; der Handler antwortet damit 400 `usage`. */
+      invalid?: { name: 'before' | 'limit'; value: string };
+    };
+
+/** Standard und Höchstwert von `limit` am Journal-Endpunkt (ui.md §2.3.1). */
+export const JOURNAL_LIMIT_DEFAULT = 100;
+export const JOURNAL_LIMIT_MAX = 1000;
+
+const POSITIVE_INT_RE = /^[1-9]\d{0,15}$/;
+
+function journalRoute(backlog: string, params: URLSearchParams): ReadRoute {
+  const issue = params.get('issue') ?? undefined;
+  const rawBefore = params.get('before');
+  const rawLimit = params.get('limit');
+  let invalid: { name: 'before' | 'limit'; value: string } | undefined;
+  let before: number | undefined;
+  let limit = JOURNAL_LIMIT_DEFAULT;
+  if (rawBefore !== null) {
+    if (POSITIVE_INT_RE.test(rawBefore)) before = Number(rawBefore);
+    else invalid = { name: 'before', value: rawBefore };
+  }
+  if (rawLimit !== null) {
+    if (POSITIVE_INT_RE.test(rawLimit) && Number(rawLimit) <= JOURNAL_LIMIT_MAX) {
+      limit = Number(rawLimit);
+    } else invalid ??= { name: 'limit', value: rawLimit };
+  }
+  return {
+    kind: 'loop_journal',
+    backlog,
+    limit,
+    ...(issue === undefined || issue === '' ? {} : { issue }),
+    ...(before === undefined ? {} : { before }),
+    ...(invalid === undefined ? {} : { invalid }),
+  };
+}
 
 /** Percent-dekodiertes Segment; `undefined` bei leerem oder ungültig kodiertem Segment. */
 function segment(raw: string): string | undefined {
@@ -38,6 +80,10 @@ export function readRoute(method: string, url: URL): ReadRoute | undefined {
   if (rest.length === 3 && area === 'events') return { kind: 'events', backlog };
   if (rest.length === 3 && area === 'search') {
     return { kind: 'search', backlog, q: url.searchParams.get('q') ?? undefined };
+  }
+  if (area === 'loop' && rest.length === 3) return { kind: 'loop', backlog };
+  if (area === 'loop' && rest.length === 4 && rawId === 'journal') {
+    return journalRoute(backlog, url.searchParams);
   }
   if (area !== 'issues' || rawId === undefined) return undefined;
   const id = segment(rawId);

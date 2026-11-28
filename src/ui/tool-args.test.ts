@@ -60,6 +60,8 @@ const FULL: { [K in UiToolName]: Required<ToolArgs[K]> } = {
   user_create_agent: { handle: 'bot', name: 'Bot' },
   user_revoke_key: { handle: 'ada', fingerprint: 'SHA256:abcdefgh' },
   user_rm: { handle: 'ada' },
+  loop_pause: { repo: 'webapp' },
+  loop_resume: { repo: 'webapp' },
   sync_now: {},
   batch: { ops: [{ op: 'issue.rank', id: 'bk-1', from: null, bottom: true }] },
 };

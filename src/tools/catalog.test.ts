@@ -33,6 +33,8 @@ test('ui surface lists the spec tools plus the admin tools', () => {
     'user_create_agent',
     'user_revoke_key',
     'user_rm',
+    'loop_pause',
+    'loop_resume',
   ];
   expect(names(toolsFor('ui', { allowDelete: true }))).toEqual(
     [...SPEC_TOOLS, 'issue_delete', ...admin].sort(),

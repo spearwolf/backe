@@ -1,0 +1,143 @@
+import { rm } from 'node:fs/promises';
+import { cli } from '../../test/e2e/cli.ts';
+import { tempDir } from '../../test/helpers/backlog.ts';
+import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { startUi, type UiHarness } from '../../test/helpers/ui.ts';
+import { journalSkip } from '../loop/journal.ts';
+import type { StartInput } from './context.ts';
+
+let f: LoopFixture;
+let ui: UiHarness;
+let issue: string;
+
+const cliEnv = () =>
+  ({ ...f.b.env, BACKE_USER: 'spw', BACKE_LANG: 'en' }) as Record<string, string>;
+
+async function startFor(
+  env: StartInput['env'],
+  flags: StartInput['flags'] = { as: 'spw' },
+): Promise<UiHarness> {
+  return startUi({ cwd: await tempDir(), env, flags, start: 'acme' });
+}
+
+async function removeStateDb(): Promise<void> {
+  for (const suffix of ['', '-wal', '-shm'])
+    await rm(`${f.paths.stateDb}${suffix}`, { force: true });
+}
+
+beforeEach(async () => {
+  f = await loopFixture();
+  issue = await f.issue({ title: 'Task', state: 'todo' });
+  for (const n of [1, 2, 3]) {
+    journalSkip(f.db, { tick: n, issue_id: issue, action: 'hold', rule: '2.1' }, `reason ${n}`);
+  }
+  ui = await startFor(f.b.env);
+});
+afterEach(async () => {
+  await ui.close();
+  if (f.db.isOpen) f.db.close();
+});
+
+describe('GET /api/b/<b>/loop', () => {
+  test('equals backe loop status --format json', async () => {
+    const res = await ui.get('/api/b/acme/loop');
+    const status = await cli(['loop', 'status', '--format', 'json'], {
+      env: cliEnv(),
+      cwd: f.b.root,
+    });
+    expect(status.code).toBe(0);
+    expect([res.status, res.json()]).toEqual([200, JSON.parse(status.stdout)]);
+  });
+
+  test('without config.jsonc answers not_found', async () => {
+    await rm(f.paths.config);
+    const res = await ui.get('/api/b/acme/loop');
+    expect([res.status, res.json().error.code]).toEqual([404, 'not_found']);
+  });
+
+  test('without state.db answers empty lists and a stopped instance', async () => {
+    f.db.close();
+    await removeStateDb();
+    const res = await ui.get('/api/b/acme/loop');
+    expect(res.status).toBe(200);
+    expect(res.json()).toMatchObject({ instance: { running: false }, runs: [], queues: [] });
+  });
+});
+
+describe('GET /api/b/<b>/loop/journal', () => {
+  const log = async (...extra: string[]) => {
+    const r = await cli(['loop', 'log', issue, '--format', 'json', ...extra], {
+      env: cliEnv(),
+      cwd: f.b.root,
+    });
+    expect(r.code).toBe(0);
+    return JSON.parse(r.stdout);
+  };
+
+  test('equals backe loop log with a limit and pages with before', async () => {
+    const first = await ui.get(`/api/b/acme/loop/journal?issue=${issue}&limit=2`);
+    expect([first.status, first.json()]).toEqual([200, await log('--limit', '2')]);
+    const next = first.json().next_before;
+    expect(next).toBeTypeOf('number');
+    const second = await ui.get(`/api/b/acme/loop/journal?issue=${issue}&limit=2&before=${next}`);
+    expect(second.json()).toEqual(await log('--limit', '2', '--before', String(next)));
+  });
+
+  test('without issue returns the whole journal', async () => {
+    const res = await ui.get('/api/b/acme/loop/journal');
+    expect(res.status).toBe(200);
+    expect(res.json().events).toHaveLength(3);
+  });
+
+  test('without config.jsonc answers not_found', async () => {
+    await rm(f.paths.config);
+    const res = await ui.get('/api/b/acme/loop/journal');
+    expect([res.status, res.json().error.code]).toEqual([404, 'not_found']);
+  });
+
+  test('without state.db answers an empty page', async () => {
+    f.db.close();
+    await removeStateDb();
+    const res = await ui.get('/api/b/acme/loop/journal');
+    expect([res.status, res.json()]).toEqual([200, { events: [] }]);
+  });
+
+  test.each(['limit=1001', 'limit=0', 'limit=x', 'before=x', 'before=0'])(
+    'rejects %s with usage',
+    async (query) => {
+      const res = await ui.get(`/api/b/acme/loop/journal?${query}`);
+      expect([res.status, res.json().error.code]).toEqual([400, 'usage']);
+    },
+  );
+});
+
+describe('loop_pause and loop_resume', () => {
+  const tool = (name: string, body: unknown) => ui.post(`/api/b/acme/tools/${name}`, body);
+
+  test('pause everything, then resume', async () => {
+    const paused = await tool('loop_pause', {});
+    expect([paused.status, paused.json()]).toEqual([200, { paused: { all: true, repos: [] } }]);
+    expect((await ui.get('/api/b/acme/loop')).json().paused).toEqual({ all: true, repos: [] });
+    const resumed = await tool('loop_resume', {});
+    expect(resumed.json()).toEqual({ paused: { all: false, repos: [] } });
+    expect((await ui.get('/api/b/acme/loop')).json().paused.all).toBe(false);
+  });
+
+  test('pause and resume one repo', async () => {
+    const paused = await tool('loop_pause', { repo: 'webapp' });
+    expect(paused.json()).toEqual({ paused: { all: false, repos: ['webapp'] } });
+    expect((await ui.get('/api/b/acme/loop')).json().paused.repos).toEqual(['webapp']);
+    const resumed = await tool('loop_resume', { repo: 'webapp' });
+    expect(resumed.json()).toEqual({ paused: { all: false, repos: [] } });
+  });
+
+  test('a reading identity gets usage', async () => {
+    const reader = await startFor(f.b.env, { as: 'nobody' });
+    try {
+      const res = await reader.post('/api/b/acme/tools/loop_pause', {});
+      expect([res.status, res.json().error.code]).toEqual([400, 'usage']);
+    } finally {
+      await reader.close();
+    }
+  });
+});

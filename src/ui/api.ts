@@ -4,6 +4,7 @@
  */
 import type { BacklogConfig, EntityKind, Issue, Project, Repo, Sprint } from '../core/schemas.ts';
 import type { State } from '../core/state.ts';
+import type { JournalEvent, LoopState } from '../loop/read-model-types.ts';
 
 /** Ein Eintrag der Backlog-Liste. */
 export type BacklogEntryJson = {
@@ -245,6 +246,8 @@ export type ToolArgs = {
   user_create_agent: { handle: string; name?: string };
   user_revoke_key: { handle: string; fingerprint: string };
   user_rm: { handle: string };
+  loop_pause: { repo?: string };
+  loop_resume: { repo?: string };
   sync_now: Record<string, never>;
   /** Operationen im Format von backe.md §2.16.6, etwa `{ op: 'issue.rank', id, from, bottom: true }`. */
   batch: { ops: Record<string, unknown>[] };
@@ -257,7 +260,16 @@ type SpecialToolResults = {
   repo_check: RepoCheckJson;
   sync_now: SyncResultJson;
   user_create_agent: CreateAgentJson;
+  loop_pause: LoopPausedJson;
+  loop_resume: LoopPausedJson;
 };
 export type ToolResults = {
   [K in UiToolName]: K extends keyof SpecialToolResults ? SpecialToolResults[K] : WriteResultJson;
 };
+
+/** `backe loop status --format json` (backstube.md §2.14). */
+export type LoopJson = LoopState;
+/** `backe loop log --format json`: neueste zuerst; `next_before` nur, wenn es ältere Einträge gibt. */
+export type LoopJournalPageJson = { events: JournalEvent[]; next_before?: number };
+/** Ergebnis von `loop_pause` und `loop_resume`, ohne `commit` (ui.md §2.3.2). */
+export type LoopPausedJson = { paused: { all: boolean; repos: string[] } };

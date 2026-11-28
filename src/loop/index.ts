@@ -5,6 +5,7 @@
  */
 export type { Action, RuleId } from './actions.ts';
 export { type Engine, type EngineInput, planOnce, startEngine, type TickResult } from './engine.ts';
+export { type LoopPaths, loopPaths } from './paths.ts';
 export { type SetPausedInput, setPaused } from './pause.ts';
 export {
   type JournalEvent,

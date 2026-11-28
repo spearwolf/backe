@@ -12,6 +12,7 @@ import { backlogsJson, type StartInput, uiContext } from './context.ts';
 import { serveEvents, writeEventHead } from './events.ts';
 import { sendError, sendJson } from './http.ts';
 import type { LiveHub } from './live.ts';
+import { sendLoop, sendLoopJournal } from './loop-api.ts';
 import { m } from './read-api.messages.ts';
 import type { ReadRoute } from './routes.ts';
 import { stateJson } from './state.ts';
@@ -44,7 +45,11 @@ export async function handleRead(
       return;
     }
     const ctx = await uiContext(env.input, env.start, route.backlog);
-    if (route.kind === 'state') {
+    if (route.kind === 'loop') {
+      await sendLoop(res, ctx);
+    } else if (route.kind === 'loop_journal') {
+      await sendLoopJournal(res, ctx, route);
+    } else if (route.kind === 'state') {
       // `rev` vor dem Laden: Der Zustand ist dann mindestens so neu wie `rev` (ui.md §2.4.3).
       const rev = env.hub.revOf(route.backlog);
       sendJson(res, 200, await stateJson(ctx, rev));

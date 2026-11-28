@@ -17,6 +17,30 @@ test.each([
   ],
   ['/api/b/acme/search?q=x', { kind: 'search', backlog: 'acme', q: 'x' }],
   ['/api/b/acme/search', { kind: 'search', backlog: 'acme', q: undefined }],
+  ['/api/b/acme/loop', { kind: 'loop', backlog: 'acme' }],
+  ['/api/b/acme/loop/journal', { kind: 'loop_journal', backlog: 'acme', limit: 100 }],
+  [
+    '/api/b/acme/loop/journal?issue=bk-1&before=40&limit=1000',
+    { kind: 'loop_journal', backlog: 'acme', issue: 'bk-1', before: 40, limit: 1000 },
+  ],
+  [
+    '/api/b/acme/loop/journal?limit=1001',
+    {
+      kind: 'loop_journal',
+      backlog: 'acme',
+      limit: 100,
+      invalid: { name: 'limit', value: '1001' },
+    },
+  ],
+  [
+    '/api/b/acme/loop/journal?before=x',
+    {
+      kind: 'loop_journal',
+      backlog: 'acme',
+      limit: 100,
+      invalid: { name: 'before', value: 'x' },
+    },
+  ],
 ])('maps GET %s', (path, expected) => {
   expect(readRoute('GET', url(path))).toEqual(expected);
   expect(readRoute('HEAD', url(path))).toEqual(expected);
@@ -28,6 +52,9 @@ test.each([
   ['GET', '/api/b/acme/events/x'],
   ['GET', '/api/b/acme/issues/bk-1/attachments/%E0'],
   ['GET', '/api/b/acme/state/x'],
+  ['GET', '/api/b/acme/loop/x'],
+  ['GET', '/api/b/acme/loop/journal/x'],
+  ['POST', '/api/b/acme/loop'],
   ['GET', '/api/backlogs/'],
   ['GET', '/api/b/%E0/state'],
   ['GET', '/api/b//state'],

@@ -5,6 +5,7 @@
 import type { z } from 'zod';
 import { ADMIN_TOOLS } from './admin.ts';
 import type { ToolDef, ToolSurface } from './define.ts';
+import { LOOP_TOOLS } from './loop.ts';
 import { READ_TOOLS } from './read.ts';
 import { runTool, type ToolEnv } from './run.ts';
 import { SYNC_TOOLS } from './sync.ts';
@@ -15,6 +16,7 @@ export const TOOLS: readonly ToolDef[] = [
   ...WRITE_TOOLS,
   ...SYNC_TOOLS,
   ...ADMIN_TOOLS,
+  ...LOOP_TOOLS,
 ];
 
 /** Die Tools einer Tür; `allowDelete` öffnet in MCP die Tools mit `gate: 'allowDelete'`. */
