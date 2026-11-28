@@ -119,7 +119,7 @@ export async function setup(
     es?.emitEvent('hello', { rev: 1, head: 'h1' });
     for (let i = 0; i < 10; i++) await Promise.resolve();
   });
-  return { user: userEvent.setup(), revoked, es };
+  return { user: userEvent.setup(), revoked, es, sources };
 }
 
 export const dialog = () => screen.getByRole('dialog', { name: w.newIssue });

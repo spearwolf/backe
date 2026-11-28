@@ -109,12 +109,14 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
       data-loop-node={node.id}
       data-faded={node.faded ? 'true' : undefined}
       data-live={flash ? 'fresh' : undefined}
+      aria-current={selected ? 'true' : undefined}
       style={POINTER}
       className={cn(
         'relative flex h-full w-full flex-col gap-0.5 overflow-hidden rounded-md border border-l-2 bg-card px-2 py-1.5 text-xs text-card-foreground transition-colors duration-300',
         // Erledigt: gestrichelt und gedämpft wie im Abschnitt Abhängigkeiten (ui.md §2.9.5).
         node.faded && 'border-dashed',
-        // Auswahl in Vordergrundfarbe; `ring-ring` ist dem Fokus vorbehalten.
+        // Auswahl als Ring in Vordergrundfarbe, nicht als Fläche wie die Hervorhebung einer
+        // Änderung; `ring-ring` ist dem Fokus vorbehalten.
         selected && 'ring-2 ring-foreground',
         flash && FLASH_CLASS,
       )}
@@ -123,7 +125,6 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
       {/* Der Knopf deckt mit `after:` den ganzen Knoten ab: Ein Klick irgendwo wählt ihn aus. */}
       <button
         type="button"
-        aria-pressed={selected}
         onClick={() => onSelect(node.id)}
         onFocus={reveal}
         className="nopan flex min-w-0 flex-col items-stretch gap-0.5 rounded-sm text-left outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"

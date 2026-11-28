@@ -3,7 +3,7 @@
  * Spaltenköpfe, als zugängliche Alternative zum Graphen. Ein Klick auf die ID filtert das Journal
  * und öffnet die Details.
  */
-import { ArrowDown, ArrowUp, ArrowUpDown, Check } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { type LoopRow, type LoopSortKey, sortLoopRows } from '../../app/loop-model.ts';
 import { cn } from '../../lib/utils.ts';
@@ -69,16 +69,21 @@ function Row({
     <tr
       data-loop-row={row.id}
       data-live={flash ? 'fresh' : undefined}
+      aria-current={selected ? 'true' : undefined}
       className={cn(
         'border-b border-l-2 border-l-transparent transition-colors duration-300',
-        selected && 'bg-accent',
+        // Auswahl als Pfeil und fette Schrift; eine Fläche trägt schon die Hervorhebung (ui.md §2.13).
+        selected && 'font-semibold',
         flash && FLASH_CLASS,
       )}
     >
-      <td className="px-2 py-1">
+      <td className="px-2 py-1 whitespace-nowrap">
+        {/* Feste Breite: Die ID springt nicht, wenn die Auswahl wechselt. */}
+        <span className="mr-1 inline-flex size-3.5 align-middle" aria-hidden="true">
+          {selected && <ChevronRight data-selected-mark="" className="size-3.5" />}
+        </span>
         <button
           type="button"
-          aria-pressed={selected}
           onClick={() => onSelect(row.id)}
           className={cn(
             'rounded-sm font-mono text-xs underline-offset-2 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring',

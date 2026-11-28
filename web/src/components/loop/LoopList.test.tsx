@@ -85,8 +85,14 @@ test('a click on a row filters the journal and opens the details', async () => {
   const journal = screen.getByRole('region', { name: m.journal });
   expect((within(journal).getByRole('combobox') as HTMLSelectElement).value).toBe(T3);
   expect(screen.getByRole('region', { name: m.detailsOf(T3) })).toBeTruthy();
-  expect(screen.getByRole('button', { name: T3 }).getAttribute('aria-pressed')).toBe('true');
-  expect(screen.getByRole('button', { name: T1 }).getAttribute('aria-pressed')).toBe('false');
+  const row = (id: string) => document.querySelector(`[data-loop-row="${id}"]`) as HTMLElement;
+  expect(row(T3).getAttribute('aria-current')).toBe('true');
+  expect(row(T1).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('button', { name: T3 }).hasAttribute('aria-pressed')).toBe(false);
+  // Die Auswahl zeigt sich nicht nur in Farbe, und nicht wie eine frisch geänderte Zeile.
+  expect(row(T3).querySelector('[data-selected-mark]')).toBeTruthy();
+  expect(row(T1).querySelector('[data-selected-mark]')).toBeNull();
+  expect(row(T3).className).not.toContain('bg-accent');
 });
 
 test('the list names how many issues it leaves out', async () => {

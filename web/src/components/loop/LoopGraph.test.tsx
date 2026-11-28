@@ -1,9 +1,12 @@
 import { cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
+import { run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { entry, registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
+import { testIssue, tid } from '../../test/state.ts';
 import { m as deps } from '../../views/deps.messages.ts';
 import { m } from '../../views/loop.messages.ts';
+import { READABLE_ZOOM } from '../deps/DepGraph.tsx';
+import { LOOP_NODE_SIZE } from './LoopNode.tsx';
 
 registerLoopViewHarness();
 
@@ -13,6 +16,11 @@ const rowIds = () =>
   [...document.querySelectorAll('[data-loop-row]')].map((el) => el.getAttribute('data-loop-row'));
 const nodeButton = (id: string) => {
   const el = document.querySelector(`[data-loop-node="${id}"] button`);
+  if (!(el instanceof HTMLElement)) throw new Error(`no node ${id}`);
+  return el;
+};
+const nodeEl = (id: string) => {
+  const el = document.querySelector(`[data-loop-node="${id}"]`);
   if (!(el instanceof HTMLElement)) throw new Error(`no node ${id}`);
   return el;
 };
@@ -59,8 +67,9 @@ test('a click on a node filters the journal and opens the details', async () => 
     (within(journal()).getByRole('combobox', { name: m.journalFilter }) as HTMLSelectElement).value,
   ).toBe(T2);
   expect(screen.getByRole('region', { name: m.detailsOf(T2) })).toBeTruthy();
-  expect(nodeButton(T2).getAttribute('aria-pressed')).toBe('true');
-  expect(nodeButton(T1).getAttribute('aria-pressed')).toBe('false');
+  expect(nodeEl(T2).getAttribute('aria-current')).toBe('true');
+  expect(nodeEl(T1).getAttribute('aria-current')).toBeNull();
+  expect(nodeButton(T2).hasAttribute('aria-pressed')).toBe(false);
 
   await user.click(screen.getByRole('button', { name: m.closeDetails }));
   expect(screen.queryByRole('region', { name: m.detailsOf(T2) })).toBeNull();
@@ -138,4 +147,51 @@ test('a node whose content changes stands out, the others do not', async () => {
   ).toBeTruthy();
   expect(live(T1)).toBeNull();
   expect(live(T3)).toBeNull();
+});
+
+const numbers = (s: string | undefined) =>
+  [...(s ?? '').matchAll(/-?[\d.]+/g)].map((x) => Number(x[0]));
+const viewport = () => {
+  const el = document.querySelector('.react-flow__viewport') as HTMLElement | null;
+  const [x = 0, y = 0, zoom = 0] = numbers(el?.style.transform);
+  return { x, y, zoom };
+};
+const placed = (id: string) => {
+  const el = document.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement | null;
+  const [x = 0, y = 0] = numbers(el?.style.transform);
+  return { x, y };
+};
+/** Acht Issues nebeneinander: Eingepasst wären sie unlesbar klein. */
+const wide = Array.from({ length: 8 }, (_, i) => testIssue(i + 1));
+
+test('the loop graph fills the main area instead of the fixed frame of the issue tab', async () => {
+  await show();
+  const frame = document.querySelector('.react-flow')?.parentElement;
+  expect(frame?.className).toContain('h-[min(70vh,48rem)]');
+  expect(frame?.className).not.toContain('h-96');
+});
+
+test('an unreadable graph centres the first issue with a running phase', async () => {
+  await show({
+    issues: wide,
+    state: scopeState({
+      scope: wide.map((i) => i.id),
+      slots: [{ handle: 'bs-w1', role: 'slot', issue: tid(6), phase: 'build', run: 'r6' }],
+      runs: [run('r6', tid(6))],
+    }),
+  });
+  const { x, y, zoom } = viewport();
+  expect(zoom).toBe(READABLE_ZOOM);
+  const node = placed(tid(6));
+  // Die Fläche ist in den Stubs 800 × 384 groß.
+  expect(x + (node.x + LOOP_NODE_SIZE.width / 2) * zoom).toBeCloseTo(400);
+  expect(y + (node.y + LOOP_NODE_SIZE.height / 2) * zoom).toBeCloseTo(192);
+});
+
+test('without a running phase the graph is fitted, whatever comes first in the scope', async () => {
+  await show({
+    issues: wide,
+    state: scopeState({ scope: wide.map((i) => i.id), slots: [], runs: [] }),
+  });
+  expect(viewport().zoom).toBeLessThan(READABLE_ZOOM);
 });

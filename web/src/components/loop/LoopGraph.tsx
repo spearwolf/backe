@@ -40,11 +40,18 @@ export function LoopGraph(props: {
     }),
     [selected, onSelect, clock],
   );
+  // Wird der eingepasste Graph unlesbar, steht das erste Issue mit laufender Phase in der Mitte;
+  // ohne eines bleibt er eingepasst. Die Reihenfolge des Bereichs allein sagt nichts darüber, was
+  // gerade wichtig ist.
+  const centre = graph.nodes.find((n) => n.phaseStartedAt !== undefined)?.id ?? '';
   return (
     <FlowGraph
       graph={flow}
       label={m.graphLabel}
-      centre={graph.nodes[0]?.id ?? ''}
+      centre={centre}
+      // Hauptansicht des Tabs (ui.md §2.18): so hoch wie lesbar, nicht die feste Höhe des
+      // Abschnitts Abhängigkeiten.
+      frameClassName="h-[min(70vh,48rem)] min-h-80"
       size={LOOP_NODE_SIZE}
       renderer={LoopIssueNode}
       dataOf={dataOf}

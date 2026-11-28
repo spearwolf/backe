@@ -33,6 +33,7 @@ import {
 } from 'react';
 import type { DepEdge, DepEdgeKind, DepNode, DepGraph as Graph } from '../../app/dep-graph.ts';
 import { useResolvedTheme } from '../../lib/use-resolved-theme.ts';
+import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/deps.messages.ts';
 import { DepIssueNode, DepMoreNode, type IssueNodeData, type MoreFlowNode } from './DepNode.tsx';
 import { DEP_MORE_ID, DEP_NODE_SIZE, layoutDeps, type NodeSize } from './dep-layout.ts';
@@ -248,8 +249,12 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
   graph: FlowGraphData<N>;
   /** Beschriftung der Fläche für Screenreader. */
   label: string;
-  /** Steht in der Mitte, wenn der eingepasste Graph unlesbar klein würde. */
+  /**
+   * Steht in der Mitte, wenn der eingepasste Graph unlesbar klein würde; `''` passt immer ein.
+   */
   centre: string;
+  /** Höhe der Fläche als Tailwind-Klasse; im Abschnitt Abhängigkeiten fest `h-96`. */
+  frameClassName?: string;
   /** Feste Größe aller Knoten; stabil (Modulebene), sonst rechnet das Layout bei jedem Render. */
   size: NodeSize;
   /** Renderer der Issue-Knoten; stabil (Modulebene), sonst baut xyflow alle Knoten neu ein. */
@@ -259,7 +264,7 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
   /** Gleiche Daten: Das Knotenobjekt der letzten Runde bleibt, xyflow rendert es nicht neu. */
   same: (old: D, next: D) => boolean;
 }) {
-  const { graph, label, centre, size, renderer, dataOf, same } = props;
+  const { graph, label, centre, frameClassName = 'h-96', size, renderer, dataOf, same } = props;
   const theme = useResolvedTheme();
   // xyflow warnt, wenn sich `nodeTypes` je Render ändert; der Renderer ist stabil.
   const nodeTypes = useMemo(
@@ -336,7 +341,7 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="h-96 overflow-hidden rounded-md border">
+      <div className={cn(frameClassName, 'overflow-hidden rounded-md border')}>
         <ReactFlow
           aria-label={label}
           nodes={nodes}
