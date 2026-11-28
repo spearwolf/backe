@@ -1,0 +1,385 @@
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+
+/**
+ * Typisierter Zugriff auf die Tabellen von `state.db` (`backstube.md` §2.9.1).
+ * Zeilentypen spiegeln die Spalten 1:1 (snake_case), Zeitstempel sind ISO-8601-UTC-Strings,
+ * JSON-Spalten bleiben Strings. Nur dieses Modul und seine Nachbarn in `src/loop/db/` enthalten SQL.
+ * Schreibende Funktionen mit Zeitstempel nehmen einen optionalen `now`, damit Aufrufer Zeit injizieren können.
+ */
+
+export type RunStatus = 'running' | 'done' | 'failed' | 'waiting' | 'stalled' | 'killed';
+
+export type RunRow = {
+  id: string;
+  issue_id: string;
+  phase: string;
+  slot: string;
+  harness: string | null;
+  cwd: string;
+  handle: string | null;
+  status: RunStatus;
+  started_at: string;
+  heartbeat_at: string;
+  ended_at: string | null;
+};
+
+export type StepStatus = 'started' | 'succeeded' | 'failed' | 'skipped';
+
+export type StepEventRow = {
+  id: number;
+  tick: number;
+  issue_id: string | null;
+  run_id: string | null;
+  action: string;
+  rule: string;
+  status: StepStatus;
+  payload_json: string | null;
+  created_at: string;
+};
+
+export type MergeJobKind = 'issue' | 'docs' | 'sprint' | 'revert';
+export type MergeJobStatus =
+  | 'pending'
+  | 'running'
+  | 'gated'
+  | 'merged'
+  | 'conflict'
+  | 'verify_failed'
+  | 'push_rejected';
+
+export type MergeJobRow = {
+  id: number;
+  issue_id: string;
+  kind: MergeJobKind;
+  repo: string;
+  target: string;
+  branch: string;
+  status: MergeJobStatus;
+  step: string | null;
+  started_at: string | null;
+  verify_started_at: string | null;
+  base_sha: string | null;
+  new_sha: string | null;
+  push_attempts: number;
+  log_ref: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FailureKind = 'conflict' | 'verify_failed';
+
+export type FailureRow = {
+  id: number;
+  issue_id: string;
+  round: number;
+  kind: FailureKind;
+  fingerprint: string;
+  merge_job_id: number | null;
+  feedback: string | null;
+  created_at: string;
+};
+
+export type OrderKind = 'sprint' | 'issue' | 'project';
+export type OrderState = 'active' | 'stuck' | 'done' | 'stopped';
+
+export type OrderRow = {
+  id: number;
+  kind: OrderKind;
+  ref: string;
+  level: string | null;
+  workflow: string | null;
+  target: string | null;
+  close: number;
+  state: OrderState;
+  created_at: string;
+  ended_at: string | null;
+};
+
+const iso = (now: Date | undefined): string => (now ?? new Date()).toISOString();
+
+/** `WHERE`-Klausel aus Mengenfiltern; ein leerer Filter (`[]`) trifft nichts, `undefined` filtert nicht. */
+function where(filters: [column: string, values: readonly string[] | undefined][]): {
+  sql: string;
+  params: string[];
+} {
+  const parts: string[] = [];
+  const params: string[] = [];
+  for (const [column, values] of filters) {
+    if (values === undefined) continue;
+    parts.push(values.length === 0 ? '0' : `${column} IN (${values.map(() => '?').join(', ')})`);
+    params.push(...values);
+  }
+  return { sql: parts.length === 0 ? '' : ` WHERE ${parts.join(' AND ')}`, params };
+}
+
+/** `UPDATE` mit den Spalten des Patches; Spaltennamen werden gegen `allowed` geprüft, nie durchgereicht. */
+function update(
+  db: DatabaseSync,
+  table: string,
+  allowed: readonly string[],
+  id: string | number,
+  patch: Record<string, SQLInputValue>,
+): void {
+  const columns = Object.keys(patch);
+  if (columns.length === 0) return;
+  for (const column of columns) {
+    if (!allowed.includes(column)) throw new Error(`unknown column for ${table}: ${column}`);
+  }
+  const set = columns.map((c) => `${c} = ?`).join(', ');
+  db.prepare(`UPDATE ${table} SET ${set} WHERE id = ?`).run(
+    ...columns.map((c) => patch[c] as SQLInputValue),
+    id,
+  );
+}
+
+// --- runs ---------------------------------------------------------------
+
+export type RunInsert = Omit<RunRow, 'id' | 'ended_at'>;
+export type RunPatch = Partial<Pick<RunRow, 'status' | 'handle' | 'heartbeat_at' | 'ended_at'>>;
+
+/** Legt einen Run an; die ID ist `bs-<issue>-<phase>-<n>` mit dem kleinsten freien `n ≥ 1`. */
+export function insertRun(db: DatabaseSync, row: RunInsert): RunRow {
+  const prefix = `bs-${row.issue_id}-${row.phase}-`;
+  const taken = new Set(
+    (
+      db
+        .prepare('SELECT id FROM runs WHERE issue_id = ? AND phase = ?')
+        .all(row.issue_id, row.phase) as { id: string }[]
+    ).map((r) => r.id),
+  );
+  let n = 1;
+  while (taken.has(`${prefix}${n}`)) n++;
+  const full: RunRow = { ...row, id: `${prefix}${n}`, ended_at: null };
+  db.prepare(
+    `INSERT INTO runs (id, issue_id, phase, slot, harness, cwd, handle, status, started_at, heartbeat_at, ended_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    full.id,
+    full.issue_id,
+    full.phase,
+    full.slot,
+    full.harness,
+    full.cwd,
+    full.handle,
+    full.status,
+    full.started_at,
+    full.heartbeat_at,
+    full.ended_at,
+  );
+  return full;
+}
+
+export function updateRun(db: DatabaseSync, id: string, patch: RunPatch): void {
+  update(db, 'runs', ['status', 'handle', 'heartbeat_at', 'ended_at'], id, patch);
+}
+
+export function listRuns(
+  db: DatabaseSync,
+  filter: { issues?: string[]; status?: RunStatus[] } = {},
+): RunRow[] {
+  const { sql, params } = where([
+    ['issue_id', filter.issues],
+    ['status', filter.status],
+  ]);
+  return db.prepare(`SELECT * FROM runs${sql} ORDER BY started_at, id`).all(...params) as RunRow[];
+}
+
+// --- step_events ----------------------------------------------------------
+
+export type StepEventInsert = Omit<StepEventRow, 'id' | 'created_at'>;
+
+/** Hängt einen Journal-Eintrag an; liefert dessen `id`. Aufrufer ist allein `journal.ts`. */
+export function insertStepEvent(db: DatabaseSync, row: StepEventInsert, now?: Date): number {
+  const result = db
+    .prepare(
+      `INSERT INTO step_events (tick, issue_id, run_id, action, rule, status, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.tick,
+      row.issue_id,
+      row.run_id,
+      row.action,
+      row.rule,
+      row.status,
+      row.payload_json,
+      iso(now),
+    );
+  return Number(result.lastInsertRowid);
+}
+
+// --- orders ---------------------------------------------------------------
+
+export type OrderInsert = Pick<OrderRow, 'kind' | 'ref'> &
+  Partial<Pick<OrderRow, 'level' | 'workflow' | 'target' | 'close' | 'state'>>;
+
+export function insertOrder(db: DatabaseSync, row: OrderInsert, now?: Date): OrderRow {
+  const result = db
+    .prepare(
+      `INSERT INTO orders (kind, ref, level, workflow, target, close, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.kind,
+      row.ref,
+      row.level ?? null,
+      row.workflow ?? null,
+      row.target ?? null,
+      row.close ?? 1,
+      row.state ?? 'active',
+      iso(now),
+    );
+  return db.prepare('SELECT * FROM orders WHERE id = ?').get(result.lastInsertRowid) as OrderRow;
+}
+
+/** Aufträge aufsteigend nach `id`; die Reihenfolge ist die Priorität. */
+export function listOrders(db: DatabaseSync, filter: { state?: OrderState[] } = {}): OrderRow[] {
+  const { sql, params } = where([['state', filter.state]]);
+  return db.prepare(`SELECT * FROM orders${sql} ORDER BY id`).all(...params) as OrderRow[];
+}
+
+export function setOrderState(
+  db: DatabaseSync,
+  id: number,
+  state: OrderState,
+  endedAt?: string,
+): void {
+  db.prepare('UPDATE orders SET state = ?, ended_at = ? WHERE id = ?').run(
+    state,
+    endedAt ?? null,
+    id,
+  );
+}
+
+// --- merge_jobs -----------------------------------------------------------
+
+export type MergeJobInsert = Pick<MergeJobRow, 'issue_id' | 'repo' | 'target' | 'branch'> &
+  Partial<Pick<MergeJobRow, 'kind' | 'status' | 'step'>>;
+export type MergeJobPatch = Partial<
+  Omit<MergeJobRow, 'id' | 'issue_id' | 'created_at' | 'updated_at'>
+>;
+
+const MERGE_JOB_PATCH_COLUMNS = [
+  'kind',
+  'repo',
+  'target',
+  'branch',
+  'status',
+  'step',
+  'started_at',
+  'verify_started_at',
+  'base_sha',
+  'new_sha',
+  'push_attempts',
+  'log_ref',
+];
+
+export function insertMergeJob(db: DatabaseSync, row: MergeJobInsert, now?: Date): MergeJobRow {
+  const stamp = iso(now);
+  const result = db
+    .prepare(
+      `INSERT INTO merge_jobs (issue_id, kind, repo, target, branch, status, step, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.issue_id,
+      row.kind ?? 'issue',
+      row.repo,
+      row.target,
+      row.branch,
+      row.status ?? 'pending',
+      row.step ?? null,
+      stamp,
+      stamp,
+    );
+  return db
+    .prepare('SELECT * FROM merge_jobs WHERE id = ?')
+    .get(result.lastInsertRowid) as MergeJobRow;
+}
+
+export function listMergeJobs(
+  db: DatabaseSync,
+  filter: { issues?: string[]; status?: MergeJobStatus[] } = {},
+): MergeJobRow[] {
+  const { sql, params } = where([
+    ['issue_id', filter.issues],
+    ['status', filter.status],
+  ]);
+  return db.prepare(`SELECT * FROM merge_jobs${sql} ORDER BY id`).all(...params) as MergeJobRow[];
+}
+
+/** Ändert die Spalten des Patches und setzt `updated_at`. */
+export function updateMergeJob(
+  db: DatabaseSync,
+  id: number,
+  patch: MergeJobPatch,
+  now?: Date,
+): void {
+  update(db, 'merge_jobs', [...MERGE_JOB_PATCH_COLUMNS, 'updated_at'], id, {
+    ...patch,
+    updated_at: iso(now),
+  });
+}
+
+// --- failures -------------------------------------------------------------
+
+export type FailureInsert = Pick<FailureRow, 'issue_id' | 'round' | 'kind' | 'fingerprint'> &
+  Partial<Pick<FailureRow, 'merge_job_id' | 'feedback'>>;
+
+export function insertFailure(db: DatabaseSync, row: FailureInsert, now?: Date): FailureRow {
+  const result = db
+    .prepare(
+      `INSERT INTO failures (issue_id, round, kind, fingerprint, merge_job_id, feedback, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.issue_id,
+      row.round,
+      row.kind,
+      row.fingerprint,
+      row.merge_job_id ?? null,
+      row.feedback ?? null,
+      iso(now),
+    );
+  return db
+    .prepare('SELECT * FROM failures WHERE id = ?')
+    .get(result.lastInsertRowid) as FailureRow;
+}
+
+/** Fehlschläge eines Issues aufsteigend nach `round`. */
+export function listFailures(db: DatabaseSync, issue: string): FailureRow[] {
+  return db
+    .prepare('SELECT * FROM failures WHERE issue_id = ? ORDER BY round, id')
+    .all(issue) as FailureRow[];
+}
+
+// --- kv -------------------------------------------------------------------
+
+export function kvGet(db: DatabaseSync, key: string): string | undefined {
+  const row = db.prepare('SELECT value FROM kv WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  return row?.value;
+}
+
+export function kvSet(db: DatabaseSync, key: string, value: string): void {
+  db.prepare(
+    'INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  ).run(key, value);
+}
+
+export function kvDelete(db: DatabaseSync, key: string): void {
+  db.prepare('DELETE FROM kv WHERE key = ?').run(key);
+}
+
+/** Zählt den Wert unter `key` um 1 hoch (fehlend zählt als 0) und liefert ihn. */
+export function kvIncr(db: DatabaseSync, key: string): number {
+  const row = db
+    .prepare(
+      `INSERT INTO kv (key, value) VALUES (?, '1')
+       ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+       RETURNING value`,
+    )
+    .get(key) as { value: string };
+  return Number(row.value);
+}

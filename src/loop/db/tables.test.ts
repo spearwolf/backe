@@ -1,0 +1,258 @@
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { tempDir } from '../../../test/helpers/backlog.ts';
+import { openStateDb } from './open.ts';
+import {
+  insertFailure,
+  insertMergeJob,
+  insertOrder,
+  insertRun,
+  insertStepEvent,
+  kvDelete,
+  kvGet,
+  kvIncr,
+  kvSet,
+  listFailures,
+  listMergeJobs,
+  listOrders,
+  listRuns,
+  setOrderState,
+  updateMergeJob,
+  updateRun,
+} from './tables.ts';
+
+const T0 = new Date('2026-01-02T03:04:05.000Z');
+const T1 = new Date('2026-01-02T03:10:00.000Z');
+
+async function open(): Promise<DatabaseSync> {
+  return openStateDb(join(await tempDir(), 'state.db')).db;
+}
+
+const runInput = (issue: string, phase = 'build') => ({
+  issue_id: issue,
+  phase,
+  slot: 'bs-w1',
+  harness: 'claude',
+  cwd: '/tmp/x',
+  handle: null,
+  status: 'running' as const,
+  started_at: T0.toISOString(),
+  heartbeat_at: T0.toISOString(),
+});
+
+describe('runs', () => {
+  test('insertRun vergibt bs-<issue>-<phase>-<n> mit kleinstem freiem n', async () => {
+    const db = await open();
+    expect(insertRun(db, runInput('bk-7f3k2')).id).toBe('bs-bk-7f3k2-build-1');
+    expect(insertRun(db, runInput('bk-7f3k2')).id).toBe('bs-bk-7f3k2-build-2');
+    expect(insertRun(db, runInput('bk-7f3k2', 'review')).id).toBe('bs-bk-7f3k2-review-1');
+    db.prepare("DELETE FROM runs WHERE id = 'bs-bk-7f3k2-build-1'").run();
+    expect(insertRun(db, runInput('bk-7f3k2')).id).toBe('bs-bk-7f3k2-build-1');
+    expect(insertRun(db, runInput('bk-7f3k2')).id).toBe('bs-bk-7f3k2-build-3');
+  });
+
+  test('insertRun liefert die Zeile mit ended_at null', async () => {
+    const db = await open();
+    expect(insertRun(db, runInput('bk-a'))).toEqual({
+      ...runInput('bk-a'),
+      id: 'bs-bk-a-build-1',
+      ended_at: null,
+    });
+  });
+
+  test('listRuns filtert nach Status und Issue', async () => {
+    const db = await open();
+    const a = insertRun(db, runInput('bk-a'));
+    insertRun(db, runInput('bk-b'));
+    updateRun(db, a.id, { status: 'done', ended_at: T1.toISOString() });
+    expect(listRuns(db).map((r) => r.id)).toEqual(['bs-bk-a-build-1', 'bs-bk-b-build-1']);
+    expect(listRuns(db, { status: ['running'] }).map((r) => r.id)).toEqual(['bs-bk-b-build-1']);
+    expect(listRuns(db, { issues: ['bk-a'] })[0]).toMatchObject({
+      status: 'done',
+      ended_at: T1.toISOString(),
+    });
+    expect(listRuns(db, { issues: ['bk-a'], status: ['running'] })).toEqual([]);
+    expect(listRuns(db, { issues: [] })).toEqual([]);
+  });
+
+  test('updateRun mit leerem Patch ändert nichts', async () => {
+    const db = await open();
+    const run = insertRun(db, runInput('bk-a'));
+    updateRun(db, run.id, {});
+    expect(listRuns(db)).toEqual([run]);
+  });
+
+  test('updateRun setzt handle und heartbeat_at', async () => {
+    const db = await open();
+    const run = insertRun(db, runInput('bk-a'));
+    updateRun(db, run.id, { handle: 'tmux-1', heartbeat_at: T1.toISOString() });
+    expect(listRuns(db)[0]).toMatchObject({ handle: 'tmux-1', heartbeat_at: T1.toISOString() });
+  });
+});
+
+describe('step_events', () => {
+  test('insertStepEvent liefert die id und speichert die Zeile', async () => {
+    const db = await open();
+    const run = insertRun(db, runInput('bk-a'));
+    const id = insertStepEvent(
+      db,
+      {
+        tick: 1,
+        issue_id: 'bk-a',
+        run_id: run.id,
+        action: 'spawn',
+        rule: '2.3',
+        status: 'started',
+        payload_json: '{"x":1}',
+      },
+      T0,
+    );
+    expect(id).toBe(1);
+    expect(db.prepare('SELECT * FROM step_events WHERE id = ?').get(id)).toMatchObject({
+      rule: '2.3',
+      payload_json: '{"x":1}',
+      created_at: T0.toISOString(),
+    });
+  });
+
+  test('unbekannte run_id scheitert am Fremdschlüssel', async () => {
+    const db = await open();
+    expect(() =>
+      insertStepEvent(db, {
+        tick: 1,
+        issue_id: null,
+        run_id: 'bs-nope-build-1',
+        action: 'spawn',
+        rule: '2.3',
+        status: 'started',
+        payload_json: null,
+      }),
+    ).toThrow(/FOREIGN KEY/);
+  });
+});
+
+describe('orders', () => {
+  test('listOrders liefert aufsteigend nach id, Defaults greifen', async () => {
+    const db = await open();
+    insertOrder(db, { kind: 'issue', ref: 'bk-b' }, T0);
+    insertOrder(db, { kind: 'sprint', ref: 'fix', level: 'leaf', close: 0 }, T0);
+    const orders = listOrders(db);
+    expect(orders.map((o) => o.ref)).toEqual(['bk-b', 'fix']);
+    expect(orders[0]).toMatchObject({
+      level: null,
+      workflow: null,
+      target: null,
+      close: 1,
+      state: 'active',
+      created_at: T0.toISOString(),
+      ended_at: null,
+    });
+    expect(orders[1]).toMatchObject({ level: 'leaf', close: 0 });
+  });
+
+  test('setOrderState und Filter nach Zustand', async () => {
+    const db = await open();
+    const a = insertOrder(db, { kind: 'issue', ref: 'bk-a' });
+    insertOrder(db, { kind: 'issue', ref: 'bk-b' });
+    setOrderState(db, a.id, 'done', T1.toISOString());
+    expect(listOrders(db, { state: ['active'] }).map((o) => o.ref)).toEqual(['bk-b']);
+    expect(listOrders(db, { state: ['done', 'stopped'] })[0]).toMatchObject({
+      ref: 'bk-a',
+      ended_at: T1.toISOString(),
+    });
+    setOrderState(db, a.id, 'stuck');
+    expect(listOrders(db, { state: ['stuck'] })[0]?.ended_at).toBeNull();
+  });
+});
+
+describe('merge_jobs', () => {
+  const job = { issue_id: 'bk-a', repo: '/r', target: 'main', branch: 'bs/bk-a' };
+
+  test('insertMergeJob setzt Defaults und Zeitstempel', async () => {
+    const db = await open();
+    const row = insertMergeJob(db, job, T0);
+    expect(row).toMatchObject({
+      ...job,
+      kind: 'issue',
+      status: 'pending',
+      step: null,
+      push_attempts: 0,
+      created_at: T0.toISOString(),
+      updated_at: T0.toISOString(),
+    });
+    expect(listMergeJobs(db)).toEqual([row]);
+  });
+
+  test('updateMergeJob setzt updated_at, lässt created_at stehen', async () => {
+    const db = await open();
+    const row = insertMergeJob(db, job, T0);
+    updateMergeJob(db, row.id, { status: 'running', step: 'base', push_attempts: 2 }, T1);
+    expect(listMergeJobs(db)[0]).toMatchObject({
+      status: 'running',
+      step: 'base',
+      push_attempts: 2,
+      created_at: T0.toISOString(),
+      updated_at: T1.toISOString(),
+    });
+  });
+
+  test('listMergeJobs filtert nach Status und Issue', async () => {
+    const db = await open();
+    const a = insertMergeJob(db, job, T0);
+    insertMergeJob(db, { ...job, issue_id: 'bk-b', kind: 'docs' }, T0);
+    updateMergeJob(db, a.id, { status: 'merged' }, T1);
+    expect(listMergeJobs(db, { status: ['pending'] }).map((j) => j.issue_id)).toEqual(['bk-b']);
+    expect(listMergeJobs(db, { issues: ['bk-a'] }).map((j) => j.status)).toEqual(['merged']);
+  });
+
+  test('updateMergeJob lehnt unbekannte Spalten ab', async () => {
+    const db = await open();
+    const row = insertMergeJob(db, job, T0);
+    expect(() => updateMergeJob(db, row.id, { 'id = 1; --': 'x' } as never)).toThrow(/column/);
+  });
+});
+
+describe('failures', () => {
+  test('listFailures liefert aufsteigend nach round, nur für das Issue', async () => {
+    const db = await open();
+    const mj = insertMergeJob(
+      db,
+      { issue_id: 'bk-a', repo: '/r', target: 'main', branch: 'b' },
+      T0,
+    );
+    insertFailure(db, { issue_id: 'bk-a', round: 2, kind: 'verify_failed', fingerprint: 'f2' }, T0);
+    insertFailure(
+      db,
+      { issue_id: 'bk-a', round: 1, kind: 'conflict', fingerprint: 'f1', merge_job_id: mj.id },
+      T0,
+    );
+    insertFailure(db, { issue_id: 'bk-b', round: 1, kind: 'conflict', fingerprint: 'g' }, T0);
+    const rows = listFailures(db, 'bk-a');
+    expect(rows.map((r) => r.round)).toEqual([1, 2]);
+    expect(rows[0]).toMatchObject({
+      merge_job_id: mj.id,
+      feedback: null,
+      created_at: T0.toISOString(),
+    });
+    expect(rows[1]?.merge_job_id).toBeNull();
+  });
+});
+
+describe('kv', () => {
+  test('get, set, delete', async () => {
+    const db = await open();
+    expect(kvGet(db, 'k')).toBeUndefined();
+    kvSet(db, 'k', 'a');
+    kvSet(db, 'k', 'b');
+    expect(kvGet(db, 'k')).toBe('b');
+    kvDelete(db, 'k');
+    expect(kvGet(db, 'k')).toBeUndefined();
+  });
+
+  test('kvIncr zählt ab 1', async () => {
+    const db = await open();
+    expect(kvIncr(db, 'tick')).toBe(1);
+    expect(kvIncr(db, 'tick')).toBe(2);
+    expect(kvGet(db, 'tick')).toBe('2');
+  });
+});
