@@ -1,0 +1,112 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { BackeError } from '../core/errors.ts';
+import {
+  deleteStepEventsBefore,
+  insertStepEvent,
+  type StepEventRow,
+  type StepStatus,
+  selectStepEvents,
+} from './db/tables.ts';
+
+/**
+ * Journal der Aktionen (`backstube.md` §2.9.2): Erklärung, keine Wiederherstellungsquelle.
+ * Ein `started` ohne Abschluss wird nicht nachgespielt, sondern im nächsten Tick neu bewertet.
+ */
+
+/** `rule` wird später auf die Regel-ID-Union verschärft; bis dahin ein String. */
+export type JournalEntry = {
+  tick: number;
+  issue_id?: string;
+  run_id?: string;
+  action: string;
+  rule: string;
+  payload?: unknown;
+};
+
+export type JournalOptions = {
+  /** Wird nach dem `started`-Eintrag und vor `fn` aufgerufen (Testhaken für simulierte Abstürze). */
+  afterStarted?: () => void;
+  /** Zeitquelle für `created_at`; Standard ist die Systemzeit. */
+  now?: () => Date;
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function write(
+  db: DatabaseSync,
+  entry: JournalEntry,
+  status: StepStatus,
+  payload: unknown,
+  now: Date,
+): void {
+  insertStepEvent(
+    db,
+    {
+      tick: entry.tick,
+      issue_id: entry.issue_id ?? null,
+      run_id: entry.run_id ?? null,
+      action: entry.action,
+      rule: entry.rule,
+      status,
+      payload_json: payload === undefined ? null : JSON.stringify(payload),
+    },
+    now,
+  );
+}
+
+/** Führt `fn` aus: `started` davor, danach `succeeded` mit dem Ergebnis oder `failed` mit dem Fehler; Fehler werden weitergeworfen. */
+export async function journaled<T>(
+  db: DatabaseSync,
+  entry: JournalEntry,
+  fn: () => Promise<T>,
+  options: JournalOptions = {},
+): Promise<T> {
+  const now = options.now ?? (() => new Date());
+  write(db, entry, 'started', entry.payload, now());
+  options.afterStarted?.();
+  let result: T;
+  try {
+    result = await fn();
+  } catch (error) {
+    const code = error instanceof BackeError ? error.code : undefined;
+    const message = error instanceof Error ? error.message : String(error);
+    write(
+      db,
+      entry,
+      'failed',
+      { error: { ...(code === undefined ? {} : { code }), message } },
+      now(),
+    );
+    throw error;
+  }
+  write(db, entry, 'succeeded', result, now());
+  return result;
+}
+
+/** Hält fest, dass eine Aktion bewusst nicht ausgeführt wurde. */
+export function journalSkip(
+  db: DatabaseSync,
+  entry: JournalEntry,
+  reason: string,
+  now: () => Date = () => new Date(),
+): void {
+  write(db, entry, 'skipped', { reason }, now());
+}
+
+/** Seite des Journals, neueste zuerst; `next_before` ist nur gesetzt, wenn es weitere ältere Einträge gibt. */
+export function readJournal(
+  db: DatabaseSync,
+  q: { issue?: string; before?: number; limit: number },
+): { events: StepEventRow[]; next_before?: number } {
+  const rows = selectStepEvents(db, { ...q, limit: q.limit + 1 });
+  const events = rows.slice(0, q.limit);
+  const last = events.at(-1);
+  return rows.length > q.limit && last !== undefined
+    ? { events, next_before: last.id }
+    : { events };
+}
+
+/** Räumt Einträge ab, die älter als `days` Tage sind; liefert die Anzahl gelöschter Zeilen. */
+export function pruneJournal(db: DatabaseSync, now: Date, days = 90): number {
+  return deleteStepEventsBefore(db, new Date(now.getTime() - days * DAY_MS).toISOString());
+}

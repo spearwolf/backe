@@ -208,6 +208,33 @@ export function insertStepEvent(db: DatabaseSync, row: StepEventInsert, now?: Da
   return Number(result.lastInsertRowid);
 }
 
+/** Journal-Einträge absteigend nach `id`, optional eines Issues und nur mit `id < before`. */
+export function selectStepEvents(
+  db: DatabaseSync,
+  q: { issue?: string; before?: number; limit: number },
+): StepEventRow[] {
+  const parts: string[] = [];
+  const params: SQLInputValue[] = [];
+  if (q.issue !== undefined) {
+    parts.push('issue_id = ?');
+    params.push(q.issue);
+  }
+  if (q.before !== undefined) {
+    parts.push('id < ?');
+    params.push(q.before);
+  }
+  const sql = parts.length === 0 ? '' : ` WHERE ${parts.join(' AND ')}`;
+  return db
+    .prepare(`SELECT * FROM step_events${sql} ORDER BY id DESC LIMIT ?`)
+    .all(...params, q.limit) as StepEventRow[];
+}
+
+/** Löscht Journal-Einträge mit `created_at < cutoff` (ISO-Strings sortieren lexikografisch); liefert die Anzahl. */
+export function deleteStepEventsBefore(db: DatabaseSync, cutoff: string): number {
+  const result = db.prepare('DELETE FROM step_events WHERE created_at < ?').run(cutoff);
+  return Number(result.changes);
+}
+
 // --- orders ---------------------------------------------------------------
 
 export type OrderInsert = Pick<OrderRow, 'kind' | 'ref'> &
