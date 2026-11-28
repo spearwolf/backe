@@ -498,7 +498,7 @@ Verbindlich erst, wenn BK sie aufnimmt:
 **Kein Test hängt an Timing oder am Betriebssystem:**
 
 - Datei-Ereignisse kommen in Tests aus dem injizierten Watcher (`deps.watch`, Test-Helfer `test/helpers/watch.ts`): Der Test schreibt oder committet, meldet die Änderung selbst und lässt die Entprellung per Fake Timers laufen. Der Helfer stellt die Profile `inotify`, `fsevents` (zusammengefasst, nur Verzeichnisnamen, umgekehrte Reihenfolge, ohne Temp-Namen) und `null` (keine Namen) nach, dazu verlorene und verspätete Ereignisse.
-- Echtes `fs.watch` gibt es nur in den Vertragstests von `src/ui/watch.ts` (und einem der Nachbar-Watch); sie verlangen nichts, was nur ein System liefert — keinen bestimmten Namen, keine Anzahl, keine Reihenfolge —, und warten auf das Ereignis selbst.
+- Echtes `fs.watch` gibt es nur in den Vertragstests von `src/services/watch.ts` (und einem der Nachbar-Watch); sie verlangen nichts, was nur ein System liefert — keinen bestimmten Namen, keine Anzahl, keine Reihenfolge —, und warten auf das Ereignis selbst.
 - Kein Test synchronisiert über Wartezeiten oder Fristen. Gewartet wird auf das Ereignis, das der Test auslöst: ein Promise (`LiveBacklog.idle`, `UiServer.idle`, ein Hook), einen SSE-Block, das Ende eines Prozesses über eine FIFO. Lazy-Chunks laden Frontend-Tests vorab, sodass `React.lazy` ohne Wartezeit auflöst. Teure echte Arbeit wird verkleinert, statt ihr eine längere Frist zu geben.
 
 **Server** (`src/ui/`, gegen einen echten `node:http`-Server auf Port 0):

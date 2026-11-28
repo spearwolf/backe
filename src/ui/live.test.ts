@@ -20,9 +20,11 @@ import { addAttachment } from '../services/attachments.ts';
 import * as backgroundModule from '../services/background.ts';
 import { runBackground } from '../services/background.ts';
 import { commitEdits } from '../services/commit.ts';
+import { NeighborWatch } from '../services/neighbors.ts';
 import * as scheduleModule from '../services/schedule.ts';
 import { syncNow } from '../services/sync.ts';
 import { writeSyncState } from '../services/sync-state.ts';
+import { gitDirs, type WatchFn } from '../services/watch.ts';
 import { ensureWorkingCopy } from '../services/working-copy.ts';
 import { executeWrite } from '../services/write.ts';
 import { atomicTempPath, writeFileAtomic } from '../store/files.ts';
@@ -31,10 +33,8 @@ import * as snapshotModule from '../store/snapshot.ts';
 import * as actorsModule from './actors.ts';
 import type { StateJson } from './api.ts';
 import { LIVE_TIMING, LiveBacklog, type LiveDeps, LiveHub, parseEventId } from './live.ts';
-import { NeighborWatch } from './neighbors.ts';
 import * as stateModule from './state.ts';
 import { stateJson } from './state.ts';
-import { gitDirs, type WatchFn } from './watch.ts';
 
 const BOOT = '0123abcd';
 

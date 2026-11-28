@@ -7,7 +7,22 @@
 import { watch } from 'node:fs';
 import { basename, join } from 'node:path';
 import { git } from '../git/exec.ts';
-import { BACKLOG_DIRS, watchedPath } from './delta.ts';
+import { isAtomicTemp } from '../store/files.ts';
+import { isJunkFile } from '../store/layout.ts';
+
+/** Die Verzeichnisse eines Backlogs, deren Inhalt den sichtbaren Stand bestimmt. */
+export const BACKLOG_DIRS = ['issues', 'projects', 'sprints', 'repos', 'users', '.backe'] as const;
+const WATCHED_DIRS = BACKLOG_DIRS.map((d) => `${d}/`);
+
+/**
+ * Ob ein Pfad im Arbeitsbaum (relativ, mit `/`) den sichtbaren Stand betreffen kann. Sicherungs-
+ * und Swap-Dateien von Editoren zählen nicht, sie entstehen bei jedem Hand-Edit; ebenso wenig die
+ * Temp-Dateien von `writeFileAtomic` — deren `rename` meldet sich unter dem echten Namen.
+ */
+export function watchedPath(path: string): boolean {
+  if (isJunkFile(path) || isAtomicTemp(path)) return false;
+  return WATCHED_DIRS.some((dir) => path.startsWith(dir) || `${path}/` === dir);
+}
 
 /** Beobachtet `path`; `filename` ist relativ zu `path` oder `null`, wenn das System keinen nennt. */
 export type WatchFn = (

@@ -14,12 +14,12 @@ import { setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
-import { syncNow } from '../services/sync.ts';
-import { ensureWorkingCopy } from '../services/working-copy.ts';
-import { executeWrite } from '../services/write.ts';
-import { LIVE_TIMING } from './live.ts';
+import { LIVE_TIMING } from '../ui/live.ts';
 import { NeighborWatch } from './neighbors.ts';
+import { syncNow } from './sync.ts';
 import { fsWatch, gitDirs, type WatchFn } from './watch.ts';
+import { ensureWorkingCopy } from './working-copy.ts';
+import { executeWrite } from './write.ts';
 
 vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof import('node:fs/promises')>();

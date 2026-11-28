@@ -7,8 +7,7 @@
 import { compareCodeUnits } from '../core/compare.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import type { User } from '../core/schemas.ts';
-import { isAtomicTemp } from '../store/files.ts';
-import { BACKLOG_CONFIG, isJunkFile } from '../store/layout.ts';
+import { BACKLOG_CONFIG } from '../store/layout.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import type { PatchJson, StateJson, UserJson } from './api.ts';
 
@@ -134,19 +133,7 @@ export function diffTables(
   };
 }
 
-/** Die Verzeichnisse eines Backlogs, deren Inhalt den sichtbaren Stand bestimmt. */
-export const BACKLOG_DIRS = ['issues', 'projects', 'sprints', 'repos', 'users', '.backe'] as const;
-const WATCHED_DIRS = BACKLOG_DIRS.map((d) => `${d}/`);
-
-/**
- * Ob ein Pfad im Arbeitsbaum (relativ, mit `/`) den sichtbaren Stand betreffen kann. Sicherungs-
- * und Swap-Dateien von Editoren zählen nicht, sie entstehen bei jedem Hand-Edit; ebenso wenig die
- * Temp-Dateien von `writeFileAtomic` — deren `rename` meldet sich unter dem echten Namen.
- */
-export function watchedPath(path: string): boolean {
-  if (isJunkFile(path) || isAtomicTemp(path)) return false;
-  return WATCHED_DIRS.some((dir) => path.startsWith(dir) || `${path}/` === dir);
-}
+export { BACKLOG_DIRS, watchedPath } from '../services/watch.ts';
 
 /** `issues/<shard>/<id>/<sub>[/…]` → `<id>` und `<sub>`, sonst `undefined`; ein einziges `split`. */
 function issuePath(path: string): { id: string; sub: string } | undefined {

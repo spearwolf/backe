@@ -13,9 +13,11 @@ import { compareCodeUnits } from '../core/compare.ts';
 import { git } from '../git/exec.ts';
 import { resolveCommit } from '../git/history.ts';
 import { stateDir } from '../git/local-state.ts';
+import { NeighborWatch } from '../services/neighbors.ts';
 import { requireRoot } from '../services/read.ts';
 import { scheduleSync, spawnDetached } from '../services/schedule.ts';
 import type { SyncDeps } from '../services/sync.ts';
+import { type Watched, type WatchFn, watchWorkingCopy } from '../services/watch.ts';
 import { requireHeadConfig } from '../services/write.ts';
 import {
   type BacklogSnapshot,
@@ -36,9 +38,7 @@ import {
   touchedIssue,
   watchedPath,
 } from './delta.ts';
-import { NeighborWatch } from './neighbors.ts';
 import { hasOwnCopy, syncJson } from './state.ts';
-import { type Watched, type WatchFn, watchWorkingCopy } from './watch.ts';
 
 /** Zeitkonstanten und Puffergröße aus ui.md §2.4.1 und §2.4.3. */
 export const LIVE_TIMING = {

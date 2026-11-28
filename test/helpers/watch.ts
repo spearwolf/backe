@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
-import type { WatchFn } from '../../src/ui/watch.ts';
+import type { WatchFn } from '../../src/services/watch.ts';
 
 /**
  * Wie ein System die Änderungen seit dem letzten Blick meldet:
