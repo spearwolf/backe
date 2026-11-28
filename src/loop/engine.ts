@@ -43,9 +43,9 @@ import { scratchWorkdirs } from './workdirs.ts';
 import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
 /**
- * Ergebnis eines Ticks. `again`: Der Tick hat eine Session beendet, einen Run geschlossen oder
- * eine Slot-Kopie gesynct; die Folgephase startet erst im nächsten Tick, der darum gleich folgen
- * soll.
+ * Ergebnis eines Ticks. `again`: Der Tick hat eine Session beendet, einen Run geschlossen, eine
+ * Slot-Kopie gesynct, einen Fehlversuch gebucht (Absturz, Timeout) oder ein Issue fortgesetzt; die
+ * Folgephase startet erst im nächsten Tick (Regel 3.1), der darum gleich folgen soll.
  */
 export type TickResult = { tick: number; actions: Action[]; again: boolean };
 
@@ -89,7 +89,14 @@ const LOST_RUN_STARTED_AT = '1970-01-01T00:00:00.000Z';
  */
 const RECONSTRUCT_KEY = 'reconstruct_runs';
 
-const AGAIN: readonly Action['kind'][] = ['kill', 'close_run', 'sync_slot'];
+const AGAIN: readonly Action['kind'][] = [
+  'kill',
+  'close_run',
+  'sync_slot',
+  'book_crash',
+  'stall',
+  'resume',
+];
 
 /**
  * Kontexte der Rollen, je Rolle einmal aufgelöst. Der cwd ist `BACKE_HOME`, fern jedem Clone:

@@ -376,6 +376,19 @@ describe('tick', () => {
     expect(t.actions.map((a) => a.kind)).toEqual(expect.arrayContaining(['sync_slot']));
   });
 
+  test('again is set when the tick booked a crash: the restart by 3.1 follows next tick', async () => {
+    await fixture(() => ({ kind: 'crash' }));
+    await heldIssue();
+    const engine = await start();
+    await engine.tick();
+    await f.runtime.settle();
+
+    advance(1_000);
+    const t = await engine.tick();
+    expect(t.actions.map((a) => a.kind)).toEqual(['book_crash']);
+    expect(t.again).toBe(true);
+  });
+
   test('every tenth tick runs the reaper', async () => {
     // Der Owner pusht die Rollen, wie `backe loop init` es tut.
     await syncNow(await f.b.context(), noSpawn);
