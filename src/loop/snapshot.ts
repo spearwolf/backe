@@ -68,19 +68,41 @@ function readPaused(db: DatabaseSync): LoopSnapshot['paused'] {
   }
 }
 
-async function orderScope(ctx: ResolvedContext, order: OrderRow): Promise<string[]> {
+/**
+ * Umfang eines Auftrags einschließlich erledigter, abgebrochener und abgelehnten Issues: Ob ein
+ * Auftrag fertig ist, entscheidet sich daran, dass keines mehr offen ist (`backstube.md §2.3.3`).
+ * Sprint und Projekt filtert `listIssues` über alle States; ein Issue-Auftrag läuft in-memory
+ * breitenweise über die `parent`-Beziehung aus `all`, auch durch erledigte Zwischenebenen.
+ */
+async function orderScope(
+  ctx: ResolvedContext,
+  order: OrderRow,
+  all: Map<string, Issue>,
+): Promise<string[]> {
   const ids = (items: { issue: Issue }[]) => items.map((i) => i.issue.id as string);
   switch (order.kind) {
     case 'sprint':
-      return ids((await listIssues(ctx, { sprints: [order.ref], all: true })).items);
+      return ids(
+        (await listIssues(ctx, { sprints: [order.ref], states: ['all'], all: true })).items,
+      );
     case 'project':
-      return ids((await listIssues(ctx, { projects: [order.ref], all: true })).items);
+      return ids(
+        (await listIssues(ctx, { projects: [order.ref], states: ['all'], all: true })).items,
+      );
     case 'issue': {
-      // `--tree` ordnet nur; die Ebenen darunter holt erst die Rekursion über `parent`.
+      const children = new Map<string, string[]>();
+      for (const [id, issue] of all) {
+        if (issue.parent === undefined) continue;
+        children.set(issue.parent, [...(children.get(issue.parent) ?? []), id]);
+      }
       const found = [order.ref];
+      const seen = new Set(found);
       for (let i = 0; i < found.length; i++) {
-        const level = await listIssues(ctx, { parent: found[i] as string, all: true });
-        for (const id of ids(level.items)) if (!found.includes(id)) found.push(id);
+        for (const id of children.get(found[i] as string) ?? []) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          found.push(id);
+        }
       }
       return found;
     }
@@ -109,7 +131,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
   const issues = new Map<string, Issue>();
   const orderIssues = new Map<number, string[]>();
   for (const order of orders) {
-    const ids = (await orderScope(backstube, order)).filter((id) => all.has(id));
+    const ids = (await orderScope(backstube, order, all)).filter((id) => all.has(id));
     orderIssues.set(order.id, ids);
     for (const id of ids) issues.set(id, all.get(id) as Issue);
   }

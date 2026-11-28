@@ -60,6 +60,37 @@ const run = (issue: string, handle: string | null, harness: string | null = 'fak
   });
 
 describe('buildSnapshot', () => {
+  test('an issue order reaches open grandchildren below a done child', async () => {
+    const top = await f.issue({ title: 'top' });
+    const child = await f.issue({ title: 'child', parent: top });
+    const grand = await f.issue({ title: 'grand', parent: child });
+    await moveIssue(await f.b.context(), child, { to: 'done', force: true });
+    const order = f.order('issue', top);
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...(snap.orderIssues.get(order) ?? [])].sort()).toEqual([top, child, grand].sort());
+  });
+
+  test('sprint and project scopes include settled issues', async () => {
+    const owner = await f.b.context();
+    await createSprint(owner, { slug: 's1' });
+    await createProject(owner, { path: 'p1' });
+    const sp = await f.issue({ title: 'a', sprints: ['s1'] });
+    const pr = await f.issue({ title: 'b', projects: ['p1'] });
+    await moveIssue(owner, sp, { to: 'done' });
+    await moveIssue(owner, pr, { to: 'cancelled' });
+    const o1 = f.order('sprint', 's1');
+    const o2 = f.order('project', 'p1');
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(snap.orderIssues.get(o1)).toEqual([sp]);
+    expect(snap.orderIssues.get(o2)).toEqual([pr]);
+  });
+
   test('a sprint order covers exactly the sprint issues, plus slot issues outside', async () => {
     for (const slug of ['s1', 's2']) await createSprint(await f.b.context(), { slug });
     const inSprint = await f.issue({ title: 'a', sprints: ['s1'] });
@@ -141,6 +172,7 @@ describe('buildSnapshot', () => {
     f.order('issue', id);
     await syncAll('backstube', 'bs-w1');
     await editIssue(await manual('bs-w1'), id, { props: ['backstube.status=done'] });
+    await syncNow(await f.as('backstube'), noSpawn);
 
     const snap = await buildSnapshot(deps(), 1);
 
