@@ -58,7 +58,7 @@ describe('workflow resolution', () => {
       code: 'unknown_workflow',
       detail: { workflow: 'superpowers', known: 'direct, task' },
     });
-    expect(holdText(h)).toBe('Unknown workflow "superpowers"; known: direct, task');
+    expect(holdText(h)).toBe("Unknown workflow 'superpowers'; known: direct, task");
   });
 
   test('a configured superpowers workflow is used for a proposal reference', () => {
@@ -92,7 +92,7 @@ describe('phase resolution', () => {
   test('an unknown phase holds with phase and workflow in the text', () => {
     const h = hold(start(issue({ 'backstube.phase': 'spec' })));
     expect(h.code).toBe('unknown_phase');
-    expect(holdText(h)).toBe('Unknown phase "spec" in workflow "direct"');
+    expect(holdText(h)).toBe("Unknown phase 'spec' in workflow 'direct'");
   });
 
   test.each(['integrate', 'close'])('the implicit phase %s is not resolvable yet', (name) => {
@@ -135,7 +135,7 @@ describe('harness resolution', () => {
   test('a harness missing from cfg.harnesses holds', () => {
     const h = hold(start(issue({ 'backstube.harness': 'ghost' })));
     expect(h).toEqual({ code: 'unknown_harness', detail: { harness: 'ghost' } });
-    expect(holdText(h)).toContain('"ghost"');
+    expect(holdText(h)).toContain("'ghost'");
   });
 });
 
@@ -213,6 +213,6 @@ describe('phase navigation', () => {
 
 test('holdText names the details of an unsupported mode', () => {
   expect(holdText({ code: 'unsupported_mode', detail: { mode: 'worktree' } })).toContain(
-    '"worktree"',
+    "'worktree'",
   );
 });
