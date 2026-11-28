@@ -1,6 +1,6 @@
 # Backstube — Software-Factory auf `backe`
 
-> **Status: Entwurf.** Noch nicht umgesetzt; offene Entscheidungen in §4.1.
+> **Status: spezifiziert.** Noch nicht umgesetzt; offene Entscheidungen in §4.1.
 > Ort: Befehl `backe loop` im Paket `@spearwolf/backe` (§2.14).
 > Bezug: baut auf BK auf (`backe.md`), vor allem BK §2.6 (Zustandsmodell), §2.12 (Identität), §2.16.5 (Claim), §2.16.6 (Batch), §2.19 (MCP), §2.22–§2.24 (Bereitschaft, Sub-Issues, Properties) und §2.25 (Entscheidungen als Issues).
 
@@ -671,6 +671,8 @@ flowchart TD
 
 **Eskalation:** ein Batch als `backstube`: Kommentar mit Grund, Runde, letztem Fingerprint und Verweis auf die Anhänge, eine Entscheidung »Issue X kommt nicht weiter« an `human` und `blocked` mit `blocked_by` darauf; dazu die Meldung `escalated` (§2.3.4). Branch und Worktree bleiben stehen, die Zwischenergebnisse gehen nicht verloren. Der Assignee bleibt, damit der Wiedereinstieg im selben Slot und Worktree erfolgt; `backe loop kick` setzt Zähler und Rundenhistorie zurück.
 
+**Fortsetzen nach der Antwort:** Ist die Entscheidung erledigt und setzt die Backstube das Issue fort (§2.9.3, Punkt 2.5), schreibt sie im selben Batch `backstube.attempts: 0` und, war eine Rundengrenze, eine Wiederholung oder eine Oszillation der Grund, `backstube.round: 0`. Die Antwort des Menschen sagt »weiter«; ohne Rücksetzung eskalierte dieselbe Grenze im nächsten Tick erneut. Die Fingerprint-Historie bleibt, damit derselbe Fehler wieder sofort als Wiederholung eskaliert. Will der Mensch nicht weiter, setzt er das Issue auf `cancelled` oder `on_hold`.
+
 ### 2.8 Der Worker-Vertrag: Skill `backstube-worker`
 
 Die Backstube startet jede Session mit einem minimalen Prompt: »Worker der Backstube. Issue `<id>`, Workflow `<workflow>`, Phase `<phase>`. Skills dieser Phase: `<skills>`. Lade den Skill `backstube-worker`.« Den eigentlichen Vertrag trägt der Skill. So bleibt er versioniert und testbar, und Prompts in der Backstube bleiben dünn. Der Skill liegt im Format `SKILL.md` vor und wird für jeden konfigurierten Harness auf User-Ebene installiert; welche Harnesses das Format lesen, wird je Harness geprüft (§4.2).
@@ -808,11 +810,11 @@ Je Tick:
 
 1. Sync der Arbeitskopie von `backstube`, dann ein **Snapshot** aus ihr: die beauftragten Issues (Semantik von `issue list` je Auftrag, dazu alle Issues mit Assignee aus `slots`, `reviewer` und `triage`), die Tabellen `orders`, `runs`, `merge_jobs` und `failures`, die laufenden Sessions der Runtimes.
 2. **Reconcile.** Eine reine Funktion `(Snapshot, jetzt) → Aktionen`:
-   1. **Mensch hat Vorrang:** Ein Issue mit laufender Session oder laufendem Merge-Job steht auf `on_hold`, `cancelled` oder `rejected` oder hat `backstube.skip` → Session beenden bzw. Job vor dem Veröffentlichen abbrechen.
+   1. **Mensch hat Vorrang:** Ein Issue mit laufender Session oder laufendem Merge-Job steht auf `on_hold`, `cancelled` oder `rejected` oder hat `backstube.skip`, oder sein Assignee ist kein Slot aus `slots` mehr bzw. ein anderer Slot als der, in dem eine Phase mit `role: slot` läuft → Session beenden bzw. Job vor dem Veröffentlichen abbrechen.
    2. **Phase beendet:** `backstube.status` ist `done`, `failed` oder `waiting`, die Session lebt noch → Session beenden.
    3. **Absturz:** `backstube.status: running`, aber keine lebende Session. Vorher liest die Backstube das Issue aus der Arbeitskopie des Slots: Steht dort schon `done`, `failed` oder `waiting`, ist das ein Abschluss, der ihre eigene Arbeitskopie noch nicht erreicht hat; sie stößt den Sync des Slots an und wertet im nächsten Tick neu. Sonst → `attempts + 1`, `status: failed`. Den Neustart erledigt Schritt 3.
    4. **Budget erschöpft:** `status: failed` mit `attempts ≥ limits.attempts`, eine Rundengrenze erreicht, eine Wiederholung oder Oszillation erkannt → Eskalation nach §2.7.4.
-   5. **Entsperrt:** Ein beobachtetes Issue steht in `issue list --unblockable` → `backe issue resume <id>` als `backstube`.
+   5. **Entsperrt:** Ein beobachtetes Issue steht in `issue list --unblockable` → `backe issue resume <id>` als `backstube`; war der Blocker eine Eskalation, im selben Batch mit den Zählern nach §2.7.4.
    6. **Abschlussreif:** Ein Issue steht auf Phase `close`, alle Sub-Issues sind erledigt → abschließen nach §2.5.5: ohne Proposal-Bezug als `backstube` und ohne Slot, mit Proposal-Bezug über eine `close`-Session in einem freien Slot.
    7. **Timeout:** `status: running` länger als `phase_timeout_min` → Prozessgruppe beenden, `status: stalled`, `attempts + 1`, Meldung `stalled` (§2.3.4). Rückfrage-Sessions haben keinen Timeout, denn sie warten auf den Menschen.
    8. **Neustart der Backstube** (geht Punkt 3 vor): Ein Run auf `running` stammt von einer früheren Instanz → ein ACP-Agent ist mit ihr geendet, denn sein stdio hing an ihr; verbliebene Prozessgruppen beendet der Reaper. Der Run wird `killed`, die Phase startet neu, ohne `attempts` zu erhöhen, denn der Neustart der Backstube ist kein Fehlversuch der Phase. Eine Rückfrage-Session lebt in tmux weiter und wird per Session-Name (`bs-ask-<id>`) übernommen.
