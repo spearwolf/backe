@@ -8,6 +8,7 @@ import { dirname } from 'node:path';
 import { resolveHomes } from '../../src/context/paths.ts';
 import { openStateDb } from '../../src/loop/db/open.ts';
 import { insertOrder } from '../../src/loop/db/tables.ts';
+import { journalSkip } from '../../src/loop/journal.ts';
 import { loopPaths } from '../../src/loop/paths.ts';
 import { tempDir } from '../helpers/backlog.ts';
 import { testBacklog } from '../helpers/git.ts';
@@ -142,7 +143,13 @@ test('tick runs once; log lists the start that follows the claim and fails witho
   // Der Claim kennt sein Issue erst nach dem Zuschlag: nur seine Abschlusszeile trägt es.
   expect(rows).toContainEqual(['<ts>', 'claim', '3.2', 'succeeded']);
   expect(rows).toContainEqual(['<ts>', 'start_phase', '3.2', 'started']);
-  expect(rows).toContainEqual(['<ts>', 'start_phase', '3.2', 'failed']);
+  expect(rows).toContainEqual([
+    '<ts>',
+    'start_phase',
+    '3.2',
+    'failed',
+    "No runtime available for harness 'fake'",
+  ]);
   const events = JSON.parse((await cli(['loop', 'log', id, '--limit', '1', '--json'], s)).stdout);
   expect(events.events).toHaveLength(1);
   expect(events.next_before).toEqual(expect.any(Number));
@@ -151,4 +158,16 @@ test('tick runs once; log lists the start that follows the claim and fails witho
   await expect(normalize(all.stdout, { ...s.names, [id]: '<issue>' })).toMatchFileSnapshot(
     'golden/loop-log.json',
   );
+
+  const { db } = openStateDb(s.paths.stateDb);
+  journalSkip(db, { tick: 2, action: 'kill', rule: '2.1', issue_id: id }, 'no_session');
+  db.close();
+  const skipped = normalize((await cli(['loop', 'log', id, '--limit', '1'], s)).stdout, s.names);
+  expect(skipped.trimEnd().split(/\s{2,}/)).toEqual([
+    '<ts>',
+    'kill',
+    '2.1',
+    'skipped',
+    'no_session',
+  ]);
 });

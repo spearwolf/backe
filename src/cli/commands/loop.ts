@@ -5,7 +5,7 @@
  */
 import type { Command } from 'commander';
 import { BackeError } from '../../core/errors.ts';
-import type { Action, LoopState } from '../../loop/index.ts';
+import type { Action, JournalEvent, LoopState } from '../../loop/index.ts';
 import { action, type CommandEnv, emit, limitArg, type Runtime, subcommand } from '../options.ts';
 import { columns, json, lines, renderHints } from '../output.ts';
 import { m } from './loop.messages.ts';
@@ -15,6 +15,14 @@ type LogOpts = { limit?: string; before?: string };
 type ActionRow = { rule: string; action: string; issue?: string; slot?: string; detail: string };
 
 const loadLoop = () => import('../../loop/index.ts');
+
+/** Letzte Spalte von `loop log`: die Fehlermeldung eines `failed`, der Grund eines `skipped`. */
+function logDetail(e: JournalEvent): string {
+  const p = e.payload as { error?: { message?: unknown }; reason?: unknown } | null;
+  const detail =
+    e.status === 'failed' ? p?.error?.message : e.status === 'skipped' ? p?.reason : undefined;
+  return typeof detail === 'string' ? detail : '';
+}
 
 /** Eine Aktion als Zeile; `detail` ist fester englischer Datentext, nicht lokalisiert. */
 function actionRow(a: Action): ActionRow {
@@ -194,7 +202,17 @@ export function loopCommands(program: Command, rt: Runtime): void {
           env.out(
             page.events.length === 0
               ? lines([m.noEvents])
-              : lines(columns(page.events.map((e) => [e.created_at, e.action, e.rule, e.status]))),
+              : lines(
+                  columns(
+                    page.events.map((e) => [
+                      e.created_at,
+                      e.action,
+                      e.rule,
+                      e.status,
+                      logDetail(e),
+                    ]),
+                  ),
+                ),
           );
           if (page.next_before !== undefined) {
             env.io.stderr(renderHints([`backe loop log ${id} --before ${page.next_before}`]));
