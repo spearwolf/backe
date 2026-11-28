@@ -16,10 +16,10 @@ Spec im Entwurf, offene Entscheidungen in BS §4.1; Umsetzung nach BS §6. Der T
 
 | Frage                                            | Proposal      | Stand                             |
 | ------------------------------------------------ | ------------- | --------------------------------- |
-| Remote Control aus einem Skript starten          | BS §4.1       | wird in F1 geprüft                |
+| Remote Control aus einem Skript starten          | BS §4.1       | wird in F0 geprüft                |
 | Benachrichtigung ab Stufe 2                      | BS §4.1       | Vorschlag (a) Relay-Session       |
 | Sandboxing der Agents                            | BS §4.1       | Vorschlag lokal, Container später |
-| Vertrauen und MCP-Freigabe in frischen Worktrees | BS §4.1       | wird in F1 geprüft                |
+| Vertrauen und MCP-Freigabe in frischen Worktrees | BS §4.1       | wird in F0 geprüft                |
 | Kontext aus zusätzlichen Verzeichnissen          | BS §4.1       | zu prüfen                         |
 | Vorgabe für `gates.paths`                        | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
 | Modell je Phase                                  | BS §4.1       | nach Messung in F1                |
