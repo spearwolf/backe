@@ -15,17 +15,6 @@ export type SetPausedInput = {
   repo?: string;
 };
 
-/**
- * Die Notbremse (`backstube.md §2.6.5`): schreibt nur `kv.paused`, die Engine liest es im nächsten
- * Tick. Ohne `repo` gilt es für alles: Pausieren setzt `all`, Fortsetzen löscht `all` und alle
- * Repos. Mit `repo` ändert es nur dessen Eintrag; `all` bleibt. `repo` muss ein gültiger Repo-Name
- * sein (`validation`); nennt die Config Repos, muss es eines davon sein, außer beim Fortsetzen eines
- * schon pausierten (es könnte aus der Config verschwunden sein). Lesen und Schreiben laufen in einer
- * `BEGIN IMMEDIATE`-Transaktion, damit ein paralleler Write nichts verliert. Ohne `config.jsonc`
- * ist die Backstube nicht eingerichtet (`not_found`); eine fehlende `state.db` entsteht dabei,
- * samt `RECONSTRUCT_KEY`, damit die Engine ihre Runs wie nach einem Verlust rekonstruiert
- * (`backstube.md §2.9.4`) und keine Abstürze bucht.
- */
 /** Pausierte Repos laut `state.db`, nur lesend; ohne Datei keine. */
 function pausedRepos(stateDb: string): string[] {
   const db = openStateDbReadOnly(stateDb);
@@ -37,6 +26,17 @@ function pausedRepos(stateDb: string): string[] {
   }
 }
 
+/**
+ * Die Notbremse (`backstube.md §2.6.5`): schreibt nur `kv.paused`, die Engine liest es im nächsten
+ * Tick. Ohne `repo` gilt es für alles: Pausieren setzt `all`, Fortsetzen löscht `all` und alle
+ * Repos. Mit `repo` ändert es nur dessen Eintrag; `all` bleibt. `repo` muss ein gültiger Repo-Name
+ * sein (`validation`); nennt die Config Repos, muss es eines davon sein, außer beim Fortsetzen eines
+ * schon pausierten (es könnte aus der Config verschwunden sein). Lesen und Schreiben laufen in einer
+ * `BEGIN IMMEDIATE`-Transaktion, damit ein paralleler Write nichts verliert. Ohne `config.jsonc`
+ * ist die Backstube nicht eingerichtet (`not_found`); eine fehlende `state.db` entsteht dabei,
+ * samt `RECONSTRUCT_KEY`, damit die Engine ihre Runs wie nach einem Verlust rekonstruiert
+ * (`backstube.md §2.9.4`) und keine Abstürze bucht.
+ */
 export async function setPaused(
   input: SetPausedInput,
 ): Promise<{ paused: { all: boolean; repos: string[] } }> {
