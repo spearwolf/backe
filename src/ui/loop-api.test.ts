@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { cli } from '../../test/e2e/cli.ts';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
@@ -129,6 +129,19 @@ describe('loop_pause and loop_resume', () => {
     expect((await ui.get('/api/b/acme/loop')).json().paused.repos).toEqual(['webapp']);
     const resumed = await tool('loop_resume', { repo: 'webapp' });
     expect(resumed.json()).toEqual({ paused: { all: false, repos: [] } });
+  });
+
+  test('an invalid or unknown repo is validation with a hint', async () => {
+    const bad = await tool('loop_pause', { repo: 'Web App' });
+    expect([bad.status, bad.json().error.code]).toEqual([400, 'validation']);
+    expect(bad.json().error.hint).toContain('a-z');
+
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(f.paths.config, JSON.stringify({ ...raw, repos: { webapp: {} } }));
+    const unknown = await tool('loop_resume', { repo: 'api' });
+    expect([unknown.status, unknown.json().error.code]).toEqual([400, 'validation']);
+    expect(unknown.json().error.message).toContain('api');
+    expect(unknown.json().error.hint).toContain(': webapp');
   });
 
   test('a reading identity gets usage', async () => {

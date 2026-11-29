@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { BackeError } from '../core/errors.ts';
@@ -12,7 +12,7 @@ import { readPaused } from './snapshot.ts';
 
 const BACKLOG = 'acme';
 
-async function homes(withConfig = true) {
+async function homes(withConfig = true, extra: Record<string, unknown> = {}) {
   const backeHome = await tempDir();
   const h = { home: backeHome, backeHome };
   if (withConfig) {
@@ -24,10 +24,17 @@ async function homes(withConfig = true) {
         human: 'spw',
         harness: 'fake',
         harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+        ...extra,
       }),
     );
   }
   return h;
+}
+
+async function failure(p: Promise<unknown>): Promise<BackeError> {
+  const err = await p.catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(BackeError);
+  return err as BackeError;
 }
 
 function stored(h: Awaited<ReturnType<typeof homes>>) {
@@ -95,6 +102,36 @@ test('missing state.db is created, its runs still to be reconstructed (backstube
   } finally {
     again.close();
   }
+});
+
+test('an invalid repo name is validation with a hint and creates nothing', async () => {
+  const h = await homes();
+  for (const repo of ['', '-x', 'Web App', 'a/b']) {
+    const err = await failure(setPaused({ homes: h, backlog: BACKLOG, pause: true, repo }));
+    expect([err.code, err.hint]).toEqual(['validation', expect.stringContaining('a-z')]);
+  }
+  expect(existsSync(loopPaths(h, BACKLOG).stateDb)).toBe(false);
+});
+
+test('with repos in the config, an unknown repo is validation naming the known ones', async () => {
+  const h = await homes(true, { repos: { webapp: {}, api: {} } });
+  const err = await failure(setPaused({ homes: h, backlog: BACKLOG, pause: true, repo: 'other' }));
+  expect([err.code, err.hint]).toEqual(['validation', expect.stringContaining('api, webapp')]);
+  const resume = setPaused({ homes: h, backlog: BACKLOG, pause: false, repo: 'other' });
+  expect((await failure(resume)).code).toBe('validation');
+  expect(existsSync(loopPaths(h, BACKLOG).stateDb)).toBe(false);
+  const ok = await setPaused({ homes: h, backlog: BACKLOG, pause: true, repo: 'api' });
+  expect(ok.paused.repos).toEqual(['api']);
+});
+
+test('a paused repo that left the config can still be resumed', async () => {
+  const h = await homes();
+  await setPaused({ homes: h, backlog: BACKLOG, pause: true, repo: 'gone' });
+  const { config } = loopPaths(h, BACKLOG);
+  const raw = JSON.parse(await readFile(config, 'utf8'));
+  await writeFile(config, JSON.stringify({ ...raw, repos: { webapp: {} } }));
+  const r = await setPaused({ homes: h, backlog: BACKLOG, pause: false, repo: 'gone' });
+  expect(r.paused.repos).toEqual([]);
 });
 
 test('missing config.jsonc is not_found and creates nothing', async () => {

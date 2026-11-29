@@ -69,15 +69,20 @@ export function isGitRef(s: string): boolean {
   return s.split('/').every((seg) => !seg.startsWith('.') && !seg.endsWith('.lock'));
 }
 
-/** Zerlegt `name` oder `name@ref` am ersten `@`; der Ref darf `/` und weitere `@` enthalten. */
-export function parseRepoRef(s: string): { name: string; ref?: string } {
-  const at = s.indexOf('@');
-  const name = at < 0 ? s : s.slice(0, at);
+/** Wirft `validation` mit Hinweis, wenn `name` kein gültiger Repo-Name ist. */
+export function assertRepoName(name: string): void {
   if (!isRepoName(name)) {
     throw new BackeError('validation', m.invalidRepoName(name), {
       hint: m.invalidRepoNameHint,
     });
   }
+}
+
+/** Zerlegt `name` oder `name@ref` am ersten `@`; der Ref darf `/` und weitere `@` enthalten. */
+export function parseRepoRef(s: string): { name: string; ref?: string } {
+  const at = s.indexOf('@');
+  const name = at < 0 ? s : s.slice(0, at);
+  assertRepoName(name);
   if (at < 0) return { name };
   const ref = s.slice(at + 1);
   if (!isGitArg(ref) || !isGitRef(ref)) {

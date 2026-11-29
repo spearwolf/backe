@@ -3,7 +3,7 @@
  * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
  * auf der Platte, weil `backe loop init` und `backe loop order` erst spätere Module bauen.
  */
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { resolveHomes } from '../../src/context/paths.ts';
 import { openStateDb } from '../../src/loop/db/open.ts';
@@ -229,6 +229,49 @@ test('pause and resume print the paused state as text and json, in en and de', a
     all: false,
     repos: [],
   });
+});
+
+test('pause --repo rejects an invalid name and, with repos in the config, an unknown one', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const bad = await cli(['loop', 'pause', '--repo', 'Web App', '--format', 'json'], s);
+  expect(bad.code).toBe(2);
+  expect(JSON.parse(bad.stderr).error).toMatchObject({
+    code: 'validation',
+    message: "Invalid repo name: 'Web App'",
+  });
+
+  const raw = JSON.parse(await readFile(s.paths.config, 'utf8'));
+  await writeFile(s.paths.config, JSON.stringify({ ...raw, repos: { webapp: {}, api: {} } }));
+  const unknown = await cli(['loop', 'resume', '--repo', 'other'], {
+    ...s,
+    env: { ...s.env, BACKE_LANG: 'de' },
+  });
+  expect(unknown.code).toBe(2);
+  expect(unknown.stderr).toContain('Die Backstube kennt das Repo other nicht');
+  expect(unknown.stderr).toContain('Repos in der Loop-Config: api, webapp');
+  expect((await cli(['loop', 'pause', '--repo', 'webapp'], s)).stdout.trim()).toBe(
+    'paused: webapp',
+  );
+});
+
+test('status after pause created state.db reports the pause and an idle loop', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  expect((await cli(['loop', 'pause'], s)).code).toBe(0);
+  const json = await cli(['loop', 'status', '--format', 'json'], s);
+  expect(json.code).toBe(0);
+  expect(JSON.parse(json.stdout)).toMatchObject({
+    instance: { running: false, host: null, pid: null, last_tick: null },
+    paused: { all: true, repos: [] },
+    orders: [],
+    runs: [],
+    queues: [],
+  });
+  const text = await cli(['loop', 'status'], s);
+  expect(text.code).toBe(0);
+  expect(text.stdout).toContain('Instance: not running, last tick: never');
+  expect(text.stdout).toContain('paused: all');
 });
 
 test('pause without config is not_found', async () => {

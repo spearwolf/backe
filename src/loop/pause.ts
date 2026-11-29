@@ -1,7 +1,8 @@
 import type { Homes } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
+import { assertRepoName } from '../core/names.ts';
 import { readLoopConfig } from './config.ts';
-import { openStateDb } from './db/open.ts';
+import { openStateDb, openStateDbReadOnly } from './db/open.ts';
 import { kvSet, RECONSTRUCT_KEY } from './db/tables.ts';
 import { loopPaths } from './paths.ts';
 import { m } from './pause.messages.ts';
@@ -17,18 +18,46 @@ export type SetPausedInput = {
 /**
  * Die Notbremse (`backstube.md §2.6.5`): schreibt nur `kv.paused`, die Engine liest es im nächsten
  * Tick. Ohne `repo` gilt es für alles: Pausieren setzt `all`, Fortsetzen löscht `all` und alle
- * Repos. Mit `repo` ändert es nur dessen Eintrag; `all` bleibt. Lesen und Schreiben laufen in einer
+ * Repos. Mit `repo` ändert es nur dessen Eintrag; `all` bleibt. `repo` muss ein gültiger Repo-Name
+ * sein (`validation`); nennt die Config Repos, muss es eines davon sein, außer beim Fortsetzen eines
+ * schon pausierten (es könnte aus der Config verschwunden sein). Lesen und Schreiben laufen in einer
  * `BEGIN IMMEDIATE`-Transaktion, damit ein paralleler Write nichts verliert. Ohne `config.jsonc`
  * ist die Backstube nicht eingerichtet (`not_found`); eine fehlende `state.db` entsteht dabei,
  * samt `RECONSTRUCT_KEY`, damit die Engine ihre Runs wie nach einem Verlust rekonstruiert
  * (`backstube.md §2.9.4`) und keine Abstürze bucht.
  */
+/** Pausierte Repos laut `state.db`, nur lesend; ohne Datei keine. */
+function pausedRepos(stateDb: string): string[] {
+  const db = openStateDbReadOnly(stateDb);
+  if (db === undefined) return [];
+  try {
+    return readPaused(db).repos;
+  } finally {
+    db.close();
+  }
+}
+
 export async function setPaused(
   input: SetPausedInput,
 ): Promise<{ paused: { all: boolean; repos: string[] } }> {
+  if (input.repo !== undefined) assertRepoName(input.repo);
   const paths = loopPaths(input.homes, input.backlog);
-  if ((await readLoopConfig(paths.config)) === undefined) {
+  const cfg = await readLoopConfig(paths.config);
+  if (cfg === undefined) {
     throw new BackeError('not_found', m.noConfig(input.backlog), { hint: m.noConfigHint });
+  }
+  const known = Object.keys(cfg.repos).sort();
+  const repo = input.repo;
+  // Vor dem Öffnen: Eine Ablehnung legt keine `state.db` an.
+  if (
+    repo !== undefined &&
+    known.length > 0 &&
+    !known.includes(repo) &&
+    (input.pause || !pausedRepos(paths.stateDb).includes(repo))
+  ) {
+    throw new BackeError('validation', m.unknownRepo(repo), {
+      hint: m.knownRepos(known.join(', ')),
+    });
   }
   const { db, fresh } = openStateDb(paths.stateDb);
   try {
