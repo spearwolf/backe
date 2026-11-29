@@ -27,6 +27,11 @@ export type LoopState = {
   }[];
   /** Phasennamen je aufgelöstem Workflow (eingebaut und konfiguriert), in Reihenfolge. */
   workflows: Record<string, string[]>;
+  /**
+   * Workflow je Issue in `scope`, aufgelöst wie in der Engine (Issue, Proposal-Bezug, Auftrag,
+   * Host-Config); ein Issue, dessen Workflow nicht in `workflows` steht, fehlt.
+   */
+  issue_workflows: Record<string, string>;
   /** Rundengrenzen aus der Host-Config (`limits`). */
   limits: { review_rounds: number; integrate_rounds: number };
   scope: string[];

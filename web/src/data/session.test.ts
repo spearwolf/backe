@@ -167,6 +167,7 @@ describe('openSession loop events', () => {
       paused: { all: false, repos: [] },
       orders: [],
       workflows: {},
+      issue_workflows: {},
       limits: { review_rounds: 3, integrate_rounds: 2 },
       scope: [],
       slots: [],

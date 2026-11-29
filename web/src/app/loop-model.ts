@@ -40,7 +40,10 @@ export type LoopNode = {
   title?: string;
   /** Erledigte direkte Voraussetzung eines offenen Knotens. */
   faded: boolean;
-  /** Leer ohne `backstube.workflow` oder bei einem Workflow, den das Lesemodell nicht kennt. */
+  /**
+   * Phasen des Workflows aus `issue_workflows` des Lesemodells, sonst aus `backstube.workflow`;
+   * leer ohne beides oder bei einem Workflow, den das Lesemodell nicht kennt.
+   */
   stepper: StepperPhase[];
   holder?: { handle: string; role: 'slot' | 'reviewer' | 'triage' };
   /** Start des laufenden Phasenlaufs. */
@@ -107,7 +110,9 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   };
   if (issue !== undefined) node.title = issue.title;
 
-  const phases = view?.workflow === undefined ? undefined : loop.workflows[view.workflow];
+  // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
+  const workflow = loop.issue_workflows[id] ?? view?.workflow;
+  const phases = workflow === undefined ? undefined : loop.workflows[workflow];
   if (view !== undefined && phases !== undefined) {
     const current = view.phase === undefined ? -1 : phases.indexOf(view.phase);
     node.stepper = phases.map((phase, i): StepperPhase => {

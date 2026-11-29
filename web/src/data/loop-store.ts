@@ -44,6 +44,7 @@ export class LoopStore {
   readonly orders = createSignal<LoopState['orders']>([], { attach: this });
   readonly scope = createSignal<LoopState['scope']>([], { attach: this });
   readonly workflows = createSignal<LoopState['workflows']>({}, { attach: this });
+  readonly issueWorkflows = createSignal<LoopState['issue_workflows']>({}, { attach: this });
   readonly limits = createSignal<LoopState['limits'] | undefined>(undefined, { attach: this });
   readonly attention = createSignal<LoopState['attention']>([], { attach: this });
   readonly slots = new EntityTable<Slot>((s) => s.handle, this);
@@ -67,6 +68,7 @@ export class LoopStore {
         orders: this.orders.get(),
         scope: this.scope.get(),
         workflows: this.workflows.get(),
+        issue_workflows: this.issueWorkflows.get(),
         attention: this.attention.get(),
         slots: this.slots.list(),
         queues: this.queues.list(),
@@ -239,6 +241,7 @@ export class LoopStore {
       this.#setIfChanged(this.orders, 'orders', state.orders);
       this.#setIfChanged(this.scope, 'scope', state.scope);
       this.#setIfChanged(this.workflows, 'workflows', state.workflows);
+      this.#setIfChanged(this.issueWorkflows, 'issue_workflows', state.issue_workflows);
       this.#setIfChanged(this.limits, 'limits', state.limits);
       this.#setIfChanged(this.attention, 'attention', state.attention);
       this.#sync(this.slots, 'slot', state.slots, (s) => s.handle, mark);

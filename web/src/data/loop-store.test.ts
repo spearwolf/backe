@@ -9,6 +9,7 @@ function state(over: Partial<LoopState> = {}): LoopState {
     paused: { all: false, repos: [] },
     orders: [],
     workflows: { default: ['plan', 'build'] },
+    issue_workflows: {},
     limits: { review_rounds: 3, integrate_rounds: 2 },
     scope: ['main'],
     slots: [

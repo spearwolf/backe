@@ -20,6 +20,7 @@ function loop(over: Partial<LoopState> = {}): LoopState {
     paused: { all: false, repos: [] },
     orders: [],
     workflows: { direct: ['spec', 'plan', 'build', 'review', 'integrate'] },
+    issue_workflows: {},
     limits: { review_rounds: 3, integrate_rounds: 5 },
     scope: [],
     slots: [],
@@ -135,6 +136,27 @@ test('the stepper marks done phases, the current one with its status, and the re
   ]);
   expect(g.nodes[1]?.stepper).toEqual([]);
   expect(g.nodes[2]?.stepper).toEqual([]);
+});
+
+test('the stepper takes the workflow the read model resolved, the property only as fallback', () => {
+  const s = snapshot(
+    testIssue(1, { props: { 'backstube.phase': 'plan', 'backstube.status': 'waiting' } }),
+    testIssue(2, { props: { 'backstube.workflow': 'direct', 'backstube.phase': 'build' } }),
+    testIssue(3),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3)],
+    workflows: { direct: ['spec', 'plan', 'build'], task: ['run'] },
+    issue_workflows: { [T(1)]: 'direct', [T(3)]: 'task' },
+  });
+  const g = loopGraph(s, l, plain);
+  expect(g.nodes[0]?.stepper).toEqual([
+    { phase: 'spec', state: 'done' },
+    { phase: 'plan', state: 'current', status: 'waiting' },
+    { phase: 'build', state: 'todo' },
+  ]);
+  expect(g.nodes[1]?.stepper.map((p) => p.state)).toEqual(['done', 'done', 'current']);
+  expect(g.nodes[2]?.stepper).toEqual([{ phase: 'run', state: 'todo' }]);
 });
 
 test('the round uses review_rounds, in integrate integrate_rounds, and starts at 1', () => {

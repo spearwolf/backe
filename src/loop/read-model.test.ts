@@ -12,6 +12,7 @@ import { loadSnapshot } from '../store/snapshot.ts';
 import {
   insertFailure,
   insertMergeJob,
+  insertOrder,
   insertRun,
   kvSet,
   setOrderState,
@@ -521,6 +522,37 @@ describe('workflows and limits', () => {
       custom: ['draft', 'polish'],
     });
     expect(state?.limits).toEqual({ review_rounds: 5, integrate_rounds: 3 });
+  });
+
+  test('issue_workflows resolves like the engine: issue, proposal, order, host config', async () => {
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(
+      f.paths.config,
+      JSON.stringify({
+        ...raw,
+        workflows: { custom: { repo: 'none', cwd: 'scratch', phases: [{ name: 'draft' }] } },
+      }),
+    );
+    const held = { assignee: 'bs-w1', state: 'in_progress' };
+    const ordered = await f.issue({ title: 'ordered', state: 'todo' });
+    const own = await f.issue({ title: 'own', ...held, props: ['backstube.workflow=task'] });
+    const plain = await f.issue({ title: 'plain', ...held });
+    // `superpowers` (Proposal-Bezug) und ein unbekannter Name hielten das Issue an: Sie fehlen.
+    const proposal = await f.issue({ title: 'p', ...held, props: ['backstube.proposal=x.md'] });
+    const unknown = await f.issue({ title: 'u', ...held, props: ['backstube.workflow=nope'] });
+    // Zwei Aufträge: Es gilt der mit der kleinsten ID, wie in der Engine.
+    insertOrder(f.db, { kind: 'issue', ref: ordered, workflow: 'custom' });
+    insertOrder(f.db, { kind: 'issue', ref: ordered, workflow: 'task' });
+    await syncAll();
+
+    const state = await read();
+
+    expect(state?.scope).toEqual([ordered, own, plain, proposal, unknown].sort());
+    expect(state?.issue_workflows).toEqual({
+      [ordered]: 'custom',
+      [own]: 'task',
+      [plain]: 'direct',
+    });
   });
 
   test('names issue and kind of waiting merge jobs in id order', async () => {

@@ -22,6 +22,7 @@ import {
   listMergeJobs,
   listOrders,
   listRuns,
+  type OrderRow,
   type RunRow,
   type StepEventRow,
   selectStepEventsSince,
@@ -32,7 +33,7 @@ import { loopPaths } from './paths.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
-import { backstubeView, resolveWorkflows } from './workflows.ts';
+import { backstubeView, pickWorkflow, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
 export type {
   AttentionKind,
@@ -187,6 +188,33 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
   });
 }
 
+/**
+ * Workflow je Issue im Umfang nach `pickWorkflow`, der Regel der Engine: Issue, Proposal-Bezug,
+ * Auftrag, Host-Config. Als Auftrag zählt wie in `orderOf` (`rules/shared.ts`) der aktive oder
+ * hängende mit der kleinsten ID, in dessen Umfang das Issue liegt. Ein Workflow, den
+ * `resolveWorkflows` nicht kennt, hielte das Issue an; es fehlt dann. Liest nichts nach.
+ */
+function issueWorkflows(
+  scopeIds: string[],
+  all: Map<string, Issue>,
+  orderIssues: { order: OrderRow; ids: string[] }[],
+  cfg: LoopConfig,
+  workflows: Map<string, WorkflowDef>,
+): Record<string, string> {
+  const orderOf = new Map<string, OrderRow>();
+  for (const { order, ids } of [...orderIssues].sort((a, b) => a.order.id - b.order.id)) {
+    if (order.state !== 'active' && order.state !== 'stuck') continue;
+    for (const id of ids) if (!orderOf.has(id)) orderOf.set(id, order);
+  }
+  const out: Record<string, string> = {};
+  for (const id of scopeIds) {
+    const issue = all.get(id) as Issue;
+    const { workflow } = pickWorkflow(backstubeView(issue), orderOf.get(id), cfg);
+    if (workflows.has(workflow)) out[id] = workflow;
+  }
+  return out;
+}
+
 /** `instance` samt `last_tick` einer geöffneten `state.db`; ohne Datenbank der Ruhezustand. */
 function instanceOf(db: DatabaseSync | undefined, lock?: LockOptions): LoopState['instance'] {
   const instance =
@@ -222,8 +250,10 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
     input.afterFirstRead?.();
     const scope = new Set<string>();
     const orders: LoopState['orders'] = [];
+    const orderIssues: { order: OrderRow; ids: string[] }[] = [];
     for (const order of allOrders) {
       const ids = orderScope(input.ctx, order, snapshot, all).filter((id) => all.has(id));
+      orderIssues.push({ order, ids });
       const done = ids.filter((id) => settled(all.get(id) as Issue)).length;
       orders.push({
         id: order.id,
@@ -244,14 +274,16 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
 
     const runs = db === undefined ? [] : listRuns(db);
     const paused = db === undefined ? { all: false, repos: [] } : readPaused(db);
+    const workflows = resolveWorkflows(cfg);
 
     return {
       instance: instanceOf(db, input.lock),
       paused,
       orders,
       workflows: Object.fromEntries(
-        [...resolveWorkflows(cfg)].map(([name, wf]) => [name, wf.phases.map((p) => p.name)]),
+        [...workflows].map(([name, wf]) => [name, wf.phases.map((p) => p.name)]),
       ),
+      issue_workflows: issueWorkflows(scopeIds, all, orderIssues, cfg, workflows),
       limits: {
         review_rounds: cfg.limits.review_rounds,
         integrate_rounds: cfg.limits.integrate_rounds,

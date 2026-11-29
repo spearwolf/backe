@@ -59,6 +59,7 @@ export function loopState(over: Partial<LoopState> = {}): LoopState {
     paused: { all: false, repos: [] },
     orders: [],
     workflows: { default: ['spec', 'build'] },
+    issue_workflows: {},
     limits: { review_rounds: 3, integrate_rounds: 2 },
     scope: [],
     slots: [],
