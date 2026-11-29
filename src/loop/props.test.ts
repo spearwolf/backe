@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import { PropDeclarationSchema } from '../core/schemas.ts';
+import { BACKSTUBE_PROPS } from './props.ts';
+
+const ENUMS: Record<string, string[]> = {
+  'backstube.status': ['running', 'waiting', 'done', 'failed', 'stalled'],
+  'backstube.target': ['default', 'sprint'],
+  'backstube.merge': ['auto', 'manual'],
+  'backstube.gate': ['none', 'plan'],
+  'backstube.route': ['answered', 'escalated', 'invalid'],
+};
+
+const TYPES: Record<string, string> = {
+  'backstube.choices': 'json',
+  'backstube.attempts': 'integer',
+  'backstube.round': 'integer',
+  'backstube.predecided': 'integer',
+  'backstube.skip': 'boolean',
+  'backstube.vetoed': 'boolean',
+};
+
+const KEYS = [
+  'workflow',
+  'phase',
+  'harness',
+  'choices',
+  'plan',
+  'proposal',
+  'repo',
+  'dir',
+  'status',
+  'attempts',
+  'round',
+  'session',
+  'target',
+  'merge',
+  'pr',
+  'gate',
+  'skip',
+  'predecided',
+  'asked_by',
+  'route',
+  'vetoed',
+].map((k) => `backstube.${k}`);
+
+describe('BACKSTUBE_PROPS', () => {
+  it('declares every property of backstube.md §2.4', () => {
+    expect(Object.keys(BACKSTUBE_PROPS).sort()).toEqual([...KEYS].sort());
+    for (const [key, decl] of Object.entries(BACKSTUBE_PROPS)) {
+      const values = ENUMS[key];
+      expect(decl.type, key).toBe(values ? 'enum' : (TYPES[key] ?? 'string'));
+      expect(decl.values, key).toEqual(values);
+      expect(decl.description, key).toMatch(/^[\x20-\x7e]+$/);
+      expect(PropDeclarationSchema.safeParse(decl).success, key).toBe(true);
+    }
+  });
+});
