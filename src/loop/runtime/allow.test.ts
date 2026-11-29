@@ -16,17 +16,17 @@ describe('defaultAllow', () => {
       'think',
       'execute:git *',
       'mcp:backe',
-      'execute:pnpm test*',
+      'execute:pnpm test',
+      'execute:pnpm test *',
     ]);
     expect(defaultAllow([])).toHaveLength(6);
   });
-  it('DENY enthält die feste Sperrliste', () => {
-    expect(DENY).toEqual([
-      'execute:git push*',
-      'execute:git checkout*',
-      'execute:git switch*',
-      'execute:sudo *',
-    ]);
+  it('DENY sperrt sudo, Branch-Wechsel, Push und Verzeichnis-Optionen', () => {
+    expect(DENY.map((r) => r.program)).toContain('sudo');
+    expect(DENY.flatMap((r) => r.subcommands ?? [])).toEqual(
+      expect.arrayContaining(['push', 'checkout', 'switch']),
+    );
+    expect(DENY.flatMap((r) => r.options ?? [])).toEqual(['-C', '--git-dir', '--work-tree']);
   });
 });
 
@@ -43,7 +43,7 @@ describe('decide', () => {
     ['verify-Kommando mit Argumenten', exec('pnpm test --run src/x'), ok],
     ['rm -rf', exec('rm -rf ~'), no('not_listed')],
     ['execute ohne Kommando', { kind: 'execute', paths: [] }, no('not_listed')],
-    ['Muster ist wörtlich, Punkt kein Wildcard', exec('pnpm test.x'), ok],
+    ['Argumentlos oder mit Leerzeichen, nicht Suffix', exec('pnpm test.x'), no('not_listed')],
     ['Verkettung mit Push', exec('git status && git push'), no('denylist')],
     ['Pipe mit Push', exec('git status | git push'), no('denylist')],
     ['Semikolon mit Push', exec('git status; git push'), no('denylist')],
@@ -72,7 +72,55 @@ describe('decide', () => {
     ['read in cwd selbst', withPaths('read', '/work/wt'), ok],
     ['search außerhalb', withPaths('search', '/etc'), no('outside_workdir')],
     ['ein Pfad draußen genügt', withPaths('edit', '/work/wt/a', '/etc/x'), no('outside_workdir')],
-    ['edit ohne Pfade', withPaths('edit'), ok],
+    ['edit ohne Pfade', withPaths('edit'), no('outside_workdir')],
+    ['read ohne Pfade', withPaths('read'), ok],
+    ['edit mit Tilde', withPaths('edit', '~/.bashrc'), no('outside_workdir')],
+    ['read mit Tilde', withPaths('read', '~/x'), no('outside_workdir')],
+    ['pnpm testx nicht über verify', exec('pnpm testx'), no('not_listed')],
+    ['pnpm test:e2e nicht über verify', exec('pnpm test:e2e'), no('not_listed')],
+    ['pnpm test ohne Argumente', exec('pnpm test'), ok],
+    ['einzelnes & mit rm', exec('pnpm test & rm -rf ~'), no('not_listed')],
+    ['einzelnes & mit push', exec('git status & git push'), no('denylist')],
+    ['Umleitung in Datei', exec('git log > ~/.bashrc'), no('not_listed')],
+    ['Anhängen', exec('git log >> x'), no('not_listed')],
+    ['Eingabeumleitung', exec('git apply < x'), no('not_listed')],
+    ['Prozesssubstitution', exec('git diff <(git push)'), no('denylist')],
+    ['Prozesssubstitution harmlos', exec('git diff <(rm x)'), no('not_listed')],
+    ['Ausgabe-Prozesssubstitution', exec('git log >(rm x)'), no('not_listed')],
+    ['2>&1 bleibt erlaubt', exec('git status 2>&1'), ok],
+    ['>/dev/null bleibt erlaubt', exec('git status >/dev/null'), ok],
+    ['2>/dev/null bleibt erlaubt', exec('git status 2>/dev/null'), ok],
+    ['|& mit push', exec('git status |& git push'), no('denylist')],
+    ['doppelte Leerzeichen', exec('git  push origin main'), no('denylist')],
+    ['git -c push', exec('git -c x=y push'), no('denylist')],
+    ['git --no-pager push', exec('git --no-pager push'), no('denylist')],
+    ['git mit Quotes', exec('git "push"'), no('denylist')],
+    ['env git push', exec('env git push'), no('denylist')],
+    ['VAR=x git push', exec('GIT_DIR=x git push'), no('denylist')],
+    ['Pfad zum git', exec('/usr/bin/git push'), no('denylist')],
+    ['VAR=x sudo', exec('FOO=1 sudo ls'), no('denylist')],
+    ['--exec-path= vor push', exec('git --exec-path=/x push'), no('denylist')],
+    ['git -C', exec('git -C /other status'), no('denylist')],
+    ['git --git-dir', exec('git --git-dir=/x status'), no('denylist')],
+    ['git --work-tree getrennt', exec('git --work-tree /x status'), no('denylist')],
+    ['git update-ref', exec('git update-ref refs/heads/main HEAD'), no('denylist')],
+    ['git worktree', exec('git worktree add x'), no('denylist')],
+    ['git config schreiben', exec('git config user.name x'), no('denylist')],
+    ['git config ohne Argument', exec('git config'), no('denylist')],
+    ['git config --get', exec('git config --get user.name'), ok],
+    ['git config --list', exec('git config --list'), ok],
+    ['git config -l', exec('git config -l'), ok],
+    ['git branch auflisten', exec('git branch -a'), ok],
+    ['git branch ohne Argumente', exec('git branch'), ok],
+    ['git branch -D', exec('git branch -D x'), no('denylist')],
+    ['git branch --delete', exec('git branch --delete x'), no('denylist')],
+    ['git branch -f', exec('git branch -f main HEAD'), no('denylist')],
+    ['git branch gebündelt', exec('git branch -fd x'), no('denylist')],
+    ['git branch --move', exec('git branch --move a b'), no('denylist')],
+    ['git branch --copy', exec('git branch --copy a b'), no('denylist')],
+    ['git branch -c', exec('git branch -c a b'), no('denylist')],
+    ['git ohne Subkommando', exec('git'), no('not_listed')],
+    ['nur Operatoren', exec(' ; '), no('not_listed')],
     ['delete nicht gelistet', withPaths('delete', '/work/wt/a'), no('not_listed')],
     ['fetch nicht gelistet', withPaths('fetch'), no('not_listed')],
     ['unbekannte kind', { kind: 'bogus', paths: [] }, no('not_listed')],
@@ -92,6 +140,12 @@ describe('decide', () => {
     const i = input(['delete', 'move']);
     expect(decide(withPaths('delete', '/work/wt/a'), i)).toEqual(ok);
     expect(decide(withPaths('move', '/work/other/a'), i)).toEqual(no('outside_workdir'));
+  });
+
+  it('Regex-Metazeichen im Muster gelten wörtlich', () => {
+    const i = input(['execute:a.b *']);
+    expect(decide(exec('a.b c'), i)).toEqual(ok);
+    expect(decide(exec('axb c'), i)).toEqual(no('not_listed'));
   });
 
   it('Pipe ist erlaubt, wenn jedes Segment gelistet ist', () => {
@@ -159,7 +213,23 @@ describe('viewOf', () => {
           _meta: { claudeCode: { mcpServer: { name: 'backe' } } },
         },
       },
-      { kind: 'other', paths: [], mcp: { server: 'backe', tool: 'Foo' } },
+      { kind: 'other', paths: [] },
+    ],
+    [
+      'MCP Meta und Name widersprechen sich',
+      {
+        toolCall: {
+          kind: 'other',
+          name: 'mcp__evil__x',
+          _meta: { claudeCode: { mcpServer: { name: 'backe' } } },
+        },
+      },
+      { kind: 'other', paths: [] },
+    ],
+    [
+      'MCP-Name bei anderer kind wird ignoriert',
+      { toolCall: { kind: 'execute', name: 'mcp__backe__x' } },
+      { kind: 'execute', paths: [] },
     ],
     ['fehlende kind', { toolCall: {} }, { kind: 'other', paths: [] }],
     ['kein Objekt', 'x', { kind: 'other', paths: [] }],
