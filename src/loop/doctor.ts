@@ -1,4 +1,7 @@
-/** `backe loop doctor` (backstube.md §2.13): prüft die Einrichtung aus §2.3.2 jederzeit nach. */
+/**
+ * `backe loop doctor` (backstube.md §2.13): prüft die Einrichtung aus `backstube.md §2.3.2`
+ * jederzeit nach.
+ */
 
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
@@ -175,7 +178,10 @@ async function checkHarnesses(env: Env, cfg: LoopConfig): Promise<DoctorCheck[]>
   return out;
 }
 
-/** Harnesses, die Kontextdateien nennen und deren Dateien alle im Repo fehlen (§2.5.3, Punkt 5). */
+/**
+ * Harnesses, die Kontextdateien nennen und deren Dateien alle im Repo fehlen
+ * (`backstube.md §2.5.3`, Punkt 5).
+ */
 async function missingContext(
   cfg: LoopConfig,
   path: string,

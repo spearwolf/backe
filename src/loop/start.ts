@@ -1,8 +1,8 @@
 /**
  * `backe loop start`, `run` und `stop` nach `backstube.md §2.3.1`: Einrichtung beim ersten Start
- * (§2.3.2), Vorschau mit Rückfrage bei Hindernissen, Auftrag in `state.db`, dann Übergabe an eine
- * laufende Instanz oder die Schleife im Vordergrund. Fragen darf `start` nur, wenn `ui.tty` es
- * sagt; sonst richtet nichts ein und fragt nichts.
+ * (`backstube.md §2.3.2`), Vorschau mit Rückfrage bei Hindernissen, Auftrag in `state.db`, dann
+ * Übergabe an eine laufende Instanz oder die Schleife im Vordergrund. Fragen darf `start` nur,
+ * wenn `ui.tty` es sagt; sonst richtet nichts ein und fragt nichts.
  */
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
@@ -352,7 +352,8 @@ function lateInstance(stateDb: string, lock: LockOptions | undefined): InstanceS
 
 /**
  * `backe loop run`: die Schleife, bis `signal` abbricht, auch ohne Aufträge. Ohne Config ist es
- * `usage` mit dem Hinweis auf `backe loop init`, denn `run` richtet nie ein (§2.3.2).
+ * `usage` mit dem Hinweis auf `backe loop init`, denn `run` richtet nie ein
+ * (`backstube.md §2.3.2`).
  */
 export async function runService(input: ServiceInput): Promise<void> {
   const paths = loopPaths(input.homes, input.backlog);

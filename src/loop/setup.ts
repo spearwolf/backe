@@ -1,7 +1,7 @@
 /**
  * Einrichtung der Backstube nach `backstube.md §2.3.2`: erst Rollen prüfen und Repos,
  * Harness-Kommando und Meldungs-Kommando erfragen, dann Identitäten der Rollen und Properties aus
- * §2.4 schreiben und pushen, zuletzt `config.jsonc` in einem Zug.
+ * `backstube.md §2.4` schreiben und pushen, zuletzt `config.jsonc` in einem Zug.
  * Was sich nicht erkennen lässt, fragt die injizierte `SetupAsk`; ob ein Terminal da ist,
  * entscheidet der Aufrufer. Skills und Remote Control kommen mit den Modulen, die sie bauen.
  */
@@ -221,12 +221,13 @@ const pending = (ctx: ResolvedContext, sync: SyncDeps | undefined) =>
 
 /**
  * Blockierende Sync-Runde nach den Writes der Einrichtung, auch im Modus `manual`: Die
- * Arbeitskopien der Rollen klonen vom Hub (§2.2, §2.9.3), die Engine startet also erst mit
- * gepushten Identitäten. Sie läuft, solange die Arbeitskopie dem Remote Commits voraus hat, auch
- * wenn sie ein abgebrochener Lauf geschrieben hat. Ohne Remote meldet sie das nur, wenn dieser
- * Lauf geschrieben hat (`wrote`). Ein Fehler der Runde bricht die Einrichtung ab, bevor die Config
- * entsteht, ebenso eine Runde, die Commits in die Konfliktablage legt oder nichts pusht, solange
- * danach noch etwas ungepusht ist; ohne Push und ohne Rest trug das Remote den Stand schon.
+ * Arbeitskopien der Rollen klonen vom Hub (`backstube.md §2.2`, `§2.9.3`), die Engine startet
+ * also erst mit gepushten Identitäten. Sie läuft, solange die Arbeitskopie dem Remote Commits
+ * voraus hat, auch wenn sie ein abgebrochener Lauf geschrieben hat. Ohne Remote meldet sie das
+ * nur, wenn dieser Lauf geschrieben hat (`wrote`). Ein Fehler der Runde bricht die Einrichtung ab,
+ * bevor die Config entsteht, ebenso eine Runde, die Commits in die Konfliktablage legt oder nichts
+ * pusht, solange danach noch etwas ungepusht ist; ohne Push und ohne Rest trug das Remote den
+ * Stand schon.
  */
 async function pushSetup(
   ctx: ResolvedContext,
