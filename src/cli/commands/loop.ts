@@ -108,12 +108,25 @@ export function setupAsk(io: CliIo): SetupAsk {
 
 type HoldText = (r: NonNullable<PreviewItem['obstacle']>) => string;
 
-/** Vorschau als Zeilen: Ziel, je Issue eine Zeile in `next`-Reihenfolge, zuletzt die Zahl der Hindernisse. */
+/** Bereitschaft eines Issues; lässt der Claim es aus, dessen Grund statt »wartet«. */
+function readiness(i: PreviewItem): string {
+  if (i.ready) return m.ready;
+  if (i.not_ready === undefined) return m.waiting;
+  return i.not_ready.code === 'phase_close'
+    ? m.closing
+    : m.repoPaused(i.not_ready.detail.repo ?? '');
+}
+
+/**
+ * Vorschau als Zeilen: Ziel, je Issue eine Zeile in `next`-Reihenfolge, die Notbremse, falls sie
+ * greift, zuletzt die Zahl der Hindernisse.
+ */
 export function previewLines(p: Preview, hold: HoldText): string[] {
+  const paused = pausedParts(p.paused);
   const rows = p.items.map((i) => [
     i.id,
     i.state,
-    i.ready ? m.ready : m.waiting,
+    readiness(i),
     `${i.workflow} (${i.workflow_source})`,
     i.repo ?? '',
     i.depends_on.join(','),
@@ -122,6 +135,7 @@ export function previewLines(p: Preview, hold: HoldText): string[] {
   return [
     safeText(`${p.target.kind} ${p.target.ref}`),
     ...(rows.length === 0 ? [m.noIssues] : columns(rows)),
+    ...(paused.length === 0 ? [] : [m.dispatchPaused(paused)]),
     ...(p.obstacles > 0 ? [m.onHold(p.obstacles)] : []),
   ];
 }

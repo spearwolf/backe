@@ -51,7 +51,12 @@ const local = new Map([
 
 function preview(
   issues: Spec[],
-  opts: { cfg?: LoopConfig; order?: OrderRow; local?: Map<string, string> } = {},
+  opts: {
+    cfg?: LoopConfig;
+    order?: OrderRow;
+    local?: Map<string, string>;
+    paused?: { all: boolean; repos: string[] };
+  } = {},
 ) {
   return buildPreview({
     ctx,
@@ -59,6 +64,7 @@ function preview(
     cfg: opts.cfg ?? config(),
     order: opts.order ?? order(),
     local: opts.local ?? local,
+    ...(opts.paused === undefined ? {} : { paused: opts.paused }),
   });
 }
 
@@ -170,10 +176,10 @@ describe('buildPreview', () => {
       { id: I(2), repos: ['web'] },
       { id: I(3), props: { 'backstube.workflow': 'task' } },
     ]);
-    expect(p.obstacles).toBe(1);
+    expect(p.obstacles).toBe(2);
     expect(p.items.map((i) => i.obstacle?.code)).toEqual([
       'unknown_workflow',
-      undefined,
+      'unsupported_mode',
       undefined,
     ]);
   });
@@ -188,8 +194,65 @@ describe('buildPreview', () => {
     );
     expect(p.items.map((i) => [i.repo, i.obstacle?.code])).toEqual([
       ['bare', 'verify_missing'],
-      ['web@main', undefined],
+      ['web@main', 'unsupported_mode'],
     ]);
+  });
+
+  it('computes readiness with the first slot as actor, as the claim of the Backstube does', () => {
+    // Ein `in_progress`-Issue des ersten Slots liefert `backe next` diesem zuerst (`backe.md
+    // §2.22`); für jeden anderen Actor wäre es nicht bereit.
+    const p = preview([
+      { id: I(1), rank: 1 },
+      { id: I(2), rank: 2, state: 'in_progress', assignee: 'bs-w1' },
+      { id: I(3), rank: 3, state: 'in_progress', assignee: 'bs-w2' },
+    ]);
+    expect(p.items.map((i) => [i.id, i.ready])).toEqual([
+      [I(2), true],
+      [I(1), true],
+      [I(3), false],
+    ]);
+  });
+
+  it('shows issues in phase close as not ready with the reason, as the claim leaves them out', () => {
+    const p = preview([{ id: I(1), props: { 'backstube.phase': 'close' } }, { id: I(2) }], {
+      cfg: config({ workflow: 'task' }),
+    });
+    expect(p.items.map((i) => [i.id, i.ready, i.not_ready])).toEqual([
+      [I(2), true, undefined],
+      [I(1), false, { code: 'phase_close', detail: {} }],
+    ]);
+    expect(p.obstacles).toBe(0);
+  });
+
+  it('shows issues of a paused repo as not ready with the repo; the global pause sits on the preview', () => {
+    const task = config({ workflow: 'task' });
+    const p = preview(
+      [{ id: I(1), repos: ['web@main'] }, { id: I(2), repos: ['bare'] }, { id: I(3) }],
+      { cfg: task, paused: { all: false, repos: ['web'] } },
+    );
+    expect(p.paused).toEqual({ all: false, repos: ['web'] });
+    expect(p.items.map((i) => [i.id, i.ready, i.not_ready])).toEqual([
+      [I(2), true, undefined],
+      [I(3), true, undefined],
+      [I(1), false, { code: 'repo_paused', detail: { repo: 'web' } }],
+    ]);
+
+    const all = preview([{ id: I(1) }], { cfg: task, paused: { all: true, repos: [] } });
+    expect(all.paused).toEqual({ all: true, repos: [] });
+    expect(all.items[0]?.not_ready).toBeUndefined();
+    expect(preview([{ id: I(1) }]).paused).toEqual({ all: false, repos: [] });
+  });
+
+  it('a repo none workflow is not held back by a paused repo of the issue', () => {
+    const noRepo = {
+      n: { repo: 'none', cwd: 'scratch', phases: [{ name: 'run', role: 'slot' }] },
+    };
+    const p = preview([{ id: I(1), repos: ['web'] }], {
+      cfg: config({ workflow: 'n', workflows: noRepo }),
+      paused: { all: false, repos: ['web'] },
+    });
+    expect(p.items[0]).toMatchObject({ ready: true });
+    expect(p.items[0]?.not_ready).toBeUndefined();
   });
 });
 
@@ -269,10 +332,31 @@ describe('obstacles', () => {
       'verify_missing',
       'bare',
     ],
-    ['direct with local repo and verify', { id: I(1), repos: ['web'] }, direct, local, undefined],
+    // Bis Modul 3 hält der Dispatch `worktree` und `repo` mit Repo an (`workdirs.ts`).
+    [
+      'direct with local repo and verify',
+      { id: I(1), repos: ['web'] },
+      direct,
+      local,
+      'unsupported_mode',
+    ],
     ['optional repo absent', { id: I(1) }, task, local, undefined],
     ['optional repo not local', { id: I(1), repos: ['web'] }, task, none, 'repo_not_local', 'web'],
-    ['no merge phase needs no verify', { id: I(1), repos: ['bare'] }, task, local, undefined],
+    [
+      'no merge phase needs no verify',
+      { id: I(1), repos: ['bare'] },
+      task,
+      local,
+      'unsupported_mode',
+    ],
+    [
+      'an invalid repo name has no local path',
+      { id: I(1), props: { 'backstube.repo': 'not a repo' } },
+      task,
+      local,
+      'repo_not_local',
+      'not a repo',
+    ],
     [
       'repo none ignores the repo',
       { id: I(1), repos: ['web'] },
@@ -285,6 +369,8 @@ describe('obstacles', () => {
     const item = p.items[0];
     expect(item?.obstacle?.code).toBe(code);
     if (repo !== undefined) expect(item?.obstacle?.detail.repo).toBe(repo);
+    if (code === 'unsupported_mode')
+      expect(item?.obstacle?.detail.mode).toBe(cfg.workflow === 'direct' ? 'worktree' : 'repo');
     expect(p.obstacles).toBe(code === undefined ? 0 : 1);
   });
 });

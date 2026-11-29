@@ -15,16 +15,18 @@ export type SetPausedInput = {
   repo?: string;
 };
 
-/** Pausierte Repos laut `state.db`, nur lesend; ohne Datei keine. */
-function pausedRepos(stateDb: string): string[] {
+/** Stand der Notbremse laut `state.db`, nur lesend; ohne Datei ist nichts pausiert. */
+export function readPausedFile(stateDb: string): { all: boolean; repos: string[] } {
   const db = openStateDbReadOnly(stateDb);
-  if (db === undefined) return [];
+  if (db === undefined) return { all: false, repos: [] };
   try {
-    return readPaused(db).repos;
+    return readPaused(db);
   } finally {
     db.close();
   }
 }
+
+const pausedRepos = (stateDb: string): string[] => readPausedFile(stateDb).repos;
 
 /**
  * Die Notbremse (`backstube.md §2.6.5`): schreibt nur `kv.paused`, die Engine liest es im nächsten

@@ -29,6 +29,8 @@ export const m = catalog({
     initNoTerminalHint: 'Run `backe loop init` in an interactive terminal',
     ready: 'ready',
     waiting: 'waiting',
+    closing: 'closing',
+    repoPaused: (repo: string) => `paused (${repo})`,
     noIssues: 'No open issues',
     onHold: (n: number) => `${n} on hold`,
     askVerify: (repo: string) => `Verify commands for ${repo}, separated by ";" (empty for none): `,
@@ -110,6 +112,8 @@ export const m = catalog({
     initNoTerminalHint: '`backe loop init` in einem interaktiven Terminal ausführen',
     ready: 'bereit',
     waiting: 'wartet',
+    closing: 'schließt ab',
+    repoPaused: (repo: string) => `pausiert (${repo})`,
     noIssues: 'Keine offenen Issues',
     onHold: (n: number) => `${n} zurückgestellt`,
     askVerify: (repo: string) =>

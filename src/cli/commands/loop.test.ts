@@ -1,7 +1,7 @@
 import { revParse, testBacklog } from '../../../test/helpers/git.ts';
 import { setLocale } from '../../i18n/locale.ts';
 import { holdText } from '../../loop/backlog-texts.ts';
-import type { Preview } from '../../loop/index.ts';
+import type { Preview, PreviewItem } from '../../loop/index.ts';
 import type { CliIo } from '../io.ts';
 import type { CommandEnv } from '../options.ts';
 import { run } from '../run.ts';
@@ -94,6 +94,7 @@ test('an abort at a setup question ends backe loop init with 130, without an err
 const preview: Preview = {
   target: { kind: 'sprint', ref: 's1' },
   obstacles: 1,
+  paused: { all: false, repos: [] },
   items: [
     {
       id: 'bck-a',
@@ -129,6 +130,31 @@ test('previewLines shows target, one row per issue and the obstacle in plain Eng
   expect(out[2]).toContain('bck-a');
   expect(out[2]).toContain('The workflow needs a repository');
   expect(out.at(-1)).toBe('1 on hold');
+  expect(out.join('\n')).not.toContain('Dispatch paused');
+});
+
+test('previewLines names why the claim leaves an issue out and shows the emergency brake', () => {
+  const base = preview.items[0] as PreviewItem;
+  const out = previewLines(
+    {
+      target: { kind: 'sprint', ref: 's1' },
+      obstacles: 0,
+      paused: { all: true, repos: ['api'] },
+      items: [
+        { ...base, id: 'bck-c', ready: false, not_ready: { code: 'phase_close', detail: {} } },
+        {
+          ...base,
+          id: 'bck-d',
+          ready: false,
+          not_ready: { code: 'repo_paused', detail: { repo: 'api' } },
+        },
+      ],
+    },
+    holdText,
+  );
+  expect(out[1]).toContain('bck-c  todo  closing');
+  expect(out[2]).toContain('bck-d  todo  paused (api)');
+  expect(out.at(-1)).toBe('Dispatch paused: all, api');
 });
 
 test('startOutcomeJson renders snake_case keys', () => {

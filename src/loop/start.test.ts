@@ -21,6 +21,7 @@ import { type Engine, startEngine, type TickResult } from './engine.ts';
 import { acquireInstance, instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { withdrawOrder } from './orders.ts';
+import { setPaused } from './pause.ts';
 import type { Preview } from './preview.ts';
 import type { SpawnSpec } from './runtime/types.ts';
 import type { SetupStep } from './setup.ts';
@@ -200,7 +201,10 @@ describe('startOrder: setup', () => {
     ]);
     expect(ui.verify).toHaveBeenCalledWith('webapp', { verify: [], local_files: [] });
     expect((await readLoopConfig(f.paths.config))?.repos.webapp).toBeDefined();
-    expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([['webapp', undefined]]);
+    // Kein `repo_not_local` mehr; bis Modul 3 bleibt der Modus `repo` des Workflows ein Hindernis.
+    expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([
+      ['webapp', { code: 'unsupported_mode', detail: { mode: 'repo' } }],
+    ]);
   });
 
   test('a signal aborted during the setup places no order', async () => {
@@ -328,6 +332,15 @@ describe('startOrder: workflow and obstacles', () => {
     ]);
     expect(existsSync(f.paths.config)).toBe(false);
     expect(orders()).toEqual([]);
+  });
+
+  test('the preview carries the emergency brake from state.db', async () => {
+    await issue();
+    await setPaused({ homes: f.b.homes, backlog: 'acme', pause: true });
+
+    const outcome = await startOrder(await input({ dryRun: true }));
+
+    expect(outcome.preview.paused).toEqual({ all: true, repos: [] });
   });
 });
 

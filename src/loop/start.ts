@@ -32,6 +32,7 @@ import {
   withdrawOrder,
 } from './orders.ts';
 import { loopPaths } from './paths.ts';
+import { readPausedFile } from './pause.ts';
 import { buildPreview, type Preview } from './preview.ts';
 import { OPEN_JOB } from './rules/shared.ts';
 import { runLoop } from './run-loop.ts';
@@ -196,7 +197,8 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   }
 
   const local = await localPaths(ctx, repos);
-  const preview = buildPreview({ ctx, snapshot, cfg, order: draft, local });
+  const paused = readPausedFile(paths.stateDb);
+  const preview = buildPreview({ ctx, snapshot, cfg, order: draft, local, paused });
   ui.showPreview(preview);
   const shown: StartOutcome = setup === undefined ? { preview } : { preview, setup };
   if (input.dryRun) return shown;
