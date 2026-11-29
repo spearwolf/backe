@@ -13,8 +13,9 @@ type Props = { loop: LoopStore; now: number };
 
 /**
  * Statuszeile des Tabs Loop (ui.md §2.18): läuft die Instanz, Zeit seit dem letzten Tick, Pause
- * für alles oder einzelne Repos, dazu der Knopf. Pause wirkt sofort und ohne Rückfrage; ohne
- * Schreibrecht gibt es keine Knöpfe.
+ * für alles oder einzelne Repos, dazu die Knöpfe. Pause wirkt sofort und ohne Rückfrage; Weiter
+ * steht da, sobald irgendetwas pausiert ist, und hebt alles auf. Ohne Schreibrecht gibt es keine
+ * Knöpfe.
  */
 export function StatusLine({ loop, now }: Props) {
   const instance = useSignal(loop.instance);
@@ -53,21 +54,20 @@ export function StatusLine({ loop, now }: Props) {
           {m.pausedRepos(repos.join(', '))}
         </span>
       )}
-      {canWrite &&
-        (all ? (
-          <ResumeButton />
-        ) : (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={pause.busy}
-            onClick={() => void pause.run(() => writes.run('loop_pause', {}))}
-          >
-            <Pause aria-hidden="true" />
-            {m.pause}
-          </Button>
-        ))}
+      {canWrite && !all && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={pause.busy}
+          onClick={() => void pause.run(() => writes.run('loop_pause', {}))}
+        >
+          <Pause aria-hidden="true" />
+          {m.pause}
+        </Button>
+      )}
+      {/* Weiter ohne Repo hebt jede Pause auf, auch die eines Repos ohne eigene Queue. */}
+      {canWrite && (all || repos.length > 0) && <ResumeButton />}
       <ActionError error={pause.error} />
     </section>
   );

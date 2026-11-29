@@ -87,6 +87,18 @@ test('a failing pause shows the error and keeps the button', async () => {
   expect(within(status()).getByRole('button', { name: m.pause })).toBeTruthy();
 });
 
+test('a repo paused without a queue is lifted in the status line, which resumes everything', async () => {
+  const user = userEvent.setup();
+  view({ state: loopState({ paused: { all: false, repos: ['api'] }, queues: [] }) });
+  expect(within(status()).getByText(m.pausedRepos('api'))).toBeTruthy();
+  expect(within(status()).getByRole('button', { name: m.pause })).toBeTruthy();
+  await user.click(within(status()).getByRole('button', { name: m.resume }));
+  const dialog = screen.getByRole('dialog', { name: m.resumeTitle });
+  expect(call).not.toHaveBeenCalled();
+  await user.click(within(dialog).getByRole('button', { name: m.resume }));
+  expect(call).toHaveBeenCalledExactlyOnceWith('loop_resume', {});
+});
+
 test('a paused queue has its own resume button with the repo', async () => {
   const user = userEvent.setup();
   view({
