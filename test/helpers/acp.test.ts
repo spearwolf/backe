@@ -32,6 +32,8 @@ type Started = {
   peer: RpcPeer;
   child: ChildProcess & { stdin: NonNullable<ChildProcess['stdin']> };
   exited: Promise<number | null>;
+  /** Alles, was der Fake auf stderr schrieb; erst nach `exited` vollständig. */
+  stderr: () => string;
   dir: string;
   record: string;
 };
@@ -40,13 +42,17 @@ async function start(script: FakeScript): Promise<Started> {
   const dir = await tempDir();
   const { command, record } = fakeAgentCommand(script, dir);
   const [bin, ...args] = command as [string, ...string[]];
-  const child = spawn(bin, args, { detached: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(bin, args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   spawned.push(child);
   const exited = new Promise<number | null>((resolve) => {
     child.once('close', (code) => resolve(code));
   });
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderr += chunk.toString('utf8');
+  });
   const peer = new RpcPeer(child.stdout, child.stdin);
-  return { peer, child, exited, dir, record };
+  return { peer, child, exited, stderr: () => stderr, dir, record };
 }
 
 const init = (peer: RpcPeer) =>
@@ -268,7 +274,7 @@ test('ignoreSigterm überlebt SIGTERM; SIGKILL beendet', async () => {
 });
 
 test('ein Fehler im Turn steht im Record und auf stderr-Pfad, die Anfrage scheitert', async () => {
-  const { peer, child, exited, record } = await start({
+  const { peer, child, exited, record, stderr } = await start({
     turns: [{ mcp: [{ server: 'fehlt', tool: 't', args: {} }] }],
   });
   await init(peer);
@@ -280,4 +286,5 @@ test('ein Fehler im Turn steht im Record und auf stderr-Pfad, die Anfrage scheit
   await exited;
   const err = (await readRecord(record)).find((r) => r.method === 'error');
   expect(JSON.stringify(err?.params)).toContain('fehlt');
+  expect(stderr()).toContain('MCP-Server fehlt');
 });
