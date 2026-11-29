@@ -13,9 +13,12 @@ import type { ToolSurface } from './define.ts';
 /**
  * `read`: Frische vorher wie bei einem lesenden Befehl. `write`: lokaler Write über die
  * Warteschlange, danach Hintergrund-Sync, wenn ein Commit entstand. `sync`: spricht selbst mit
- * dem Remote (Claim, `sync_now`), daher weder Warteschlange noch Nachlauf.
+ * dem Remote (Claim, `sync_now`), daher weder Warteschlange noch Nachlauf. `outside`: schreibt
+ * nicht ins Backlog, sondern daneben (die Notbremse in `state.db` der Backstube), daher weder
+ * Frische noch Warteschlange noch Sync; wartet so nie hinter Writes ins Backlog. Eine schreibende
+ * Identität verlangt der Kontext des Adapters wie bei jedem Tool.
  */
-export type ToolKind = 'read' | 'write' | 'sync';
+export type ToolKind = 'read' | 'write' | 'sync' | 'outside';
 
 /** Lokale Writes eines Prozesses nacheinander; ein gescheiterter hält die folgenden nicht auf. */
 export type WriteQueue = { run<T>(fn: () => Promise<T>): Promise<T> };
@@ -98,9 +101,9 @@ export async function runTool<T>(
     await scheduleSync(ctx, 'read', sync);
     return run();
   }
-  if (kind === 'sync') {
-    // Neben der Warteschlange, aber verfolgt: `close()` lässt einen laufenden Claim oder
-    // `sync_now` zu Ende laufen. Ablehnungen bekommt der Aufrufer, `pending` ignoriert sie.
+  if (kind === 'sync' || kind === 'outside') {
+    // Neben der Warteschlange, aber verfolgt: `close()` lässt einen laufenden Claim, `sync_now`
+    // oder eine Pause zu Ende laufen. Ablehnungen bekommt der Aufrufer, `pending` ignoriert sie.
     const running = run();
     env.pending.add(running);
     return running;

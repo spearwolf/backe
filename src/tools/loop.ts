@@ -1,8 +1,10 @@
 /**
  * Tools der Backstube nur für `backe ui` (ui.md §2.3.2): `loop_pause` und `loop_resume` rufen
  * `setPaused`, dieselbe Funktion wie `backe loop pause|resume`. Das Ergebnis ist `{paused}` ohne
- * `commit`, denn der Pause-Zustand liegt in der Datenbank der Backstube, nicht im Backlog. Die
- * Engine lädt nur per `await import()`, damit das SQLite-Modul aus `cli.js` draußen bleibt.
+ * `commit`, denn der Pause-Zustand liegt in der Datenbank der Backstube, nicht im Backlog; darum
+ * laufen sie als `outside` neben der Warteschlange der Backlog-Writes und warten nie hinter ihnen
+ * (Notbremse, ui.md §2.18). Die Engine lädt nur per `await import()`, damit das SQLite-Modul aus
+ * `cli.js` draußen bleibt.
  */
 import { z } from 'zod';
 import { type ToolDef, tool } from './define.ts';
@@ -18,7 +20,7 @@ function pauseTool(
     name,
     description,
     input: z.strictObject({ repo: z.string().optional() }),
-    kind: 'write',
+    kind: 'outside',
     surfaces: UI_ONLY,
     run: async (ctx, a) => {
       const { setPaused } = await import('../loop/index.ts');
