@@ -552,8 +552,7 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
       'identities',
       'props',
       'harness',
-      // Der Push der Einrichtung, gemeldet beim letzten schreibenden Schritt.
-      'props',
+      'push',
       'config',
     ]);
     const cfg = (await readLoopConfig(s.paths.config)) as LoopConfig;

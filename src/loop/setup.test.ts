@@ -113,7 +113,7 @@ test('a fresh backlog gets roles, properties, repos, harness and notify in one c
     ['harness', 'done'],
     ['notify', 'done'],
     // Ohne Remote bleibt der Push der Einrichtung aus.
-    ['props', 'skipped'],
+    ['push', 'skipped'],
     ['config', 'done'],
   ]);
   expect(reported).toEqual(steps);
@@ -320,10 +320,10 @@ describe('push of the setup', () => {
     });
 
     expect(await remoteHead(b.remote as string)).toBe(await revParse(b.root, 'HEAD'));
-    const pushed = steps.filter((x) => x.detail === m.setupPushed);
-    expect(pushed.map((x) => [x.step, x.status])).toEqual([['props', 'done']]);
-    expect(steps.at(-1)?.step).toBe('config');
-    expect(steps.indexOf(pushed[0] as SetupStep)).toBe(steps.length - 2);
+    expect(steps.slice(-2).map((x) => [x.step, x.status, x.detail])).toEqual([
+      ['push', 'done', m.setupPushed],
+      ['config', 'done', expect.any(String)],
+    ]);
   });
 
   test('a failing push aborts the setup before the config', async () => {
@@ -341,8 +341,8 @@ describe('push of the setup', () => {
 
   test('without a remote the commits stay local and the step says so', async () => {
     const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
-    expect(steps.filter((x) => x.detail === m.setupNoRemote).map((x) => x.status)).toEqual([
-      'skipped',
+    expect(byStep(steps, 'push').map((x) => [x.status, x.detail])).toEqual([
+      ['skipped', m.setupNoRemote],
     ]);
   });
 
@@ -362,7 +362,7 @@ describe('push of the setup', () => {
       sync: noSpawn,
     });
 
-    expect(steps.filter((x) => x.detail === m.setupPushed)).toEqual([]);
+    expect(byStep(steps, 'push')).toEqual([]);
     expect(await readLoopConfig(configFile())).toBeDefined();
   });
 });

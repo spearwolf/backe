@@ -28,7 +28,7 @@ export type SetupAsk = {
 };
 
 export type SetupStep = {
-  step: 'identities' | 'props' | 'repos' | 'harness' | 'notify' | 'config';
+  step: 'identities' | 'props' | 'repos' | 'harness' | 'notify' | 'push' | 'config';
   status: 'done' | 'skipped' | 'warn';
   detail: string;
 };
@@ -182,18 +182,16 @@ async function setupHarness(
 /**
  * Blockierende Sync-Runde nach den Writes der Einrichtung, auch im Modus `manual`: Die
  * Arbeitskopien der Rollen klonen vom Hub (§2.2, §2.9.3), die Engine startet also erst mit
- * gepushten Identitäten. Gemeldet wird sie beim letzten Schritt, der geschrieben hat. Ein Fehler
- * bricht die Einrichtung ab, bevor die Config entsteht.
+ * gepushten Identitäten. Ein Fehler bricht die Einrichtung ab, bevor die Config entsteht.
  */
 async function pushSetup(
   ctx: ResolvedContext,
-  step: 'identities' | 'props',
   sync: SyncDeps | undefined,
   emit: Emit,
 ): Promise<void> {
   const round = await syncNow(ctx, sync);
-  if (round.skipped === 'no_remote') emit(step, 'skipped', m.setupNoRemote);
-  else emit(step, 'done', m.setupPushed);
+  if (round.skipped === 'no_remote') emit('push', 'skipped', m.setupNoRemote);
+  else emit('push', 'done', m.setupPushed);
 }
 
 async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undefined> {
@@ -244,12 +242,10 @@ export async function runSetup(
     sets.push(await setupHarness(ctx, base.harness, ask, emit));
     const notify = await setupNotify(ask, emit);
     if (notify) sets.push(notify);
-    const wrote = steps.findLast(
+    const wrote = steps.some(
       (s) => (s.step === 'identities' || s.step === 'props') && s.status === 'done',
     );
-    if (wrote !== undefined) {
-      await pushSetup(ctx, wrote.step as 'identities' | 'props', input.sync, emit);
-    }
+    if (wrote) await pushSetup(ctx, input.sync, emit);
   } else {
     for (const name of missingRepos(existing, input.repos)) {
       const set = await setupRepo(ctx, name, ask, emit);
