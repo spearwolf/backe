@@ -101,6 +101,20 @@ function draftOrder(target: OrderTarget, args: OrderArgs, at: Date): OrderRow {
   };
 }
 
+/**
+ * Stand der Notbremse für die Vorschau. Eine unlesbare `state.db` (keine Datenbank, leer) zählt als
+ * »nichts pausiert«: Über sie entscheidet erst `openStateDb` beim Annehmen des Auftrags, das eine
+ * kaputte Datei in die Quarantäne legt und neu aufbaut (`backstube.md §2.9.4`), statt dass schon
+ * die Vorschau abbricht.
+ */
+function pausedForPreview(stateDb: string): Preview['paused'] {
+  try {
+    return readPausedFile(stateDb);
+  } catch {
+    return { all: false, repos: [] };
+  }
+}
+
 /** Die Repos eines Auftrags: die Haupt-Repos seiner offenen Issues, ohne `@ref`, ohne Doppelte. */
 function orderRepos(p: Preview): string[] {
   const names = p.items.flatMap((i) => (i.repo === undefined ? [] : [i.repo.split('@')[0]]));
@@ -197,7 +211,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   }
 
   const local = await localPaths(ctx, repos);
-  const paused = readPausedFile(paths.stateDb);
+  const paused = pausedForPreview(paths.stateDb);
   const preview = buildPreview({ ctx, snapshot, cfg, order: draft, local, paused });
   ui.showPreview(preview);
   const shown: StartOutcome = setup === undefined ? { preview } : { preview, setup };

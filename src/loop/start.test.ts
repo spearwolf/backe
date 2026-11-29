@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readdir, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -341,6 +341,57 @@ describe('startOrder: workflow and obstacles', () => {
     const outcome = await startOrder(await input({ dryRun: true }));
 
     expect(outcome.preview.paused).toEqual({ all: true, repos: [] });
+  });
+
+  describe('an unreadable state.db', () => {
+    const CONTENTS = [
+      ['a file that is no database', 'not a database, not a database, not a database'],
+      ['an empty file', ''],
+    ] as const;
+
+    /** Ersetzt `state.db` samt `-wal`/`-shm` durch `content`. */
+    async function breakStateDb(content: string): Promise<void> {
+      f.db.close();
+      for (const suffix of ['', '-wal', '-shm']) {
+        await rm(f.paths.stateDb + suffix, { force: true });
+      }
+      await writeFile(f.paths.stateDb, content);
+    }
+
+    test.each(CONTENTS)(
+      '%s: --dry-run shows the preview with nothing paused',
+      async (_n, content) => {
+        await issue();
+        await breakStateDb(content);
+
+        const outcome = await startOrder(await input({ dryRun: true }));
+
+        expect(outcome.preview.paused).toEqual({ all: false, repos: [] });
+        expect(outcome.preview.items).toHaveLength(1);
+        f.db = openStateDb(f.paths.stateDb).db;
+      },
+    );
+
+    test.each(CONTENTS)(
+      '%s: start heals it as before and places the order',
+      async (_n, content) => {
+        await issue();
+        await breakStateDb(content);
+        const ac = new AbortController();
+        const ui = fakeUi({ onTick: () => ac.abort() });
+
+        const outcome = await startOrder(await input({ ui, signal: ac.signal }));
+
+        expect(outcome).toMatchObject({ created: true, order: { kind: 'sprint', ref: 'w47' } });
+        f.db = openStateDb(f.paths.stateDb).db;
+        expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+        // Eine kaputte Datei wandert in die Quarantäne (`backstube.md §2.9.4`), eine leere nicht.
+        const quarantined = (await readdir(join(f.paths.stateDb, '..'))).filter((name) =>
+          name.startsWith('state.db.corrupt-'),
+        );
+        expect(quarantined.length > 0).toBe(content !== '');
+      },
+    );
   });
 });
 
