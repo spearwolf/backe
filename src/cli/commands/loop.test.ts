@@ -2,7 +2,8 @@ import { setLocale } from '../../i18n/locale.ts';
 import { holdText } from '../../loop/backlog-texts.ts';
 import type { Preview } from '../../loop/index.ts';
 import type { CliIo } from '../io.ts';
-import { previewLines, setupAsk, startOutcomeJson } from './loop.ts';
+import type { CommandEnv } from '../options.ts';
+import { previewLines, setupAsk, startOutcomeJson, startUi, withAbort } from './loop.ts';
 
 function fake(answers: string[]): { io: CliIo; questions: string[] } {
   const questions: string[] = [];
@@ -95,4 +96,51 @@ test('startOutcomeJson renders snake_case keys', () => {
   const out = startOutcomeJson({ preview, created: true, handedTo: { host: 'h', pid: 7 } });
   expect(out).toMatchObject({ created: true, handed_to: { host: 'h', pid: 7 } });
   expect(out).not.toHaveProperty('handedTo');
+});
+
+describe('withAbort', () => {
+  const counts = () => [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')];
+
+  test.each(['SIGINT', 'SIGTERM'] as const)(
+    '%s aborts the signal; listeners are removed',
+    async (sig) => {
+      const before = counts();
+      const aborted = await withAbort(async (signal) => {
+        expect(signal.aborted).toBe(false);
+        expect(counts()).toEqual([(before[0] ?? 0) + 1, (before[1] ?? 0) + 1]);
+        const done = new Promise<boolean>((resolve) =>
+          signal.addEventListener('abort', () => resolve(true)),
+        );
+        process.emit(sig);
+        return done;
+      });
+      expect(aborted).toBe(true);
+      expect(counts()).toEqual(before);
+    },
+  );
+
+  test('listeners are removed after a normal return and after a throw', async () => {
+    const before = counts();
+    expect(await withAbort(async () => 'ok')).toBe('ok');
+    expect(counts()).toEqual(before);
+    await expect(
+      withAbort(async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(counts()).toEqual(before);
+  });
+});
+
+describe('startUi', () => {
+  test.each([
+    [true, true, true],
+    [true, false, false],
+    [false, true, false],
+    [false, false, false],
+  ])('stdinIsTTY %s and isTTY %s give tty %s', (stdinIsTTY, isTTY, tty) => {
+    const { io } = fake([]);
+    const env = { io: { ...io, stdinIsTTY, isTTY }, format: 'text' } as unknown as CommandEnv;
+    expect(startUi(env, holdText).tty).toBe(tty);
+  });
 });

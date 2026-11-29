@@ -4,10 +4,17 @@
  * auf der Platte: Der Prozess hat kein Terminal, und die Einrichtung läuft nur mit einem.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import { resolveHomes } from '../../src/context/paths.ts';
 import { openStateDb } from '../../src/loop/db/open.ts';
-import { insertMergeJob, insertOrder, updateMergeJob } from '../../src/loop/db/tables.ts';
+import {
+  insertMergeJob,
+  insertOrder,
+  kvSet,
+  listOrders,
+  updateMergeJob,
+} from '../../src/loop/db/tables.ts';
 import { journalSkip } from '../../src/loop/journal.ts';
 import { loopPaths } from '../../src/loop/paths.ts';
 import { tempDir } from '../helpers/backlog.ts';
@@ -356,4 +363,84 @@ test('doctor reports the missing config as a failure with exit code 2', async ()
   });
   const text = await cli(['loop', 'doctor'], s);
   expect(text.stdout).toMatch(/^fail {2}loop\.config /m);
+});
+
+/** Lässt eine Instanz laufen scheinen (der Testprozess lebt), damit `start` übergibt und endet. */
+function fakeInstance(s: Setup): void {
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    const me = { host: hostname(), pid: process.pid, started_at: new Date().toISOString() };
+    kvSet(db, 'instance', JSON.stringify(me));
+  } finally {
+    db.close();
+  }
+}
+
+function storedOrders(s: Setup) {
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    return listOrders(db);
+  } finally {
+    db.close();
+  }
+}
+
+test('start rejects an invalid --level and --target with a hint, in de', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await sprintWithIssue(s);
+  const de = { ...s, env: { ...s.env, BACKE_LANG: 'de' } };
+  const level = await cli(['loop', 'start', 's1', '--level', 'bogus', '--format', 'json'], de);
+  expect(level.code).toBe(2);
+  expect(JSON.parse(level.stderr).error).toMatchObject({
+    code: 'validation',
+    message: 'Ungültige Ebene: bogus',
+    hint: 'Mit `--level leaf` oder `--level top`',
+  });
+  const target = await cli(['loop', 'start', 's1', '--target', 'bogus', '--format', 'json'], de);
+  expect(target.code).toBe(2);
+  expect(JSON.parse(target.stderr).error).toMatchObject({
+    code: 'validation',
+    hint: 'Mit `--target default` oder `--target sprint`',
+  });
+});
+
+test('start hands the order over to a running instance with all its options, as json', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const id = await sprintWithIssue(s);
+  fakeInstance(s);
+  const r = await cli(
+    ['loop', 'start', 's1', '--level', 'top', '--workflow', 'task', '--no-close', '-y', '--json'],
+    s,
+  );
+  expect(r.code).toBe(0);
+  const out = JSON.parse(r.stdout);
+  expect(out.created).toBe(true);
+  expect(out.handed_to).toEqual({ host: hostname(), pid: process.pid });
+  expect(out.preview.items[0]).toMatchObject({ id, workflow: 'task' });
+  expect(storedOrders(s)).toMatchObject([
+    { kind: 'sprint', ref: 's1', level: 'top', workflow: 'task', close: 0, state: 'active' },
+  ]);
+  // Ein zweiter Start legt keinen zweiten Auftrag an.
+  const again = await cli(['loop', 'start', 's1', '-y', '--json'], s);
+  expect(JSON.parse(again.stdout).created).toBe(false);
+  expect(storedOrders(s)).toHaveLength(1);
+  const text = await cli(['loop', 'start', 's1', '-y'], s);
+  expect(text.stdout).toContain('Order already running: sprint s1');
+  expect(text.stdout).toContain(`Handed to the running instance (${hostname()}:${process.pid})`);
+});
+
+test('start -p orders a project and stores the default merge target', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  expect((await cli(['project', 'create', 'web'], s)).code).toBe(0);
+  const created = await cli(['new', '-t', 'Bake', '--state', 'todo', '-p', 'web'], s);
+  expect(created.code).toBe(0);
+  expect((await cli(['sync'], s)).code).toBe(0);
+  fakeInstance(s);
+  const r = await cli(['loop', 'start', '-p', 'web', '--target', 'default', '-y', '--json'], s);
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.stdout).preview.target).toEqual({ kind: 'project', ref: 'web' });
+  expect(storedOrders(s)).toMatchObject([{ kind: 'project', ref: 'web', target: 'default' }]);
 });

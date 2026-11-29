@@ -141,7 +141,7 @@ function showTick(env: CommandEnv, r: TickResult): void {
 }
 
 /** Die Oberfläche von `start`: Fortschritt nur im Text-Modus, JSON bleibt dem Ergebnis vorbehalten. */
-function startUi(env: CommandEnv, hold: HoldText): StartUi {
+export function startUi(env: CommandEnv, hold: HoldText): StartUi {
   return {
     ...setupAsk(env.io),
     tty: env.io.stdinIsTTY && env.io.isTTY,
@@ -157,7 +157,7 @@ function startUi(env: CommandEnv, hold: HoldText): StartUi {
  * Führt `fn` mit einem `AbortSignal` aus, das Ctrl-C (`SIGINT`) und das Stopp-Signal einer
  * Unit (`SIGTERM`) auslösen; die Listener sind danach wieder entfernt.
  */
-async function withAbort<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function withAbort<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   process.on('SIGINT', abort);
