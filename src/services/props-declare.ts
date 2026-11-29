@@ -4,7 +4,18 @@
  */
 import type { ResolvedContext } from '../context/resolve.ts';
 import type { PropDeclaration } from '../core/schemas.ts';
+import { isAdmin } from '../ops/admin.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { executeWrite, type WriteDeps } from './write.ts';
+
+/**
+ * Darf `handle` laut `s` neue Properties deklarieren? Dieselbe Regel wie `props.declare`: nur
+ * Admins (backe.md §2.12). So kann ein Aufrufer fehlende Rechte erkennen, ohne die
+ * `policy`-Verletzung von `declareProps` von anderen `policy`-Fehlern trennen zu müssen.
+ */
+export function mayDeclareProps(s: BacklogSnapshot, handle: string): boolean {
+  return isAdmin(s.config, handle, s.users.get(handle)?.data);
+}
 
 /**
  * Ergänzt die noch nicht deklarierten Keys in `backlog.jsonc`; `added` nennt sie in der Reihenfolge
