@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PropDeclarationSchema } from '../core/schemas.ts';
+import { type PropDeclaration, PropDeclarationSchema } from '../core/schemas.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 
 const ENUMS: Record<string, string[]> = {
@@ -53,5 +53,17 @@ describe('BACKSTUBE_PROPS', () => {
       expect(decl.description, key).toMatch(/^[\x20-\x7e]+$/);
       expect(PropDeclarationSchema.safeParse(decl).success, key).toBe(true);
     }
+  });
+
+  it('is frozen down to the enum values, so no consumer can change the shared declarations', () => {
+    const status = BACKSTUBE_PROPS['backstube.status'] as PropDeclaration;
+    expect(() => status.values?.push('x')).toThrow(TypeError);
+    expect(() => {
+      status.description = 'x';
+    }).toThrow(TypeError);
+    expect(() => {
+      (BACKSTUBE_PROPS as Record<string, PropDeclaration>)['backstube.x'] = status;
+    }).toThrow(TypeError);
+    expect(status.values).toEqual(ENUMS['backstube.status']);
   });
 });

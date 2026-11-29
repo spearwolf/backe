@@ -11,8 +11,22 @@ const oneOf = (description: string, values: string[]): PropDeclaration => ({
   values,
 });
 
-/** Die Properties der Backstube nach `backstube.md §2.4`, deklariert per `props.declare`. */
-export const BACKSTUBE_PROPS: Readonly<Record<string, PropDeclaration>> = {
+/** Friert die Deklarationen samt `values` ein; sie werden von Einrichtung und Doctor geteilt. */
+function frozen(
+  decls: Record<string, PropDeclaration>,
+): Readonly<Record<string, Readonly<PropDeclaration>>> {
+  for (const decl of Object.values(decls)) {
+    if (decl.values !== undefined) Object.freeze(decl.values);
+    Object.freeze(decl);
+  }
+  return Object.freeze(decls);
+}
+
+/**
+ * Die Properties der Backstube nach `backstube.md §2.4`, deklariert per `props.declare`; bis zu
+ * den Enum-Werten eingefroren, ein Schreibversuch wirft `TypeError`.
+ */
+export const BACKSTUBE_PROPS = frozen({
   'backstube.workflow': str('Workflow of the issue; if unset, the workflow resolution applies'),
   'backstube.phase': str(
     'Current phase: a phase of the workflow, or integrate or close; if unset, the first phase of the workflow',
@@ -63,4 +77,4 @@ export const BACKSTUBE_PROPS: Readonly<Record<string, PropDeclaration>> = {
   'backstube.vetoed': bool(
     'A human rejected the answer of the triage; stays set whatever happens to the question afterwards',
   ),
-};
+});
