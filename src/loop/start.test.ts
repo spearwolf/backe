@@ -203,6 +203,27 @@ describe('startOrder: setup', () => {
     expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([['webapp', undefined]]);
   });
 
+  test('a signal aborted during the setup places no order', async () => {
+    await rm(f.paths.config);
+    await issue();
+    runningInstance();
+    const ac = new AbortController();
+    // Ctrl-C außerhalb einer Frage: Die Einrichtung läuft zu Ende, der Auftrag entsteht nicht.
+    const ui = fakeUi({
+      harnessCommand: vi.fn(async () => {
+        ac.abort();
+        return ['fake'];
+      }),
+    });
+
+    await expect(startOrder(await input({ ui, signal: ac.signal }))).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+
+    expect(ui.log).not.toContain('preview');
+    expect(orders()).toEqual([]);
+  });
+
   test('a known config without new repos runs no setup', async () => {
     await issue();
     runningInstance();

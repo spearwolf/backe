@@ -155,7 +155,8 @@ async function loop(input: ServiceInput, done: (db: DatabaseSync) => boolean): P
 /**
  * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, bei fehlender Config oder neuen
  * Repos einrichten (nur mit Terminal, nie bei `dryRun`), Vorschau zeigen, bei Hindernissen
- * nachfragen (`yes` nimmt an; ohne Terminal ist es `usage`), Auftrag ablegen. Läuft eine
+ * nachfragen (`yes` nimmt an; ohne Terminal ist es `usage`), Auftrag ablegen; ist `signal` bis
+ * dahin abgebrochen, wirft `start` dessen `AbortError`, und kein Auftrag entsteht. Läuft eine
  * Instanz, übernimmt sie ihn; sonst läuft die Schleife im Vordergrund, bis `foregroundDone`
  * passt oder `signal` abbricht. Die Datenbank ist nur für Instanz-Prüfung und
  * Auftrag offen, nicht während der Schleife.
@@ -190,6 +191,8 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
       report,
       ...(input.sync === undefined ? {} : { sync: input.sync }),
     }));
+    // Ctrl-C außerhalb einer Frage bricht nur das Signal ab; die Einrichtung endet regulär.
+    input.signal.throwIfAborted();
   }
 
   const local = await localPaths(ctx, repos);
@@ -206,6 +209,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
     if (!(await ui.confirm(m.confirmObstacles(preview.obstacles)))) return shown;
   }
 
+  input.signal.throwIfAborted();
   const { db, fresh } = openStateDb(paths.stateDb);
   let placed: { order: OrderRow; created: boolean };
   let instance: ReturnType<typeof instanceStatus>;

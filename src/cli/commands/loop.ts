@@ -84,23 +84,25 @@ const isYes = (answer: string): boolean => /^(y|yes|j|ja)$/i.test(answer.trim())
 const words = (answer: string): string[] => answer.split(/\s+/).filter((w) => w !== '');
 
 /**
- * Die Rückfragen der Einrichtung im Terminal (Muster von `interactiveResolver`): jede Frage über
- * `io.prompt`, das am Ende der Eingabe `''` liefert. Kommandos zerfallen an Leerzeichen, `verify`
- * an Semikolons, weil jeder Eintrag selbst ein Kommando mit Argumenten ist.
+ * Die Rückfragen der Einrichtung im Terminal: jede Frage über `io.prompt` mit `abortOnEnd`, denn
+ * eine leere Antwort heißt hier »kein verify«, »keine Meldungen« oder »nein«; Ctrl-C und das Ende
+ * der Eingabe brechen stattdessen ab. Kommandos zerfallen an Leerzeichen, `verify` an Semikolons,
+ * weil jeder Eintrag selbst ein Kommando mit Argumenten ist.
  */
 export function setupAsk(io: CliIo): SetupAsk {
+  const ask = (question: string) => io.prompt(question, { abortOnEnd: true });
   return {
     verify: async (repo) =>
-      (await io.prompt(m.askVerify(repo)))
+      (await ask(m.askVerify(repo)))
         .split(';')
         .map((c) => c.trim())
         .filter((c) => c !== ''),
-    harnessCommand: async () => words(await io.prompt(m.askHarness)),
+    harnessCommand: async () => words(await ask(m.askHarness)),
     notifyCommand: async () => {
-      const command = words(await io.prompt(m.askNotify));
+      const command = words(await ask(m.askNotify));
       return command.length === 0 ? undefined : command;
     },
-    confirm: async (message) => isYes(await io.prompt(`${message}${m.confirmSuffix}`)),
+    confirm: async (message) => isYes(await ask(`${message}${m.confirmSuffix}`)),
   };
 }
 

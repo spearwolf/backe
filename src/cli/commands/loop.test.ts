@@ -1,12 +1,15 @@
+import { revParse, testBacklog } from '../../../test/helpers/git.ts';
 import { setLocale } from '../../i18n/locale.ts';
 import { holdText } from '../../loop/backlog-texts.ts';
 import type { Preview } from '../../loop/index.ts';
 import type { CliIo } from '../io.ts';
 import type { CommandEnv } from '../options.ts';
+import { run } from '../run.ts';
 import { previewLines, setupAsk, startOutcomeJson, startUi, withAbort } from './loop.ts';
 
-function fake(answers: string[]): { io: CliIo; questions: string[] } {
+function fake(answers: string[]): { io: CliIo; questions: string[]; strict: boolean[] } {
   const questions: string[] = [];
+  const strict: boolean[] = [];
   const io = {
     argv: [],
     env: {},
@@ -18,12 +21,17 @@ function fake(answers: string[]): { io: CliIo; questions: string[] } {
     isTTY: true,
     stdinIsTTY: true,
     runEditor: async () => 0,
-    prompt: async (q: string) => {
+    prompt: async (q: string, opts?: { abortOnEnd?: boolean }) => {
       questions.push(q);
-      return answers.shift() ?? '';
+      strict.push(opts?.abortOnEnd === true);
+      const answer = answers.shift();
+      if (answer !== undefined) return answer;
+      // Wie `promptOn`: Am Ende der Eingabe bricht eine Frage mit `abortOnEnd` ab.
+      if (opts?.abortOnEnd === true) throw new DOMException('aborted', 'AbortError');
+      return '';
     },
   } satisfies CliIo;
-  return { io, questions };
+  return { io, questions, strict };
 }
 
 const detected = { verify: [], local_files: [] };
@@ -44,12 +52,43 @@ describe('setupAsk', () => {
     expect(await ask.notifyCommand()).toBeUndefined();
   });
 
+  test('every question aborts at the end of input instead of taking it as an empty answer', async () => {
+    const f = fake([]);
+    const ask = setupAsk(f.io);
+    const abort = { name: 'AbortError' };
+    await expect(ask.verify('app', detected)).rejects.toMatchObject(abort);
+    await expect(ask.harnessCommand()).rejects.toMatchObject(abort);
+    await expect(ask.notifyCommand()).rejects.toMatchObject(abort);
+    await expect(ask.confirm('ok?')).rejects.toMatchObject(abort);
+    expect(f.strict).toEqual([true, true, true, true]);
+  });
+
   test('confirm accepts y, yes, j and ja in any case, everything else is no', async () => {
     const ask = setupAsk(fake(['y', 'YES', 'j', 'Ja', 'n', '', 'maybe']).io);
     const got: boolean[] = [];
     for (let i = 0; i < 7; i++) got.push(await ask.confirm('ok?'));
     expect(got).toEqual([true, true, true, true, false, false, false]);
   });
+});
+
+test('an abort at a setup question ends backe loop init with 130, without an error and without a write', async () => {
+  const b = await testBacklog();
+  const head = await revParse(b.root, 'HEAD');
+  let stderr = '';
+  const io: CliIo = {
+    ...fake([]).io,
+    argv: ['loop', 'init'],
+    env: { ...b.env, BACKE_USER: 'spw' },
+    cwd: b.root,
+    stderr: (s) => {
+      stderr += s;
+    },
+  };
+
+  expect(await run(io)).toBe(130);
+
+  expect(stderr.trim()).toBe('');
+  expect(await revParse(b.root, 'HEAD')).toBe(head);
 });
 
 const preview: Preview = {
