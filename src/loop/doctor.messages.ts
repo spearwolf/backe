@@ -10,15 +10,19 @@ export const m = catalog({
     configOk: (file: string) => file,
     identitiesOk: (n: number) => `${n} roles have an identity and a key file`,
     identityMissing: (role: string) => `${role} has no identity on this host`,
-    identityMissingHint: (backlog: string, role: string) =>
-      `backe loop init, or add identities.${backlog}.${role}.key to the user config`,
+    identityMissingHint: (backlog: string, roles: string[]) =>
+      `backe loop init, or add ${roles.map((r) => `identities.${backlog}.${r}.key`).join(', ')} to the user config`,
     keyFileMissing: (role: string, file: string) => `${role}: key file ${file} does not exist`,
-    keyFileMissingHint: (role: string) => `Restore the key file of ${role} or fix its path`,
+    keyFileMissingHint: (roles: string) => `Restore the key files of ${roles} or fix their paths`,
     propsOk: (n: number) => `${n} backstube properties are declared`,
     propsMissing: (keys: string) => `Not declared: ${keys}`,
     propsDiffer: (keys: string) => `Declared differently: ${keys}`,
     propsHint:
       'An admin adds you to admins in .backe/backlog.jsonc (or declares the properties there by hand); then run backe loop init again',
+    propsDifferHint: (keys: string) =>
+      `A hand edit: an admin aligns the declaration of ${keys} in .backe/backlog.jsonc with the one of the Backstube; backe loop init leaves declared properties as they are`,
+    skippedWithoutConfig:
+      'Without a valid config, identities, harnesses, repos and notify were not checked',
     dbMissing: 'state.db does not exist yet; it is created on start',
     dbOk: (version: number) => `schema version ${version}`,
     dbOlder: (found: number, current: number) =>
@@ -26,6 +30,10 @@ export const m = catalog({
     dbNewer: (found: number, current: number) =>
       `schema version ${found} is newer than the supported ${current}`,
     dbNewerHint: 'Update backe',
+    dbBadVersion: (raw: string) => `schema version ${raw} is not a whole number; start fails`,
+    dbNoVersion: 'tables without a schema version; start fails',
+    dbBrokenHint:
+      'Move state.db aside; start creates a new one and reconstructs the runs of held issues, the orders are lost',
     dbUnreadable: (error: string) => `state.db cannot be read: ${error}`,
     harnessOk: (file: string) => file,
     harnessMissing: (bin: string) => `${bin} not found on PATH`,
@@ -59,16 +67,20 @@ export const m = catalog({
     configOk: (file: string) => file,
     identitiesOk: (n: number) => `${n} Rollen haben Identität und Key-Datei`,
     identityMissing: (role: string) => `${role} hat auf diesem Host keine Identität`,
-    identityMissingHint: (backlog: string, role: string) =>
-      `backe loop init, oder identities.${backlog}.${role}.key in die User-Config eintragen`,
+    identityMissingHint: (backlog: string, roles: string[]) =>
+      `backe loop init, oder ${roles.map((r) => `identities.${backlog}.${r}.key`).join(', ')} in die User-Config eintragen`,
     keyFileMissing: (role: string, file: string) => `${role}: Key-Datei ${file} fehlt`,
-    keyFileMissingHint: (role: string) =>
-      `Die Key-Datei von ${role} wiederherstellen oder ihren Pfad korrigieren`,
+    keyFileMissingHint: (roles: string) =>
+      `Die Key-Dateien von ${roles} wiederherstellen oder ihre Pfade korrigieren`,
     propsOk: (n: number) => `${n} backstube-Properties deklariert`,
     propsMissing: (keys: string) => `Nicht deklariert: ${keys}`,
     propsDiffer: (keys: string) => `Anders deklariert: ${keys}`,
     propsHint:
       'Ein Admin nimmt dich in .backe/backlog.jsonc unter admins auf (oder deklariert die Properties dort von Hand); danach backe loop init erneut ausführen',
+    propsDifferHint: (keys: string) =>
+      `Ein Hand-Edit: Ein Admin gleicht die Deklaration von ${keys} in .backe/backlog.jsonc an die der Backstube an; backe loop init lässt deklarierte Properties, wie sie sind`,
+    skippedWithoutConfig:
+      'Ohne gültige Config sind Identitäten, Harnesses, Repos und Meldungen nicht geprüft',
     dbMissing: 'state.db fehlt noch; sie wird beim Start angelegt',
     dbOk: (version: number) => `Schema-Version ${version}`,
     dbOlder: (found: number, current: number) =>
@@ -76,6 +88,11 @@ export const m = catalog({
     dbNewer: (found: number, current: number) =>
       `Schema-Version ${found} ist neuer als die unterstützte ${current}`,
     dbNewerHint: 'backe aktualisieren',
+    dbBadVersion: (raw: string) =>
+      `Schema-Version ${raw} ist keine ganze Zahl; der Start bricht ab`,
+    dbNoVersion: 'Tabellen ohne Schema-Version; der Start bricht ab',
+    dbBrokenHint:
+      'state.db beiseitelegen; der Start legt eine neue an und rekonstruiert die Runs gehaltener Issues, die Aufträge gehen verloren',
     dbUnreadable: (error: string) => `state.db nicht lesbar: ${error}`,
     harnessOk: (file: string) => file,
     harnessMissing: (bin: string) => `${bin} nicht auf dem PATH`,

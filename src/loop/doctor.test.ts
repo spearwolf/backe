@@ -1,4 +1,5 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -15,6 +16,7 @@ import { addRepo } from '../services/repos.ts';
 import { LoopConfigSchema } from './config.ts';
 import { openStateDb } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
+import { m } from './doctor.messages.ts';
 import { runLoopDoctor } from './doctor.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
@@ -113,7 +115,15 @@ describe('loop.config', () => {
     expect(byId(checks, 'loop.config')).toEqual([
       expect.objectContaining({ status: 'fail', hint: 'backe loop init' }),
     ]);
-    expect(checks.map((c) => c.id)).toEqual(['loop.config', 'loop.props', 'loop.db']);
+    expect(checks.map((c) => c.id)).toEqual([
+      'loop.config',
+      'loop.skipped',
+      'loop.props',
+      'loop.db',
+    ]);
+    expect(byId(checks, 'loop.skipped')).toEqual([
+      { id: 'loop.skipped', status: 'warn', detail: m.skippedWithoutConfig },
+    ]);
   });
 
   test('an invalid config fails with the schema message', async () => {
@@ -135,6 +145,22 @@ describe('loop.identities', () => {
     expect(c.detail).not.toContain('bs-w1');
   });
 
+  test('the hint covers every failing role, not only the first', async () => {
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['identities', 'acme', 'bs-w1'], value: undefined },
+      { path: ['identities', 'acme', 'bs-review'], value: undefined },
+      { path: ['identities', 'acme', 'bs-ask'], value: { key: join(bin, 'gone.key') } },
+    ]);
+    const c = await one('loop.identities');
+    expect(c.status).toBe('fail');
+    expect(c.hint).toBe(
+      `${m.identityMissingHint('acme', ['bs-w1', 'bs-review'])}; ${m.keyFileMissingHint('bs-ask')}`,
+    );
+    expect(c.hint).toContain('identities.acme.bs-w1.key');
+    expect(c.hint).toContain('identities.acme.bs-review.key');
+    expect(c.hint).toContain('bs-ask');
+  });
+
   test('a role whose key file is gone fails', async () => {
     await updateUserConfig(b.homes.backeHome, () => [
       { path: ['identities', 'acme', 'bs-ask'], value: { key: join(bin, 'gone.key') } },
@@ -153,37 +179,84 @@ describe('loop.identities', () => {
 });
 
 describe('loop.props', () => {
+  const other: PropDeclaration = { type: 'string', description: 'something else' };
+
+  /** `loop.props` für einen eigenen Backlog ohne Loop-Config, der nur `props` deklariert. */
+  async function propsCheck(props: Record<string, PropDeclaration>): Promise<DoctorCheck> {
+    const own = await testBacklog();
+    const ownCtx = await own.context();
+    await declareProps(ownCtx, props);
+    const checks = await runLoopDoctor({ ctx: await own.context(), homes: own.homes, env: env() });
+    const found = byId(checks, 'loop.props');
+    expect(found).toHaveLength(1);
+    return found[0] as DoctorCheck;
+  }
+
   test('missing and differently declared properties warn and name their keys', async () => {
-    b = await testBacklog();
-    ctx = await b.context();
-    await declareProps(ctx, {
+    const c = await propsCheck({
       'backstube.workflow': BACKSTUBE_PROPS['backstube.workflow'] as PropDeclaration,
-      'backstube.skip': { type: 'string', description: 'something else' },
+      'backstube.skip': other,
     });
-    const c = await one('loop.props');
     expect(c.status).toBe('warn');
     expect(c.detail).toContain('backstube.phase');
     expect(c.detail).toContain('backstube.skip');
     expect(c.detail).not.toContain('backstube.workflow');
+    expect(c.hint).toBe(`${m.propsHint}; ${m.propsDifferHint('backstube.skip')}`);
+  });
+
+  test('missing properties get the hint on admins and init', async () => {
+    const c = await propsCheck({});
+    expect(c.hint).toBe(m.propsHint);
     expect(c.hint).toContain('admins');
-    expect(c.hint).toContain('.backe/backlog.jsonc');
     expect(c.hint).toContain('backe loop init');
+  });
+
+  test('properties declared differently get the hint on a hand edit, not on init', async () => {
+    const c = await propsCheck({ ...BACKSTUBE_PROPS, 'backstube.skip': other });
+    expect(c.status).toBe('warn');
+    expect(c.hint).toBe(m.propsDifferHint('backstube.skip'));
+    expect(c.hint).toContain('.backe/backlog.jsonc');
+    expect(c.hint).not.toContain(m.propsHint);
   });
 });
 
 describe('loop.db', () => {
   const dbFile = () => loopPaths(b.homes, 'acme').stateDb;
 
-  test('no state.db is ok and says it is created on start', async () => {
+  /** Setzt `schema_version` in `kv`; `undefined` löscht den Eintrag. */
+  function setVersion(value: string | undefined): void {
+    const { db } = openStateDb(dbFile());
+    if (value === undefined) db.prepare("DELETE FROM kv WHERE key = 'schema_version'").run();
+    else db.prepare("UPDATE kv SET value = ? WHERE key = 'schema_version'").run(value);
+    db.close();
+  }
+
+  test('no state.db is ok, says it is created on start and stays absent', async () => {
     const c = await one('loop.db');
     expect(c).toMatchObject({ status: 'ok' });
     expect(c.detail).toContain('Start');
+    expect(existsSync(dbFile())).toBe(false);
   });
 
-  test('a current schema is ok', async () => {
+  test('a current schema is ok, and the doctor leaves state.db byte-identical', async () => {
     openStateDb(dbFile()).db.close();
+    const before = await readFile(dbFile());
     const c = await one('loop.db');
     expect(c).toMatchObject({ status: 'ok', detail: `Schema-Version ${SCHEMA_VERSION}` });
+    // Nur die Datei selbst: Ein lesender Zugriff im WAL-Modus darf `-wal` und `-shm` anlegen.
+    expect((await readFile(dbFile())).equals(before)).toBe(true);
+  });
+
+  test.each([
+    ['a schema version that is no whole number', 'x', () => m.dbBadVersion('x')],
+    ['schema version 0 next to the tables', '0', () => m.dbNoVersion],
+    ['no schema version next to the tables', undefined, () => m.dbNoVersion],
+  ])('%s fails, as the start would', async (_name, value, detail) => {
+    setVersion(value);
+    const c = await one('loop.db');
+    expect(c).toEqual({ id: 'loop.db', status: 'fail', detail: detail(), hint: m.dbBrokenHint });
+    // Dasselbe Urteil fällt der Start: `openStateDb` bricht ab.
+    expect(() => openStateDb(dbFile())).toThrow();
   });
 
   test('a newer schema version fails', async () => {

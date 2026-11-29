@@ -65,12 +65,13 @@ async function checkIdentities(
   const known = ctx.userConfig.identities?.[backlog] ?? {};
   const roles = loopRoles(cfg);
   const problems: string[] = [];
-  const hints: string[] = [];
+  const noIdentity: string[] = [];
+  const noKeyFile: string[] = [];
   for (const role of roles) {
     const raw = known[role]?.key;
     if (raw === undefined) {
       problems.push(m.identityMissing(role));
-      hints.push(m.identityMissingHint(backlog, role));
+      noIdentity.push(role);
       continue;
     }
     let key: string;
@@ -82,12 +83,21 @@ async function checkIdentities(
     }
     if (!(await isFile(key, constants.R_OK))) {
       problems.push(m.keyFileMissing(role, key));
-      hints.push(m.keyFileMissingHint(role));
+      noKeyFile.push(role);
     }
   }
-  return problems.length === 0
-    ? check('loop.identities', 'ok', m.identitiesOk(roles.length))
-    : check('loop.identities', 'fail', problems.join('; '), hints[0]);
+  if (problems.length === 0) return check('loop.identities', 'ok', m.identitiesOk(roles.length));
+  // Ein Hinweis für alle Rollen, die etwas brauchen, nicht nur für die erste.
+  const hints = [
+    ...(noIdentity.length === 0 ? [] : [m.identityMissingHint(backlog, noIdentity)]),
+    ...(noKeyFile.length === 0 ? [] : [m.keyFileMissingHint(noKeyFile.join(', '))]),
+  ];
+  return check(
+    'loop.identities',
+    'fail',
+    problems.join('; '),
+    hints.length === 0 ? undefined : hints.join('; '),
+  );
 }
 
 async function checkProps(ctx: ResolvedContext): Promise<DoctorCheck> {
@@ -103,9 +113,17 @@ async function checkProps(ctx: ResolvedContext): Promise<DoctorCheck> {
     return check('loop.props', 'ok', m.propsOk(Object.keys(BACKSTUBE_PROPS).length));
   }
   const parts: string[] = [];
-  if (missing.length > 0) parts.push(m.propsMissing(missing.join(', ')));
-  if (differ.length > 0) parts.push(m.propsDiffer(differ.join(', ')));
-  return check('loop.props', 'warn', parts.join('; '), m.propsHint);
+  const hints: string[] = [];
+  if (missing.length > 0) {
+    parts.push(m.propsMissing(missing.join(', ')));
+    hints.push(m.propsHint);
+  }
+  // Anders deklariert ist ein Hand-Edit (`backe.md §2.24`); `init` ändert vorhandene Keys nicht.
+  if (differ.length > 0) {
+    parts.push(m.propsDiffer(differ.join(', ')));
+    hints.push(m.propsDifferHint(differ.join(', ')));
+  }
+  return check('loop.props', 'warn', parts.join('; '), hints.join('; '));
 }
 
 function checkDb(file: string): DoctorCheck {
@@ -114,19 +132,33 @@ function checkDb(file: string): DoctorCheck {
     db = openStateDbReadOnly(file);
     if (db === undefined) return check('loop.db', 'ok', m.dbMissing);
     try {
-      const found = Number(kvGet(db, 'schema_version') ?? 0);
-      if (found > SCHEMA_VERSION) {
-        return check('loop.db', 'fail', m.dbNewer(found, SCHEMA_VERSION), m.dbNewerHint);
-      }
-      return found < SCHEMA_VERSION
-        ? check('loop.db', 'ok', m.dbOlder(found, SCHEMA_VERSION))
-        : check('loop.db', 'ok', m.dbOk(found));
+      return schemaCheck(kvGet(db, 'schema_version'));
     } finally {
       db.close();
     }
   } catch (error) {
     return check('loop.db', 'fail', m.dbUnreadable(message(error)));
   }
+}
+
+/**
+ * Urteil über `schema_version`, wie `openStateDb` es beim Start fällt: kein ganzzahliger Wert
+ * bricht ab, eine neuere Version auch. Version 0 (oder kein Eintrag) heißt für `openStateDb`
+ * »Schema von vorn aufbauen«; neben vorhandenen Tabellen scheitert das, der Start bricht also ab.
+ * Eine ältere Version ab 1 wird beim Start migriert.
+ */
+function schemaCheck(raw: string | undefined): DoctorCheck {
+  const found = Number(raw ?? 0);
+  if (!Number.isInteger(found) || found < 0) {
+    return check('loop.db', 'fail', m.dbBadVersion(String(raw)), m.dbBrokenHint);
+  }
+  if (found > SCHEMA_VERSION) {
+    return check('loop.db', 'fail', m.dbNewer(found, SCHEMA_VERSION), m.dbNewerHint);
+  }
+  if (found === 0) return check('loop.db', 'fail', m.dbNoVersion, m.dbBrokenHint);
+  return found < SCHEMA_VERSION
+    ? check('loop.db', 'ok', m.dbOlder(found, SCHEMA_VERSION))
+    : check('loop.db', 'ok', m.dbOk(found));
 }
 
 async function checkHarnesses(env: Env, cfg: LoopConfig): Promise<DoctorCheck[]> {
@@ -220,8 +252,9 @@ async function checkNotify(env: Env, cfg: LoopConfig): Promise<DoctorCheck> {
 /**
  * Prüft Config, Identitäten, Properties, Datenbank, Harnesses, Repos und Meldungskommando der
  * Backstube dieses Backlogs. Ohne gültige Config bleiben Properties und Datenbank, die nicht von
- * ihr abhängen. Das Ergebnis trägt dieselbe Form wie `backe doctor`; die Exit-Code-Regel liefert
- * `doctorFailure` aus `services/doctor.ts`.
+ * ihr abhängen, und eine Warnung nennt, was ausgelassen ist. Das Ergebnis trägt dieselbe Form wie
+ * `backe doctor`; die Exit-Code-Regel liefert `doctorFailure` aus `services/doctor.ts`. Die
+ * Datenbank liest der Lauf nur: Eine fehlende `state.db` bleibt fehlend.
  */
 export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck[]> {
   if (input.fix === true) {
@@ -244,6 +277,7 @@ export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck
   }
 
   if (cfg !== undefined) checks.push(await checkIdentities(ctx, homes, cfg));
+  else checks.push(check('loop.skipped', 'warn', m.skippedWithoutConfig));
   checks.push(await checkProps(ctx));
   checks.push(checkDb(paths.stateDb));
   if (cfg !== undefined) {
