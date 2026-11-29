@@ -613,6 +613,7 @@ describe('startOrder: instance', () => {
 
       expect(err.code).toBe('conflict');
       expect(err.hint).toContain('The order is placed');
+      expect(err.hint).toContain('`backe loop status` shows the instance');
       expect(orders()).toEqual([['sprint', 'w47', 'active']]);
     } finally {
       setLocale('de');
