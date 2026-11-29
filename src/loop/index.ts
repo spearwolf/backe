@@ -13,8 +13,10 @@ export {
   startEngine,
   type TickResult,
 } from './engine.ts';
+export type { OrderArgs, OrderTarget } from './orders.ts';
 export { type LoopPaths, loopPaths } from './paths.ts';
 export { type SetPausedInput, setPaused } from './pause.ts';
+export type { Preview, PreviewItem } from './preview.ts';
 export {
   type JournalEvent,
   type LoopState,
@@ -23,3 +25,14 @@ export {
   readLoopInstance,
   readLoopState,
 } from './read-model.ts';
+export type { SetupAsk, SetupStep } from './setup.ts';
+export {
+  type LoopHooks,
+  runService,
+  type ServiceInput,
+  type StartInput,
+  type StartOutcome,
+  type StartUi,
+  startOrder,
+  stopOrder,
+} from './start.ts';
