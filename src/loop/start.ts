@@ -19,11 +19,12 @@ import {
   listMergeJobs,
   listOrders,
   listRuns,
+  OPEN_JOB,
   type OrderRow,
   RECONSTRUCT_KEY,
 } from './db/tables.ts';
 import { type EngineInput, startEngine, type TickResult } from './engine.ts';
-import { instanceStatus } from './instance.ts';
+import { type InstanceStatus, instanceStatus } from './instance.ts';
 import {
   type OrderArgs,
   type OrderTarget,
@@ -34,7 +35,6 @@ import {
 import { loopPaths } from './paths.ts';
 import { readPausedFile } from './pause.ts';
 import { buildPreview, type Preview } from './preview.ts';
-import { OPEN_JOB } from './rules/shared.ts';
 import { runLoop } from './run-loop.ts';
 import { missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 import { m } from './start.messages.ts';
@@ -230,7 +230,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   input.signal.throwIfAborted();
   const { db, fresh } = openStateDb(paths.stateDb);
   let placed: { order: OrderRow; created: boolean };
-  let instance: ReturnType<typeof instanceStatus>;
+  let instance: InstanceStatus;
   try {
     // Wie `startEngine`: Eine neu angelegte `state.db` verlangt die Rekonstruktion der Runs
     // (§2.9.4); sonst sähe die Engine danach eine vorhandene Datei und ließe sie aus.
@@ -243,7 +243,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
 
   const outcome: StartOutcome = { ...shown, ...placed };
   if (instance.running) {
-    return { ...outcome, handedTo: { host: instance.host as string, pid: instance.pid as number } };
+    return { ...outcome, handedTo: { host: instance.host, pid: instance.pid } };
   }
   await loop(input, foregroundDone);
   return outcome;

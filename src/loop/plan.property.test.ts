@@ -2,6 +2,7 @@ import fc from 'fast-check';
 import { arbPlanCase, planCtx } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
+import { OPEN_JOB } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
@@ -30,8 +31,6 @@ function occupancy(s: LoopSnapshot, actions: Action[]): Map<string, number> {
   for (const a of actions) if (a.kind === 'claim') add(a.slot);
   return count;
 }
-
-const OPEN_JOB = ['pending', 'running', 'gated'];
 
 /** Dispatch: Regeln 3.x aus `backstube.md §2.9.3`. */
 const isDispatch = (a: Action) => a.rule.startsWith('3.');
