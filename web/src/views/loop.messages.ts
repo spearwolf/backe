@@ -18,6 +18,7 @@ export const m = catalog({
     resumeRepoTitle: (repo: string) => `Resume ${repo}?`,
     resumeRepoText: (repo: string) => `The merge queues of ${repo} start working again.`,
     resumeRepo: (repo: string) => `Resume ${repo}`,
+    pauseRepo: (repo: string) => `Pause ${repo}`,
     // Seitenleiste
     slots: 'Slots',
     free: 'free',
@@ -128,6 +129,7 @@ export const m = catalog({
     resumeRepoTitle: (repo: string) => `${repo} fortsetzen?`,
     resumeRepoText: (repo: string) => `Die Merge-Queues von ${repo} arbeiten wieder.`,
     resumeRepo: (repo: string) => `${repo} fortsetzen`,
+    pauseRepo: (repo: string) => `${repo} pausieren`,
     slots: 'Slots',
     free: 'frei',
     roleSlot: 'Slot',

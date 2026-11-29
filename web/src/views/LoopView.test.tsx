@@ -107,19 +107,67 @@ test('a paused queue has its own resume button with the repo', async () => {
   expect(call).toHaveBeenCalledExactlyOnceWith('loop_resume', { repo: 'webapp' });
 });
 
+test('a running queue has its own pause button that calls loop_pause with the repo at once', async () => {
+  const user = userEvent.setup();
+  view({
+    state: loopState({
+      queues: [{ repo: 'webapp', target: 'main', paused: false, pending: [] }],
+    }),
+  });
+  const queues = region(m.queues);
+  expect(within(queues).queryByText(m.queuePaused)).toBeNull();
+  await user.click(within(queues).getByRole('button', { name: m.pauseRepo('webapp') }));
+  expect(call).toHaveBeenCalledExactlyOnceWith('loop_pause', { repo: 'webapp' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('a failing queue pause shows the error', async () => {
+  const user = userEvent.setup();
+  call.mockRejectedValue(new Error('boom'));
+  view({
+    state: loopState({
+      queues: [{ repo: 'webapp', target: 'main', paused: false, pending: [] }],
+    }),
+  });
+  await user.click(within(region(m.queues)).getByRole('button', { name: m.pauseRepo('webapp') }));
+  expect(await within(region(m.queues)).findByRole('alert')).toBeTruthy();
+});
+
+test('with everything paused a queue has neither pause nor resume', () => {
+  view({
+    state: loopState({
+      paused: { all: true, repos: [] },
+      queues: [{ repo: 'webapp', target: 'main', paused: true, pending: [] }],
+    }),
+  });
+  const queues = region(m.queues);
+  expect(within(queues).getByText(m.queuePaused)).toBeTruthy();
+  expect(within(queues).queryByRole('button')).toBeNull();
+});
+
+test('the queue pause and resume texts exist in English and German', () => {
+  expect(m.pauseRepo('webapp')).toBe('Pause webapp');
+  setLocale('de');
+  expect(m.pauseRepo('webapp')).toBe('webapp pausieren');
+});
+
 test('without write access there are no buttons', () => {
   view({
     canWrite: false,
     state: loopState({
-      paused: { all: true, repos: ['webapp'] },
-      queues: [{ repo: 'webapp', target: 'main', paused: true, pending: [] }],
+      paused: { all: false, repos: ['webapp'] },
+      queues: [
+        { repo: 'webapp', target: 'main', paused: true, pending: [] },
+        { repo: 'api', target: 'main', paused: false, pending: [] },
+      ],
     }),
   });
-  expect(within(status()).getByText(m.pausedAll)).toBeTruthy();
+  expect(within(status()).getByText(m.pausedRepos('webapp'))).toBeTruthy();
   expect(within(region(m.queues)).getByText(m.queuePaused)).toBeTruthy();
   expect(screen.queryByRole('button', { name: m.pause })).toBeNull();
   expect(screen.queryByRole('button', { name: m.resume })).toBeNull();
   expect(screen.queryByRole('button', { name: m.resumeRepo('webapp') })).toBeNull();
+  expect(screen.queryByRole('button', { name: m.pauseRepo('api') })).toBeNull();
 });
 
 test('a free slot says free; a held one shows issue, phase, harness, times', () => {

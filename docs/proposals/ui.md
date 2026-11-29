@@ -1,6 +1,6 @@
 # backe ui — lokale Web-Oberfläche für ein Backlog
 
-> **Status: in Umsetzung.** Gebaut ist alles aus §2, auch der Tab Loop (§2.18) gegen das Lesemodell der Backstube (BS §2.14), bis auf den Knopf Pause je Queue (§2.18, »Notbremse«). Merge-Queues, Triage und Merge-Freigaben zeigt der Tab, sobald die Backstube sie liefert (BS §6). Das Ziel für den Tab Loop aus §2.17 ist verfehlt (§4.3). Offen sind außerdem zwei Entscheidungen in §4.1 (Backlog-Config aus der UI, Fehlertexte in der UI-Sprache), der Wunsch an BK in §4.2 und der spätere Ausbau in §4.3.
+> **Status: in Umsetzung.** Gebaut ist alles aus §2, auch der Tab Loop (§2.18) gegen das Lesemodell der Backstube (BS §2.14). Merge-Queues, Triage und Merge-Freigaben zeigt der Tab, sobald die Backstube sie liefert (BS §6). Das Ziel für den Tab Loop aus §2.17 ist verfehlt (§4.3). Offen sind außerdem zwei Entscheidungen in §4.1 (Backlog-Config aus der UI, Fehlertexte in der UI-Sprache), der Wunsch an BK in §4.2 und der spätere Ausbau in §4.3.
 > Bezug: Adapter über den Service-Layer von BK (`backe.md`), vor allem BK §2.14 (Kontext), §2.16 (Schreibpfad und Sync), §2.18 (Ausgabe), §2.19 (MCP als Vorbild des Adapters), §2.22–§2.24 (Abhängigkeiten, Sub-Issues, Properties); für den Tab Loop das Lesemodell der Backstube (`backstube.md` §2.14).
 > Skizzen: [`layout-tabs.png`](../assets/layout-tabs.png), [`backlog.png`](../assets/backlog.png), [`board.png`](../assets/board.png), [`issue-details.png`](../assets/issue-details.png), [`settings.png`](../assets/settings.png).
 
@@ -42,7 +42,7 @@ Die UI ist gescheitert, auch wenn alles technisch funktioniert, wenn …
 
 ## 1. Ist-Zustand
 
-`backe ui` ist gebaut wie in §2 beschrieben: Server in `src/ui/`, Tool-Katalog in `src/tools/`, Frontend in `web/`, gebaut nach `dist/ui/`. Den Tab Loop speisen das Lesemodell und die Notbremse aus `src/loop/`, die der Server nur per `await import()` lädt; im Frontend ist er ein eigener Chunk. Die Notbremse pausiert dort nur alles; Weiter gibt es für alles und je pausierter Queue. Der Commit in `state.db` braucht im Benchmark 834 ms bis zur Anzeige statt ≤ 500 ms (§2.17, §4.3).
+`backe ui` ist gebaut wie in §2 beschrieben: Server in `src/ui/`, Tool-Katalog in `src/tools/`, Frontend in `web/`, gebaut nach `dist/ui/`. Den Tab Loop speisen das Lesemodell und die Notbremse aus `src/loop/`, die der Server nur per `await import()` lädt; im Frontend ist er ein eigener Chunk. Die Notbremse pausiert und setzt fort für alles und je Queue. Der Commit in `state.db` braucht im Benchmark 834 ms bis zur Anzeige statt ≤ 500 ms (§2.17, §4.3).
 
 ## 2. Soll-Zustand
 
@@ -404,7 +404,7 @@ Der Tab zeigt den Zustand der Backstube (BS) für dieses Backlog, live: was läu
 - **Liste:** dieselben Issues als Tabelle (ID, Titel, Phase, Status, Slot, Runde, Marken), sortierbar, als zugängliche Alternative zum Graphen wie der Baum in §2.9.5. Graph oder Liste steht je Backlog im `localStorage`.
 - **Seitenleiste:**
   - **Slots:** je Slot, Reviewer und Triage das gehaltene Issue mit Phase, Runtime, Laufzeit und Alter des letzten Heartbeats, dazu der Link zur Session (`backstube.session`); ein freier Slot heißt »frei«.
-  - **Merge-Queues:** je Repo und Ziel-Branch der laufende Job mit seinem Schritt nach BS §2.6.3 (`4/6 verify`), Art (`issue`, `docs`, `sprint`, `revert`), Basis-Commit und Laufzeit des Verify; darunter die wartenden Jobs in Reihenfolge und der letzte Merge. Eine pausierte Queue trägt die Marke »pausiert« und einen eigenen Knopf Weiter.
+  - **Merge-Queues:** je Repo und Ziel-Branch der laufende Job mit seinem Schritt nach BS §2.6.3 (`4/6 verify`), Art (`issue`, `docs`, `sprint`, `revert`), Basis-Commit und Laufzeit des Verify; darunter die wartenden Jobs in Reihenfolge und der letzte Merge. Eine pausierte Queue trägt die Marke »pausiert«; eine nicht pausierte Queue hat einen eigenen Knopf Pause, eine durch ihr Repo pausierte einen Knopf Weiter (bei globaler Pause hebt die Statuszeile die Pause auf).
   - **Braucht dich:** eskalierte Issues, Issues auf `stalled`, offene Entscheidungen an `human` aus der Backstube, Merge-Freigaben (`backstube.merge: manual` ohne Freigabe) und Issues, die der Loop auf `on_hold` gesetzt hat, jeweils mit dem Grund aus dem Lesemodell und einem Link auf den Issue-Tab.
 - **Journal:** die Einträge aus BS §2.9.2, neueste oben, je Zeile Zeit, Aktion, Issue, Phase, auslösende Regel und Ergebnis. Ein Klick auf einen Knoten filtert das Journal auf dieses Issue. Der Client hält die letzten 500 Einträge, ältere lädt »Mehr« über `GET …/loop/journal`.
 - **Details eines Knotens** (Seitenpanel, schließbar): die Phasenläufe mit Start, Ende, Slot, Harness und Ergebnis, die Runden mit Art und Fingerprint, die Prozessfragen (`backstube.choices`), Links auf Issue-Tab, Session und die Feedback-Anhänge (BS §2.7.1).

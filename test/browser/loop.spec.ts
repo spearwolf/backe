@@ -144,6 +144,19 @@ test('pauses at once and resumes after the dialog', async ({ app, loop }) => {
   expect(pausedIn(loop)).toEqual({ all: false, repos: [] });
 });
 
+test('pauses a merge queue on its own, without a dialog', async ({ app, loop }) => {
+  await openLoopTab(app);
+  const queue = region(app, 'Merge queues')
+    .getByRole('listitem')
+    .filter({ hasText: `${REPO} → main` });
+
+  await queue.getByRole('button', { name: `Pause ${REPO}` }).click();
+  await expect(queue.getByRole('button', { name: `Resume ${REPO}` })).toBeVisible();
+  await expect(queue.getByRole('button', { name: `Pause ${REPO}` })).toHaveCount(0);
+  await expect(app.getByRole('dialog')).toHaveCount(0);
+  expect(pausedIn(loop)).toEqual({ all: false, repos: [REPO] });
+});
+
 test('resumes a paused merge queue on its own', async ({ app, loop }) => {
   kvSet(loop.db, 'paused', JSON.stringify({ all: false, repos: [REPO] }));
   await openLoopTab(app);
