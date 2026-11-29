@@ -1,5 +1,5 @@
-import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 
 /** Handler für einen eingehenden Request; der Rückgabewert wird zum `result` der Antwort. */
 export type RpcHandler = (params: unknown) => Promise<unknown>;
@@ -45,24 +45,51 @@ export class RpcPeer {
     this.output = output;
     // Schreibfehler (Agent-Prozess tot) dürfen nie als unbehandeltes Event hochkommen.
     output.on('error', () => undefined);
-    const lines = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
-    lines.on('line', (line) => this.onLine(line));
+    // Zeilen werden ausschließlich an `\n` getrennt: `node:readline` trennte auch an U+2028/U+2029,
+    // die `JSON.stringify` in Strings unescaped lässt, und würde gültige Nachrichten zerreißen.
+    const decoder = new StringDecoder('utf8');
+    let buffer = '';
+    const flushLines = (final: boolean) => {
+      let i = buffer.indexOf('\n');
+      while (i >= 0) {
+        this.onLine(buffer.slice(0, i).replace(/\r$/, ''));
+        buffer = buffer.slice(i + 1);
+        i = buffer.indexOf('\n');
+      }
+      if (final && buffer.length > 0) this.onLine(buffer.replace(/\r$/, ''));
+    };
+    input.on('data', (chunk: Buffer | string) => {
+      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+      flushLines(false);
+    });
     this.closed = new Promise<void>((resolve) => {
-      lines.on('close', () => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        buffer += decoder.end();
+        flushLines(true);
         this.isClosed = true;
         for (const p of this.pending.values()) p.reject(new RpcError(-32000, 'connection closed'));
         this.pending.clear();
         resolve();
-      });
+      };
+      input.on('end', finish);
+      input.on('close', finish);
     });
   }
 
   request<T>(method: string, params: unknown): Promise<T> {
-    if (this.isClosed) return Promise.reject(new RpcError(-32000, 'connection closed'));
+    if (this.isClosed || this.outputDead()) {
+      return Promise.reject(new RpcError(-32000, 'connection closed'));
+    }
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (value: never) => void, reject });
-      this.send({ jsonrpc: '2.0', id, method, params });
+      if (!this.send({ jsonrpc: '2.0', id, method, params })) {
+        this.pending.delete(id);
+        reject(new RpcError(-32000, 'connection closed'));
+      }
     });
   }
 
@@ -78,12 +105,18 @@ export class RpcPeer {
     this.notificationHandlers.set(method, handler);
   }
 
-  private send(message: object): void {
-    if (this.output.destroyed || this.output.writableEnded) return;
+  private outputDead(): boolean {
+    return this.output.destroyed || this.output.writableEnded;
+  }
+
+  /** Schreibt eine Zeile; `false`, wenn der Output tot ist oder das Schreiben sofort scheiterte. */
+  private send(message: object): boolean {
+    if (this.outputDead()) return false;
     try {
       this.output.write(`${JSON.stringify(message)}\n`);
+      return true;
     } catch {
-      // Die Gegenseite ist weg; `closed` meldet das über das Ende von `input`.
+      return false;
     }
   }
 
@@ -97,7 +130,7 @@ export class RpcPeer {
     if (typeof msg !== 'object' || msg === null) return;
     const m = msg as Incoming;
     if (typeof m.method === 'string') {
-      if (m.id === undefined || m.id === null) this.notificationHandlers.get(m.method)?.(m.params);
+      if (m.id === undefined || m.id === null) this.dispatchNotification(m.method, m.params);
       else void this.answer(m.id, m.method, m.params);
       return;
     }
@@ -108,6 +141,15 @@ export class RpcPeer {
     if (m.error)
       pending.reject(new RpcError(m.error.code ?? -32603, m.error.message ?? '', m.error.data));
     else pending.resolve(m.result as never);
+  }
+
+  /** Ein werfender Notification-Handler darf weder den Prozess noch das Lesen der Leitung treffen. */
+  private dispatchNotification(method: string, params: unknown): void {
+    try {
+      Promise.resolve(this.notificationHandlers.get(method)?.(params)).catch(() => undefined);
+    } catch {
+      // Notifications haben keine Antwort, an die ein Fehler gehen könnte.
+    }
   }
 
   private async answer(id: number | string, method: string, params: unknown): Promise<void> {

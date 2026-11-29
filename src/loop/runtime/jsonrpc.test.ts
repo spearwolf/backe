@@ -1,4 +1,4 @@
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { RpcError, RpcPeer } from './jsonrpc.ts';
 
@@ -171,5 +171,60 @@ describe('RpcPeer', () => {
     expect(() => peer.notify('n', {})).not.toThrow();
     input.end();
     await peer.closed;
+  });
+
+  it('übersteht einen werfenden Notification-Handler (synchron und als Rejection)', async () => {
+    const { peer, input, nextLine } = raw();
+    const rejections: unknown[] = [];
+    const onRejection = (e: unknown) => rejections.push(e);
+    process.on('unhandledRejection', onRejection);
+    peer.onNotification('sync', () => {
+      throw new Error('sync kaputt');
+    });
+    peer.onNotification('async', async () => {
+      throw new Error('async kaputt');
+    });
+    peer.onRequest('f', async () => 'ok');
+    input.write('{"jsonrpc":"2.0","method":"sync"}\n');
+    input.write('{"jsonrpc":"2.0","method":"async"}\n');
+    input.write('{"jsonrpc":"2.0","id":1,"method":"f"}\n');
+    expect(JSON.parse(await nextLine())).toMatchObject({ id: 1, result: 'ok' });
+    await new Promise((r) => setImmediate(r));
+    process.off('unhandledRejection', onRejection);
+    expect(rejections).toEqual([]);
+  });
+
+  it('weist einen Request auf einem toten Output sofort mit -32000 ab', async () => {
+    const { peer, output } = raw();
+    output.destroy();
+    await expect(peer.request('m', {})).rejects.toMatchObject({ code: -32000 });
+  });
+
+  it('behält U+2028 und U+2029 in Strings als eine Zeile, eingehend wie ausgehend', async () => {
+    const { peer, input, chunks, nextLine } = raw();
+    const text = 'a b c';
+    peer.onRequest('echo', async (p) => p);
+    input.write(`{"jsonrpc":"2.0","id":1,"method":"echo","params":"${text}"}\n`);
+    expect(JSON.parse(await nextLine())).toMatchObject({ id: 1, result: text });
+    expect(chunks.join('').split('\n')).toHaveLength(2);
+  });
+
+  it('schluckt Fehler eines Outputs, dessen write wirft oder einen error meldet', async () => {
+    const throwing = new Writable({
+      write() {
+        throw new Error('write kaputt');
+      },
+    });
+    const peer = new RpcPeer(new PassThrough(), throwing);
+    expect(() => peer.notify('n', {})).not.toThrow();
+    const failing = new Writable({
+      write(_chunk, _enc, cb) {
+        cb(new Error('async kaputt'));
+      },
+    });
+    const peer2 = new RpcPeer(new PassThrough(), failing);
+    peer2.notify('n', {});
+    await new Promise((r) => failing.once('error', r));
+    expect(peer2).toBeDefined();
   });
 });
