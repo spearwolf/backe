@@ -58,7 +58,7 @@ export function rewriteCollisions(
  * `<kind>:<subjekt>` je Subjekt einer Operation, die keine Issue-Operation ist: `project.mv` nennt
  * beide Pfade, `project.rm` mit `reassign` auch das Ziel. `repo.add` ohne Namen nennt den Namen,
  * den die Ableitung aus der URL ohne Kollision vergibt; aufgezeichnet trägt die Operation ihn ja.
- * `props.declare` nennt je deklarierten Key `config.props.<key>`: Nur eine spätere Deklaration
+ * `props.declare` nennt je deklarierten Key `config:props.<key>`: Nur eine spätere Deklaration
  * desselben Keys folgt einer abgelegten, eine andere nicht (backe.md §2.24).
  */
 function entityKeysOf(op: Operation): string[] {
@@ -86,7 +86,7 @@ function entityKeysOf(op: Operation): string[] {
     case 'entity.edit':
       return [`${op.kind}:${op.key}`];
     case 'props.declare':
-      return Object.keys(op.props).map((key) => `config.props.${key}`);
+      return Object.keys(op.props).map((key) => `config:props.${key}`);
     default:
       return [];
   }

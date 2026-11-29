@@ -554,6 +554,6 @@ describe('props.declare', () => {
     const err = catchErr(() => applyOperation(remote.snapshot, local.recorded, ctx()));
     expect(isViolation(err)).toBe(true);
     expect(err.code).toBe('conflict');
-    expect(taintKeys([local.recorded], [])).toEqual(['config.props.backstube.skip']);
+    expect(taintKeys([local.recorded], [])).toEqual(['config:props.backstube.skip']);
   });
 });
