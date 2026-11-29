@@ -4,6 +4,7 @@ import { BackeError, type ErrorCode } from '../core/errors.ts';
 import { setLocale } from '../i18n/locale.ts';
 import { openMemoryStateDb } from './db/open.ts';
 import { listOrders, setOrderState } from './db/tables.ts';
+import { m } from './orders.messages.ts';
 import {
   type OrderArgs,
   type OrderTarget,
@@ -53,8 +54,9 @@ describe('resolveOrderTarget', () => {
     expect(resolveOrderTarget(ctxWith(ctxSprint), s, args)).toEqual(expected);
   });
 
-  it.each<[string, string | undefined, OrderArgs, ErrorCode, RegExp]>([
-    ['no argument and no context sprint', undefined, {}, 'usage', /--sprint/],
+  it.each<[string, string | undefined, OrderArgs, ErrorCode, RegExp | (() => string)]>([
+    ['no argument and no context sprint', undefined, {}, 'usage', () => m.noTarget],
+    ['an empty context sprint', '', {}, 'usage', () => m.noTarget],
     ['a name that is sprint and issue', undefined, { ref: I(2) }, 'ambiguous', /--issue/],
     ['a name that matches nothing', undefined, { ref: 'nope' }, 'not_found', /nope/],
     ['an unknown --sprint', undefined, { sprint: 'nope' }, 'not_found', /nope/],
@@ -70,13 +72,26 @@ describe('resolveOrderTarget', () => {
       /ab/,
     ],
     ['an unknown project', undefined, { project: 'x/y' }, 'not_found', /x\/y/],
-    ['ref and project together', undefined, { ref: 'w47', project: 'a/b' }, 'usage', /Ziel/],
-    ['--sprint and --issue together', undefined, { sprint: 'w47', issue: I(1) }, 'usage', /Ziel/],
-    ['--target sprint', undefined, { ref: 'w47', target: 'sprint' }, 'usage', /sprint/],
+    [
+      'ref and project together',
+      undefined,
+      { ref: 'w47', project: 'a/b' },
+      'usage',
+      () => m.twoTargets('ref', 'project'),
+    ],
+    [
+      '--sprint and --issue together',
+      undefined,
+      { sprint: 'w47', issue: I(1) },
+      'usage',
+      () => m.twoTargets('sprint', 'issue'),
+    ],
+    ['--target sprint', undefined, { ref: 'w47', target: 'sprint' }, 'usage', () => m.targetSprint],
   ])('rejects %s', (_name, ctxSprint, args, code, text) => {
     const err = failure(() => resolveOrderTarget(ctxWith(ctxSprint), s, args));
     expect(err.code).toBe(code);
-    expect(`${err.message} ${err.hint ?? ''}`).toMatch(text);
+    if (typeof text === 'function') expect(err.message).toBe(text());
+    else expect(`${err.message} ${err.hint ?? ''}`).toMatch(text);
   });
 
   it('names the hint in English when the locale is en', () => {
