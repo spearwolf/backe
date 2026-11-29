@@ -13,7 +13,7 @@ import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
 import type { Operation, OpOf } from '../ops/operation.ts';
-import { type ClaimDeps, claimIssue, nextClaim } from '../services/claim.ts';
+import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
 import { listIssues } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
@@ -490,6 +490,13 @@ async function claim(
   return new Skipped('no_candidate');
 }
 
+/**
+ * »Slot gleich Identität« braucht genau einen Gewinner (`backstube.md §2.9.3`, `backe.md
+ * §2.16.5`): Die Slots claimen blockierend mit Push, auch im Modus `manual`, sonst sähe ein Slot
+ * den nur lokalen Claim des anderen nie und claimte dasselbe Issue.
+ */
+const BLOCKING: ClaimOptions = { sync: 'always' };
+
 /** Gründe der Ops-Schicht, aus denen ein Claim-Kandidat übergangen wird. */
 const PASSED_OVER = ['occupied', 'not_claimable'];
 
@@ -511,7 +518,7 @@ async function claimIn(
   if (order.kind === 'issue') {
     for (const candidate of await issueCandidates(ctx, order, a, deps)) {
       try {
-        const outcome = await claimIssue(ctx, candidate, deps.sync);
+        const outcome = await claimIssue(ctx, candidate, deps.sync, BLOCKING);
         const { snapshot } = await openSnapshot(ctx);
         const issue = snapshot.issues.get(candidate)?.data;
         if (issue !== undefined) return { issue, fresh: outcome.commit !== undefined };
@@ -528,7 +535,7 @@ async function claimIn(
     ...(order.level === 'top' ? { level: 'top' as const } : {}),
   };
   try {
-    const next = await nextClaim(ctx, q, deps.sync);
+    const next = await nextClaim(ctx, q, deps.sync, BLOCKING);
     return { issue: next.issue, fresh: !next.resumed };
   } catch (error) {
     if (error instanceof BackeError && error.code === 'not_found') return undefined;

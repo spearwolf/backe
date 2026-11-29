@@ -30,6 +30,14 @@ export type ClaimOutcome = WriteOutcome & { local?: 'no_remote' | 'manual'; push
 
 export type ClaimDeps = SyncDeps & WriteDeps;
 
+/**
+ * `sync: 'always'` claimt blockierend mit Push, auch wenn der wirksame Modus `manual` ist: für
+ * Aufrufer, die genau einen Gewinner brauchen (die Backstube, `backstube.md §2.9.3`). Ohne Remote
+ * bleibt der Claim trotzdem lokal. Ohne Angabe gilt der Modus, wie für `issue claim` und
+ * `next --claim`.
+ */
+export type ClaimOptions = { sync?: 'mode' | 'always' };
+
 /** Versuche von `next --claim`, bis es aufgibt. */
 const MAX_ATTEMPTS = 5;
 
@@ -52,10 +60,10 @@ type Setup = {
 
 /**
  * Arbeitskopie (bei Bedarf geklont) und ob der Claim nur lokal geht: ohne Git-Remote
- * `sync.remote` oder im wirksamen Modus `manual`. Warnungen und Hinweise eines frischen Klons
+ * `sync.remote` oder im wirksamen Modus `manual`, außer mit `sync: 'always'`. Warnungen und Hinweise eines frischen Klons
  * kommen mit.
  */
-async function claimSetup(ctx: ResolvedContext): Promise<Setup> {
+async function claimSetup(ctx: ResolvedContext, opts: ClaimOptions): Promise<Setup> {
   const { handle, workingCopy } = requireWriter(ctx);
   const cloned = (await exists(join(workingCopy, BACKLOG_CONFIG)))
     ? undefined
@@ -66,7 +74,9 @@ async function claimSetup(ctx: ResolvedContext): Promise<Setup> {
   if ((await syncRemote(wc, config.sync.remote)) === undefined) {
     return { ...base, local: 'no_remote' };
   }
-  if (effectiveMode(ctx, config) === 'manual') return { ...base, local: 'manual' };
+  if (opts.sync !== 'always' && effectiveMode(ctx, config) === 'manual') {
+    return { ...base, local: 'manual' };
+  }
   return base;
 }
 
@@ -113,8 +123,9 @@ async function claimWith(
   ctx: ResolvedContext,
   select: (s: BacklogSnapshot, actor: string) => string,
   deps: ClaimDeps,
+  opts: ClaimOptions,
 ): Promise<ClaimOutcome> {
-  const setup = await claimSetup(ctx);
+  const setup = await claimSetup(ctx, opts);
   const claim = (s: BacklogSnapshot, actor: string) => ({
     op: 'issue.claim' as const,
     id: select(s, actor),
@@ -190,8 +201,9 @@ export async function claimIssue(
   ctx: ResolvedContext,
   ref: string,
   deps: ClaimDeps = {},
+  opts: ClaimOptions = {},
 ): Promise<ClaimOutcome> {
-  return claimWith(ctx, (s) => resolveIssueRef(s, ref), deps);
+  return claimWith(ctx, (s) => resolveIssueRef(s, ref), deps, opts);
 }
 
 function isLost(err: unknown): boolean {
@@ -209,6 +221,7 @@ export async function nextClaim(
   ctx: ResolvedContext,
   q: NextQuery,
   deps: ClaimDeps = {},
+  opts: ClaimOptions = {},
 ): Promise<NextOutcome & { claim: ClaimOutcome; attempts: string[] }> {
   nextActor(ctx);
   const attempts: string[] = [];
@@ -219,7 +232,7 @@ export async function nextClaim(
       return picked.next.issue.id;
     };
     try {
-      const claim = await claimWith(ctx, select, deps);
+      const claim = await claimWith(ctx, select, deps, opts);
       const next = picked.next as NextOutcome;
       attempts.push(next.issue.id);
       // Gewählt wurde vor dem Claim; ausgegeben wird das Issue, wie es jetzt dasteht.

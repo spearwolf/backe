@@ -34,7 +34,7 @@ export type LoopFixture = {
 const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
 
 /**
- * Backlog mit Remote, den Rollen der Backstube, geschriebener `config.jsonc`, geöffneter
+ * Backlog mit Remote (ohne `remote: false`), den Rollen der Backstube, geschriebener `config.jsonc`, geöffneter
  * `state.db`, Fake-Runtime und `deps()` für die Engine.
  */
 export async function loopFixture(
@@ -42,9 +42,11 @@ export async function loopFixture(
     slots?: string[];
     limits?: Partial<LoopConfig['limits']>;
     script?: (spec: SpawnSpec) => FakeStep;
+    /** Ohne Remote syncen die Arbeitskopien über den lokalen Hub (`backe.md §2.16.1`). */
+    remote?: boolean;
   } = {},
 ): Promise<LoopFixture> {
-  const b = await testBacklog({ remote: true });
+  const b = await testBacklog({ remote: opts.remote ?? true });
   const owner = await b.context();
   for (const handle of ROLES) await createAgent(owner, { handle });
   const paths = loopPaths(b.homes, owner.backlog.value);
