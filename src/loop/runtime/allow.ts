@@ -28,7 +28,7 @@ export type DenyRule = {
   subcommands?: readonly string[];
   /** Subkommando, gesperrt, sofern sein erstes Argument nicht auf `allowedFirstArg` passt. */
   guarded?: { subcommand: string; allowedFirstArg: RegExp };
-  /** Subkommando, gesperrt bei einem dieser Flags (Kurzflags auch gebündelt, etwa `-fd`). */
+  /** Subkommando, gesperrt bei einem dieser Flags (Kurzflags auch gebündelt, Langflags auch abgekürzt). */
   flagged?: { subcommand: string; flags: readonly string[] };
 };
 
@@ -36,8 +36,15 @@ export type DenyRule = {
 export const DENY: readonly DenyRule[] = [
   { program: 'sudo' },
   { program: 'git', options: ['-C', '--git-dir', '--work-tree'] },
-  { program: 'git', subcommands: ['push', 'checkout', 'switch', 'update-ref', 'worktree'] },
-  { program: 'git', guarded: { subcommand: 'config', allowedFirstArg: /^(--get|--list$|-l$)/ } },
+  {
+    program: 'git',
+    subcommands: ['push', 'checkout', 'switch', 'update-ref', 'symbolic-ref', 'send-pack'],
+  },
+  { program: 'git', guarded: { subcommand: 'worktree', allowedFirstArg: /^list$/ } },
+  {
+    program: 'git',
+    guarded: { subcommand: 'config', allowedFirstArg: /^(get$|--get|--list$|-l$)/ },
+  },
   {
     program: 'git',
     flagged: {
@@ -47,7 +54,29 @@ export const DENY: readonly DenyRule[] = [
   },
 ];
 
-/** Globale git-Optionen, die das nächste Token als Wert verbrauchen. */
+/** Umgebungsvariablen, die git auf andere Verzeichnisse, Konfigurationen oder Programme umlenken. */
+const DENY_ENV =
+  /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_EXEC_PATH|GIT_CONFIG.*)$/;
+/** Umgebungsvariablen, die beliebige Programme unterschieben können. */
+const UNSAFE_ENV = /^(PATH|LD_.*|NODE_OPTIONS)$/;
+
+/** Globale git-Optionen ohne Wert. */
+const GIT_FLAGS = new Set([
+  '-p',
+  '-P',
+  '--paginate',
+  '--no-pager',
+  '--bare',
+  '--no-replace-objects',
+  '--literal-pathspecs',
+  '--glob-pathspecs',
+  '--noglob-pathspecs',
+  '--icase-pathspecs',
+  '--no-optional-locks',
+  '--no-advice',
+  '--exec-path',
+]);
+/** Globale git-Optionen mit Wert (getrennt oder als `--name=wert`). */
 const GIT_OPTIONS_WITH_VALUE = new Set([
   '-c',
   '-C',
@@ -62,12 +91,8 @@ const GIT_OPTIONS_WITH_VALUE = new Set([
 const READ_KINDS = new Set(['read', 'search']);
 const WRITE_KINDS = new Set(['edit', 'delete', 'move']);
 
-/** Operatoren, die ein Shell-Kommando in Teilkommandos zerlegen (auch ein einzelnes `&`). */
-const SPLIT = /[;&|\n\r]|`|\$\(|<\(|>\(/g;
-/** Konstrukte, die sich nicht verlässlich zerlegen lassen. */
-const SUBSTITUTION = /`|\$\(|<\(|>\(/;
-/** Die einzigen Umleitungen, die erlaubt bleiben. */
-const SAFE_REDIRECT = /\s(?:2>&1|2?>\/dev\/null)(?=\s|$|[;&|])/g;
+/** Die einzigen Umleitungen, die erlaubt bleiben; steht am Tokenanfang. */
+const SAFE_REDIRECT = /^(?:[12]?>[ \t]*\/dev\/null|&>[ \t]*\/dev\/null|2>&1)(?=\s|$|[;&|])/;
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -93,6 +118,7 @@ export function viewOf(params: unknown): PermissionView {
     const value = rawInput[key];
     if (typeof value === 'string') paths.add(value);
   }
+  paths.delete('');
   view.paths = [...paths];
 
   const name = typeof call.name === 'string' ? call.name : '';
@@ -127,56 +153,171 @@ function matchesAny(entries: readonly string[], prefix: string, text: string): b
   return entries.some((e) => e.startsWith(prefix) && globMatch(e.slice(prefix.length), text));
 }
 
-/** Zerlegt ein Kommando an den Shell-Operatoren, ohne die erlaubten Umleitungen. */
-function segments(command: string): string[] {
-  return command
-    .replace(SAFE_REDIRECT, ' ')
-    .split(SPLIT)
-    .map((s) => s.trim())
-    .filter(Boolean);
+/** Ein Teilkommando in Normalform: Tokens ohne Quotes, ohne `env` und `VAR=wert` vorn. */
+type Part = { tokens: string[]; assignments: string[] };
+type Parsed = { parts: Part[]; unsafe: boolean };
+
+function finishPart(tokens: string[]): Part {
+  const assignments: string[] = [];
+  let afterEnv = false;
+  for (;;) {
+    const first = tokens[0] ?? '';
+    const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(first);
+    if (first === 'env') afterEnv = true;
+    else if (afterEnv && first.startsWith('-')) afterEnv = true;
+    else if (assignment) assignments.push(assignment[1] ?? '');
+    else break;
+    tokens.shift();
+  }
+  return { tokens, assignments };
 }
 
-/** Normalform eines Teilkommandos: Tokens ohne Quotes, ohne `VAR=wert` und `env` vorn. */
-function tokensOf(segment: string): string[] {
-  const tokens = segment
-    .split(/\s+/)
-    .map((t) => t.replace(/['"\\()]/g, ''))
-    .filter(Boolean);
-  while (tokens[0] === 'env' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? '')) tokens.shift();
-  return tokens;
+/**
+ * Zerlegt ein Kommando quote-bewusst an `;`, `&`, `|` und Zeilenumbrüchen. In einfachen Quotes ist
+ * alles wörtlich, in doppelten alles außer Substitutionen. `unsafe` meldet, was sich nicht
+ * verlässlich prüfen lässt: Substitutionen, Klammern, Umleitungen außer den erlaubten, offene Quotes.
+ */
+function parse(command: string): Parsed {
+  const parts: Part[] = [];
+  let tokens: string[] = [];
+  let cur = '';
+  let inToken = false;
+  let unsafe = false;
+  let quote: '"' | "'" | undefined;
+
+  const endToken = () => {
+    if (inToken) tokens.push(cur);
+    cur = '';
+    inToken = false;
+  };
+  const endSegment = () => {
+    endToken();
+    if (tokens.length > 0) parts.push(finishPart(tokens));
+    tokens = [];
+  };
+
+  let i = 0;
+  while (i < command.length) {
+    const c = command.charAt(i);
+    const rest = command.slice(i);
+    if (quote === "'") {
+      if (c === "'") quote = undefined;
+      else cur += c;
+      i++;
+      continue;
+    }
+    const substitution = c === '`' || rest.startsWith('$(') || (!quote && /^[<>]\(/.test(rest));
+    if (substitution) {
+      // Der Inhalt zählt als eigenes Teilkommando, damit die Sperrliste ihn sieht.
+      unsafe = true;
+      endSegment();
+      quote = undefined;
+      i += c === '`' ? 1 : 2;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '\\' && i + 1 < command.length) {
+        cur += command.charAt(i + 1);
+        i += 2;
+        continue;
+      }
+      if (c === '"') quote = undefined;
+      else cur += c;
+      i++;
+      continue;
+    }
+    if (!inToken) {
+      const redirect = SAFE_REDIRECT.exec(rest);
+      if (redirect) {
+        i += redirect[0].length;
+        continue;
+      }
+    }
+    if (c === '\\') {
+      const next = command.charAt(i + 1);
+      if (next === '\n') endToken();
+      else if (next) {
+        cur += next;
+        inToken = true;
+      }
+      i += 2;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      inToken = true;
+      i++;
+    } else if (c === '\n' || c === '\r' || c === ';' || c === '&' || c === '|') {
+      endSegment();
+      i++;
+    } else if (/[<>(){}]/.test(c)) {
+      unsafe = true;
+      endToken();
+      i++;
+    } else if (/\s/.test(c)) {
+      endToken();
+      i++;
+    } else {
+      cur += c;
+      inToken = true;
+      i++;
+    }
+  }
+  if (quote) unsafe = true;
+  endSegment();
+  return { parts, unsafe };
 }
 
-type GitCall = { options: string[]; subcommand?: string; args: string[] };
+type GitCall = { options: string[]; configKeys: string[]; subcommand?: string; args: string[] };
 
-function parseGit(tokens: readonly string[]): GitCall {
+/** Liest die globalen Optionen vor dem Subkommando; eine unbekannte Option meldet `unknown`. */
+function parseGit(tokens: readonly string[]): GitCall & { unknown: boolean } {
   const options: string[] = [];
+  const configKeys: string[] = [];
+  let unknown = false;
   let i = 1;
   while (i < tokens.length && (tokens[i] ?? '').startsWith('-')) {
     const tok = tokens[i] ?? '';
-    options.push(tok.split('=')[0] ?? tok);
-    i += GIT_OPTIONS_WITH_VALUE.has(tok) ? 2 : 1;
+    const name = tok.split('=')[0] ?? tok;
+    options.push(name);
+    if (GIT_OPTIONS_WITH_VALUE.has(name)) {
+      const value = tok.includes('=') ? tok.slice(name.length + 1) : (tokens[i + 1] ?? '');
+      if (name === '-c' || name === '--config-env') configKeys.push(value);
+      i += tok.includes('=') ? 1 : 2;
+    } else {
+      if (!GIT_FLAGS.has(tok) && name !== '--exec-path') unknown = true;
+      i++;
+    }
   }
-  return { options, subcommand: tokens[i], args: tokens.slice(i + 1) };
+  return { options, configKeys, unknown, subcommand: tokens[i], args: tokens.slice(i + 1) };
+}
+
+function hasFlag(args: readonly string[], flags: readonly string[]): boolean {
+  const long = flags.filter((f) => f.startsWith('--'));
+  return args.some((arg) => {
+    if (flags.includes(arg)) return true;
+    if (arg.startsWith('--')) {
+      const name = arg.split('=')[0] ?? arg;
+      return name.length >= 3 && long.some((f) => f.startsWith(name));
+    }
+    return /^-[^-]/.test(arg) && [...arg.slice(1)].some((c) => flags.includes(`-${c}`));
+  });
 }
 
 function violates(rule: DenyRule, tokens: readonly string[]): boolean {
   if (path.basename(tokens[0] ?? '') !== rule.program) return false;
   if (!rule.options && !rule.subcommands && !rule.guarded && !rule.flagged) return true;
   const git = parseGit(tokens);
+  // Unbekannte globale Optionen können Verzeichnisse oder Programme umlenken: fail-closed.
+  if (git.unknown || git.configKeys.some((k) => /^alias\./i.test(k))) return true;
   if (rule.options?.some((o) => git.options.includes(o))) return true;
   if (rule.subcommands?.includes(git.subcommand ?? '')) return true;
   if (rule.guarded && rule.guarded.subcommand === git.subcommand) {
     return !rule.guarded.allowedFirstArg.test(git.args[0] ?? '');
   }
-  if (rule.flagged && rule.flagged.subcommand === git.subcommand) {
-    const flags = rule.flagged.flags;
-    return git.args.some(
-      (arg) =>
-        flags.includes(arg) ||
-        (/^-[^-]/.test(arg) && [...arg.slice(1)].some((c) => flags.includes(`-${c}`))),
-    );
-  }
-  return false;
+  return (
+    !!rule.flagged &&
+    rule.flagged.subcommand === git.subcommand &&
+    hasFlag(git.args, rule.flagged.flags)
+  );
 }
 
 function isUnder(root: string, target: string): boolean {
@@ -189,11 +330,14 @@ export function decide(view: PermissionView, input: AllowInput): Decision {
   const { allow, cwd, addDirs } = input;
   const command =
     view.kind === 'execute' && view.command !== undefined ? view.command.trim() : undefined;
-  const parts = command === undefined ? [] : segments(command).map(tokensOf);
+  const parsed = command === undefined ? { parts: [], unsafe: true } : parse(command);
 
-  if (parts.some((tokens) => DENY.some((rule) => violates(rule, tokens)))) {
-    return { allow: false, reason: 'denylist' };
-  }
+  const denied = parsed.parts.some(
+    (part) =>
+      part.assignments.some((a) => DENY_ENV.test(a)) ||
+      DENY.some((rule) => violates(rule, part.tokens)),
+  );
+  if (denied) return { allow: false, reason: 'denylist' };
 
   const roots = READ_KINDS.has(view.kind)
     ? [cwd, ...addDirs]
@@ -203,10 +347,10 @@ export function decide(view: PermissionView, input: AllowInput): Decision {
   if (roots) {
     const resolvedRoots = roots.map((r) => path.resolve(r));
     // Ohne erkennbaren Pfad ist eine Schreibanfrage nicht prüfbar.
-    if (WRITE_KINDS.has(view.kind) && view.paths.length === 0) {
+    if (WRITE_KINDS.has(view.kind) && !view.paths.some(Boolean)) {
       return { allow: false, reason: 'outside_workdir' };
     }
-    for (const p of view.paths) {
+    for (const p of view.paths.filter(Boolean)) {
       if (p.startsWith('~')) return { allow: false, reason: 'outside_workdir' };
       const target = path.resolve(cwd, p);
       if (!resolvedRoots.some((r) => isUnder(r, target)))
@@ -220,16 +364,16 @@ export function decide(view: PermissionView, input: AllowInput): Decision {
       : { allow: false, reason: 'not_listed' };
   }
   if (view.kind === 'execute') {
-    // Substitutionen und fremde Umleitungen lassen sich nicht verlässlich prüfen.
-    const unsafe =
-      command === undefined ||
-      SUBSTITUTION.test(command) ||
-      /[<>]/.test(command.replace(SAFE_REDIRECT, ' '));
-    return !unsafe &&
-      parts.length > 0 &&
-      parts.every((tokens) => matchesAny(allow, 'execute:', tokens.join(' ')))
-      ? { allow: true }
-      : { allow: false, reason: 'not_listed' };
+    const listed =
+      !parsed.unsafe &&
+      parsed.parts.length > 0 &&
+      parsed.parts.every(
+        (part) =>
+          part.tokens.length > 0 &&
+          !part.assignments.some((a) => UNSAFE_ENV.test(a)) &&
+          matchesAny(allow, 'execute:', part.tokens.join(' ')),
+      );
+    return listed ? { allow: true } : { allow: false, reason: 'not_listed' };
   }
   return allow.includes(view.kind) ? { allow: true } : { allow: false, reason: 'not_listed' };
 }
