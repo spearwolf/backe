@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import type { LoopJournalPageJson, LoopJson } from './api.ts';
 import { sendJson } from './http.ts';
 import { m } from './read-api.messages.ts';
@@ -19,11 +20,24 @@ function noConfig(backlog: string): BackeError {
   return new BackeError('not_found', m.noLoopConfig(backlog), { hint: m.noLoopConfigHint });
 }
 
-/** `GET …/loop`: Zustand wie `loop status`; ohne Loop-Config 404 `not_found`. */
-export async function sendLoop(res: ServerResponse, ctx: ResolvedContext): Promise<void> {
+/**
+ * `GET …/loop`: Zustand wie `loop status`; ohne Loop-Config 404 `not_found`. Läuft für das Backlog
+ * ein Live-Watcher, nimmt das Lesemodell dessen Snapshot (`snapshot`), statt das Backlog neu zu
+ * laden (`ui.md` §2.4.1 Punkt 6).
+ */
+export async function sendLoop(
+  res: ServerResponse,
+  ctx: ResolvedContext,
+  snapshot?: BacklogSnapshot,
+): Promise<void> {
   const { readLoopState } = await loadLoop();
   const backlog = ctx.backlog.value;
-  const state: LoopJson | undefined = await readLoopState({ homes: ctx.homes, backlog, ctx });
+  const state: LoopJson | undefined = await readLoopState({
+    homes: ctx.homes,
+    backlog,
+    ctx,
+    ...(snapshot === undefined ? {} : { snapshot }),
+  });
   if (state === undefined) throw noConfig(backlog);
   sendJson(res, 200, state);
 }

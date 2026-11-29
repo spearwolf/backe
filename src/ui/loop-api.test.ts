@@ -4,7 +4,14 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import { startUi, type UiHarness } from '../../test/helpers/ui.ts';
 import { journalSkip } from '../loop/journal.ts';
+import { openSnapshot } from '../services/read.ts';
 import type { StartInput } from './context.ts';
+
+// Durchreichender Spy: zeigt, ob `GET …/loop` das Backlog selbst lädt.
+vi.mock('../services/read.ts', async (original) => {
+  const mod = await original<typeof import('../services/read.ts')>();
+  return { ...mod, openSnapshot: vi.fn(mod.openSnapshot) };
+});
 
 let f: LoopFixture;
 let ui: UiHarness;
@@ -47,6 +54,24 @@ describe('GET /api/b/<b>/loop', () => {
     });
     expect(status.code).toBe(0);
     expect([res.status, res.json()]).toEqual([200, JSON.parse(status.stdout)]);
+  });
+
+  test('with a live watcher it takes the backlog from its snapshot and loads nothing', async () => {
+    vi.mocked(openSnapshot).mockClear();
+    expect((await ui.get('/api/b/acme/loop')).status).toBe(200);
+    // Ohne Event-Stream läuft kein Watcher: Das Lesemodell lädt das Backlog selbst.
+    expect(openSnapshot).toHaveBeenCalledTimes(1);
+
+    const stream = await ui.events('/api/b/acme/events');
+    try {
+      await stream.until((frames) => frames.some((x) => x.event === 'loop'));
+      vi.mocked(openSnapshot).mockClear();
+      const res = await ui.get('/api/b/acme/loop');
+      expect([res.status, res.json().scope]).toEqual([200, []]);
+      expect(openSnapshot).not.toHaveBeenCalled();
+    } finally {
+      stream.close();
+    }
   });
 
   test('without config.jsonc answers not_found', async () => {

@@ -392,6 +392,11 @@ export class LiveBacklog {
     return this.#rev;
   }
 
+  /** Der zuletzt ausgelieferte Backlog-Snapshot (`ui.md` §2.4.2). */
+  get snapshot(): BacklogSnapshot {
+    return this.#snapshot;
+  }
+
   get head(): string {
     return this.#head;
   }
@@ -761,6 +766,11 @@ export class LiveHub {
       if (this.#live.get(backlog) === started) this.#live.delete(backlog);
     });
     return started;
+  }
+
+  /** Der Backlog-Snapshot des laufenden Watchers; ohne laufenden Watcher `undefined`. */
+  snapshotOf(backlog: string): BacklogSnapshot | undefined {
+    return this.#current.get(backlog)?.snapshot;
   }
 
   /** `rev` des laufenden Watchers, sonst der letzte gemerkte, sonst 0. */
