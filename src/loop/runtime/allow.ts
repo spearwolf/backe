@@ -29,7 +29,9 @@ export type DenyRule = {
   /** Subkommando, gesperrt, sofern sein erstes Argument nicht auf `allowedFirstArg` passt. */
   guarded?: { subcommand: string; allowedFirstArg: RegExp };
   /** Subkommando, gesperrt bei einem dieser Flags (Kurzflags auch gebündelt, Langflags auch abgekürzt). */
-  flagged?: { subcommand: string; flags: readonly string[] };
+  flagged?: { subcommand: string; flags: readonly string[]; valueFlags?: readonly string[] };
+  /** Subkommandos, gesperrt, sobald ein Argument einen Doppelpunkt enthält (Refspec, schreibt Refs). */
+  refspecs?: readonly string[];
 };
 
 /** Feste Sperrliste: gilt vor jeder Allowlist, damit der Ziel-Branch nie angefasst wird (§2.8 Punkt 3). */
@@ -43,15 +45,25 @@ export const DENY: readonly DenyRule[] = [
   { program: 'git', guarded: { subcommand: 'worktree', allowedFirstArg: /^list$/ } },
   {
     program: 'git',
-    guarded: { subcommand: 'config', allowedFirstArg: /^(get$|--get|--list$|-l$)/ },
+    guarded: { subcommand: 'config', allowedFirstArg: /^(get$|list$|--get|--list$|-l$)/ },
   },
   {
     program: 'git',
     flagged: {
       subcommand: 'branch',
       flags: ['-f', '--force', '-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy'],
+      valueFlags: [
+        '--sort',
+        '--format',
+        '--contains',
+        '--no-contains',
+        '--merged',
+        '--no-merged',
+        '--points-at',
+      ],
     },
   },
+  { program: 'git', refspecs: ['fetch', 'pull'] },
 ];
 
 /** Umgebungsvariablen, die git auf andere Verzeichnisse, Konfigurationen oder Programme umlenken. */
@@ -59,6 +71,9 @@ const DENY_ENV =
   /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_EXEC_PATH|GIT_CONFIG.*)$/;
 /** Umgebungsvariablen, die beliebige Programme unterschieben können. */
 const UNSAFE_ENV = /^(PATH|LD_.*|NODE_OPTIONS)$/;
+
+/** Scope-Flags von `git config`, die das lesende Muster nicht ändern. */
+const CONFIG_SCOPES = new Set(['--global', '--local', '--system', '--worktree']);
 
 /** Globale git-Optionen ohne Wert. */
 const GIT_FLAGS = new Set([
@@ -91,6 +106,8 @@ const GIT_OPTIONS_WITH_VALUE = new Set([
 const READ_KINDS = new Set(['read', 'search']);
 const WRITE_KINDS = new Set(['edit', 'delete', 'move']);
 
+/** Wie `SAFE_REDIRECT`, aber unmittelbar hinter einem Wort (`git status>/dev/null`). */
+const SAFE_REDIRECT_IN_TOKEN = /^>[ \t]*\/dev\/null(?=\s|$|[;&|])/;
 /** Die einzigen Umleitungen, die erlaubt bleiben; steht am Tokenanfang. */
 const SAFE_REDIRECT = /^(?:[12]?>[ \t]*\/dev\/null|&>[ \t]*\/dev\/null|2>&1)(?=\s|$|[;&|])/;
 
@@ -154,22 +171,31 @@ function matchesAny(entries: readonly string[], prefix: string, text: string): b
 }
 
 /** Ein Teilkommando in Normalform: Tokens ohne Quotes, ohne `env` und `VAR=wert` vorn. */
-type Part = { tokens: string[]; assignments: string[] };
+type Part = { tokens: string[]; assignments: string[]; unsafe: boolean };
 type Parsed = { parts: Part[]; unsafe: boolean };
 
 function finishPart(tokens: string[]): Part {
   const assignments: string[] = [];
+  let unsafe = false;
   let afterEnv = false;
+  let optionsDone = false;
   for (;;) {
     const first = tokens[0] ?? '';
     const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(first);
-    if (first === 'env') afterEnv = true;
-    else if (afterEnv && first.startsWith('-')) afterEnv = true;
-    else if (assignment) assignments.push(assignment[1] ?? '');
+    if (first === 'env' && !afterEnv) afterEnv = true;
+    else if (afterEnv && !optionsDone && first === '--') optionsDone = true;
+    else if (afterEnv && !optionsDone && (first === '-i' || first === '--ignore-environment')) {
+      // keine Wirkung auf das Programm
+    } else if (afterEnv && !optionsDone && first === '-u') tokens.shift();
+    else if (afterEnv && !optionsDone && first.startsWith('-')) {
+      // Andere Optionen (etwa `--chdir`, `-C`) ändern Verzeichnis oder Programm.
+      unsafe = true;
+      break;
+    } else if (assignment) assignments.push(assignment[1] ?? '');
     else break;
     tokens.shift();
   }
-  return { tokens, assignments };
+  return { tokens, assignments, unsafe };
 }
 
 /**
@@ -206,6 +232,12 @@ function parse(command: string): Parsed {
       i++;
       continue;
     }
+    if (!quote && c === '$' && /^\$['"]/.test(rest)) {
+      // ANSI-C- und Locale-Quoting kodieren Zeichen, die der Scanner nicht auflöst.
+      unsafe = true;
+      i++;
+      continue;
+    }
     const substitution = c === '`' || rest.startsWith('$(') || (!quote && /^[<>]\(/.test(rest));
     if (substitution) {
       // Der Inhalt zählt als eigenes Teilkommando, damit die Sperrliste ihn sieht.
@@ -217,7 +249,7 @@ function parse(command: string): Parsed {
     }
     if (quote === '"') {
       if (c === '\\' && i + 1 < command.length) {
-        cur += command.charAt(i + 1);
+        if (command.charAt(i + 1) !== '\n') cur += command.charAt(i + 1);
         i += 2;
         continue;
       }
@@ -226,8 +258,8 @@ function parse(command: string): Parsed {
       i++;
       continue;
     }
-    if (!inToken) {
-      const redirect = SAFE_REDIRECT.exec(rest);
+    {
+      const redirect = (inToken ? SAFE_REDIRECT_IN_TOKEN : SAFE_REDIRECT).exec(rest);
       if (redirect) {
         i += redirect[0].length;
         continue;
@@ -235,8 +267,9 @@ function parse(command: string): Parsed {
     }
     if (c === '\\') {
       const next = command.charAt(i + 1);
-      if (next === '\n') endToken();
-      else if (next) {
+      if (next === '\n') {
+        // Zeilenfortsetzung: beide Zeichen entfallen, das Token läuft weiter.
+      } else if (next) {
         cur += next;
         inToken = true;
       }
@@ -283,16 +316,22 @@ function parseGit(tokens: readonly string[]): GitCall & { unknown: boolean } {
       if (name === '-c' || name === '--config-env') configKeys.push(value);
       i += tok.includes('=') ? 1 : 2;
     } else {
-      if (!GIT_FLAGS.has(tok) && name !== '--exec-path') unknown = true;
+      if (!GIT_FLAGS.has(tok)) unknown = true;
       i++;
     }
   }
   return { options, configKeys, unknown, subcommand: tokens[i], args: tokens.slice(i + 1) };
 }
 
-function hasFlag(args: readonly string[], flags: readonly string[]): boolean {
+function hasFlag(
+  args: readonly string[],
+  flags: readonly string[],
+  valueFlags: readonly string[] = [],
+): boolean {
   const long = flags.filter((f) => f.startsWith('--'));
-  return args.some((arg) => {
+  // Der Wert eines Flags wie `--sort -committerdate` ist kein Flag.
+  const checked = args.filter((_, i) => !valueFlags.includes(args[i - 1] ?? ''));
+  return checked.some((arg) => {
     if (flags.includes(arg)) return true;
     if (arg.startsWith('--')) {
       const name = arg.split('=')[0] ?? arg;
@@ -304,19 +343,29 @@ function hasFlag(args: readonly string[], flags: readonly string[]): boolean {
 
 function violates(rule: DenyRule, tokens: readonly string[]): boolean {
   if (path.basename(tokens[0] ?? '') !== rule.program) return false;
-  if (!rule.options && !rule.subcommands && !rule.guarded && !rule.flagged) return true;
+  if (!rule.options && !rule.subcommands && !rule.guarded && !rule.flagged && !rule.refspecs) {
+    return true;
+  }
   const git = parseGit(tokens);
   // Unbekannte globale Optionen können Verzeichnisse oder Programme umlenken: fail-closed.
-  if (git.unknown || git.configKeys.some((k) => /^alias\./i.test(k))) return true;
+  if (
+    git.unknown ||
+    git.configKeys.some((k) => /^(alias\.|include\.|includeif\.|core\.hookspath)/i.test(k))
+  )
+    return true;
   if (rule.options?.some((o) => git.options.includes(o))) return true;
   if (rule.subcommands?.includes(git.subcommand ?? '')) return true;
   if (rule.guarded && rule.guarded.subcommand === git.subcommand) {
-    return !rule.guarded.allowedFirstArg.test(git.args[0] ?? '');
+    const first = git.args.find((a) => !CONFIG_SCOPES.has(a)) ?? '';
+    return !rule.guarded.allowedFirstArg.test(first);
+  }
+  if (rule.refspecs?.includes(git.subcommand ?? '') && git.args.some((a) => a.includes(':'))) {
+    return true;
   }
   return (
     !!rule.flagged &&
     rule.flagged.subcommand === git.subcommand &&
-    hasFlag(git.args, rule.flagged.flags)
+    hasFlag(git.args, rule.flagged.flags, rule.flagged.valueFlags)
   );
 }
 
@@ -370,6 +419,7 @@ export function decide(view: PermissionView, input: AllowInput): Decision {
       parsed.parts.every(
         (part) =>
           part.tokens.length > 0 &&
+          !part.unsafe &&
           !part.assignments.some((a) => UNSAFE_ENV.test(a)) &&
           matchesAny(allow, 'execute:', part.tokens.join(' ')),
       );
