@@ -372,6 +372,61 @@ describe('push of the setup', () => {
     ]);
   });
 
+  test('a push whose round shelves a setup commit as a conflict aborts before the config', async () => {
+    b = await testBacklog({ remote: true });
+    ctx = await b.context();
+    const remote = b.remote as string;
+    // Ein anderer Host hat `backstube` schon angelegt und gepusht; dieser Host weiß davon nichts.
+    const before = await revParse(b.root, 'HEAD');
+    await executeWrite(ctx, {
+      kind: 'op',
+      op: {
+        op: 'user.add',
+        handle: 'backstube',
+        name: 'backstube',
+        kind: 'agent',
+        operator: 'spw',
+        keys: [(await testKey('other-host')).line],
+      },
+    });
+    await git(['push', '-q', remote, 'HEAD:refs/heads/main'], { cwd: b.root });
+    await git(['reset', '-q', '--hard', before], { cwd: b.root });
+    ctx = await b.context();
+
+    const err = await catchErrAsync(() =>
+      runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn }),
+    );
+
+    expect(err.code).toBe('sync');
+    expect(err.message).toBe(m.setupNotPushed(1));
+    expect(err.hint).toContain('backe sync status');
+    expect(await readLoopConfig(configFile())).toBeUndefined();
+  });
+
+  test('commits the remote already has are no failure: the round pushes nothing and the setup goes on', async () => {
+    b = await testBacklog({ remote: true });
+    ctx = await b.context();
+    const remote = b.remote as string;
+    await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn });
+    await rm(configFile());
+    // Per URL gepusht: Der Remote-Tracking-Ref und `upstream` bleiben zurück, gezählt wird 1.
+    await executeWrite(ctx, { kind: 'op', op: { op: 'issue.create', title: 'A' } });
+    await git(['push', '-q', remote, 'HEAD:refs/heads/main'], { cwd: b.root });
+
+    const { steps } = await runSetup({
+      ctx,
+      homes: b.homes,
+      repos: [],
+      ask: fakeAsk(),
+      sync: noSpawn,
+    });
+
+    expect(steps.slice(-2).map((x) => [x.step, x.status, x.detail])).toEqual([
+      ['push', 'skipped', m.setupOnRemote],
+      ['config', 'done', expect.any(String)],
+    ]);
+  });
+
   test('without a remote the commits stay local and the step says so', async () => {
     const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
     expect(byStep(steps, 'push').map((x) => [x.status, x.detail])).toEqual([

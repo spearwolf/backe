@@ -186,12 +186,18 @@ async function setupHarness(
   return { path: ['harnesses', harness], value: { runtime: 'acp', command } };
 }
 
+/** Ungepushte Commits der Arbeitskopie und ihr Remote, wie `backe sync status` sie zählt. */
+const pending = (ctx: ResolvedContext, sync: SyncDeps | undefined) =>
+  syncStatus(ctx, sync?.lock === undefined ? {} : { lock: sync.lock });
+
 /**
  * Blockierende Sync-Runde nach den Writes der Einrichtung, auch im Modus `manual`: Die
  * Arbeitskopien der Rollen klonen vom Hub (§2.2, §2.9.3), die Engine startet also erst mit
  * gepushten Identitäten. Sie läuft, solange die Arbeitskopie dem Remote Commits voraus hat, auch
  * wenn sie ein abgebrochener Lauf geschrieben hat. Ohne Remote meldet sie das nur, wenn dieser
- * Lauf geschrieben hat (`wrote`). Ein Fehler bricht die Einrichtung ab, bevor die Config entsteht.
+ * Lauf geschrieben hat (`wrote`). Ein Fehler der Runde bricht die Einrichtung ab, bevor die Config
+ * entsteht, ebenso eine Runde, die Commits in die Konfliktablage legt oder nichts pusht, solange
+ * danach noch etwas ungepusht ist; ohne Push und ohne Rest trug das Remote den Stand schon.
  */
 async function pushSetup(
   ctx: ResolvedContext,
@@ -199,17 +205,20 @@ async function pushSetup(
   wrote: boolean,
   emit: Emit,
 ): Promise<void> {
-  const { remote, unpushed } = await syncStatus(
-    ctx,
-    sync?.lock === undefined ? {} : { lock: sync.lock },
-  );
+  const { remote, unpushed } = await pending(ctx, sync);
   if (remote === undefined) {
     if (wrote) emit('push', 'skipped', m.setupNoRemote);
     return;
   }
   if (unpushed === 0) return;
-  await syncNow(ctx, sync);
-  emit('push', 'done', m.setupPushed);
+  const round = await syncNow(ctx, sync);
+  const pushed = round.pushed !== undefined;
+  if (round.conflicts.length > 0 || (!pushed && (await pending(ctx, sync)).unpushed > 0)) {
+    throw new BackeError('sync', m.setupNotPushed(round.conflicts.length), {
+      hint: 'backe sync status',
+    });
+  }
+  emit('push', pushed ? 'done' : 'skipped', pushed ? m.setupPushed : m.setupOnRemote);
 }
 
 async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undefined> {
