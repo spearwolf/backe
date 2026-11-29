@@ -1,5 +1,4 @@
-import { mkdir, rmdir } from 'node:fs/promises';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join } from 'node:path';
 import { type ParseError, parse, printParseErrorCode } from 'jsonc-parser';
 import { writeFileAtomic } from '../context/atomic-write.ts';
 import { withFileLock } from '../context/lock.ts';
@@ -22,23 +21,27 @@ function parseText(text: string, file: string): { value: unknown } | { syntax: s
 }
 
 /**
- * Entfernt die Verzeichnisse von `dir` aufwärts bis einschließlich `created`, solange sie leer
- * sind. `rmdir` lässt ein nicht leeres Verzeichnis stehen, etwa wenn ein paralleler Aufruf dort
- * inzwischen geschrieben hat.
+ * Neuer Text und geparste Config nach `sets`. Ein Syntaxfehler von `current` ist `validation`
+ * mit Zeile, ein Edit, der erst die Syntax zerstört, `unexpected`, ein Schemafehler `validation`.
  */
-async function removeCreated(dir: string, created: string): Promise<void> {
-  const depth = relative(created, dir)
-    .split(sep)
-    .filter((s) => s !== '').length;
-  let current = dir;
-  for (let i = 0; i <= depth; i++) {
-    try {
-      await rmdir(current);
-    } catch {
-      return;
-    }
-    current = dirname(current);
+function nextConfig(
+  current: string | undefined,
+  sets: readonly ConfigSet[],
+  file: string,
+): { text: string; config: LoopConfig } {
+  if (current !== undefined) {
+    const read = parseText(current, file);
+    if ('syntax' in read) throw new BackeError('validation', read.syntax);
   }
+  let text = current ?? '{}\n';
+  // Wie die User-Config: nur die betroffene Stelle ändert sich (`modify` formatiert den Vorgänger neu).
+  for (const { path, value } of sets) text = applyConfigEdit(text, path, value);
+  const parsed = parseText(text, file);
+  // Der Ausgangstext war lesbar, also hat der Edit die Syntax zerstört, nicht der User.
+  if ('syntax' in parsed) throw new BackeError('unexpected', m.editNotApplied(file));
+  const result = LoopConfigSchema.safeParse(parsed.value);
+  if (!result.success) throw schemaError(file, result.error);
+  return { text, config: result.data };
 }
 
 /**
@@ -46,37 +49,20 @@ async function removeCreated(dir: string, created: string): Promise<void> {
  * anzufassen (`backstube.md §2.3.5`), und liefert die geparste Config mit angewandten Defaults.
  * Ein Syntaxfehler der vorhandenen Datei oder ein Ergebnis, das `LoopConfigSchema` nicht besteht,
  * ist `validation`; zerstört erst ein Edit die Syntax, ist das `unexpected`. In jedem dieser Fälle
- * bleibt die Datei, wie sie ist, und Verzeichnisse, die erst dieser Aufruf angelegt hat, werden
- * wieder entfernt. Lesen, Ändern und Schreiben laufen unter dem Lock `config.lock` neben der
- * Datei; geschrieben wird per `writeFileAtomic`.
+ * bleibt die Datei, wie sie ist. Lesen, Ändern und Schreiben laufen unter dem Lock `config.lock`
+ * neben der Datei, der das Verzeichnis anlegt; geschrieben wird per `writeFileAtomic`.
  */
 export async function updateLoopConfig(
   file: string,
   sets: readonly ConfigSet[],
 ): Promise<LoopConfig> {
-  const dir = dirname(file);
-  // Der Lock liegt neben der Datei und braucht das Verzeichnis schon vor der Prüfung.
-  const created = await mkdir(dir, { recursive: true });
-  try {
-    return await withFileLock(join(dir, 'config.lock'), async () => {
-      const current = await readConfigText(file);
-      if (current !== undefined) {
-        const read = parseText(current, file);
-        if ('syntax' in read) throw new BackeError('validation', read.syntax);
-      }
-      let text = current ?? '{}\n';
-      // Wie die User-Config: nur die betroffene Stelle ändert sich (`modify` formatiert den Vorgänger neu).
-      for (const { path, value } of sets) text = applyConfigEdit(text, path, value);
-      const parsed = parseText(text, file);
-      // Die Datei war lesbar, also hat der Edit die Syntax zerstört, nicht der User.
-      if ('syntax' in parsed) throw new BackeError('unexpected', m.editNotApplied(file));
-      const result = LoopConfigSchema.safeParse(parsed.value);
-      if (!result.success) throw schemaError(file, result.error);
-      await writeFileAtomic(file, text);
-      return result.data;
-    });
-  } catch (error) {
-    if (created !== undefined) await removeCreated(dir, created);
-    throw error;
-  }
+  // Fehlt die Datei, wird vorab ohne Lock geprüft: Scheitert schon das, entsteht kein Verzeichnis,
+  // das wieder abzuräumen wäre und unter einem wartenden Aufruf verschwinden könnte. Scheitert
+  // die Prüfung erst unter dem Lock, hat ein anderer die Datei inzwischen angelegt.
+  if ((await readConfigText(file)) === undefined) nextConfig(undefined, sets, file);
+  return withFileLock(join(dirname(file), 'config.lock'), async () => {
+    const { text, config } = nextConfig(await readConfigText(file), sets, file);
+    await writeFileAtomic(file, text);
+    return config;
+  });
 }

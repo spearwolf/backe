@@ -85,13 +85,25 @@ test('several sets land in one write and leave no temp file behind', async () =>
   expect(await readdir(dir)).toEqual(['config.jsonc']);
 });
 
-test('a violating set in a missing directory removes the directories it created', async () => {
+test('a violating set in a missing directory creates no directory', async () => {
   const base = await tempDir();
   const file = join(base, 'loop', 'demo', 'config.jsonc');
   await expect(updateLoopConfig(file, [{ path: ['slots'], value: [] }])).rejects.toMatchObject({
     code: 'validation',
   });
   expect(await readdir(base)).toEqual([]);
+});
+
+test('a failing and a valid call on a missing directory: the valid one writes', async () => {
+  const base = await tempDir();
+  const file = join(base, 'loop', 'config.jsonc');
+  const [failed, written] = await Promise.allSettled([
+    updateLoopConfig(file, [{ path: ['slots'], value: [] }]),
+    updateLoopConfig(file, [{ path: ['human'], value: 'spw' }]),
+  ]);
+  expect(failed).toMatchObject({ status: 'rejected', reason: { code: 'validation' } });
+  expect(written).toMatchObject({ status: 'fulfilled', value: { human: 'spw' } });
+  expect(await readdir(join(base, 'loop'))).toEqual(['config.jsonc']);
 });
 
 test('a directory that existed before stays after a failed call', async () => {
