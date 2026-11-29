@@ -71,6 +71,35 @@ handle('session/set_mode', () => ({}));
 
 peer.onNotification('session/cancel', (params) => record('session/cancel', params));
 
+// Mithören für alles, was kein Handler protokolliert: unbekannte Notifications und Requests,
+// die der Peer mit -32601 beantwortet.
+const handledRequests = new Set([
+  'initialize',
+  'session/new',
+  'session/set_mode',
+  'session/prompt',
+]);
+let tap = '';
+process.stdin.on('data', (chunk: Buffer | string) => {
+  tap += chunk.toString();
+  for (let i = tap.indexOf('\n'); i >= 0; i = tap.indexOf('\n')) {
+    const line = tap.slice(0, i);
+    tap = tap.slice(i + 1);
+    let m: { id?: unknown; method?: unknown; params?: unknown };
+    try {
+      m = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof m !== 'object' || m === null || typeof m.method !== 'string') continue;
+    if (m.id === undefined || m.id === null) {
+      if (m.method !== 'session/cancel') record(m.method, m.params);
+    } else if (!handledRequests.has(m.method)) {
+      record(m.method, m.params, { error: { code: -32601 } });
+    }
+  }
+});
+
 const options = [
   { optionId: 'allow-once', name: 'Yes', kind: 'allow_once' },
   { optionId: 'allow-with-updates', name: 'Yes, always', kind: 'allow_always' },
@@ -100,6 +129,18 @@ async function callMcp(call: NonNullable<FakeTurn['mcp']>[number]) {
 }
 
 peer.onRequest('session/prompt', async (raw) => {
+  try {
+    return await runPrompt(raw);
+  } catch (error) {
+    // Sonst wäre ein Fehler im Fake nur ein nacktes -32603 ohne Spur.
+    const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    process.stderr.write(`fake-acp-agent: ${message}\n`);
+    record('error', { method: 'session/prompt', message });
+    throw error;
+  }
+});
+
+async function runPrompt(raw: unknown): Promise<unknown> {
   const params = raw as { sessionId: string };
   // Vor jeder Aktion protokolliert: `mid_turn` beendet den Prozess, bevor eine Antwort existiert.
   record('session/prompt', params);
@@ -147,7 +188,7 @@ peer.onRequest('session/prompt', async (raw) => {
   const result = { stopReason: t.stopReason ?? 'end_turn' };
   record('session/prompt', params, result);
   return result;
-});
+}
 
 // Schließt der Client die Leitung, endet der Agent; sonst hielte ihn nichts am Leben.
 void peer.closed.then(() => process.exit(0));

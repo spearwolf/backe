@@ -19,6 +19,7 @@ afterEach(() => {
     }
   }
   for (const pid of extraPids.splice(0)) {
+    if (pid <= 0) continue; // `kill(0)` träfe die eigene Prozessgruppe.
     try {
       process.kill(pid, 'SIGKILL');
     } catch {
@@ -85,6 +86,7 @@ test('initialize und session/new liefern die Formen des echten Adapters', async 
     await peer.request('session/set_mode', { sessionId: s.sessionId, modeId: 'default' }),
   ).toEqual({});
   await expect(peer.request('nope', {})).rejects.toMatchObject({ code: -32601 });
+  peer.notify('custom/ping', { n: 1 });
   child.stdin.end();
   await exited;
   const rec = await readRecord(record);
@@ -93,6 +95,8 @@ test('initialize und session/new liefern die Formen des echten Adapters', async 
     additionalDirectories: ['/a'],
     cwd: '/w',
   });
+  expect(rec.find((r) => r.method === 'nope')?.result).toMatchObject({ error: { code: -32601 } });
+  expect(rec.find((r) => r.method === 'custom/ping')?.params).toEqual({ n: 1 });
   expect(rec.find((r) => r.method === 'session/set_mode')?.params).toMatchObject({
     modeId: 'default',
   });
@@ -223,9 +227,9 @@ test("child: 'sleep' startet sleep in der Gruppe des Fake und schreibt die PID",
   const { sessionId } = await newSession(peer);
   await peer.request('session/prompt', { sessionId, prompt: [] });
   const entry = (await readRecord(record)).find((r) => r.method === 'child');
-  const pid = (entry?.params as { pid: number } | undefined)?.pid ?? 0;
-  extraPids.push(pid);
+  const pid = (entry?.params as { pid: number } | undefined)?.pid;
   expect(pid).toBeGreaterThan(0);
+  if (pid !== undefined && pid > 0) extraPids.push(pid);
   expect(pid).not.toBe(child.pid);
   child.stdin.end();
   await exited;
@@ -261,4 +265,19 @@ test('ignoreSigterm überlebt SIGTERM; SIGKILL beendet', async () => {
   expect(await peer.request('session/set_mode', { sessionId, modeId: 'default' })).toEqual({});
   child.kill('SIGKILL');
   expect(await exited).toBeNull();
+});
+
+test('ein Fehler im Turn steht im Record und auf stderr-Pfad, die Anfrage scheitert', async () => {
+  const { peer, child, exited, record } = await start({
+    turns: [{ mcp: [{ server: 'fehlt', tool: 't', args: {} }] }],
+  });
+  await init(peer);
+  const { sessionId } = await newSession(peer);
+  await expect(peer.request('session/prompt', { sessionId, prompt: [] })).rejects.toMatchObject({
+    code: -32603,
+  });
+  child.stdin.end();
+  await exited;
+  const err = (await readRecord(record)).find((r) => r.method === 'error');
+  expect(JSON.stringify(err?.params)).toContain('fehlt');
 });
