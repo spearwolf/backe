@@ -383,6 +383,57 @@ describe('LoopStore journal', () => {
     expect(s.hasMore().value).toBe(true);
   });
 
+  it('resync treats a newest page below the known top as a restart', async () => {
+    const newest = { events: [entry(3), entry(2)], next_before: 2 };
+    const { fetch, urls } = pageFetch([newest, { ...newest }]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(41), entry(42)]);
+    const generation = s.generation.value;
+    await s.resync();
+    expect(s.generation.value).toBe(generation + 1);
+    expect(urls).toEqual(['/api/b/main/loop/journal', '/api/b/main/loop/journal']);
+    expect(
+      s
+        .rows()()
+        .map((e) => e.id),
+    ).toEqual([3, 2]);
+  });
+
+  it('resync treats an empty newest page as a restart when entries are known', async () => {
+    const { fetch } = pageFetch([{ events: [] }, { events: [] }]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(7)]);
+    await s.resync();
+    expect(s.journal.value).toEqual([]);
+    expect(s.hasMore().value).toBe(false);
+  });
+
+  it('a first unfiltered page below entries an issue filter loaded is a restart', async () => {
+    const { fetch } = pageFetch([
+      { events: [entry(41, 'bk-1')] },
+      { events: [entry(3)] },
+      { events: [entry(3)] },
+    ]);
+    const s = new LoopStore('main', fetch);
+    await s.ensure('bk-1');
+    await s.ensure();
+    await vi.waitFor(() => expect(s.journal.value.map((e) => e.id)).toEqual([3]));
+  });
+
+  it('a live entry arriving during resync is no restart', async () => {
+    let release: (r: Response) => void = () => {};
+    const fetch = vi.fn(() => new Promise<Response>((resolve) => (release = resolve)));
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(5), entry(4)]);
+    const generation = s.generation.value;
+    const run = s.resync();
+    s.appendJournal([entry(6)]);
+    release(new Response(JSON.stringify({ events: [entry(5), entry(4)] })));
+    await run;
+    expect(s.generation.value).toBe(generation);
+    expect(s.journal.value.map((e) => e.id)).toEqual([6, 5, 4]);
+  });
+
   it('resync fills the gap after reconnecting', async () => {
     const { fetch, urls } = pageFetch([{ events: [entry(9), entry(8), entry(7), entry(2)] }]);
     const s = new LoopStore('main', fetch);

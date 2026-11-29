@@ -281,6 +281,14 @@ export class LoopStore {
     return entries.some((e) => known.has(e.id) && known.get(e.id) !== e.created_at);
   }
 
+  /**
+   * Die neueste Seite ohne Filter liegt unter dem neuesten Eintrag, den der Client vor der Anfrage
+   * kannte (`top`): Das Journal hat mit neuen IDs neu begonnen, ohne dass sich eine ID überschneidet.
+   */
+  #behind(newest: readonly JournalEvent[], top: number | undefined): boolean {
+    return top !== undefined && (newest[0]?.id ?? END) < top;
+  }
+
   /** Neubeginn: Laufende Anfragen zählen nicht mehr. */
   #bump(): void {
     this.#inflight.clear();
@@ -342,6 +350,7 @@ export class LoopStore {
     const floor = this.#floorOf(key);
     if (floor === END) return Promise.resolve();
     const before = floor === NONE ? undefined : floor;
+    const top = key === '' && before === undefined ? this.journal.value[0]?.id : undefined;
     const generation = this.generation.value;
     // Vor dem ersten `await` belegt; `finally` vergleicht damit.
     let run!: Promise<void>;
@@ -356,7 +365,7 @@ export class LoopStore {
           this.#fetch,
         );
         if (this.#disposed || generation !== this.generation.value) return;
-        if (this.#restarted(page.events)) {
+        if (this.#restarted(page.events) || this.#behind(page.events, top)) {
           batch(() => this.#resetJournal());
           this.loadMore().catch(() => {});
           return;
@@ -384,7 +393,8 @@ export class LoopStore {
    * Nach dem `hello` eines Wiederverbindens: die neueste Seite holen und mit dem Bestand
    * verschmelzen. Reicht sie bis in die lückenlose Ansicht ohne Filter, bleiben alle Untergrenzen.
    * Sonst fehlt dazwischen etwas: Die Ansicht ohne Filter beginnt dann bei der Seite, die
-   * Issue-Filter verlieren ihre Grenze und laden neu.
+   * Issue-Filter verlieren ihre Grenze und laden neu. Endet die Seite unter dem neuesten bekannten
+   * Eintrag oder überschneidet sich eine ID mit anderem `created_at`, hat das Journal neu begonnen.
    */
   async resync(): Promise<void> {
     const all = this.#floorOf('');
@@ -393,7 +403,7 @@ export class LoopStore {
     const generation = this.generation.value;
     const page = await loopJournal(this.#backlog, {}, this.#fetch);
     if (this.#disposed || generation !== this.generation.value) return;
-    if (this.#restarted(page.events)) {
+    if (this.#restarted(page.events) || this.#behind(page.events, top)) {
       batch(() => this.#resetJournal());
       await this.loadMore();
       return;
