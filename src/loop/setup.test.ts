@@ -3,12 +3,19 @@ import { delimiter, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
-import { revParse, type TestBacklog, testBacklog, testKey } from '../../test/helpers/git.ts';
+import {
+  rawCommit,
+  revParse,
+  type TestBacklog,
+  testBacklog,
+  testKey,
+} from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { readUserConfig, updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { setLocale } from '../i18n/locale.ts';
+import { declareProps } from '../services/props-declare.ts';
 import { addRepo } from '../services/repos.ts';
 import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
@@ -190,7 +197,7 @@ test('an abort at a question leaves the backlog untouched; the next run sets eve
   expect((await readLoopConfig(configFile()))?.notify).toEqual({ command: NTFY });
 });
 
-test('a user who is not an admin gets a warning for the properties and the rest is set up', async () => {
+test('a user who is not an admin gets a warning; made admin, init declares the properties', async () => {
   const bob = await testKey('bob');
   await executeWrite(ctx, {
     kind: 'op',
@@ -215,9 +222,43 @@ test('a user who is not an admin gets a warning for the properties and the rest 
   expect(props?.status).toBe('warn');
   expect(props?.detail).toContain('spw');
   expect(props?.detail).toContain('(bob)');
+  expect(props?.detail).toContain('admins');
+  expect(props?.detail).toContain('.backe/backlog.jsonc');
+  expect(props?.detail).toContain('backe loop init');
   expect((await loadSnapshot(b.root)).config.props ?? {}).toEqual({});
   expect(steps.filter((x) => x.status === 'warn').map((x) => x.step)).toEqual(['props']);
   expect(await readLoopConfig(configFile())).toBeDefined();
+
+  // Bob nimmt spw in `admins` auf; derselbe Mensch ruft `backe loop init` erneut auf.
+  await rawCommit(b.root, {
+    files: {
+      [BACKLOG_CONFIG]: `${JSON.stringify({ ...backlogConfig, admins: ['bob', 'spw'] })}\n`,
+    },
+    key: bob,
+    actor: 'bob',
+    subject: 'admins',
+  });
+  const again = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+
+  expect(again.steps.map((x) => [x.step, x.status])).toEqual([
+    ['props', 'done'],
+    ['push', 'skipped'],
+    ['config', 'skipped'],
+  ]);
+  expect((await loadSnapshot(b.root)).config.props).toEqual(BACKSTUBE_PROPS);
+});
+
+test('a property declared differently is a warning naming it; the other properties are declared', async () => {
+  const other = { type: 'string', description: 'something else' } as const;
+  await declareProps(ctx, { 'backstube.skip': other });
+
+  const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+
+  expect(byStep(steps, 'props').map((x) => x.status)).toEqual(['warn', 'done']);
+  expect(byStep(steps, 'props')[0]?.detail).toContain('backstube.skip');
+  const declared = (await loadSnapshot(b.root)).config.props;
+  expect(declared['backstube.skip']).toEqual(other);
+  expect(declared).toEqual({ ...BACKSTUBE_PROPS, 'backstube.skip': other });
 });
 
 test('with a config in place only the missing repos are detected and asked', async () => {
@@ -241,6 +282,7 @@ test('with a config in place only the missing repos are detected and asked', asy
   expect(ask.notifyCommand).not.toHaveBeenCalled();
   expect(steps.map((x) => [x.step, x.status])).toEqual([
     ['repos', 'done'],
+    ['props', 'skipped'],
     ['config', 'done'],
   ]);
   expect(config.repos.api?.verify).toEqual(['make test']);
@@ -253,7 +295,10 @@ test('with a config in place and nothing missing nothing is written', async () =
 
   const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
 
-  expect(steps.map((x) => [x.step, x.status])).toEqual([['config', 'skipped']]);
+  expect(steps.map((x) => [x.step, x.status])).toEqual([
+    ['props', 'skipped'],
+    ['config', 'skipped'],
+  ]);
   expect(config.human).toBe('spw');
   expect(await readFile(configFile(), 'utf8')).toBe(before);
 });

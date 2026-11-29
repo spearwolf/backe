@@ -17,7 +17,8 @@ export const m = catalog({
     propsOk: (n: number) => `${n} backstube properties are declared`,
     propsMissing: (keys: string) => `Not declared: ${keys}`,
     propsDiffer: (keys: string) => `Declared differently: ${keys}`,
-    propsHint: 'backe loop init declares them; an admin has to run it',
+    propsHint:
+      'An admin adds you to admins in .backe/backlog.jsonc (or declares the properties there by hand); then run backe loop init again',
     dbMissing: 'state.db does not exist yet; it is created on start',
     dbOk: (version: number) => `schema version ${version}`,
     dbOlder: (found: number, current: number) =>
@@ -66,7 +67,8 @@ export const m = catalog({
     propsOk: (n: number) => `${n} backstube-Properties deklariert`,
     propsMissing: (keys: string) => `Nicht deklariert: ${keys}`,
     propsDiffer: (keys: string) => `Anders deklariert: ${keys}`,
-    propsHint: 'backe loop init deklariert sie; ein Admin muss es ausführen',
+    propsHint:
+      'Ein Admin nimmt dich in .backe/backlog.jsonc unter admins auf (oder deklariert die Properties dort von Hand); danach backe loop init erneut ausführen',
     dbMissing: 'state.db fehlt noch; sie wird beim Start angelegt',
     dbOk: (version: number) => `Schema-Version ${version}`,
     dbOlder: (found: number, current: number) =>

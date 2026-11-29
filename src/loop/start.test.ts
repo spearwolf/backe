@@ -191,8 +191,11 @@ describe('startOrder: setup', () => {
 
     const outcome = await startOrder(await input({ ui }));
 
+    // Die Fixture deklariert die Properties nicht: Mit Config holt die Einrichtung sie nach.
     expect(ui.steps.map((s) => [s.step, s.status])).toEqual([
       ['repos', 'warn'],
+      ['props', 'done'],
+      ['push', 'done'],
       ['config', 'done'],
     ]);
     expect(ui.verify).toHaveBeenCalledWith('webapp', { verify: [], local_files: [] });

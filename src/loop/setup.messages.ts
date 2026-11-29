@@ -12,7 +12,9 @@ export const m = catalog({
     propsDeclared: (n: number) => `Declared ${n} backstube properties`,
     propsPresent: 'All backstube properties are already declared',
     propsNotAdmin: (handle: string, n: number, admins: string) =>
-      `${n} backstube properties stay undeclared: ${handle} is not an admin; undeclared properties stay free, an admin (${admins}) can run backe loop init later`,
+      `${n} backstube properties stay undeclared: ${handle} is not an admin; undeclared properties stay free. An admin (${admins}) adds ${handle} to admins in .backe/backlog.jsonc (or declares the properties there by hand); then run backe loop init again`,
+    propsDiffer: (keys: string) =>
+      `Declared differently in .backe/backlog.jsonc, stays as it is: ${keys}`,
     repoDetected: (repo: string, verify: string) => `${repo}: verify ${verify}`,
     repoNoVerify: (repo: string) =>
       `${repo}: no verify; auto-merge needs one, add repos.${repo}.verify to the config`,
@@ -46,7 +48,8 @@ export const m = catalog({
     propsDeclared: (n: number) => `${n} backstube-Properties deklariert`,
     propsPresent: 'Alle backstube-Properties sind schon deklariert',
     propsNotAdmin: (handle: string, n: number, admins: string) =>
-      `${n} backstube-Properties bleiben undeklariert: ${handle} ist kein Admin; nicht deklarierte Properties bleiben frei, ein Admin (${admins}) kann backe loop init später ausführen`,
+      `${n} backstube-Properties bleiben undeklariert: ${handle} ist kein Admin; nicht deklarierte Properties bleiben frei. Ein Admin (${admins}) nimmt ${handle} in .backe/backlog.jsonc unter admins auf (oder deklariert die Properties dort von Hand); danach backe loop init erneut ausführen`,
+    propsDiffer: (keys: string) => `In .backe/backlog.jsonc anders deklariert, bleibt so: ${keys}`,
     repoDetected: (repo: string, verify: string) => `${repo}: verify ${verify}`,
     repoNoVerify: (repo: string) =>
       `${repo}: kein verify; Auto-Merge braucht eins, repos.${repo}.verify in der Config ergänzen`,

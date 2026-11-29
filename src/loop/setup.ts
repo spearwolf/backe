@@ -5,10 +5,12 @@
  * Was sich nicht erkennen lässt, fragt die injizierte `SetupAsk`; ob ein Terminal da ist,
  * entscheidet der Aufrufer. Skills und Remote Control kommen mit den Modulen, die sie bauen.
  */
+import { isDeepStrictEqual } from 'node:util';
 import { type Env, findOnPath, type Homes } from '../context/paths.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
+import type { PropDeclaration } from '../core/schemas.ts';
 import { createAgent } from '../services/agent.ts';
 import { syncStatus } from '../services/background.ts';
 import { declareProps, mayDeclareProps } from '../services/props-declare.ts';
@@ -123,27 +125,34 @@ async function setupIdentities(
 }
 
 /**
- * Deklariert `BACKSTUBE_PROPS`. Fehlende Admin-Rechte prüft die Einrichtung selbst, statt sie an
+ * Deklariert die fehlenden Keys aus `BACKSTUBE_PROPS`; liefert, ob ein Commit entstand. Ein anders
+ * deklarierter Key ist ein Hand-Edit (`backe.md §2.24`) und bleibt eine Warnung mit seinem Namen,
+ * wie in `backe loop doctor`. Fehlende Admin-Rechte prüft die Einrichtung selbst, statt sie an
  * der `policy`-Verletzung zu erkennen, die auch andere Ursachen hat; sie bleiben eine Warnung,
- * denn nicht deklarierte Properties bleiben frei (`backe.md §2.24`). Jeder Fehler des Writes
- * bricht ab.
+ * denn nicht deklarierte Properties bleiben frei. Jeder Fehler des Writes bricht ab.
  */
-async function setupProps(ctx: ResolvedContext, human: string, emit: Emit): Promise<void> {
+async function setupProps(ctx: ResolvedContext, human: string, emit: Emit): Promise<boolean> {
   const { snapshot } = await openSnapshot(ctx);
   const declared = snapshot.config.props;
-  const missing = Object.keys(BACKSTUBE_PROPS).filter((key) => !Object.hasOwn(declared, key));
-  if (missing.length === 0) {
-    emit('props', 'skipped', m.propsPresent);
-  } else if (!mayDeclareProps(snapshot, human)) {
-    emit(
-      'props',
-      'warn',
-      m.propsNotAdmin(human, missing.length, snapshot.config.admins.join(', ')),
-    );
-  } else {
-    const { added } = await declareProps(ctx, BACKSTUBE_PROPS);
-    emit('props', 'done', m.propsDeclared(added.length));
+  const missing: Record<string, PropDeclaration> = {};
+  const differ: string[] = [];
+  for (const [key, decl] of Object.entries(BACKSTUBE_PROPS)) {
+    if (!Object.hasOwn(declared, key)) missing[key] = decl;
+    else if (!isDeepStrictEqual(declared[key], decl)) differ.push(key);
   }
+  const count = Object.keys(missing).length;
+  if (differ.length > 0) emit('props', 'warn', m.propsDiffer(differ.join(', ')));
+  if (count === 0) {
+    if (differ.length === 0) emit('props', 'skipped', m.propsPresent);
+    return false;
+  }
+  if (!mayDeclareProps(snapshot, human)) {
+    emit('props', 'warn', m.propsNotAdmin(human, count, snapshot.config.admins.join(', ')));
+    return false;
+  }
+  const { added } = await declareProps(ctx, missing);
+  emit('props', 'done', m.propsDeclared(added.length));
+  return true;
 }
 
 /**
@@ -233,7 +242,8 @@ async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undef
 
 /**
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
- * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«). Erst prüft und
+ * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), und die
+ * Properties, die noch fehlen. Erst prüft und
  * fragt sie alles (Rollen, Repos, Harness, Meldungen), dann schreibt sie Identitäten und
  * Properties: Ein Abbruch bei einer Frage hinterlässt nichts im Backlog. Jeder Schritt
  * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt;
@@ -281,6 +291,10 @@ export async function runSetup(
     for (const name of missingRepos(existing, input.repos)) {
       const set = await setupRepo(ctx, name, ask, emit);
       if (set) sets.push(set);
+    }
+    // Wer erst nach der Einrichtung Admin wurde, deklariert die Properties mit einem neuen `init`.
+    if (await setupProps(ctx, requireWriter(ctx).handle, emit)) {
+      await pushSetup(ctx, input.sync, true, emit);
     }
     if (sets.length === 0) {
       emit('config', 'skipped', m.configUnchanged(file));

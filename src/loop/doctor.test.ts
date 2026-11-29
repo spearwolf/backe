@@ -165,6 +165,9 @@ describe('loop.props', () => {
     expect(c.detail).toContain('backstube.phase');
     expect(c.detail).toContain('backstube.skip');
     expect(c.detail).not.toContain('backstube.workflow');
+    expect(c.hint).toContain('admins');
+    expect(c.hint).toContain('.backe/backlog.jsonc');
+    expect(c.hint).toContain('backe loop init');
   });
 });
 
