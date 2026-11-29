@@ -29,7 +29,7 @@ import { syncCommands } from './commands/sync.ts';
 import { uiCommand } from './commands/ui.ts';
 import { userCommands } from './commands/user.ts';
 import { verifyCommand } from './commands/verify.ts';
-import type { CliIo } from './io.ts';
+import { type CliIo, isCliAbort } from './io.ts';
 import {
   addGlobalOptions,
   commandPath,
@@ -225,8 +225,12 @@ async function fallbackFormat(io: CliIo): Promise<Format> {
 /** Exit-Code nach Ctrl-C wie beim Tod durch `SIGINT` (128 + 2). */
 const ABORT_EXIT = 130;
 
-/** Ein `AbortError` (Ctrl-C bei einer Frage, abgebrochenes `AbortSignal`) ist kein Fehler des Aufrufs. */
-const isAbort = (err: unknown): boolean => err instanceof Error && err.name === 'AbortError';
+/**
+ * Ein Abbruch durch den Menschen (Ctrl-C bei einer Frage, das abgebrochene Signal des Befehls) ist
+ * kein Fehler des Aufrufs. Nur diese beiden zählen (`isCliAbort`); ein anderer `AbortError`, etwa
+ * aus einem abgebrochenen Request, ist ein Fehler wie jeder andere.
+ */
+const isAbort = isCliAbort;
 
 /**
  * Führt einen Aufruf aus und liefert den Exit-Code; wirft nie. Ein Abbruch endet wie Ctrl-C ohne

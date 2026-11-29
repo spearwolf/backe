@@ -21,7 +21,7 @@ import type {
   TickResult,
 } from '../../loop/index.ts';
 import { doctorFailure } from '../../services/doctor.ts';
-import type { CliIo } from '../io.ts';
+import { type CliIo, commandAborted } from '../io.ts';
 import { action, type CommandEnv, emit, limitArg, type Runtime, subcommand } from '../options.ts';
 import { columns, json, lines, renderHints, safeText } from '../output.ts';
 import { checkLines } from './doctor.ts';
@@ -122,11 +122,13 @@ function words(answer: string): string[] {
 /**
  * Die Rückfragen der Einrichtung im Terminal: jede Frage über `io.prompt` mit `abortOnEnd`, denn
  * eine leere Antwort heißt hier »kein verify«, »keine Meldungen« oder »nein«; Ctrl-C und das Ende
- * der Eingabe brechen stattdessen ab. Kommandos zerfallen nach `commandWords`, `verify` an
- * Semikolons, weil jeder Eintrag selbst ein Kommando mit Argumenten ist.
+ * der Eingabe brechen stattdessen ab, ebenso `signal`, das Signal des Befehls aus `withAbort`.
+ * Kommandos zerfallen nach `commandWords`, `verify` an Semikolons, weil jeder Eintrag selbst ein
+ * Kommando mit Argumenten ist.
  */
-export function setupAsk(io: CliIo): SetupAsk {
-  const ask = (question: string) => io.prompt(question, { abortOnEnd: true });
+export function setupAsk(io: CliIo, signal?: AbortSignal): SetupAsk {
+  const ask = (question: string) =>
+    io.prompt(question, { abortOnEnd: true, ...(signal === undefined ? {} : { signal }) });
   return {
     verify: async (repo) =>
       (await ask(m.askVerify(repo)))
@@ -195,10 +197,11 @@ function showTick(env: CommandEnv, r: TickResult): void {
 /**
  * Die Oberfläche von `start`: Fortschritt nur im Text-Modus, JSON bleibt dem Ergebnis vorbehalten.
  * Mit `--format json` fragt `start` nie, auch nicht im Terminal: Es verhält sich wie ohne eines.
+ * `signal` beendet eine offene Frage (`setupAsk`).
  */
-export function startUi(env: CommandEnv, hold: HoldText): StartUi {
+export function startUi(env: CommandEnv, hold: HoldText, signal?: AbortSignal): StartUi {
   return {
-    ...setupAsk(env.io),
+    ...setupAsk(env.io, signal),
     tty: env.format === 'text' && env.io.stdinIsTTY && env.io.isTTY,
     showPreview: (p) => {
       if (env.format === 'text') env.out(lines(previewLines(p, hold)));
@@ -210,11 +213,12 @@ export function startUi(env: CommandEnv, hold: HoldText): StartUi {
 
 /**
  * Führt `fn` mit einem `AbortSignal` aus, das Ctrl-C (`SIGINT`) und das Stopp-Signal einer
- * Unit (`SIGTERM`) auslösen; die Listener sind danach wieder entfernt.
+ * Unit (`SIGTERM`) auslösen; die Listener sind danach wieder entfernt. Der Grund des Abbruchs ist
+ * `commandAborted()`, den `run` wie Ctrl-C behandelt.
  */
 export async function withAbort<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
-  const abort = () => controller.abort();
+  const abort = () => controller.abort(commandAborted());
   process.on('SIGINT', abort);
   process.on('SIGTERM', abort);
   try {
@@ -423,7 +427,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
               args,
               dryRun: opts.dryRun === true,
               yes: opts.yes === true,
-              ui: startUi(env, holdText),
+              ui: startUi(env, holdText, signal),
               signal,
             }),
           );

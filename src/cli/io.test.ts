@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream';
-import { promptOn } from './io.ts';
+import { isCliAbort, promptOn } from './io.ts';
 
 /** Ein- und Ausgabe aus Streams; mit `tty` im Rohmodus wie ein Terminal, ohne eines zu brauchen. */
 function streams(tty: boolean): { input: PassThrough; output: PassThrough } {
@@ -41,4 +41,47 @@ test.each([
   const aborted = promptOn(input, output)('q? ', { abortOnEnd: true });
   input.write(key);
   await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+describe('a signal ends an open question', () => {
+  test.each([
+    ['without abortOnEnd', undefined],
+    ['with abortOnEnd', true],
+  ])('a fired signal rejects with the abort of the CLI, %s', async (_name, abortOnEnd) => {
+    const { input, output } = streams(false);
+    const ac = new AbortController();
+    const answer = promptOn(input, output)('q? ', {
+      signal: ac.signal,
+      ...(abortOnEnd === undefined ? {} : { abortOnEnd }),
+    });
+    ac.abort();
+    const error = await answer.catch((e: unknown) => e);
+    expect(isCliAbort(error)).toBe(true);
+    expect(error).toMatchObject({ name: 'AbortError' });
+  });
+
+  test('an aborted signal rejects before the question is asked', async () => {
+    const { input, output } = streams(false);
+    let written = '';
+    output.on('data', (chunk: Buffer) => {
+      written += chunk.toString();
+    });
+    const ac = new AbortController();
+    ac.abort();
+    const error = await promptOn(input, output)('q? ', { signal: ac.signal }).catch((e) => e);
+    expect(isCliAbort(error)).toBe(true);
+    expect(written).toBe('');
+  });
+
+  test('a signal that does not fire leaves the answer alone', async () => {
+    const { input, output } = streams(false);
+    const ac = new AbortController();
+    const answer = promptOn(input, output)('q? ', { signal: ac.signal });
+    input.write('yes\n');
+    expect(await answer).toBe('yes');
+  });
+
+  test('only the prompt and the command signal abort the CLI; another AbortError does not', () => {
+    expect(isCliAbort(new DOMException('fetch aborted', 'AbortError'))).toBe(false);
+  });
 });

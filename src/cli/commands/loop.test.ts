@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { catchErrAsync } from '../../../test/helpers/catch.ts';
 import { revParse, testBacklog } from '../../../test/helpers/git.ts';
 import { setLocale } from '../../i18n/locale.ts';
@@ -9,7 +10,7 @@ import type { Preview, PreviewItem } from '../../loop/index.ts';
 import { loopPaths } from '../../loop/paths.ts';
 import { createIssue } from '../../services/issues.ts';
 import { createSprint } from '../../services/sprints.ts';
-import type { CliIo } from '../io.ts';
+import { type CliIo, isCliAbort, type PromptOptions, promptAborted, promptOn } from '../io.ts';
 import type { CommandEnv } from '../options.ts';
 import { run } from '../run.ts';
 import { m } from './loop.messages.ts';
@@ -23,9 +24,15 @@ import {
   withAbort,
 } from './loop.ts';
 
-function fake(answers: string[]): { io: CliIo; questions: string[]; strict: boolean[] } {
+function fake(answers: string[]): {
+  io: CliIo;
+  questions: string[];
+  strict: boolean[];
+  signals: (AbortSignal | undefined)[];
+} {
   const questions: string[] = [];
   const strict: boolean[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   const io = {
     argv: [],
     env: {},
@@ -37,17 +44,18 @@ function fake(answers: string[]): { io: CliIo; questions: string[]; strict: bool
     isTTY: true,
     stdinIsTTY: true,
     runEditor: async () => 0,
-    prompt: async (q: string, opts?: { abortOnEnd?: boolean }) => {
+    prompt: async (q: string, opts?: PromptOptions) => {
       questions.push(q);
       strict.push(opts?.abortOnEnd === true);
+      signals.push(opts?.signal);
       const answer = answers.shift();
       if (answer !== undefined) return answer;
       // Wie `promptOn`: Am Ende der Eingabe bricht eine Frage mit `abortOnEnd` ab.
-      if (opts?.abortOnEnd === true) throw new DOMException('aborted', 'AbortError');
+      if (opts?.abortOnEnd === true) throw promptAborted();
       return '';
     },
   } satisfies CliIo;
-  return { io, questions, strict };
+  return { io, questions, strict, signals };
 }
 
 const detected = { verify: [], local_files: [] };
@@ -114,12 +122,57 @@ describe('setupAsk', () => {
     expect(f.strict).toEqual([true, true, true, true]);
   });
 
+  test('every question gets the signal of the command', async () => {
+    const f = fake(['', 'acp', '', 'n']);
+    const { signal } = new AbortController();
+    const ask = setupAsk(f.io, signal);
+    await ask.verify('app', detected);
+    await ask.harnessCommand();
+    await ask.notifyCommand();
+    await ask.confirm('ok?');
+    expect(f.signals).toEqual([signal, signal, signal, signal]);
+  });
+
+  test('Ctrl-C at a question without a terminal ends it, though withAbort holds SIGINT', async () => {
+    // Ohne Rohmodus kommt Ctrl-C als `SIGINT`; den fängt `withAbort`, nicht readline.
+    const input = new PassThrough();
+    const io = { ...fake([]).io, prompt: promptOn(input, new PassThrough()) };
+    const error = await withAbort(async (signal) => {
+      const asked = setupAsk(io, signal).harnessCommand();
+      process.emit('SIGINT');
+      return asked.catch((e: unknown) => e);
+    });
+    expect(error).toMatchObject({ name: 'AbortError' });
+    expect(isCliAbort(error)).toBe(true);
+  });
+
   test('confirm accepts y, yes, j and ja in any case, everything else is no', async () => {
     const ask = setupAsk(fake(['y', 'YES', 'j', 'Ja', 'n', '', 'maybe']).io);
     const got: boolean[] = [];
     for (let i = 0; i < 7; i++) got.push(await ask.confirm('ok?'));
     expect(got).toEqual([true, true, true, true, false, false, false]);
   });
+});
+
+test('an AbortError from neither the prompt nor the command signal is an error, not Ctrl-C', async () => {
+  const b = await testBacklog();
+  let stderr = '';
+  const io: CliIo = {
+    ...fake([]).io,
+    argv: ['loop', 'init'],
+    env: { ...b.env, BACKE_USER: 'spw' },
+    cwd: b.root,
+    stderr: (s) => {
+      stderr += s;
+    },
+    prompt: async () => {
+      throw new DOMException('fetch aborted', 'AbortError');
+    },
+  };
+
+  expect(await run(io)).not.toBe(130);
+
+  expect(stderr).toContain('fetch aborted');
 });
 
 test('an abort at a setup question ends backe loop init with 130, without an error and without a write', async () => {
