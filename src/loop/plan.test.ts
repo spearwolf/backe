@@ -809,7 +809,7 @@ describe('pause (backstube.md §2.6.5)', () => {
     expect(rows(paused)).toEqual(expected);
   });
 
-  test('reconcile under a global pause is the same as without one', () => {
+  test('reconcile goes on under a global pause, except the restart of 2.8', () => {
     const s = (paused: { all?: boolean }) =>
       snapshot({
         issues: [
@@ -827,7 +827,55 @@ describe('pause (backstube.md §2.6.5)', () => {
       ['2.8', 'restart'],
       ['2.4', 'escalate'],
     ]);
-    expect(planTick(s({ all: true }), planCtx(cfg))).toEqual(reconcile);
+    expect(planTick(s({ all: true }), planCtx(cfg))).toEqual(
+      reconcile.filter((a) => a.rule !== '2.8'),
+    );
+  });
+
+  describe('a restart is new work: 2.8 waits, and 2.3 books no crash', () => {
+    const stale = (id: string, slot: string, phase = 'build') =>
+      run(id, { phase, slot, started_at: STALE });
+    const s = (paused: { all?: boolean; repos?: readonly string[] }) =>
+      snapshot({
+        issues: [
+          held(A, { status: 'running', phase: 'build', repo: 'webapp' }),
+          held(B, { status: 'running', phase: 'build', repo: 'api' }, { assignee: 'bs-w2' }),
+          held(
+            C,
+            { status: 'running', phase: 'merge', repo: 'webapp' },
+            {
+              assignee: 'bs-w3',
+              state: 'review',
+            },
+          ),
+        ],
+        runs: [
+          stale(A, 'bs-w1'),
+          run(B, { slot: 'bs-w2', handle: null }),
+          stale(C, 'bs-w3', 'merge'),
+        ],
+        live: [],
+        paused,
+      });
+    const rows = (paused: { all?: boolean; repos?: readonly string[] }) =>
+      plan(s(paused), cfg).map((a) => [a.rule, a.kind, 'issue' in a ? a.issue : '']);
+
+    test.each([
+      [
+        'not paused, as after resume',
+        {},
+        [
+          ['2.8', 'restart', A],
+          ['2.8', 'restart', B],
+          ['2.8', 'enqueue_merge', C],
+        ],
+      ],
+      ['all paused: nothing at all', { all: true }, []],
+      ['webapp paused: only B restarts', { repos: ['webapp'] }, [['2.8', 'restart', B]]],
+    ] as const)('%s', (_, paused, expected) => {
+      const actions = rows(paused).filter(([rule]) => rule !== '3.2');
+      expect(actions).toEqual(expected);
+    });
   });
 });
 

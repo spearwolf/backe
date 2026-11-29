@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { Issue } from '../core/schemas.ts';
 import type { WorkflowDef } from './config.ts';
 import type { LoopPaths } from './paths.ts';
-import { backstubeView, type Hold } from './workflows.ts';
+import { type Hold, mainRepoRef } from './workflows.ts';
 
 /** Arbeitsverzeichnis einer Session; Modul 3 ergänzt die Modi `worktree` und `repo`. */
 export interface Workdirs {
@@ -23,8 +23,7 @@ export function scratchWorkdirs(paths: LoopPaths): Workdirs {
   return {
     async prepare({ issue, workflow }) {
       if (workflow.cwd !== 'scratch') {
-        const hasRepo = backstubeView(issue).repo !== undefined || (issue.repos ?? []).length > 0;
-        if (workflow.repo === 'required' || hasRepo) {
+        if (workflow.repo === 'required' || mainRepoRef(issue) !== undefined) {
           return { hold: { code: 'unsupported_mode', detail: { mode: workflow.cwd } } };
         }
       }

@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { arbPlanCase, planCtx } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { backstubeView } from './issue-view.ts';
+import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 import { resolveStart, resolveWorkflows } from './workflows.ts';
@@ -36,12 +36,16 @@ const OPEN_JOB = ['pending', 'running', 'gated'];
 /** Dispatch: Regeln 3.x aus `backstube.md §2.9.3`. */
 const isDispatch = (a: Action) => a.rule.startsWith('3.');
 
+/** Neue Arbeit, gleich aus welcher Regel: ein Start, ein Neustart, ein Claim, ein Merge-Job. */
+const NEW_WORK: readonly Action['kind'][] = ['start_phase', 'restart', 'claim', 'enqueue_merge'];
+const isHalted = (a: Action) => isDispatch(a) || NEW_WORK.includes(a.kind);
+
 /**
- * Repo eines Issues nach `backstube.md §2.5.3`: `backstube.repo`, sonst der erste Eintrag in
- * `repos`, ohne Ref. Die Workflows der Arbitraries verlangen alle ein Repo oder lassen es offen.
+ * Name des Haupt-Repos (`mainRepoRef` ohne Ref). Die Workflows der Arbitraries verlangen alle ein
+ * Repo oder lassen es offen, `repo: none` kommt nicht vor.
  */
 function repoOf(issue: Issue): string | undefined {
-  return (backstubeView(issue).repo ?? issue.repos?.[0])?.split('@')[0];
+  return mainRepoRef(issue)?.split('@')[0];
 }
 
 /** Hält die Pause den Dispatch für dieses Issue an (`backstube.md §2.6.5`)? */
@@ -117,32 +121,35 @@ describe('planTick properties', () => {
     );
   });
 
-  test('a global pause leaves exactly the reconcile actions of the unpaused plan', () => {
+  /**
+   * Ein Neustart nach Regel 2.8 entsteht in etwa einem von 200 Fällen; mit `PAUSE_RUNS` kommt er
+   * in jedem Lauf vielfach vor, sonst bliebe ein Neustart unter Pause meist unentdeckt.
+   */
+  const PAUSE_RUNS = { numRuns: 3000 };
+
+  test('under a global pause no rule plans dispatch or new work', () => {
     fc.assert(
       fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
-        const free = planTick({ ...snapshot, paused: { all: false, repos: [] } }, planCtx(cfg));
-        const paused = planTick(
-          { ...snapshot, paused: { all: true, repos: snapshot.paused.repos } },
-          planCtx(cfg),
-        );
-        expect(paused.some(isDispatch)).toBe(false);
-        expect(paused).toEqual(free.filter((a) => !isDispatch(a)));
+        const paused = { all: true, repos: snapshot.paused.repos };
+        expect(planTick({ ...snapshot, paused }, planCtx(cfg)).filter(isHalted)).toEqual([]);
       }),
+      PAUSE_RUNS,
     );
   });
 
-  test('no dispatch for an issue of a paused repo, and every claim excludes those issues', () => {
+  test('no dispatch and no new work for an issue of a paused repo; claims exclude it', () => {
     fc.assert(
       fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
         const actions = planTick(snapshot, planCtx(cfg));
         const paused = [...snapshot.issues]
           .filter(([, issue]) => dispatchPaused(snapshot, issue))
           .map(([id]) => id);
-        for (const a of actions.filter(isDispatch)) {
+        for (const a of actions.filter(isHalted)) {
           if ('issue' in a) expect(paused).not.toContain(a.issue);
           if (a.kind === 'claim') for (const id of paused) expect(a.exclude).toContain(id);
         }
       }),
+      PAUSE_RUNS,
     );
   });
 

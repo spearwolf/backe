@@ -411,6 +411,13 @@ export function kvGet(db: DatabaseSync, key: string): string | undefined {
   return row?.value;
 }
 
+/**
+ * Steht in `kv`, solange die Rekonstruktion einer neu angelegten `state.db` aussteht; so holt
+ * ein späterer Start sie nach, wenn der erste vorher scheitert. Wer `state.db` neu anlegt, ohne
+ * die Runs selbst zu rekonstruieren (etwa die Notbremse), setzt den Key.
+ */
+export const RECONSTRUCT_KEY = 'reconstruct_runs';
+
 export function kvSet(db: DatabaseSync, key: string, value: string): void {
   db.prepare(
     'INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',

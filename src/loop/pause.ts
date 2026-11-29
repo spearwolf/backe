@@ -2,7 +2,7 @@ import type { Homes } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
 import { readLoopConfig } from './config.ts';
 import { openStateDb } from './db/open.ts';
-import { kvSet } from './db/tables.ts';
+import { kvSet, RECONSTRUCT_KEY } from './db/tables.ts';
 import { loopPaths } from './paths.ts';
 import { m } from './pause.messages.ts';
 import { readPaused } from './snapshot.ts';
@@ -19,7 +19,9 @@ export type SetPausedInput = {
  * Tick. Ohne `repo` gilt es für alles: Pausieren setzt `all`, Fortsetzen löscht `all` und alle
  * Repos. Mit `repo` ändert es nur dessen Eintrag; `all` bleibt. Lesen und Schreiben laufen in einer
  * `BEGIN IMMEDIATE`-Transaktion, damit ein paralleler Write nichts verliert. Ohne `config.jsonc`
- * ist die Backstube nicht eingerichtet (`not_found`); eine fehlende `state.db` entsteht dabei.
+ * ist die Backstube nicht eingerichtet (`not_found`); eine fehlende `state.db` entsteht dabei,
+ * samt `RECONSTRUCT_KEY`, damit die Engine ihre Runs wie nach einem Verlust rekonstruiert
+ * (`backstube.md §2.9.4`) und keine Abstürze bucht.
  */
 export async function setPaused(
   input: SetPausedInput,
@@ -28,7 +30,7 @@ export async function setPaused(
   if ((await readLoopConfig(paths.config)) === undefined) {
     throw new BackeError('not_found', m.noConfig(input.backlog), { hint: m.noConfigHint });
   }
-  const { db } = openStateDb(paths.stateDb);
+  const { db, fresh } = openStateDb(paths.stateDb);
   try {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -43,6 +45,7 @@ export async function setPaused(
         next = { all: cur.all, repos: [...repos].sort() };
       }
       kvSet(db, 'paused', JSON.stringify(next));
+      if (fresh) kvSet(db, RECONSTRUCT_KEY, '1');
       db.exec('COMMIT');
       return { paused: next };
     } catch (error) {

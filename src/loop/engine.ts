@@ -25,6 +25,7 @@ import {
   kvSet,
   listMergeJobs,
   listRuns,
+  RECONSTRUCT_KEY,
   type RunInsert,
   updateMergeJob,
   updateRun,
@@ -85,12 +86,6 @@ const REAP_EVERY = 10;
 
 /** `started_at` eines nach Verlust der `state.db` rekonstruierten Runs: früher als jede Instanz. */
 const LOST_RUN_STARTED_AT = '1970-01-01T00:00:00.000Z';
-
-/**
- * Steht in `kv`, solange die Rekonstruktion einer neu angelegten `state.db` aussteht; so holt
- * ein späterer Start sie nach, wenn der erste vorher scheitert.
- */
-const RECONSTRUCT_KEY = 'reconstruct_runs';
 
 const AGAIN: readonly Action['kind'][] = [
   'kill',

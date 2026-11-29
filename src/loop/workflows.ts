@@ -6,7 +6,12 @@ import { type BackstubeView, backstubeView } from './issue-view.ts';
 import { m } from './workflows.messages.ts';
 
 export type { PhaseDef, WorkflowDef } from './config.ts';
-export { type BackstubeView, backstubeView, type PhaseStatus } from './issue-view.ts';
+export {
+  type BackstubeView,
+  backstubeView,
+  mainRepoRef,
+  type PhaseStatus,
+} from './issue-view.ts';
 
 /** Eingebaute Workflows nach `backstube.md §2.5.1`; `superpowers` folgt mit Modul 6. */
 export const BUILTIN_WORKFLOWS: Record<'direct' | 'task', WorkflowDef> = {

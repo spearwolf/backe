@@ -41,3 +41,11 @@ export function backstubeView(issue: Issue): BackstubeView {
   if (status !== undefined && STATUSES.includes(status)) view.status = status as PhaseStatus;
   return view;
 }
+
+/**
+ * Verweis auf das Haupt-Repo eines Issues nach `backstube.md §2.5.3`, Punkt 1: `backstube.repo`,
+ * sonst der erste Eintrag in `repos`, roh (`name` oder `name@ref`) und ungeprüft.
+ */
+export function mainRepoRef(issue: Issue): string | undefined {
+  return backstubeView(issue).repo ?? issue.repos?.[0];
+}

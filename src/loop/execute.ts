@@ -47,7 +47,7 @@ import { startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import type { SnapshotDeps } from './snapshot.ts';
 import type { Workdirs } from './workdirs.ts';
-import { backstubeView, resolveStart, type StartPlan } from './workflows.ts';
+import { backstubeView, mainRepoRef, resolveStart, type StartPlan } from './workflows.ts';
 
 /**
  * Stellen, an denen ein Test einen Absturz simuliert: nach dem Push eines Claims (`claimed`), nach
@@ -290,7 +290,7 @@ async function enqueueMerge(
 ): Promise<{ job: number } | { held: string }> {
   const id = a.issue;
   const issue = await readIssue(deps, id);
-  const ref = backstubeView(issue).repo ?? issue.repos?.[0];
+  const ref = mainRepoRef(issue);
   if (ref === undefined) return hold(deps, a, mergeWithoutRepoText());
   const job = insertMergeJob(
     deps.db,

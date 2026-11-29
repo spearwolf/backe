@@ -5,7 +5,7 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { BackeError } from '../core/errors.ts';
 import { openStateDb, openStateDbReadOnly } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
-import { kvGet } from './db/tables.ts';
+import { kvDelete, kvGet, RECONSTRUCT_KEY } from './db/tables.ts';
 import { loopPaths } from './paths.ts';
 import { setPaused } from './pause.ts';
 import { readPaused } from './snapshot.ts';
@@ -74,7 +74,7 @@ test('resume with repo removes only that repo and keeps all', async () => {
   expect(r).toEqual({ paused: { all: true, repos: [] } });
 });
 
-test('missing state.db is created', async () => {
+test('missing state.db is created, its runs still to be reconstructed (backstube.md §2.9.4)', async () => {
   const h = await homes();
   const { stateDb } = loopPaths(h, BACKLOG);
   expect(existsSync(stateDb)).toBe(false);
@@ -83,8 +83,17 @@ test('missing state.db is created', async () => {
   const { db } = openStateDb(stateDb);
   try {
     expect(kvGet(db, 'schema_version')).toBe(String(SCHEMA_VERSION));
+    expect(kvGet(db, RECONSTRUCT_KEY)).toBe('1');
+    kvDelete(db, RECONSTRUCT_KEY);
   } finally {
     db.close();
+  }
+  await setPaused({ homes: h, backlog: BACKLOG, pause: false });
+  const again = openStateDb(stateDb).db;
+  try {
+    expect(kvGet(again, RECONSTRUCT_KEY)).toBeUndefined();
+  } finally {
+    again.close();
   }
 });
 

@@ -529,6 +529,21 @@ describe('planOnce', () => {
     expect(existsSync(f.paths.stateDb)).toBe(false);
   });
 
+  test('pause after a lost state.db: the 2.8 restart waits without a crash, resume brings it', async () => {
+    const id = await heldIssue(lostSession);
+    const plan = async () =>
+      (await planOnce({ homes: f.b.homes, env: f.b.env, backlog: 'acme', now, sync: noSpawn }))
+        .actions;
+    await loseStateDb();
+    // Die Notbremse legt `state.db` neu an; die Runs bleiben trotzdem zu rekonstruieren.
+    await setPaused({ homes: f.b.homes, backlog: 'acme', pause: true });
+    expect(await plan()).toEqual([]);
+    await setPaused({ homes: f.b.homes, backlog: 'acme', pause: false });
+    expect(await plan()).toMatchObject([
+      { rule: '2.8', kind: 'restart', issue: id, run: 'bs-lost-run-3' },
+    ]);
+  });
+
   test('with a pending reconstruction it plans on a copy and leaves state.db as it is', async () => {
     const id = await heldIssue(lostSession);
     kvSet(f.db, 'reconstruct_runs', '1');

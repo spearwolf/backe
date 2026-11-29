@@ -4,6 +4,7 @@ import type { LoopSnapshot } from '../snapshot.ts';
 import { backstubeView, resolveStart } from '../workflows.ts';
 import {
   busyIdentities,
+  dispatchPaused,
   hasOpenMergeJob,
   hasSession,
   heldCandidates,
@@ -48,7 +49,8 @@ function unspawnedStreak(s: LoopSnapshot, issueId: string): number {
  * es der Mensch. Ein `hold` schließt den alten Run. Ist die Identität belegt, wartet der Neustart auf einen späteren Tick; einen
  * Absturz bucht Regel 2.3 dafür nie. Eine Merge-Phase hat keine Session, dort heißt Neustart: den
  * Job wieder einstellen. Zeigt die Arbeitskopie der Identität schon einen Abschluss, fehlt nur
- * dessen Sync: Das erledigt 2.3.
+ * dessen Sync: Das erledigt 2.3. Ein Neustart ist neue Arbeit: Hält die Notbremse den Dispatch für
+ * das Issue an (`backstube.md §2.6.5`), wartet er wie bei belegter Identität, ohne Absturz.
  */
 export const restart: Rule = (s, p) => {
   const out: Action[] = [];
@@ -74,6 +76,7 @@ export const restart: Rule = (s, p) => {
       });
       continue;
     }
+    if (dispatchPaused(s, issue, p)) continue;
     if (plan.phase.role === 'backstube') {
       if (!hasOpenMergeJob(s, id)) out.push({ rule: '2.8', kind: 'enqueue_merge', issue: id });
       continue;
