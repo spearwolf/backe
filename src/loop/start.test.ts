@@ -5,10 +5,12 @@ import { join } from 'node:path';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { fakeWatcher } from '../../test/helpers/watch.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { setLocale } from '../i18n/locale.ts';
+import { editIssue } from '../services/issues.ts';
 import { addRepo } from '../services/repos.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
@@ -20,6 +22,7 @@ import { acquireInstance, instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { withdrawOrder } from './orders.ts';
 import type { Preview } from './preview.ts';
+import type { SpawnSpec } from './runtime/types.ts';
 import type { SetupStep } from './setup.ts';
 import { runService, type StartInput, type StartUi, startOrder, stopOrder } from './start.ts';
 
@@ -32,9 +35,12 @@ const SPRINT = { kind: 'sprint', ref: 'w47' } as const;
 let f: LoopFixture;
 let owner: ResolvedContext;
 let engines: Engine[];
+/** Was die nächste Fake-Session tut; ohne Vorgabe lebt sie bis `kill`. */
+let script: (spec: SpawnSpec) => FakeStep;
 
 beforeEach(async () => {
-  f = await loopFixture({ slots: ['bs-w1'], script: () => ({ kind: 'hang' }) });
+  script = () => ({ kind: 'hang' });
+  f = await loopFixture({ slots: ['bs-w1'], script: (spec) => script(spec) });
   owner = await f.b.context();
   engines = [];
   await createSprint(owner, { slug: 'w47' });
@@ -338,7 +344,7 @@ describe('startOrder: instance', () => {
 
   test('without an instance the loop runs in the foreground until no order is live', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    await issue();
+    // Ein Auftrag ohne Issues: Nichts läuft, sobald er zurückgezogen ist.
     const ui = fakeUi({
       onTick: (r) => {
         if (r.tick === 2) withdrawOrder(f.db, SPRINT);
@@ -347,7 +353,6 @@ describe('startOrder: instance', () => {
 
     const done = startOrder(await input({ ui }));
     await ui.ticked(1);
-    expect(f.runtime.spawned).toHaveLength(1);
     // Tick 1 ließ den Auftrag `active`: Die Schleife schläft bis `tick_s` und tickt erneut.
     await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
     const outcome = await done;
@@ -355,6 +360,50 @@ describe('startOrder: instance', () => {
     expect(ui.ticks.map((t) => t.tick)).toEqual([1, 2]);
     expect(outcome).toMatchObject({ created: true, order: { state: 'active' } });
     expect(outcome.handedTo).toBeUndefined();
+    expect(orders()).toEqual([['sprint', 'w47', 'stopped']]);
+    expect(f.runtime.spawned).toEqual([]);
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+  });
+
+  test('a withdrawn order with a running phase keeps the foreground loop until the phase ends', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Die Session lebt, bis der Test sie ihre Phase abschließen lässt.
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    script = (spec) => ({
+      kind: 'finish',
+      write: async (ctx) => {
+        await gate;
+        await editIssue(ctx, spec.issue, { props: ['backstube.status=done'] });
+      },
+    });
+    await issue();
+    const ui = fakeUi();
+
+    let ended = false;
+    const done = startOrder(await input({ ui })).finally(() => {
+      ended = true;
+    });
+    await ui.ticked(1);
+    expect(f.runtime.spawned).toHaveLength(1);
+    withdrawOrder(f.db, SPRINT);
+    await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
+    await ui.ticked(2);
+    // Kein Auftrag mehr, aber der Run läuft: Die Schleife schläft wieder, statt zu enden.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).toBe(false);
+    expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
+    expect(f.runtime.killed).toEqual([]);
+
+    // Das Ende der Session weckt die Schleife; sie endet, sobald der Run geschlossen ist.
+    release();
+    await done;
+
+    expect(ui.ticks.length).toBeGreaterThan(2);
+    expect(f.runtime.killed).toEqual([]);
+    expect(listRuns(f.db).map((r) => r.status)).not.toContain('running');
     expect(orders()).toEqual([['sprint', 'w47', 'stopped']]);
     expect(instanceStatus(f.db, lock).running).toBe(false);
   });

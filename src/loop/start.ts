@@ -14,7 +14,14 @@ import { locateRepo } from '../services/repo-local.ts';
 import type { WatchFn } from '../services/watch.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import { openMemoryStateDb, openStateDb } from './db/open.ts';
-import { kvSet, listOrders, type OrderRow, RECONSTRUCT_KEY } from './db/tables.ts';
+import {
+  kvSet,
+  listMergeJobs,
+  listOrders,
+  listRuns,
+  type OrderRow,
+  RECONSTRUCT_KEY,
+} from './db/tables.ts';
 import { type EngineInput, startEngine, type TickResult } from './engine.ts';
 import { instanceStatus } from './instance.ts';
 import {
@@ -26,6 +33,7 @@ import {
 } from './orders.ts';
 import { loopPaths } from './paths.ts';
 import { buildPreview, type Preview } from './preview.ts';
+import { OPEN_JOB } from './rules/shared.ts';
 import { runLoop } from './run-loop.ts';
 import { missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 import { m } from './start.messages.ts';
@@ -114,9 +122,18 @@ async function localPaths(
   return local;
 }
 
-/** Läuft ein Auftrag noch (`active` oder `stuck`)? Ohne einen endet `start` im Vordergrund. */
-function anyLiveOrder(db: DatabaseSync): boolean {
-  return listOrders(db, { state: ['active', 'stuck'] }).length > 0;
+/**
+ * Darf `start` im Vordergrund enden? Erst wenn kein Auftrag mehr `active` oder `stuck` ist, kein
+ * Run mehr auf `running` steht und kein Merge-Job mehr offen ist: Nach `stop` enden laufende
+ * Phasen und Merge-Jobs regulär (`backstube.md §2.3.1`), und das Ende der Schleife beendete sonst
+ * ihre Sessions.
+ */
+function foregroundDone(db: DatabaseSync): boolean {
+  return (
+    listOrders(db, { state: ['active', 'stuck'] }).length === 0 &&
+    listRuns(db, { status: ['running'] }).length === 0 &&
+    listMergeJobs(db, { status: [...OPEN_JOB] }).length === 0
+  );
 }
 
 /**
@@ -139,8 +156,8 @@ async function loop(input: ServiceInput, done: (db: DatabaseSync) => boolean): P
  * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, bei fehlender Config oder neuen
  * Repos einrichten (nur mit Terminal, nie bei `dryRun`), Vorschau zeigen, bei Hindernissen
  * nachfragen (`yes` nimmt an; ohne Terminal ist es `usage`), Auftrag ablegen. Läuft eine
- * Instanz, übernimmt sie ihn; sonst läuft die Schleife im Vordergrund, bis kein Auftrag mehr
- * `active` oder `stuck` ist oder `signal` abbricht. Die Datenbank ist nur für Instanz-Prüfung und
+ * Instanz, übernimmt sie ihn; sonst läuft die Schleife im Vordergrund, bis `foregroundDone`
+ * passt oder `signal` abbricht. Die Datenbank ist nur für Instanz-Prüfung und
  * Auftrag offen, nicht während der Schleife.
  */
 export async function startOrder(input: StartInput): Promise<StartOutcome> {
@@ -205,7 +222,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   if (instance.running) {
     return { ...outcome, handedTo: { host: instance.host as string, pid: instance.pid as number } };
   }
-  await loop(input, (db) => !anyLiveOrder(db));
+  await loop(input, foregroundDone);
   return outcome;
 }
 

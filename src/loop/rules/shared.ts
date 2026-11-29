@@ -1,7 +1,7 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, PlanContext } from '../actions.ts';
 import type { LoopConfig, WorkflowDef } from '../config.ts';
-import type { OrderRow, RunRow } from '../db/tables.ts';
+import type { MergeJobStatus, OrderRow, RunRow } from '../db/tables.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import {
   backstubeView,
@@ -194,7 +194,8 @@ export function busyIdentities(s: LoopSnapshot, planned: readonly Action[]): Set
   return busy;
 }
 
-const OPEN_JOB = ['pending', 'running', 'gated'];
+/** Merge-Jobs, die noch laufen oder laufen werden; die übrigen Status sind Endstände eines Versuchs. */
+export const OPEN_JOB: readonly MergeJobStatus[] = ['pending', 'running', 'gated'];
 
 export function hasOpenMergeJob(s: LoopSnapshot, issueId: string): boolean {
   return s.mergeJobs.some((j) => j.issue_id === issueId && OPEN_JOB.includes(j.status));
