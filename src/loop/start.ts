@@ -11,7 +11,7 @@ import type { Homes } from '../context/paths.ts';
 import { type ResolvedContext, requireUser } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { openSnapshot } from '../services/read.ts';
-import { locateRepo } from '../services/repo-local.ts';
+import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import type { WatchFn } from '../services/watch.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import {
@@ -147,18 +147,6 @@ function previewState(stateDb: string, target: OrderTarget): PreviewState {
   }
 }
 
-/**
- * Ein Repo ohne brauchbaren lokalen Pfad: keiner eingetragen oder er fehlt (`not_found`), er lässt
- * sich nicht auflösen (`validation`), oder schon das Nachsehen scheitert, etwa ohne Suchrecht im
- * Elternverzeichnis (ein Dateisystemfehler mit dem Pfad in `details`).
- */
-function notLocal(error: unknown): boolean {
-  if (!(error instanceof BackeError)) return false;
-  if (error.code === 'not_found' || error.code === 'validation') return true;
-  const path = (error.details as { path?: unknown } | undefined)?.path;
-  return error.code === 'unexpected' && typeof path === 'string';
-}
-
 /** Die Repos eines Auftrags: die Haupt-Repos seiner offenen Issues, ohne `@ref`, ohne Doppelte. */
 function orderRepos(p: Preview): string[] {
   const names = p.items.flatMap((i) => (i.repo === undefined ? [] : [i.repo.split('@')[0]]));
@@ -166,8 +154,8 @@ function orderRepos(p: Preview): string[] {
 }
 
 /**
- * Lokaler Pfad je Repo über `locateRepo`; ein Repo ohne brauchbaren Pfad (`notLocal`) fehlt und
- * ist ein Hindernis.
+ * Lokaler Pfad je Repo über `locateRepo`; ein Repo ohne brauchbaren Pfad (`noLocalPath`) fehlt
+ * und ist ein Hindernis.
  */
 async function localPaths(
   ctx: ResolvedContext,
@@ -178,7 +166,7 @@ async function localPaths(
     try {
       local.set(name, (await locateRepo(ctx, name)).path);
     } catch (error) {
-      if (!notLocal(error)) throw error;
+      if (!noLocalPath(error)) throw error;
     }
   }
   return local;
@@ -289,9 +277,11 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
     engine = await startEngine(input);
   } catch (error) {
     // Eine Instanz, die nach der Prüfung startete, übernimmt den schon angenommenen Auftrag.
-    const late = isConflict(error) ? lateInstance(paths.stateDb, input.lock) : NO_INSTANCE;
-    if (!late.running) throw error;
-    return { ...outcome, handedTo: { host: late.host, pid: late.pid } };
+    if (!isConflict(error)) throw error;
+    const late = lateInstance(paths.stateDb, input.lock);
+    if (late.running) return { ...outcome, handedTo: { host: late.host, pid: late.pid } };
+    // Die andere Instanz startet noch (oder ist schon wieder weg): Der Auftrag steht trotzdem.
+    throw new BackeError('conflict', (error as BackeError).message, { hint: m.orderPlacedHint });
   }
   await loop(engine, input, foregroundDone);
   return outcome;

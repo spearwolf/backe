@@ -286,6 +286,40 @@ describe('startOrder: setup', () => {
     },
   );
 
+  test.skipIf(process.getuid?.() === 0)(
+    'with a terminal a new repo whose local path cannot be searched is a warning of the setup and not local',
+    async () => {
+      const locked = join(f.b.homes.home, 'locked');
+      const dir = join(locked, 'webapp');
+      await gitInit(dir);
+      await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
+      await updateUserConfig(f.b.homes.backeHome, () => [
+        { path: ['repos', 'github.com/acme/webapp'], value: dir },
+      ]);
+      owner = await f.b.context();
+      await issue([TASK], ['webapp']);
+      runningInstance();
+      const ui = fakeUi();
+      await chmod(locked, 0o000);
+      try {
+        const outcome = await startOrder(await input({ ui, yes: true }));
+
+        expect(ui.steps.find((st) => st.step === 'repos')).toMatchObject({
+          status: 'warn',
+          detail: expect.stringContaining('EACCES'),
+        });
+        expect(ui.verify).not.toHaveBeenCalled();
+        expect(outcome.preview.items[0]?.obstacle).toEqual({
+          code: 'repo_not_local',
+          detail: { repo: 'webapp' },
+        });
+        expect(outcome.created).toBe(true);
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    },
+  );
+
   test('an unknown --workflow without config and with a terminal sets nothing up', async () => {
     await rm(f.paths.config);
     await issue();
@@ -563,6 +597,26 @@ describe('startOrder: instance', () => {
     expect(ui.ticks).toEqual([]);
     expect(f.runtime.spawned).toEqual([]);
     expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
+  test('a rival still starting is a conflict whose hint says the order is placed', async () => {
+    await issue();
+    const other = { host: hostname(), pid: 4242 };
+    acquireInstance(f.db, { ...other, started_at: new Date().toISOString() }, lock);
+    // Nur `acquireInstance` in `startEngine` sieht den Eintrag lebend; davor die Prüfung von
+    // `start` und danach das erneute Lesen nicht: Die andere Instanz hat noch nichts eingetragen.
+    let checks = 0;
+    const starting = { bootTime: 0, isAlive: (pid: number) => pid === other.pid && ++checks === 2 };
+    setLocale('en');
+    try {
+      const err = await catchErrAsync(async () => startOrder(await input({ lock: starting })));
+
+      expect(err.code).toBe('conflict');
+      expect(err.hint).toContain('The order is placed');
+      expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+    } finally {
+      setLocale('de');
+    }
   });
 
   test('the instance check and the placement hold the write lock of state.db', async () => {

@@ -1,4 +1,4 @@
-import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -67,6 +67,26 @@ describe('locateRepo', () => {
     expect(err.message).toBe(`${gone} existiert nicht`);
     expect((await catchErrAsync(() => locateRepo(ctx, 'nope'))).code).toBe('not_found');
   });
+
+  // Als root greift der Modus 000 nicht; dann gibt es nichts zu prüfen.
+  test.skipIf(process.getuid?.() === 0)(
+    'where reports a configured path it cannot search as validation with the config hint',
+    async () => {
+      const locked = join(b.homes.home, 'locked');
+      const dir = join(locked, 'webapp');
+      await mkdir(dir, { recursive: true });
+      await setPath('github.com/acme/webapp', dir);
+      await chmod(locked, 0o000);
+      try {
+        const err = await catchErrAsync(() => locateRepo(ctx, 'webapp'));
+        expect(err.code).toBe('validation');
+        expect(err.message).toBe(`${dir} lässt sich nicht durchsuchen (EACCES)`);
+        expect(err.hint).toBe('backe config set repos.github.com/acme/webapp <pfad>');
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    },
+  );
 });
 
 describe('scanRepos', () => {

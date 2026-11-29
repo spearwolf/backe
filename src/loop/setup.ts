@@ -14,7 +14,7 @@ import { createAgent } from '../services/agent.ts';
 import { syncStatus } from '../services/background.ts';
 import { declareProps, mayDeclareProps } from '../services/props-declare.ts';
 import { openSnapshot } from '../services/read.ts';
-import { locateRepo } from '../services/repo-local.ts';
+import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import { type SyncDeps, syncNow } from '../services/sync.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import { type ConfigSet, updateLoopConfig } from './config-write.ts';
@@ -189,8 +189,8 @@ async function setupRepo(
   try {
     ({ path } = await locateRepo(ctx, name));
   } catch (error) {
-    if (!(error instanceof BackeError) || error.code !== 'not_found') throw error;
-    emit('repos', 'warn', m.repoNotLocal(name, error.message));
+    if (!noLocalPath(error)) throw error;
+    emit('repos', 'warn', m.repoNotLocal(name, (error as BackeError).message));
     return undefined;
   }
   const detected = await detectRepo(path);

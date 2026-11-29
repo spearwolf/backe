@@ -14,6 +14,8 @@ export const m = catalog({
       `Issues that would go on hold: ${n}; only a terminal with text output asks for confirmation`,
     obstaclesNoTerminalHint: 'Pass `-y` to place the order anyway, or `--dry-run` to only look',
     confirmObstacles: (n: number) => `Issues that would go on hold: ${n}. Place the order anyway?`,
+    orderPlacedHint:
+      'The order is placed: the instance that is starting picks it up, otherwise the next `backe loop start` or `backe loop run`',
   },
   de: {
     noConfigNoTerminal: (path: string) =>
@@ -30,5 +32,7 @@ export const m = catalog({
       'Mit `-y` den Auftrag trotzdem annehmen, mit `--dry-run` nur die Vorschau zeigen',
     confirmObstacles: (n: number) =>
       `Issues, die auf on_hold gingen: ${n}. Den Auftrag trotzdem annehmen?`,
+    orderPlacedHint:
+      'Der Auftrag ist erteilt: Die startende Instanz greift ihn auf, sonst der nächste `backe loop start` oder `backe loop run`',
   },
 });
