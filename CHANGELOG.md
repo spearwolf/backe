@@ -1,5 +1,83 @@
 # Changelog
 
+## [0.7.0](https://github.com/spearwolf/backe/compare/v0.6.0...v0.7.0) (2026-11-29)
+
+
+### Neu
+
+* **loop:** backe loop pause und resume nach backstube.md §2.6.5 ([6f7c117](https://github.com/spearwolf/backe/commit/6f7c11721d2d9a682ac238343c3289cc48a648f7))
+* **loop:** backe loop plan, tick, status, log als eigener Chunk ([a6fa2cb](https://github.com/spearwolf/backe/commit/a6fa2cb910f3b3be729d72b0ea0e0a7a8a7ce71c))
+* **loop:** eingebaute Workflows direct und task, Auflösung nach backstube.md §2.3.5 ([415b0bb](https://github.com/spearwolf/backe/commit/415b0bb39c43fa3c860ffb1fc87642c56354f0a8))
+* **loop:** Engine mit Wiederaufnahme und Reaper ([67b0245](https://github.com/spearwolf/backe/commit/67b02455ec94292398de63c3ffdc4e9dff011995))
+* **loop:** Executor mit Journal je Aktion ([e725a6b](https://github.com/spearwolf/backe/commit/e725a6b4e4d9741e4608a4f0f51eb8c082f0de21))
+* **loop:** Host-Config nach backstube.md §2.3.5 ([cdafb2a](https://github.com/spearwolf/backe/commit/cdafb2a1e1f38dec4ad41c7a5625e5610b4e1d73))
+* **loop:** Instanz-Prüfung nach der Regel des Write-Locks ([614a93c](https://github.com/spearwolf/backe/commit/614a93c89d70d852b18de3ec61314b54ec1f51cd))
+* **loop:** Journal der Aktionen ([2bd7dd6](https://github.com/spearwolf/backe/commit/2bd7dd6880cb53c66247489cbffb401a9eeb6752))
+* **loop:** Lesemodell mit Workflows, Grenzen und Issue je wartendem Merge-Job ([1f07e91](https://github.com/spearwolf/backe/commit/1f07e9165b2aef2b4988092d311d9f2e2b836121))
+* **loop:** Lesemodell nach backstube.md §2.14 ([aac1a1d](https://github.com/spearwolf/backe/commit/aac1a1d4051ed7356301aad4e1a52357de07930b))
+* **loop:** reiner Planer mit Reconcile- und Dispatch-Regeln aus backstube.md §2.9.3 ([a2976a4](https://github.com/spearwolf/backe/commit/a2976a4772451350170a3410d04228f1ceaa3aa1))
+* **loop:** Runtime-Schnittstelle, Scratch-Arbeitsverzeichnis, Fake-Runtime ([8765acb](https://github.com/spearwolf/backe/commit/8765acb82fbc46bce2f7d337a0440e9159f560f7))
+* **loop:** Schleife mit Wecken bei Bewegung und Ereignis ([df337b0](https://github.com/spearwolf/backe/commit/df337b07d6ba6f40a4432aeb8e7c708cf2c422aa))
+* **loop:** Snapshot aus Backlog, state.db und Runtime ([aed6e89](https://github.com/spearwolf/backe/commit/aed6e8904cf6a6df490bdf18264ed7b48c6d08e2))
+* **loop:** state.db mit Schema aus backstube.md §2.9.1 ([4c2f009](https://github.com/spearwolf/backe/commit/4c2f0099685c1465d14d9bbebbc25e73ddb1f978))
+* **loop:** Tabellenzugriff für runs, orders, merge_jobs, failures, kv ([cbb81b0](https://github.com/spearwolf/backe/commit/cbb81b0513db47b7d1c35197801bcf28d9a85cdc))
+* **ui:** Loop-Endpunkte und Notbremse als Tools nach ui.md §2.3 ([66e567c](https://github.com/spearwolf/backe/commit/66e567ccf227f4823a7827d872fcdeea799e280b))
+* **ui:** Loop-Zustand live über data_version nach ui.md §2.4.1 ([7a08597](https://github.com/spearwolf/backe/commit/7a0859718d9c385768446292561eae03e81fc074))
+* **web:** Graph- und Listenmodell des Tabs Loop ([7da26ba](https://github.com/spearwolf/backe/commit/7da26ba068f8b4fb885dbad478d776903a559674))
+* **web:** Graph, Liste und Details im Tab Loop ([46d1cc8](https://github.com/spearwolf/backe/commit/46d1cc8a12203d124ac1691f510af49d66456e55))
+* **web:** Loop-Store und Loop-Ereignisse der Verbindung ([faada02](https://github.com/spearwolf/backe/commit/faada02af0c3b0c53d1d6d5e9642712d10bf618f))
+* **web:** Pause je Merge-Queue im Tab Loop nach ui.md §2.18 ([d6005ef](https://github.com/spearwolf/backe/commit/d6005efe2792c9a3a9687b3850b45a0fd3ae0d28))
+* **web:** Tab Loop mit Statuszeile, Slots, Queues, Braucht dich und Journal ([eb50661](https://github.com/spearwolf/backe/commit/eb506618f6eb7b41f1b5da414b1409c0fa267afb))
+
+
+### Behoben
+
+* **build:** Pack-Smoke-Test lässt die Lazy-Chunks neben cli.js zu ([7f192f4](https://github.com/spearwolf/backe/commit/7f192f4921befc15f50af6bd485433c321762d56))
+* **loop:** Abschlusszeile eines Claims trägt das geclaimte Issue ([ed3ae19](https://github.com/spearwolf/backe/commit/ed3ae190c0cfae360027b2f43a97e67b8e5f202d))
+* **loop:** Auftragsumfang des Snapshots mit erledigten Issues, Sub-Issues im Speicher ([5426f7a](https://github.com/spearwolf/backe/commit/5426f7a965a5346c4561d95dfb3bddaf34994b37))
+* **loop:** Backlog-Texte der Holds mit einfachen Anführungszeichen statt Helfer ([be1c724](https://github.com/spearwolf/backe/commit/be1c7249e8774981013892d7f21c5c55be8b676e))
+* **loop:** Busy-Timeout für state.db, stop ohne geweckte Ticks, planOnce rekonstruiert ([8e3ea81](https://github.com/spearwolf/backe/commit/8e3ea8180e57d6d76221217affe0c0221709e1f7))
+* **loop:** crash der Fake-Runtime asynchron, Start-Prompt fest englisch ([0ae0c9e](https://github.com/spearwolf/backe/commit/0ae0c9ec870417324b18679023b73f3ea6ac9c27))
+* **loop:** Crash der Fake-Runtime ohne Timer zustellen ([e89f108](https://github.com/spearwolf/backe/commit/e89f108a562c7da717b513637dad8d858137419e))
+* **loop:** dauerhaft scheiternde Starts buchen einen Fehlversuch ([ce84cf3](https://github.com/spearwolf/backe/commit/ce84cf3218a5f8651c3d21005c41edff3d1be3dd))
+* **loop:** DDL verweist auf backe.md §2.23 statt auf das Kürzel ([5c2e097](https://github.com/spearwolf/backe/commit/5c2e0973aac70f77ff97ea3ee9c03698f3a229bd))
+* **loop:** Dispatch hält bei Pause an nach backstube.md §2.6.5 ([309de1a](https://github.com/spearwolf/backe/commit/309de1af6414ba7634a7d5773c377d34cf4e14e2))
+* **loop:** Engine stoppen, auch wenn das Schließen der Nachbar-Watch scheitert ([fcda2d3](https://github.com/spearwolf/backe/commit/fcda2d347cc36417e08bd1e59e134269f69b0d5d))
+* **loop:** Executor prüft den geplanten Stand und claimt robuster ([2ab53db](https://github.com/spearwolf/backe/commit/2ab53db895ade8d9e3cc8f59e50794b51d4a9443))
+* **loop:** fresh meldet auch eine leer vorgefundene state.db als neu aufgebaut ([dfba297](https://github.com/spearwolf/backe/commit/dfba297076a9e02e3b3497a3a1b8234dae51a670))
+* **loop:** Lesemodell liest alle Tabellen aus einem Snapshot ([23f4dd9](https://github.com/spearwolf/backe/commit/23f4dd9092c5ff01e5e4ab8d637f01a1636f9b81))
+* **loop:** Lesemodell nennt den Workflow je Issue für den Phasen-Stepper nach backstube.md §2.14 ([2e5b346](https://github.com/spearwolf/backe/commit/2e5b3464fb99e1a56d36dd29ece26ab199ac217a))
+* **loop:** loop log nennt Fehler und Grund in der letzten Spalte ([49d7bfa](https://github.com/spearwolf/backe/commit/49d7bfa926618b5bd8e52861e6cd3f760d9238d7))
+* **loop:** loop log zeigt Journal-Einträge ohne Speicherformat ([e6231b6](https://github.com/spearwolf/backe/commit/e6231b61fa91e9f785307952caad74836aba58f8))
+* **loop:** Neustart nach Regel 2.8 wartet bei Pause nach backstube.md §2.6.5 ([113b526](https://github.com/spearwolf/backe/commit/113b5262f3494952f63c727ab8dc084e5d4f0f0f))
+* **loop:** ohne gepushte Start-Props keine Session ([96ced7c](https://github.com/spearwolf/backe/commit/96ced7c54c7f8689333aa3b11f575d12a5c0e4ff))
+* **loop:** ohne veröffentlichte Start-Props keine Session ([b1c322d](https://github.com/spearwolf/backe/commit/b1c322de186d117c9e8fa3a220c6605c20bdd928))
+* **loop:** pause und resume prüfen --repo nach backstube.md §2.6.5 ([e412dd1](https://github.com/spearwolf/backe/commit/e412dd18a48ed6f56ca82cbe780e36a5adeb6c6d))
+* **loop:** Planer schließt Runs nach Phasenende, Rundengrenze und Sicht nach Run-Identität ([06df5ab](https://github.com/spearwolf/backe/commit/06df5abb8c8995a27fe6a5aed1b95c77b3d9cb6f))
+* **loop:** Regel 2.1 schließt jeden entzogenen Run, Rückkehr ohne Fehlversuch ([37f3b39](https://github.com/spearwolf/backe/commit/37f3b39c5b176e993b32cd48c1ec77226f65e866))
+* **loop:** repos.worktrees der Host-Config akzeptiert null wie im Spec-Beispiel ([ddeb711](https://github.com/spearwolf/backe/commit/ddeb711474be7fc765fe2940039a90bb7a845883))
+* **loop:** Start prüft den geplanten Stand vor der Run-Zeile ([798a838](https://github.com/spearwolf/backe/commit/798a838f8161d9cf14494fa76eab999fb25852d7))
+* **loop:** Start schreibt backstube.harness nicht mehr ([486f93c](https://github.com/spearwolf/backe/commit/486f93cfc5d054b1bea6f9a3cc5fb10d6afee7b3))
+* **loop:** Start-Props vor dem Spawn pushen ([64b4c8d](https://github.com/spearwolf/backe/commit/64b4c8d767f75750febefec4d2eb1bcf59eb8ce8))
+* **loop:** state.db nur bei echtem Defekt in die Quarantäne ([9941709](https://github.com/spearwolf/backe/commit/9941709de68cd5227a12ff5c5ecb3661bbeb6c21))
+* **loop:** Tick nach Buchung, Timeout und Fortsetzen folgt sofort ([543513c](https://github.com/spearwolf/backe/commit/543513cebccd4199346f6c5012edc9602bdc3c08))
+* **services:** issue list prüft States wieder vor dem Laden des Backlogs ([283d11a](https://github.com/spearwolf/backe/commit/283d11a5ed193f7b0981ea11678a6794638af9ed))
+* **tools:** Notbremse wartet nicht hinter Backlog-Writes nach ui.md §2.18 ([d6ceb38](https://github.com/spearwolf/backe/commit/d6ceb382fe2817f38a787792606cc03d9a704116))
+* **ui:** Erstes Lesen der Loop-Watch über die Single-Flight-Schleife ([d4a4a75](https://github.com/spearwolf/backe/commit/d4a4a757523dbef2f36693564d791eae9ddeddd7))
+* **ui:** Loop-Watch fragt data_version erst nach der Entprellung nach ui.md §2.4.1 ([c3bd348](https://github.com/spearwolf/backe/commit/c3bd34804ac486cfb83076c292cd2e9dbea19f1b))
+* **web:** Graph des Tabs Loop füllt die Hauptfläche, Auswahl per aria-current ([a2ac805](https://github.com/spearwolf/backe/commit/a2ac805fccbbff0acdcd7706b66c86931e90461c))
+* **web:** Journal erkennt einen Neubeginn ohne überlappende IDs nach ui.md §2.18 ([56cadee](https://github.com/spearwolf/backe/commit/56cadeed3ba862728149568693374029f49e9b92))
+* **web:** Journal im Tab Loop lädt seine erste Seite und zeigt keine Lücken nach ui.md §2.18 ([ae2c12a](https://github.com/spearwolf/backe/commit/ae2c12a6a4da572d0537fe8fc2f82ebdc31c6614))
+* **web:** Journal-Phase aus der Executor-Nutzlast, Loop-Route fragt den Zustand ab ([af63769](https://github.com/spearwolf/backe/commit/af63769a1f809d1d37c9aaf59bd4d4b42e771201))
+* **web:** Loop-Journal mit Seitenzeiger je Filter und Neustart-Erkennung ([59a3b0d](https://github.com/spearwolf/backe/commit/59a3b0dbfeca2d6cf9a3f462de458b3d42eba9c6))
+* **web:** Statuszeile hebt auch die Pause eines Repos ohne Queue auf nach ui.md §2.18 ([ad8beca](https://github.com/spearwolf/backe/commit/ad8becae2f7242f9ddd7a3ac57db00147d371435))
+
+
+### Schneller
+
+* **ui:** GET …/loop nimmt den Backlog-Snapshot des Live-Watchers nach ui.md §2.4.1 ([540a971](https://github.com/spearwolf/backe/commit/540a971e5d461b12cec9ad4626ad39d4ea6bcda1))
+* **ui:** Tab Loop liest den Backlog-Snapshot des Live-Watchers nach ui.md §2.17 ([1313fa6](https://github.com/spearwolf/backe/commit/1313fa6d338853b8185b8978812c9333ce2939f1))
+
 ## [0.6.0](https://github.com/spearwolf/backe/compare/v0.5.0...v0.6.0) (2026-11-28)
 
 
