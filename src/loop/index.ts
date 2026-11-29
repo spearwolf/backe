@@ -15,7 +15,7 @@ export {
   startEngine,
   type TickResult,
 } from './engine.ts';
-export type { OrderArgs, OrderTarget } from './orders.ts';
+export type { OrderArgs, OrderOption, OrderTarget } from './orders.ts';
 export { type LoopPaths, loopPaths } from './paths.ts';
 export { type SetPausedInput, setPaused } from './pause.ts';
 export type { Preview, PreviewItem } from './preview.ts';

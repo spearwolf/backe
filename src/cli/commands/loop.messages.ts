@@ -40,6 +40,7 @@ export const m = catalog({
     orderPlaced: (kind: string, ref: string) => `Order placed: ${kind} ${ref}`,
     orderExists: (kind: string, ref: string) => `Order already running: ${kind} ${ref}`,
     orderDeclined: 'No order placed',
+    optionsIgnored: (flags: string) => `The running order keeps its own options; ignored: ${flags}`,
     handedTo: (host: string, pid: number) => `Handed to the running instance (${host}:${pid})`,
     orderStopped: (kind: string, ref: string) => `Order withdrawn: ${kind} ${ref}`,
     planDescription: 'Show what the next tick would do, without running it',
@@ -124,6 +125,8 @@ export const m = catalog({
     orderPlaced: (kind: string, ref: string) => `Auftrag erteilt: ${kind} ${ref}`,
     orderExists: (kind: string, ref: string) => `Auftrag läuft schon: ${kind} ${ref}`,
     orderDeclined: 'Kein Auftrag erteilt',
+    optionsIgnored: (flags: string) =>
+      `Der laufende Auftrag behält seine Optionen; ignoriert: ${flags}`,
     handedTo: (host: string, pid: number) => `An die laufende Instanz übergeben (${host}:${pid})`,
     orderStopped: (kind: string, ref: string) => `Auftrag zurückgezogen: ${kind} ${ref}`,
     planDescription: 'Zeigen, was der nächste Tick täte, ohne ihn auszuführen',

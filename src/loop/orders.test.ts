@@ -3,9 +3,10 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError, type ErrorCode } from '../core/errors.ts';
 import { setLocale } from '../i18n/locale.ts';
 import { openMemoryStateDb } from './db/open.ts';
-import { listOrders, setOrderState } from './db/tables.ts';
+import { listOrders, type OrderRow, setOrderState } from './db/tables.ts';
 import { m } from './orders.messages.ts';
 import {
+  ignoredOptions,
   type OrderArgs,
   type OrderTarget,
   placeOrder,
@@ -103,6 +104,41 @@ describe('resolveOrderTarget', () => {
     } finally {
       setLocale('de');
     }
+  });
+});
+
+describe('ignoredOptions', () => {
+  const live = (over: Partial<OrderRow> = {}): OrderRow => ({
+    id: 1,
+    kind: 'sprint',
+    ref: 'w47',
+    level: null,
+    workflow: null,
+    target: null,
+    close: 1,
+    state: 'active',
+    created_at: '2026-11-29T10:00:00.000Z',
+    ended_at: null,
+    ...over,
+  });
+
+  it('names every given option the live order does not carry, in a fixed order', () => {
+    expect(
+      ignoredOptions(live(), { close: false, target: 'sprint', workflow: 'task', level: 'top' }),
+    ).toEqual(['level', 'workflow', 'target', 'close']);
+  });
+
+  it('options left out and options equal to the order are not ignored', () => {
+    expect(ignoredOptions(live({ workflow: 'task', close: 0 }), {})).toEqual([]);
+    const order = live({ level: 'top', workflow: 'task', target: 'default', close: 0 });
+    expect(
+      ignoredOptions(order, { level: 'top', workflow: 'task', target: 'default', close: false }),
+    ).toEqual([]);
+  });
+
+  it('an order without level or target counts as leaf and default', () => {
+    expect(ignoredOptions(live(), { level: 'leaf', target: 'default' })).toEqual([]);
+    expect(ignoredOptions(live({ level: 'top' }), { level: 'leaf' })).toEqual(['level']);
   });
 });
 

@@ -104,7 +104,7 @@ function issueOf(s: BacklogSnapshot, ref: string, isSprint: boolean): string | u
 }
 
 /** Der laufende Auftrag (`active` oder `stuck`) für das Ziel, falls es einen gibt. */
-function liveOrder(db: DatabaseSync, target: OrderTarget): OrderRow | undefined {
+export function liveOrder(db: DatabaseSync, target: OrderTarget): OrderRow | undefined {
   return listOrders(db, { state: ['active', 'stuck'] }).find(
     (o) => o.kind === target.kind && o.ref === target.ref,
   );
@@ -134,6 +134,24 @@ export function placeOrder(
     now,
   );
   return { order, created: true };
+}
+
+/** Optionen eines Auftrags, die `start` angeben kann. */
+export type OrderOption = 'level' | 'workflow' | 'target' | 'close';
+
+/**
+ * Die angegebenen Optionen in `args`, die der laufende Auftrag `order` nicht trägt, in fester
+ * Reihenfolge. Was `args` nicht angibt, weicht nie ab; ein Auftrag ohne `level` oder `target`
+ * trägt deren Defaults `leaf` und `default`.
+ */
+export function ignoredOptions(order: OrderRow, args: OrderArgs): OrderOption[] {
+  const differs: Record<OrderOption, boolean> = {
+    level: args.level !== undefined && args.level !== (order.level ?? 'leaf'),
+    workflow: args.workflow !== undefined && args.workflow !== order.workflow,
+    target: args.target !== undefined && args.target !== (order.target ?? 'default'),
+    close: args.close === false && order.close !== 0,
+  };
+  return (['level', 'workflow', 'target', 'close'] as const).filter((key) => differs[key]);
 }
 
 /** Zieht den laufenden Auftrag für das Ziel zurück (`stopped`); ohne einen ist es `not_found`. */

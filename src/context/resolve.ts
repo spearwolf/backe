@@ -455,6 +455,20 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
 }
 
 /**
+ * Der aufgelöste Handle, ohne Key oder Arbeitskopie zu verlangen; ohne Handle derselbe
+ * `usage`-Fehler wie bei `requireWriter`.
+ */
+export function requireUser(ctx: ResolvedContext): string {
+  const handle = ctx.user.value;
+  if (handle === undefined) {
+    throw new BackeError('usage', m.noUserResolved, {
+      hint: m.noUserHint(userConfigPath(ctx.homes.backeHome)),
+    });
+  }
+  return handle;
+}
+
+/**
  * Jeder Schreibzugriff geht hierüber: braucht Handle, Key und Arbeitskopie (backe.md §2.14).
  * Eine Arbeitskopie, die laut Config einem anderen Handle gehört, wird abgelehnt (backe.md §2.16.1).
  */

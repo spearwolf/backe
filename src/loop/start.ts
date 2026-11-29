@@ -6,14 +6,21 @@
  */
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
+import type { LockOptions } from '../context/lock.ts';
 import type { Homes } from '../context/paths.ts';
-import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
+import { type ResolvedContext, requireUser } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
 import type { WatchFn } from '../services/watch.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
-import { isCorrupt, openMemoryStateDb, openStateDb } from './db/open.ts';
+import {
+  hasKvTable,
+  isCorrupt,
+  openMemoryStateDb,
+  openStateDb,
+  openStateDbReadOnly,
+} from './db/open.ts';
 import {
   kvSet,
   listMergeJobs,
@@ -23,20 +30,23 @@ import {
   type OrderRow,
   RECONSTRUCT_KEY,
 } from './db/tables.ts';
-import { type EngineInput, startEngine, type TickResult } from './engine.ts';
-import { type InstanceStatus, instanceStatus } from './instance.ts';
+import { type Engine, type EngineInput, startEngine, type TickResult } from './engine.ts';
+import { type InstanceStatus, instanceStatus, NO_INSTANCE } from './instance.ts';
 import {
+  ignoredOptions,
+  liveOrder,
   type OrderArgs,
+  type OrderOption,
   type OrderTarget,
   placeOrder,
   resolveOrderTarget,
   withdrawOrder,
 } from './orders.ts';
 import { loopPaths } from './paths.ts';
-import { readPausedFile } from './pause.ts';
 import { buildPreview, type Preview } from './preview.ts';
 import { runLoop } from './run-loop.ts';
 import { missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
+import { readPaused } from './snapshot.ts';
 import { m } from './start.messages.ts';
 import { resolveWorkflows } from './workflows.ts';
 
@@ -64,6 +74,7 @@ export type StartInput = EngineInput &
 /**
  * `order` ist der Auftrag, wie `start` ihn angenommen oder vorgefunden hat (`created: false`);
  * `handedTo` die laufende Instanz, die ihn übernimmt. Ohne `order` blieb es bei der Vorschau.
+ * Läuft für das Ziel schon ein Auftrag, zeigt die Vorschau ihn, auch bei `dryRun`.
  */
 export type StartOutcome = {
   preview: Preview;
@@ -71,6 +82,8 @@ export type StartOutcome = {
   created?: boolean;
   handedTo?: { host: string; pid: number };
   setup?: SetupStep[];
+  /** Angegebene Optionen, die vom laufenden Auftrag des Ziels abweichen und darum nicht gelten. */
+  ignored?: OrderOption[];
 };
 
 export type ServiceInput = EngineInput &
@@ -101,20 +114,46 @@ function draftOrder(target: OrderTarget, args: OrderArgs, at: Date): OrderRow {
   };
 }
 
+type PreviewState = { paused: Preview['paused']; live?: OrderRow };
+
+const NOTHING: PreviewState = { paused: { all: false, repos: [] } };
+
 /**
- * Stand der Notbremse für die Vorschau. Eine kaputte `state.db` zählt als »nichts pausiert«, denn
+ * Was die Vorschau aus `state.db` liest, ohne sie anzulegen: den Stand der Notbremse und den
+ * laufenden Auftrag des Ziels, falls es einen gibt. Ohne Datei und in einer leeren Datenbank ohne
+ * Schema ist nichts pausiert und kein Auftrag da. Eine kaputte `state.db` zählt ebenso, denn
  * `openStateDb` legt sie beim Annehmen des Auftrags in die Quarantäne und baut sie neu auf
  * (`backstube.md §2.9.4`); die Vorschau bricht daran nicht vorher ab. Welcher Fehler als kaputt
  * gilt, entscheidet dieselbe Prüfung wie dort (`isCorrupt`). Jeder andere Fehler (keine Rechte,
  * gesperrt, ein Verzeichnis am Platz der Datei) bricht ab, statt eine Pause zu verschweigen.
  */
-function pausedForPreview(stateDb: string): Preview['paused'] {
+function previewState(stateDb: string, target: OrderTarget): PreviewState {
   try {
-    return readPausedFile(stateDb);
+    const db = openStateDbReadOnly(stateDb);
+    if (db === undefined) return NOTHING;
+    try {
+      if (!hasKvTable(db)) return NOTHING;
+      const live = liveOrder(db, target);
+      return { paused: readPaused(db), ...(live === undefined ? {} : { live }) };
+    } finally {
+      db.close();
+    }
   } catch (error) {
     if (!isCorrupt(error)) throw error;
-    return { all: false, repos: [] };
+    return NOTHING;
   }
+}
+
+/**
+ * Ein Repo ohne brauchbaren lokalen Pfad: keiner eingetragen oder er fehlt (`not_found`), er lässt
+ * sich nicht auflösen (`validation`), oder schon das Nachsehen scheitert, etwa ohne Suchrecht im
+ * Elternverzeichnis (ein Dateisystemfehler mit dem Pfad in `details`).
+ */
+function notLocal(error: unknown): boolean {
+  if (!(error instanceof BackeError)) return false;
+  if (error.code === 'not_found' || error.code === 'validation') return true;
+  const path = (error.details as { path?: unknown } | undefined)?.path;
+  return error.code === 'unexpected' && typeof path === 'string';
 }
 
 /** Die Repos eines Auftrags: die Haupt-Repos seiner offenen Issues, ohne `@ref`, ohne Doppelte. */
@@ -123,7 +162,10 @@ function orderRepos(p: Preview): string[] {
   return [...new Set(names as string[])];
 }
 
-/** Lokaler Pfad je Repo über `locateRepo`; ein Repo ohne Pfad fehlt und ist ein Hindernis. */
+/**
+ * Lokaler Pfad je Repo über `locateRepo`; ein Repo ohne brauchbaren Pfad (`notLocal`) fehlt und
+ * ist ein Hindernis.
+ */
 async function localPaths(
   ctx: ResolvedContext,
   repos: readonly string[],
@@ -133,7 +175,7 @@ async function localPaths(
     try {
       local.set(name, (await locateRepo(ctx, name)).path);
     } catch (error) {
-      if (!(error instanceof BackeError) || error.code !== 'not_found') throw error;
+      if (!notLocal(error)) throw error;
     }
   }
   return local;
@@ -154,11 +196,14 @@ function foregroundDone(db: DatabaseSync): boolean {
 }
 
 /**
- * Engine starten und die Schleife laufen lassen, bis `signal` abbricht oder `done` nach einem
- * Tick passt; jeder Tick geht an `showTick`. Die Engine stoppt `runLoop` am Ende.
+ * Die Schleife der gestarteten Engine, bis `signal` abbricht oder `done` nach einem Tick passt;
+ * jeder Tick geht an `showTick`. Die Engine stoppt `runLoop` am Ende.
  */
-async function loop(input: ServiceInput, done: (db: DatabaseSync) => boolean): Promise<void> {
-  const engine = await startEngine(input);
+async function loop(
+  engine: Engine,
+  input: ServiceInput,
+  done: (db: DatabaseSync) => boolean,
+): Promise<void> {
   await runLoop(engine, {
     signal: input.signal,
     ...(input.watch === undefined ? {} : { watch: input.watch }),
@@ -190,12 +235,13 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
     throw new BackeError('usage', m.noConfigNoTerminal(paths.config), { hint: m.noConfigHint });
   }
   // Ohne Config rechnet die Vorschau mit den Defaults; die Einrichtung ändert keine Workflows.
-  let cfg =
-    stored ?? LoopConfigSchema.parse({ human: ctx.user.value ?? requireWriter(ctx).handle });
+  let cfg = stored ?? LoopConfigSchema.parse({ human: requireUser(ctx) });
   checkWorkflow(cfg, args.workflow);
 
-  const draft = draftOrder(target, args, now());
-  const repos = orderRepos(buildPreview({ ctx, snapshot, cfg, order: draft, local: new Map() }));
+  // Läuft für das Ziel schon ein Auftrag, bleibt er, wie er ist: Die Vorschau rechnet mit ihm.
+  const { paused, live } = previewState(paths.stateDb, target);
+  const basis = live ?? draftOrder(target, args, now());
+  const repos = orderRepos(buildPreview({ ctx, snapshot, cfg, order: basis, local: new Map() }));
   let setup: SetupStep[] | undefined;
   const needsSetup = stored === undefined || missingRepos(stored, repos).length > 0;
   if (needsSetup && !input.dryRun && ui.tty) {
@@ -213,11 +259,10 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   }
 
   const local = await localPaths(ctx, repos);
-  const paused = pausedForPreview(paths.stateDb);
-  const preview = buildPreview({ ctx, snapshot, cfg, order: draft, local, paused });
+  const preview = buildPreview({ ctx, snapshot, cfg, order: basis, local, paused });
   ui.showPreview(preview);
   const shown: StartOutcome = setup === undefined ? { preview } : { preview, setup };
-  if (input.dryRun) return shown;
+  if (input.dryRun) return { ...shown, ...ignoredBy(live, args) };
   if (preview.obstacles > 0 && !input.yes) {
     if (!ui.tty) {
       throw new BackeError('usage', m.obstaclesNoTerminal(preview.obstacles), {
@@ -228,25 +273,78 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   }
 
   input.signal.throwIfAborted();
-  const { db, fresh } = openStateDb(paths.stateDb);
-  let placed: { order: OrderRow; created: boolean };
-  let instance: InstanceStatus;
+  const { placed, instance } = admit(paths.stateDb, target, args, now, input.lock);
+  const outcome: StartOutcome = {
+    ...shown,
+    ...placed,
+    ...(placed.created ? {} : ignoredBy(placed.order, args)),
+  };
+  if (instance.running) return { ...outcome, handedTo: { host: instance.host, pid: instance.pid } };
+
+  let engine: Engine;
   try {
-    // Wie `startEngine`: Eine neu angelegte `state.db` verlangt die Rekonstruktion der Runs
-    // (§2.9.4); sonst sähe die Engine danach eine vorhandene Datei und ließe sie aus.
-    if (fresh) kvSet(db, RECONSTRUCT_KEY, '1');
-    instance = instanceStatus(db, input.lock);
-    placed = placeOrder(db, target, args, now());
+    engine = await startEngine(input);
+  } catch (error) {
+    // Eine Instanz, die nach der Prüfung startete, übernimmt den schon angenommenen Auftrag.
+    const late = isConflict(error) ? lateInstance(paths.stateDb, input.lock) : NO_INSTANCE;
+    if (!late.running) throw error;
+    return { ...outcome, handedTo: { host: late.host, pid: late.pid } };
+  }
+  await loop(engine, input, foregroundDone);
+  return outcome;
+}
+
+/** `ignored` für das Ergebnis, sofern `args` vom laufenden Auftrag abweicht. */
+function ignoredBy(live: OrderRow | undefined, args: OrderArgs): Pick<StartOutcome, 'ignored'> {
+  const ignored = live === undefined ? [] : ignoredOptions(live, args);
+  return ignored.length === 0 ? {} : { ignored };
+}
+
+/**
+ * Nimmt den Auftrag an: Instanz-Prüfung und `placeOrder` laufen unter der Schreibsperre
+ * (`BEGIN IMMEDIATE`), damit zwei gleichzeitige `start` für dasselbe Ziel nicht beide keinen
+ * laufenden Auftrag sehen und zwei anlegen.
+ */
+function admit(
+  stateDb: string,
+  target: OrderTarget,
+  args: OrderArgs,
+  now: () => Date,
+  lock: LockOptions | undefined,
+): { placed: { order: OrderRow; created: boolean }; instance: InstanceStatus } {
+  const { db, fresh } = openStateDb(stateDb);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // Wie `startEngine`: Eine neu angelegte `state.db` verlangt die Rekonstruktion der Runs
+      // (`backstube.md §2.9.4`); sonst sähe die Engine danach eine vorhandene Datei und ließe
+      // sie aus.
+      if (fresh) kvSet(db, RECONSTRUCT_KEY, '1');
+      const instance = instanceStatus(db, lock);
+      const placed = placeOrder(db, target, args, now());
+      db.exec('COMMIT');
+      return { placed, instance };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   } finally {
     db.close();
   }
+}
 
-  const outcome: StartOutcome = { ...shown, ...placed };
-  if (instance.running) {
-    return { ...outcome, handedTo: { host: instance.host, pid: instance.pid } };
+const isConflict = (error: unknown): boolean =>
+  error instanceof BackeError && error.code === 'conflict';
+
+/** Läuft jetzt eine Instanz? Nur lesend; ohne `state.db` keine. */
+function lateInstance(stateDb: string, lock: LockOptions | undefined): InstanceStatus {
+  const db = openStateDbReadOnly(stateDb);
+  if (db === undefined) return NO_INSTANCE;
+  try {
+    return instanceStatus(db, lock);
+  } finally {
+    db.close();
   }
-  await loop(input, foregroundDone);
-  return outcome;
 }
 
 /**
@@ -258,7 +356,7 @@ export async function runService(input: ServiceInput): Promise<void> {
   if ((await readLoopConfig(paths.config)) === undefined) {
     throw new BackeError('usage', m.notSetUp(paths.config), { hint: m.noConfigHint });
   }
-  await loop(input, () => false);
+  await loop(await startEngine(input), input, () => false);
 }
 
 /**

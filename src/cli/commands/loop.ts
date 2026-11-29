@@ -10,6 +10,7 @@ import type {
   JournalEvent,
   LoopState,
   OrderArgs,
+  OrderOption,
   PlanResult,
   Preview,
   PreviewItem,
@@ -219,12 +220,31 @@ function orderArgs(ref: string | undefined, opts: StartOpts): OrderArgs {
   };
 }
 
-/** Der Rest der Textausgabe von `start` nach Vorschau und Fortschritt: was aus dem Auftrag wurde. */
-function outcomeText(o: StartOutcome): string[] {
+/** Das Flag je Option, die `start` gegenüber einem laufenden Auftrag ignoriert. */
+const OPTION_FLAG: Record<OrderOption, string> = {
+  level: '--level',
+  workflow: '--workflow',
+  target: '--target',
+  close: '--no-close',
+};
+
+/** Der Hinweis auf ignorierte Optionen; leer, wenn keine. */
+function ignoredText(o: StartOutcome): string[] {
+  if (o.ignored === undefined) return [];
+  return [m.optionsIgnored(o.ignored.map((key) => OPTION_FLAG[key]).join(', '))];
+}
+
+/**
+ * Der Rest der Textausgabe von `start` nach Vorschau und Fortschritt: was aus dem Auftrag wurde;
+ * bei `--dry-run` nur der Hinweis auf ignorierte Optionen.
+ */
+export function outcomeText(o: StartOutcome, dryRun: boolean): string[] {
+  if (dryRun) return ignoredText(o);
   if (o.order === undefined) return [m.orderDeclined];
   const { kind, ref } = o.order;
   return [
     (o.created === true ? m.orderPlaced : m.orderExists)(kind, ref),
+    ...ignoredText(o),
     ...(o.handedTo === undefined ? [] : [m.handedTo(o.handedTo.host, o.handedTo.pid)]),
   ];
 }
@@ -370,7 +390,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
             }),
           );
           if (env.format === 'json') env.out(json(startOutcomeJson(outcome)));
-          else if (opts.dryRun !== true) env.out(lines(outcomeText(outcome)));
+          else env.out(lines(outcomeText(outcome, opts.dryRun === true)));
         },
         { statusLine: () => false },
       ),

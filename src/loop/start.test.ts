@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
@@ -16,7 +17,7 @@ import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { readLoopConfig } from './config.ts';
 import { openStateDb } from './db/open.ts';
-import { kvGet, listOrders, listRuns, RECONSTRUCT_KEY } from './db/tables.ts';
+import { insertOrder, kvGet, listOrders, listRuns, RECONSTRUCT_KEY } from './db/tables.ts';
 import { type Engine, startEngine, type TickResult } from './engine.ts';
 import { acquireInstance, instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
@@ -255,6 +256,65 @@ describe('startOrder: setup', () => {
     });
     expect(outcome.created).toBe(true);
   });
+  // Als root greift der Modus 000 nicht; dann gibt es nichts zu prüfen.
+  test.skipIf(process.getuid?.() === 0)(
+    'a repo whose local path cannot be searched is left to the preview as not local',
+    async () => {
+      const locked = join(f.b.homes.home, 'locked');
+      const dir = join(locked, 'webapp');
+      await gitInit(dir);
+      await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
+      await updateUserConfig(f.b.homes.backeHome, () => [
+        { path: ['repos', 'github.com/acme/webapp'], value: dir },
+      ]);
+      owner = await f.b.context();
+      await issue([TASK], ['webapp']);
+      runningInstance();
+      // Ohne Suchrecht im Elternverzeichnis scheitert schon `stat` auf den Pfad (`EACCES`).
+      await chmod(locked, 0o000);
+      try {
+        const outcome = await startOrder(await input({ ui: fakeUi({ tty: false }), yes: true }));
+
+        expect(outcome.preview.items[0]?.obstacle).toEqual({
+          code: 'repo_not_local',
+          detail: { repo: 'webapp' },
+        });
+        expect(outcome.created).toBe(true);
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    },
+  );
+
+  test('an unknown --workflow without config and with a terminal sets nothing up', async () => {
+    await rm(f.paths.config);
+    await issue();
+    const ui = fakeUi();
+
+    const err = await catchErrAsync(async () =>
+      startOrder(await input({ ui, args: { ref: 'w47', workflow: 'nope' } })),
+    );
+
+    expect(err.code).toBe('usage');
+    expect(ui.log).toEqual([]);
+    expect(existsSync(f.paths.config)).toBe(false);
+    expect(orders()).toEqual([]);
+  });
+
+  test('--target sprint is usage before anything is set up or written', async () => {
+    await rm(f.paths.config);
+    await issue();
+    const ui = fakeUi();
+
+    const err = await catchErrAsync(async () =>
+      startOrder(await input({ ui, args: { ref: 'w47', target: 'sprint' } })),
+    );
+
+    expect(err.code).toBe('usage');
+    expect(ui.log).toEqual([]);
+    expect(existsSync(f.paths.config)).toBe(false);
+    expect(orders()).toEqual([]);
+  });
 });
 
 describe('startOrder: workflow and obstacles', () => {
@@ -444,6 +504,97 @@ describe('startOrder: instance', () => {
     expect(second.created).toBe(false);
     expect(second.order?.id).toBe(first.order?.id);
     expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
+  test('a second start with other options keeps the live order, previews it and names what it ignores', async () => {
+    await issue([]);
+    runningInstance();
+    await startOrder(await input({ args: { ref: 'w47', workflow: 'task' } }));
+    const ui = fakeUi();
+
+    const second = await startOrder(
+      await input({ ui, args: { ref: 'w47', workflow: 'direct', level: 'top', close: false } }),
+    );
+
+    expect(second).toMatchObject({ created: false, ignored: ['level', 'workflow', 'close'] });
+    expect(second.preview.items.map((i) => [i.workflow, i.workflow_source])).toEqual([
+      ['task', 'order'],
+    ]);
+    expect(listOrders(f.db)).toMatchObject([{ workflow: 'task', level: null, close: 1 }]);
+  });
+
+  test('a dry run for a target with a live order previews that order and names what it ignores', async () => {
+    await issue([]);
+    runningInstance();
+    await startOrder(await input({ args: { ref: 'w47', workflow: 'task' } }));
+
+    const outcome = await startOrder(
+      await input({ dryRun: true, args: { ref: 'w47', workflow: 'direct' } }),
+    );
+
+    expect(outcome.order).toBeUndefined();
+    expect(outcome.ignored).toEqual(['workflow']);
+    expect(outcome.preview.items[0]?.workflow).toBe('task');
+  });
+
+  test('a second start with the options of the live order ignores nothing', async () => {
+    await issue([]);
+    runningInstance();
+    const args = { ref: 'w47', workflow: 'task' };
+    await startOrder(await input({ args }));
+    const second = await startOrder(await input({ args }));
+    expect(second.created).toBe(false);
+    expect(second).not.toHaveProperty('ignored');
+  });
+
+  test('an instance that starts between the check and the engine takes the order over', async () => {
+    await issue();
+    const other = { host: hostname(), pid: 4242 };
+    acquireInstance(f.db, { ...other, started_at: new Date().toISOString() }, lock);
+    // Die Prüfung von `start` sieht den Eintrag tot, jede spätere lebend: Die andere Instanz
+    // startet zwischen der Prüfung und `startEngine`.
+    let checks = 0;
+    const racing = { bootTime: 0, isAlive: (pid: number) => pid === other.pid && ++checks > 1 };
+    const ui = fakeUi();
+
+    const outcome = await startOrder(await input({ ui, lock: racing }));
+
+    expect(outcome).toMatchObject({ created: true, handedTo: other, order: { state: 'active' } });
+    expect(ui.ticks).toEqual([]);
+    expect(f.runtime.spawned).toEqual([]);
+    expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
+  test('the instance check and the placement hold the write lock of state.db', async () => {
+    await issue();
+    const me = runningInstance();
+    const other = new DatabaseSync(f.paths.stateDb, { timeout: 0 });
+    // Während `start` die Instanz prüft, will eine zweite Verbindung einen Auftrag für dasselbe
+    // Ziel anlegen, wie ein paralleler `start`.
+    let competing: unknown;
+    const watching = {
+      bootTime: 0,
+      isAlive: (pid: number) => {
+        try {
+          insertOrder(other, SPRINT);
+          competing = 'written';
+        } catch (error) {
+          competing = error;
+        }
+        return pid === me.pid;
+      },
+    };
+    try {
+      const outcome = await startOrder(await input({ lock: watching }));
+
+      expect(competing).toMatchObject({ errcode: 5 });
+      expect(outcome).toMatchObject({ created: true, handedTo: me });
+      expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+      // Danach ist die Sperre frei.
+      insertOrder(other, { kind: 'issue', ref: 'x' });
+    } finally {
+      other.close();
+    }
   });
 
   test('without an instance the loop runs in the foreground until no order is live', async () => {

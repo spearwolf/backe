@@ -5,7 +5,14 @@ import type { Preview, PreviewItem } from '../../loop/index.ts';
 import type { CliIo } from '../io.ts';
 import type { CommandEnv } from '../options.ts';
 import { run } from '../run.ts';
-import { previewLines, setupAsk, startOutcomeJson, startUi, withAbort } from './loop.ts';
+import {
+  outcomeText,
+  previewLines,
+  setupAsk,
+  startOutcomeJson,
+  startUi,
+  withAbort,
+} from './loop.ts';
 
 function fake(answers: string[]): { io: CliIo; questions: string[]; strict: boolean[] } {
   const questions: string[] = [];
@@ -155,6 +162,53 @@ test('previewLines names why the claim leaves an issue out and shows the emergen
   expect(out[1]).toContain('bck-c  todo  closing');
   expect(out[2]).toContain('bck-d  todo  paused (api)');
   expect(out.at(-1)).toBe('Dispatch paused: all, api');
+});
+
+describe('outcomeText', () => {
+  const order = {
+    id: 1,
+    kind: 'sprint',
+    ref: 's1',
+    level: null,
+    workflow: 'task',
+    target: null,
+    close: 1,
+    state: 'active',
+    created_at: '2026-11-29T10:00:00.000Z',
+    ended_at: null,
+  } as const;
+
+  test('a live order names the ignored options as flags before the hand-over', () => {
+    const out = outcomeText(
+      {
+        preview,
+        order,
+        created: false,
+        ignored: ['level', 'workflow', 'target', 'close'],
+        handedTo: { host: 'h', pid: 7 },
+      },
+      false,
+    );
+    expect(out).toEqual([
+      'Order already running: sprint s1',
+      'The running order keeps its own options; ignored: --level, --workflow, --target, --no-close',
+      'Handed to the running instance (h:7)',
+    ]);
+  });
+
+  test('a dry run shows only the ignored options, and nothing without them', () => {
+    expect(outcomeText({ preview, ignored: ['workflow'] }, true)).toEqual([
+      'The running order keeps its own options; ignored: --workflow',
+    ]);
+    expect(outcomeText({ preview }, true)).toEqual([]);
+  });
+
+  test('the notice is German under de', () => {
+    setLocale('de');
+    expect(outcomeText({ preview, ignored: ['close'] }, true)).toEqual([
+      'Der laufende Auftrag behält seine Optionen; ignoriert: --no-close',
+    ]);
+  });
 });
 
 test('startOutcomeJson renders snake_case keys', () => {
