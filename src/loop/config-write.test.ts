@@ -62,6 +62,16 @@ test('a violating set on a missing file creates nothing', async () => {
   expect(await readdir(dir)).toEqual([]);
 });
 
+test('two parallel calls both survive', async () => {
+  const file = join(await tempDir(), 'config.jsonc');
+  await writeFile(file, COMMENTED);
+  await Promise.all([
+    updateLoopConfig(file, [{ path: ['repos', 'a'], value: {} }]),
+    updateLoopConfig(file, [{ path: ['repos', 'b'], value: {} }]),
+  ]);
+  expect(Object.keys((await readLoopConfig(file))?.repos ?? {}).sort()).toEqual(['a', 'b']);
+});
+
 test('several sets land in one write and leave no temp file behind', async () => {
   const dir = await tempDir();
   const file = join(dir, 'config.jsonc');
