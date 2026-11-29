@@ -39,6 +39,35 @@ describe('prepare je Lockfile', () => {
   });
 });
 
+describe('Vorrang mehrerer Lockfiles: pnpm vor npm vor yarn vor bun', () => {
+  it.each([
+    [['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'], 'pnpm-lock.yaml', 'pnpm'],
+    [['package-lock.json', 'yarn.lock', 'bun.lock'], 'package-lock.json', 'npm'],
+    [['yarn.lock', 'bun.lock'], 'yarn.lock', 'yarn'],
+    [['pnpm-lock.yaml', 'bun.lock'], 'pnpm-lock.yaml', 'pnpm'],
+  ])('%j -> %s', async (lockfiles, whenChanged, pm) => {
+    const files: Record<string, string> = { 'package.json': pkg({ lint: 'x' }) };
+    for (const f of lockfiles) files[f] = '';
+    const found = await detectRepo(await repo(files));
+    expect(found.prepare?.when_changed).toEqual([whenChanged]);
+    expect(found.verify).toEqual([`${pm} run lint`]);
+  });
+});
+
+test('Skripte ohne Lockfile: verify mit npm run, kein prepare', async () => {
+  const found = await detectRepo(await repo({ 'package.json': pkg({ lint: 'l', test: 't' }) }));
+  expect(found.verify).toEqual(['npm run lint', 'npm run test']);
+  expect(found.prepare).toBeUndefined();
+});
+
+test('.yarnrc.yml ohne yarn.lock: kein prepare', async () => {
+  const found = await detectRepo(
+    await repo({ 'package.json': pkg({ lint: 'l' }), '.yarnrc.yml': '' }),
+  );
+  expect(found.prepare).toBeUndefined();
+  expect(found.verify).toEqual(['npm run lint']);
+});
+
 test('verify: vorhandene Skripte in der Reihenfolge lint, typecheck, test', async () => {
   const dir = await repo({
     'package.json': pkg({ test: 't', build: 'b', lint: 'l', typecheck: 'c' }),

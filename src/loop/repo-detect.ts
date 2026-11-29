@@ -68,10 +68,16 @@ async function findManager(path: string): Promise<Manager | undefined> {
   return undefined;
 }
 
-/** Schlägt `verify`, `prepare` und `local_files` für einen lokalen Clone vor (backstube.md §2.3.2). */
+/**
+ * Schlägt `verify`, `prepare` und `local_files` für einen lokalen Clone vor (`backstube.md §2.3.2`).
+ * `path` muss ein Git-Repo sein: ob eine vorhandene lokale Datei eingecheckt ist, fragt
+ * `git ls-files`, und das scheitert außerhalb eines Repos.
+ */
 export async function detectRepo(path: string): Promise<RepoDetection> {
   const mgr = await findManager(path);
   const scripts = await scriptNames(path);
+  // Ohne Lockfile ist kein Paketmanager erkennbar; `npm run` läuft mit jedem package.json, darum
+  // schlägt verify dann npm vor, und prepare bleibt leer, weil es nichts zu installieren gibt.
   const pm = mgr?.pm ?? 'npm';
   const verify = VERIFY_SCRIPTS.filter((s) => scripts.has(s)).map((s) => `${pm} run ${s}`);
 
