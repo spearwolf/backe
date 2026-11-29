@@ -47,10 +47,12 @@ export type SetupInput = {
 };
 
 /**
- * Geprüfte Kommandos des ACP-Adapters von Claude Code, in Vorrangreihenfolge. Bewusst leer: Ein
- * Kommando wird nicht geraten; bis eines geprüft ist, fragt die Einrichtung danach.
+ * Geprüfte Kommandos des ACP-Adapters von Claude Code, in Vorrangreihenfolge (`backstube.md §3.23`).
+ * Die Version steht fest, damit ein neues Release des Adapters erst nach erneuter Prüfung greift.
  */
-export const HARNESS_CANDIDATES: readonly (readonly string[])[] = [];
+export const HARNESS_CANDIDATES: readonly (readonly string[])[] = [
+  ['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0'],
+];
 
 type Emit = (step: SetupStep['step'], status: SetupStep['status'], detail: string) => void;
 

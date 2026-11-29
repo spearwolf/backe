@@ -607,7 +607,9 @@ describe('findHarness', () => {
       '--stdio',
     ]);
     expect(await findHarness(env, [['nope']])).toBeUndefined();
-    expect(HARNESS_CANDIDATES).toEqual([]);
+    expect(HARNESS_CANDIDATES).toEqual([
+      ['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0'],
+    ]);
     expect(await findHarness(env)).toBeUndefined();
   });
 });

@@ -218,7 +218,12 @@ Die Einrichtung (§2.3.2) schreibt die Betriebsparameter des Hosts nach `<BACKE_
   "workflows": { /* eigene Workflows und Overrides der eingebauten, §2.5.1 */ },
   "harness": "claude-acp",            // Default-Harness für Phasen ohne eigene Angabe
   "harnesses": {                      // §2.11
-    "claude-acp": { "runtime": "acp", "command": ["<ACP-Adapter für Claude Code>"] }
+    "claude-acp": {
+      "runtime": "acp",
+      "command": ["npx", "--yes", "@agentclientprotocol/claude-agent-acp@0.113.0"],  // geprüft nach §3.23
+      "mode": "default",              // ACP-Modus der Session, damit die Allowlist entscheidet (§2.11.2)
+      "session_meta": { "claudeCode": { "options": { "settings": { "remoteControlAtStartup": false } } } }
+    }
   },
   "repos": {                          // je backe-Repo-Name, von der Einrichtung erkannt (§2.3.2, §2.5.3, §2.6.2)
     "webapp": {
@@ -398,7 +403,7 @@ Jeder Harness lädt seinen Projektkontext aus dem Arbeitsverzeichnis (§1). Die 
 4. **Lokale Dateien:** Ein Worktree enthält nur, was eingecheckt ist. Projekt-Settings, Skills, Hooks und ein eingechecktes `.mcp.json` sind damit da; `CLAUDE.local.md`, `.claude/settings.local.json` oder ein nicht eingechecktes `.mcp.json` fehlen. Die Backstube kopiert die Dateien aus `repos.<name>.local_files` beim Anlegen des Worktrees und frisch vor jeder Phase aus dem Clone. Kopie statt Symlink, damit eine Session die Konfiguration des Menschen nicht verändert. Dateien mit Secrets (`.env`) gehören nur bewusst in die Liste.
 5. **Kontext je Harness:** Ein Harness, der andere Kontextdateien liest als Claude Code, nennt sie unter `harnesses.<name>.context`. Fehlt im Repo jede davon, meldet `backe loop doctor` eine Warnung: Die Session liefe ohne Projektkonventionen. Die Backstube erzeugt solche Dateien nicht.
 6. **Weitere Repos** des Issues (alle Einträge in `repos` außer dem Haupt-Repo) und `repos.<name>.add_dirs` gibt die Backstube der Session als zusätzliche Verzeichnisse mit (bei Claude Code `--add-dir`): lesbar, aber ohne eigenen Worktree. Wer in zwei Repos schreiben muss, schneidet das Issue in Sub-Issues je Repo (BK §2.23).
-7. **Vertrauen und MCP-Freigabe:** Ein neues Worktree-Verzeichnis ist für Claude Code ein unbekanntes Projekt. Eine Session bliebe an der Vertrauensabfrage und an der Freigabe der Projekt-MCP-Server hängen, bevor sie den Prompt überhaupt liest. Die Backstube erledigt beides vor dem Start, für genau dieses Verzeichnis und nur für Repos aus dem Backlog. Wie das zuverlässig geht und was ACP-Agents in dieser Lage tun, wird vorab geprüft (§4.1, §6).
+7. **Vertrauen und MCP-Freigabe:** Ein neues Worktree-Verzeichnis ist für Claude Code ein unbekanntes Projekt. Über ACP fragt Claude Code dort weder nach Vertrauen noch nach der Freigabe der Projekt-MCP-Server aus `.mcp.json` (§3.24); die Backstube muss für Worker-Sessions nichts vorbereiten. Soll eine Session die Projekt-MCP-Server unabhängig von den Settings des Hosts bekommen, gibt die Backstube sie mit `harnesses.<name>.project_mcp` ausdrücklich in der Session mit (§2.11.3). Die interaktive Rückfrage-Session (§2.11.1) wird mit Remote Control zusammen geprüft (§4.1).
 
 #### 2.5.4 Eingangsprüfung `intake`
 
@@ -986,7 +991,8 @@ Die Backstube ist ACP-Client. Je Run startet sie den Agent-Prozess aus `harnesse
 - **Permission-Anfragen** beantwortet die Backstube selbst nach der Allowlist aus `harnesses.<name>.allow` (Tests, Git im Worktree, `backe`). Was nicht auf der Liste steht, wird abgelehnt und im Journal vermerkt, nie an den Menschen weitergereicht; scheitert die Phase daran, ist das ein Hinweis für die Allowlist, kein Ping.
 - **Ende des Turns:** Endet der Prompt-Turn, ohne dass der Worker seine Phase abgeschlossen hat (`backstube.status` noch `running`), schickt die Backstube genau einen Folge-Prompt »Schließe die Phase nach dem Vertrag ab oder melde `failed`.« Endet auch dieser ohne Abschluss, gilt die Phase als `failed`.
 - **Fortschritt:** Updates der Session zählen als Lebenszeichen für `heartbeat_at`; ihr Inhalt wird nicht ausgewertet.
-- **Referenz-Harness** ist Claude Code über seinen ACP-Adapter. Start per ACP, Laden von `CLAUDE.md` und Skills, Permission-Anfragen und das Verhalten in einem nicht vertrauten Verzeichnis werden vorab geprüft (§6, Kipp-Punkt in §4.1). Weitere Harnesses stehen in §4.2.
+- **Modus und Settings der Session:** Ein Agent kann Settings des Hosts erben, die ohne Rückfrage handeln lassen. Bietet die Session den Modus aus `harnesses.<name>.mode` an und ist er nicht schon aktiv, setzt die Backstube ihn per `session/set_mode`, bevor der Start-Prompt geht; fehlt er im Angebot, vermerkt der Journal-Eintrag der Session das. `harnesses.<name>.session_meta` geht unverändert als `_meta` an `session/new`; für Claude Code schaltet es Remote Control in Worker-Sessions ab, denn Remote Control gehört nur den Rückfrage-Sessions (§2.11.1).
+- **Referenz-Harness** ist Claude Code über seinen ACP-Adapter; was er trägt und unter welchen Feldnamen er Permission-Anfragen stellt, steht in §3.23. Weitere Harnesses stehen in §4.2.
 
 ```mermaid
 sequenceDiagram
@@ -1171,14 +1177,27 @@ Ein Verweis auf ein Proposal im Text des Issues ist für die Vorab-Klärung eine
 
 Die Umsetzung ist eine Reihenfolge von Modulen mit einer Abnahme, keine Folge von Ausbaustufen (§6). Eine Ausbaustufe mit eigenem Vertrag, etwa interaktive Rückfragen zuerst und Rückfragen als Issues danach, müsste gebaut, getestet und wieder abgebaut werden, und ihr Abnahmekriterium prüfte einen Zustand, den es danach nicht mehr gibt. Was erst mit Erfahrung aus dem Betrieb sinnvoll wird (Triage, Sprint-Branch, PR als Transportmittel), steht mit einer prüfbaren Bedingung in §6 bzw. §4.2.
 
+### 3.23 Claude Code über ACP
+
+Claude Code läuft als Worker über den ACP-Adapter `@agentclientprotocol/claude-agent-acp`, geprüft mit Version 0.113.0 gegen Claude Code 2.1.332 am 2026-11-29 (Skript `scripts/loop-probes/acp-claude.ts`). Die Version steht fest im Kommando, damit ein neues Release erst nach erneuter Prüfung greift. Es trägt alles, was §2.11.2 braucht: `initialize` mit `protocolVersion: 1` und der Capability `sessionCapabilities.additionalDirectories`; `session/new` mit `cwd` und stdio-MCP-Servern; `CLAUDE.md` und repo-lokale Skills aus dem Arbeitsverzeichnis werden geladen; ein MCP-Server aus `session/new` wird aufgerufen; jeder Turn endet mit `stopReason` `end_turn`; der Agent stellt außer Permission-Anfragen keine Requests an den Client. Damit bleibt Claude Code bei der Runtime `acp`, der Kipp-Punkt zu `claude -p` entfällt. Ein SDK braucht der Client nicht, JSON-RPC über NDJSON reicht.
+
+Die Session erbt den Permission-Modus und `remoteControlAtStartup` aus den Settings des Hosts; im Modus `auto` stellt sie keine einzige Permission-Anfrage, und mit Remote Control erschiene jeder Worker in der App des Menschen. Deshalb setzt die Backstube den Modus `default` per `session/set_mode` und schaltet Remote Control über `_meta.claudeCode.options.settings` ab (§2.11.2); `permissions.defaultMode` an derselben Stelle wirkt nicht. Im Modus `default` fragt Claude Code bei schreibenden und ausführenden Tool-Calls und bei MCP-Tools, nicht bei rein lesenden Shell-Kommandos wie `ls`. Die Felder einer Anfrage (`toolCall`):
+
+- Shell: `kind: "execute"`, `name: "Bash"`, das Kommando in `rawInput.command`, betroffene Pfade in `locations[].path`.
+- Datei schreiben: `kind: "edit"`, `name: "Write"` bzw. `"Edit"`, der Pfad in `rawInput.file_path` und `locations[].path`.
+- MCP-Tool: `kind: "other"`, `name: "mcp__<server>__<tool>"`, der Server zusätzlich in `_meta.claudeCode.mcpServer.name`.
+- Optionen: `allow-once` (`allow_once`), `allow-with-updates` (`allow_always`), `reject` (`reject_once`).
+
+### 3.24 Vertrauen und MCP-Freigabe in frischen Worktrees
+
+Eine ACP-Session von Claude Code in einem frisch angelegten Worktree startet ohne Vertrauensabfrage und lädt die Projekt-MCP-Server aus dem eingecheckten `.mcp.json` ohne Freigabe, im Modus `auto` wie im Modus `default`; ihre Tool-Calls laufen danach über die gewöhnliche Permission-Anfrage (Skript `scripts/loop-probes/trust.ts`, 2026-11-29). Eine Settings-Datei im Worktree oder eine Freigabe in der Konfiguration des Hosts ist deshalb unnötig, und die Backstube schreibt nichts dergleichen. Ob die Settings des Hosts dieses Laden abschalten können, ist nicht geprüft; wer sich darauf nicht verlassen will, setzt `harnesses.<name>.project_mcp`, dann kommen die Server ausdrücklich über `session/new`, was in jedem Fall trägt.
+
 ## 4. Was offen bleibt
 
 ### 4.1 Offene Entscheidungen
 
-- **Claude Code über ACP.** Trägt der ACP-Adapter von Claude Code Start, Laden von `CLAUDE.md` und Skills, Permission-Anfragen und das Verhalten in einem nicht vertrauten Verzeichnis? Wird vorab geprüft (§6). Kipp-Punkt: Trägt er eines davon nicht, bekommt Claude Code eine eigene Runtime über `claude -p` mit Streaming-Ausgabe und derselben Schnittstelle aus §2.11; die übrigen Harnesses bleiben bei ACP.
-- **Remote Control aus einem Skript starten.** Wie wird eine interaktive Session mit initialem Prompt und aktiver Remote Control ohne Handarbeit gestartet, und benachrichtigt die App bei solchen Sessions genauso? Wird vorab geprüft (§6). Kipp-Punkt: Geht es nicht, gilt `questions.via: "backlog"`; der Mensch erfährt von Rückfragen über Meldungen (§2.3.4) und antwortet per CLI oder im Tab Loop.
+- **Remote Control aus einem Skript starten.** Wie wird eine interaktive Session mit initialem Prompt und aktiver Remote Control ohne Handarbeit gestartet, und benachrichtigt die App bei solchen Sessions genauso? Fragt die interaktive Session in einem frischen Worktree nach Vertrauen oder MCP-Freigabe, anders als über ACP (§3.24)? Wird vorab geprüft (§6). Kipp-Punkt: Geht es nicht, gilt `questions.via: "backlog"`; der Mensch erfährt von Rückfragen über Meldungen (§2.3.4) und antwortet per CLI oder im Tab Loop.
 - **Sandboxing.** Vorschlag für die erste Version: lokale Prozesse im Worktree, begrenzt durch Permission-Allowlist und eigene Prozessgruppe. Container mit begrenztem Netz- und Dateisystemzugriff kommen danach; Hürde ist der private Key des Slots, den `backe mcp` zum Signieren braucht. Kandidat: `backe mcp` auf dem Host, der Agent im Container spricht ihn über einen weitergereichten Socket an. Kipp-Punkt: Ein Agent hat einmal außerhalb seines Worktrees geschrieben oder ein Repo verlangt Integrationstests mit Diensten, die Ports und Daten teilen.
-- **Vertrauen und MCP-Freigabe in frischen Worktrees** (§2.5.3, Punkt 7): Kandidaten sind die Vorab-Freigabe des Verzeichnisses in der Claude-Code-Konfiguration und eine Settings-Datei, die die Projekt-MCP-Server des Repos ausdrücklich freigibt. Für ACP-Agents ist zu prüfen, ob sie in einem unbekannten Verzeichnis überhaupt fragen. Kipp-Punkt: Geht es nur über das pauschale Abschalten der Abfragen, beschränkt sich die Backstube auf Repos, die der Mensch per `repos.<name>` ausdrücklich freigegeben hat.
 - **Kontext aus zusätzlichen Verzeichnissen:** Ob und welche Kontextdateien, Skills und MCP-Konfigurationen ein Harness aus `--add-dir` bzw. dem ACP-Gegenstück lädt, ist zu prüfen. Bis dahin gelten weitere Repos nur als lesbarer Code, nicht als Kontext.
 - **Vorgabe für `gates.paths`:** Vorschlag ist eine leere Vorgabe mit der Beispielliste aus §2.3.5 in der Doku, weil sichere Pfade repo-spezifisch sind. Kipp-Punkt: Im Betrieb landet eine Migration oder eine Dependency-Änderung ohne Freigabe im Ziel-Branch.
 - **Startwert für `limits.plan_tasks`:** Vorschlag 15 Tasks je Plan. Kipp-Punkt: Build-Sessions erreichen regelmäßig `phase_timeout_min` oder die Grenze ihres Kontexts, bevor ein Plan fertig ist (dann senken), oder Plansätze zerfallen in Teile, die einzeln nichts Vorzeigbares liefern (dann anheben).
@@ -1219,7 +1238,7 @@ Die Umsetzung ist eine Reihenfolge von Modulen mit einer Abnahme, keine Folge vo
 
 Die Backstube entsteht als Folge von Modulen. Jedes baut auf den vorigen auf und ist mit den Tests aus §5 für sich prüfbar; abgenommen wird einmal, am Ganzen (§3.22).
 
-**Vorab prüfen.** Drei Fragen gegen die aktuelle Claude-Code-Version, jede mit einem reproduzierbaren Skript beantwortet und als Entscheidung in §3 eingetragen: (a) Claude Code über seinen ACP-Adapter mit Start, Kontext, Skills und Permission-Anfragen (§2.11.2); (b) Vertrauen und MCP-Freigabe für ein frisches Worktree-Verzeichnis ohne Handarbeit (§2.5.3, Punkt 7); (c) eine Remote-Control-Session mit initialem Prompt aus einem Skript, samt Benachrichtigung am Handy (§2.11.1). Keine Antwort hält den Bau auf; die Kipp-Punkte in §4.1 tauschen höchstens eine Runtime oder den Antwortkanal.
+**Vorab prüfen.** Drei Fragen gegen die aktuelle Claude-Code-Version, jede mit einem reproduzierbaren Skript unter `scripts/loop-probes/` beantwortet und als Entscheidung in §3 eingetragen: (a) Claude Code über seinen ACP-Adapter mit Start, Kontext, Skills und Permission-Anfragen (§2.11.2), beantwortet in §3.23; (b) Vertrauen und MCP-Freigabe für ein frisches Worktree-Verzeichnis ohne Handarbeit (§2.5.3, Punkt 7), beantwortet in §3.24; (c) eine Remote-Control-Session mit initialem Prompt aus einem Skript, samt Benachrichtigung am Handy (§2.11.1). Keine Antwort hält den Bau auf; die Kipp-Punkte in §4.1 tauschen höchstens eine Runtime oder den Antwortkanal.
 
 **Baureihenfolge:**
 

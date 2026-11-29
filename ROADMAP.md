@@ -16,18 +16,16 @@ Stand: Modul 1 (Engine) und Modul 2 (Aufträge und Einrichtung) sind gebaut, daz
 
 ## Offene Entscheidungen
 
-| Frage                                            | Proposal      | Stand                             |
-| ------------------------------------------------ | ------------- | --------------------------------- |
-| Claude Code über ACP                             | BS §4.1       | wird vorab geprüft                |
-| Remote Control aus einem Skript starten          | BS §4.1       | wird vorab geprüft                |
-| Sandboxing der Agents                            | BS §4.1       | Vorschlag lokal, Container später |
-| Vertrauen und MCP-Freigabe in frischen Worktrees | BS §4.1       | wird vorab geprüft                |
-| Kontext aus zusätzlichen Verzeichnissen          | BS §4.1       | zu prüfen                         |
-| Vorgabe für `gates.paths`                        | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
-| Startwert für `limits.plan_tasks`                | BS §4.1       | Vorschlag 15                      |
-| Modell je Phase                                  | BS §4.1       | nach Messung im Betrieb           |
-| `.backe/backlog.jsonc` aus der UI bearbeiten     | UI §4.1, §4.2 | erst mit einer Operation in BK    |
-| Fehlertexte in der UI-Sprache                    | UI §4.1       | erst mit Messages je Aufruf       |
+| Frage                                        | Proposal      | Stand                             |
+| -------------------------------------------- | ------------- | --------------------------------- |
+| Remote Control aus einem Skript starten      | BS §4.1       | wird vorab geprüft                |
+| Sandboxing der Agents                        | BS §4.1       | Vorschlag lokal, Container später |
+| Kontext aus zusätzlichen Verzeichnissen      | BS §4.1       | zu prüfen                         |
+| Vorgabe für `gates.paths`                    | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
+| Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                      |
+| Modell je Phase                              | BS §4.1       | nach Messung im Betrieb           |
+| `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |
+| Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf       |
 
 ## Später — mit Bedingung
 
