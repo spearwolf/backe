@@ -3,9 +3,12 @@
  */
 import { chmod, lstat, mkdir, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
+import { writeFileAtomic } from '../context/atomic-write.ts';
 import { BackeError } from '../core/errors.ts';
 import { isIssueId, shardOf } from '../core/ids.ts';
 import { m } from './files.messages.ts';
+
+export { atomicTempPath, isAtomicTemp, writeFileAtomic } from '../context/atomic-write.ts';
 
 /**
  * `recursive` gilt nur zusammen mit `content: null` und nur für ein Issue-Verzeichnis
@@ -97,10 +100,6 @@ export function assertRecursiveAllowed(change: FileChange): void {
     });
   }
 }
-
-export { atomicTempPath, isAtomicTemp, writeFileAtomic } from '../context/atomic-write.ts';
-
-import { writeFileAtomic } from '../context/atomic-write.ts';
 
 /** Wirft, wenn eine vorhandene Pfadkomponente unterhalb von `root` ein Symlink ist. */
 async function assertNoSymlinks(root: string, path: string): Promise<void> {
