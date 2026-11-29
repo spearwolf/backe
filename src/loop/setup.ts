@@ -1,6 +1,7 @@
 /**
- * Einrichtung der Backstube nach `backstube.md §2.3.2`: Identitäten der Rollen, Properties aus
- * §2.4, Repos, Harness-Kommando und Meldungs-Kommando, zuletzt `config.jsonc` in einem Zug.
+ * Einrichtung der Backstube nach `backstube.md §2.3.2`: erst Rollen prüfen und Repos,
+ * Harness-Kommando und Meldungs-Kommando erfragen, dann Identitäten der Rollen und Properties aus
+ * §2.4 schreiben und pushen, zuletzt `config.jsonc` in einem Zug.
  * Was sich nicht erkennen lässt, fragt die injizierte `SetupAsk`; ob ein Terminal da ist,
  * entscheidet der Aufrufer. Skills und Remote Control kommen mit den Modulen, die sie bauen.
  */
@@ -9,6 +10,7 @@ import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { createAgent } from '../services/agent.ts';
+import { syncStatus } from '../services/background.ts';
 import { declareProps, mayDeclareProps } from '../services/props-declare.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
@@ -84,16 +86,10 @@ async function withFreshUserConfig(ctx: ResolvedContext): Promise<ResolvedContex
 }
 
 /**
- * Legt die fehlenden Rollen als Agents an. Erst werden alle Rollen geprüft: Ist eine schon User
- * des Backlogs, hat hier aber keine Identität (zweiter Host, gelöschte User-Config), bricht die
- * Einrichtung mit `conflict` ab, bevor ein Agent entsteht.
+ * Die Rollen ohne Identität auf diesem Host. Ist eine davon schon User des Backlogs (zweiter Host,
+ * gelöschte User-Config), bricht die Einrichtung mit `conflict` ab, bevor sie fragt oder schreibt.
  */
-async function setupIdentities(
-  ctx: ResolvedContext,
-  roles: readonly string[],
-  emit: Emit,
-): Promise<ResolvedContext> {
-  const { handle: operator } = requireWriter(ctx);
+async function checkRoles(ctx: ResolvedContext, roles: readonly string[]): Promise<string[]> {
   const backlog = ctx.backlog.value;
   const known = ctx.userConfig.identities?.[backlog] ?? {};
   const { snapshot } = await openSnapshot(ctx);
@@ -104,6 +100,17 @@ async function setupIdentities(
       hint: m.roleWithoutIdentityHint(backlog, foreign),
     });
   }
+  return missing;
+}
+
+/** Legt die Rollen aus `missing` als Agents an; `checkRoles` hat sie vorher geprüft. */
+async function setupIdentities(
+  ctx: ResolvedContext,
+  roles: readonly string[],
+  missing: readonly string[],
+  emit: Emit,
+): Promise<ResolvedContext> {
+  const { handle: operator } = requireWriter(ctx);
   for (const role of roles) {
     if (!missing.includes(role)) {
       emit('identities', 'skipped', m.identityExists(role));
@@ -182,16 +189,27 @@ async function setupHarness(
 /**
  * Blockierende Sync-Runde nach den Writes der Einrichtung, auch im Modus `manual`: Die
  * Arbeitskopien der Rollen klonen vom Hub (§2.2, §2.9.3), die Engine startet also erst mit
- * gepushten Identitäten. Ein Fehler bricht die Einrichtung ab, bevor die Config entsteht.
+ * gepushten Identitäten. Sie läuft, solange die Arbeitskopie dem Remote Commits voraus hat, auch
+ * wenn sie ein abgebrochener Lauf geschrieben hat. Ohne Remote meldet sie das nur, wenn dieser
+ * Lauf geschrieben hat (`wrote`). Ein Fehler bricht die Einrichtung ab, bevor die Config entsteht.
  */
 async function pushSetup(
   ctx: ResolvedContext,
   sync: SyncDeps | undefined,
+  wrote: boolean,
   emit: Emit,
 ): Promise<void> {
-  const round = await syncNow(ctx, sync);
-  if (round.skipped === 'no_remote') emit('push', 'skipped', m.setupNoRemote);
-  else emit('push', 'done', m.setupPushed);
+  const { remote, unpushed } = await syncStatus(
+    ctx,
+    sync?.lock === undefined ? {} : { lock: sync.lock },
+  );
+  if (remote === undefined) {
+    if (wrote) emit('push', 'skipped', m.setupNoRemote);
+    return;
+  }
+  if (unpushed === 0) return;
+  await syncNow(ctx, sync);
+  emit('push', 'done', m.setupPushed);
 }
 
 async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undefined> {
@@ -206,10 +224,12 @@ async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undef
 
 /**
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
- * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«). Jeder Schritt
- * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt.
- * Hat sie Identitäten oder Properties geschrieben, pusht sie die vor der Config (`pushSetup`).
- * Geschrieben wird die Config zuletzt in einem `updateLoopConfig`-Aufruf.
+ * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«). Erst prüft und
+ * fragt sie alles (Rollen, Repos, Harness, Meldungen), dann schreibt sie Identitäten und
+ * Properties: Ein Abbruch bei einer Frage hinterlässt nichts im Backlog. Jeder Schritt
+ * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt;
+ * was noch ungepusht ist, pusht sie vor der Config (`pushSetup`). Geschrieben wird die Config
+ * zuletzt in einem `updateLoopConfig`-Aufruf.
  */
 export async function runSetup(
   input: SetupInput,
@@ -230,8 +250,8 @@ export async function runSetup(
   if (existing === undefined) {
     const { handle: human } = requireWriter(ctx);
     const base = LoopConfigSchema.parse({ human });
-    ctx = await setupIdentities(ctx, loopRoles(base), emit);
-    await setupProps(ctx, human, emit);
+    const roles = loopRoles(base);
+    const missing = await checkRoles(ctx, roles);
     sets.push({ path: ['human'], value: human });
     const repos = missingRepos(base, input.repos);
     if (repos.length === 0) emit('repos', 'skipped', m.noRepos);
@@ -242,10 +262,12 @@ export async function runSetup(
     sets.push(await setupHarness(ctx, base.harness, ask, emit));
     const notify = await setupNotify(ask, emit);
     if (notify) sets.push(notify);
+    ctx = await setupIdentities(ctx, roles, missing, emit);
+    await setupProps(ctx, human, emit);
     const wrote = steps.some(
       (s) => (s.step === 'identities' || s.step === 'props') && s.status === 'done',
     );
-    if (wrote) await pushSetup(ctx, input.sync, emit);
+    await pushSetup(ctx, input.sync, wrote, emit);
   } else {
     for (const name of missingRepos(existing, input.repos)) {
       const set = await setupRepo(ctx, name, ask, emit);

@@ -545,13 +545,13 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
 
     // Fünf Rollen: `backstube`, `bs-w1`, `bs-w2`, `bs-review`, `bs-ask` (`backstube.md §2.3.2`).
     expect(steps.filter((st) => st.status === 'done').map((st) => st.step)).toEqual([
+      'harness',
       'identities',
       'identities',
       'identities',
       'identities',
       'identities',
       'props',
-      'harness',
       'push',
       'config',
     ]);

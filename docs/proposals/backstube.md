@@ -177,14 +177,14 @@ backe loop stop  [<sprint> | <issue>] [-p <projekt>]
 
 #### 2.3.2 Einrichtung beim ersten Start
 
-Fehlt die Konfiguration des Backlogs, richtet der erste `start` die Backstube ein, bevor er den Auftrag annimmt; `backe loop init` tut dasselbe ohne Auftrag. Jeder Schritt zeigt, was er erkannt hat, und fragt nur, was er nicht erkennen kann:
+Fehlt die Konfiguration des Backlogs, richtet der erste `start` die Backstube ein, bevor er den Auftrag annimmt; `backe loop init` tut dasselbe ohne Auftrag. Jeder Schritt zeigt, was er erkannt hat, und fragt nur, was er nicht erkennen kann. Erst prüft die Einrichtung die Rollen und stellt alle Fragen (Repos, Harness, Meldungen), dann schreibt sie Identitäten und Properties: Ein Abbruch bei einer Frage hinterlässt nichts im Backlog.
 
 1. **Identitäten:** `backstube`, `bs-w1`, `bs-w2`, `bs-review` und `bs-ask` per `backe user create-agent` (BK §2.12), mit dem aufgelösten User als `operator` und als `human`.
 2. **Properties:** die Deklarationen aus §2.4 per `props.declare` (BK §2.24); ist der Mensch kein Admin, bleibt es bei einer Warnung, denn nicht deklarierte Properties bleiben frei.
 3. **Repos**, die die Issues des Auftrags brauchen: lokaler Pfad über `backe repo where`; `verify` und `prepare` aus dem Repo erkannt, etwa die Skripte `lint`, `typecheck` und `test` aus `package.json` mit dem Paketmanager des Lockfiles und dessen Install mit dem Lockfile als `when_changed`; `local_files` aus den vorhandenen, nicht eingecheckten Kontextdateien des Clones (§2.5.3, Punkt 4).
 4. **Harness und Kanäle:** der ACP-Adapter von Claude Code, die Skills aus §2.14 (Installation nach Bestätigung), Remote Control für Rückfrage-Sessions (§2.10.1) und das Kommando für Meldungen (§2.3.4).
 
-Hat sie Identitäten oder Properties geschrieben, pusht sie diese Commits blockierend, auch unter `sync.mode: manual`, denn die Arbeitskopien der Rollen klonen vom Hub, bevor die Engine startet; scheitert der Push, bricht die Einrichtung ab. Danach schreibt sie `config.jsonc` (§2.3.5). Braucht ein späterer Auftrag ein neues Repo, fragt `start` nur dessen Werte nach. Ohne Terminal richtet nichts ein: `run` bricht mit dem Hinweis auf `backe loop init` ab. `backe loop doctor` prüft dieselben Punkte jederzeit.
+Hat die Arbeitskopie danach ungepushte Commits, auch die eines abgebrochenen Laufs, pusht die Einrichtung sie blockierend, auch unter `sync.mode: manual`, denn die Arbeitskopien der Rollen klonen vom Hub, bevor die Engine startet; scheitert der Push, bricht die Einrichtung ab. Danach schreibt sie `config.jsonc` (§2.3.5). Braucht ein späterer Auftrag ein neues Repo, fragt `start` nur dessen Werte nach. Ohne Terminal richtet nichts ein: `run` bricht mit dem Hinweis auf `backe loop init` ab. `backe loop doctor` prüft dieselben Punkte jederzeit.
 
 #### 2.3.3 Ende eines Auftrags
 

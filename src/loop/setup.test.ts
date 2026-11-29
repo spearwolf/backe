@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -106,12 +106,13 @@ test('a fresh backlog gets roles, properties, repos, harness and notify in one c
     local_files: [],
   });
 
+  // Erst alle Fragen, dann die Writes: Ein Abbruch bei einer Frage hinterlässt nichts.
   expect(steps.map((x) => [x.step, x.status])).toEqual([
-    ...ROLES.map(() => ['identities', 'done']),
-    ['props', 'done'],
     ['repos', 'done'],
     ['harness', 'done'],
     ['notify', 'done'],
+    ...ROLES.map(() => ['identities', 'done']),
+    ['props', 'done'],
     // Ohne Remote bleibt der Push der Einrichtung aus.
     ['push', 'skipped'],
     ['config', 'done'],
@@ -168,7 +169,8 @@ test('a role that is a backlog user without an identity here aborts before anyth
   expect(ask.harnessCommand).not.toHaveBeenCalled();
 });
 
-test('a second run after an abort before the config skips identities and properties without a commit', async () => {
+test('an abort at a question leaves the backlog untouched; the next run sets everything up', async () => {
+  const head = await revParse(b.root, 'HEAD');
   const failing = fakeAsk({
     notifyCommand: vi.fn<SetupAsk['notifyCommand']>(async () => {
       throw new Error('aborted');
@@ -177,15 +179,14 @@ test('a second run after an abort before the config skips identities and propert
   await expect(runSetup({ ctx, homes: b.homes, repos: [], ask: failing })).rejects.toThrow(
     'aborted',
   );
+  expect(await revParse(b.root, 'HEAD')).toBe(head);
+  expect((await loadSnapshot(b.root)).users.has('backstube')).toBe(false);
+  expect((await readUserConfig(b.homes.backeHome)).identities?.acme?.backstube).toBeUndefined();
   expect(await readLoopConfig(configFile())).toBeUndefined();
-  const head = await revParse(b.root, 'HEAD');
 
-  // Derselbe, inzwischen veraltete Kontext: Die Einrichtung liest die Identitäten selbst nach.
   const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
 
-  expect(await revParse(b.root, 'HEAD')).toBe(head);
-  expect(byStep(steps, 'identities').map((x) => x.status)).toEqual(ROLES.map(() => 'skipped'));
-  expect(byStep(steps, 'props').map((x) => x.status)).toEqual(['skipped']);
+  expect(byStep(steps, 'identities').map((x) => x.status)).toEqual(ROLES.map(() => 'done'));
   expect((await readLoopConfig(configFile()))?.notify).toEqual({ command: NTFY });
 });
 
@@ -283,8 +284,10 @@ test('no notify command leaves notify out; an empty harness command is rejected'
   b = await testBacklog();
   ctx = await b.context();
   const empty = fakeAsk({ harnessCommand: vi.fn<SetupAsk['harnessCommand']>(async () => []) });
+  const head = await revParse(b.root, 'HEAD');
   const err = await catchErrAsync(() => runSetup({ ctx, homes: b.homes, repos: [], ask: empty }));
   expect(err.code).toBe('validation');
+  expect(await revParse(b.root, 'HEAD')).toBe(head);
   expect(await readLoopConfig(configFile())).toBeUndefined();
 });
 
@@ -337,6 +340,36 @@ describe('push of the setup', () => {
 
     expect(err).toBeInstanceOf(BackeError);
     expect(await readLoopConfig(configFile())).toBeUndefined();
+  });
+
+  test('a run aborted after the identities pushes them on the next run without new commits', async () => {
+    b = await testBacklog({ remote: true });
+    ctx = await b.context();
+    const remote = b.remote as string;
+    await rename(remote, `${remote}.away`);
+    await expect(
+      runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn }),
+    ).rejects.toBeInstanceOf(BackeError);
+    expect((await loadSnapshot(b.root)).users.has('backstube')).toBe(true);
+    expect(await readLoopConfig(configFile())).toBeUndefined();
+    await rename(`${remote}.away`, remote);
+    const head = await revParse(b.root, 'HEAD');
+
+    const { steps } = await runSetup({
+      ctx,
+      homes: b.homes,
+      repos: [],
+      ask: fakeAsk(),
+      sync: noSpawn,
+    });
+
+    expect(await revParse(b.root, 'HEAD')).toBe(head);
+    expect(await remoteHead(remote)).toBe(head);
+    expect(byStep(steps, 'identities').map((x) => x.status)).toEqual(ROLES.map(() => 'skipped'));
+    expect(steps.slice(-2).map((x) => [x.step, x.status])).toEqual([
+      ['push', 'done'],
+      ['config', 'done'],
+    ]);
   });
 
   test('without a remote the commits stay local and the step says so', async () => {
