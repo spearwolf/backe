@@ -1,0 +1,264 @@
+import { type ChildProcess, spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { RpcPeer } from '../../src/loop/runtime/jsonrpc.ts';
+import { type FakeScript, fakeAgentCommand, readRecord } from './acp.ts';
+import { tempDir } from './backlog.ts';
+
+const spawned: ChildProcess[] = [];
+const extraPids: number[] = [];
+
+afterEach(() => {
+  for (const child of spawned.splice(0)) {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // Gruppe schon leer.
+      }
+    }
+  }
+  for (const pid of extraPids.splice(0)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // schon tot
+    }
+  }
+});
+
+type Started = {
+  peer: RpcPeer;
+  child: ChildProcess & { stdin: NonNullable<ChildProcess['stdin']> };
+  exited: Promise<number | null>;
+  dir: string;
+  record: string;
+};
+
+async function start(script: FakeScript): Promise<Started> {
+  const dir = await tempDir();
+  const { command, record } = fakeAgentCommand(script, dir);
+  const [bin, ...args] = command as [string, ...string[]];
+  const child = spawn(bin, args, { detached: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  spawned.push(child);
+  const exited = new Promise<number | null>((resolve) => {
+    child.once('close', (code) => resolve(code));
+  });
+  const peer = new RpcPeer(child.stdout, child.stdin);
+  return { peer, child, exited, dir, record };
+}
+
+const init = (peer: RpcPeer) =>
+  peer.request<Record<string, unknown>>('initialize', { protocolVersion: 1 });
+const newSession = (peer: RpcPeer, extra: object = {}) =>
+  peer.request<{ sessionId: string; modes: unknown }>('session/new', {
+    cwd: '/w',
+    mcpServers: [],
+    ...extra,
+  });
+
+test('initialize und session/new liefern die Formen des echten Adapters', async () => {
+  const { peer, child, exited, record } = await start({
+    turns: [],
+    capabilities: { additionalDirectories: true },
+  });
+  const res = await init(peer);
+  expect(res).toEqual({
+    protocolVersion: 1,
+    agentCapabilities: {
+      loadSession: false,
+      promptCapabilities: {},
+      mcpCapabilities: {},
+      sessionCapabilities: { additionalDirectories: {} },
+    },
+  });
+  const s = await newSession(peer, { _meta: { x: 1 }, additionalDirectories: ['/a'] });
+  expect(typeof s.sessionId).toBe('string');
+  expect(s.modes).toEqual({
+    currentModeId: 'auto',
+    availableModes: [
+      { id: 'default', name: 'Manual' },
+      { id: 'auto', name: 'Auto' },
+    ],
+  });
+  expect(
+    await peer.request('session/set_mode', { sessionId: s.sessionId, modeId: 'default' }),
+  ).toEqual({});
+  await expect(peer.request('nope', {})).rejects.toMatchObject({ code: -32601 });
+  child.stdin.end();
+  await exited;
+  const rec = await readRecord(record);
+  expect(rec.find((r) => r.method === 'session/new')?.params).toMatchObject({
+    _meta: { x: 1 },
+    additionalDirectories: ['/a'],
+    cwd: '/w',
+  });
+  expect(rec.find((r) => r.method === 'session/set_mode')?.params).toMatchObject({
+    modeId: 'default',
+  });
+});
+
+test('ohne additionalDirectories fehlt die Capability', async () => {
+  const { peer, child, exited } = await start({ turns: [] });
+  const res = (await init(peer)) as { agentCapabilities: { sessionCapabilities: object } };
+  expect(res.agentCapabilities.sessionCapabilities).toEqual({});
+  child.stdin.end();
+  await exited;
+});
+
+test('ein Turn mit Updates und zwei Permissions protokolliert die Antworten und endet mit stopReason', async () => {
+  const { peer, child, exited, record } = await start({
+    turns: [
+      {
+        updates: 2,
+        permissions: [
+          {
+            kind: 'execute',
+            name: 'Bash',
+            rawInput: { command: 'ls' },
+            title: 'ls',
+            locations: ['/w/x'],
+          },
+          { kind: 'other', name: 'mcp__echo__echo', mcpServer: 'echo' },
+        ],
+      },
+      { stopReason: 'cancelled' },
+    ],
+  });
+  await init(peer);
+  const { sessionId } = await newSession(peer);
+  const asked: { toolCall: Record<string, unknown>; options: { optionId: string }[] }[] = [];
+  const updates: unknown[] = [];
+  peer.onNotification('session/update', (p) => updates.push(p));
+  let n = 0;
+  peer.onRequest('session/request_permission', async (p) => {
+    asked.push(p as never);
+    return { outcome: { outcome: 'selected', optionId: n++ === 0 ? 'allow-once' : 'reject' } };
+  });
+  const r1 = await peer.request('session/prompt', {
+    sessionId,
+    prompt: [{ type: 'text', text: 'hi' }],
+  });
+  expect(r1).toEqual({ stopReason: 'end_turn' });
+  expect(updates).toHaveLength(2);
+  expect(updates[0]).toMatchObject({
+    sessionId,
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text' } },
+  });
+  expect(asked).toHaveLength(2);
+  expect(asked[0]?.toolCall).toMatchObject({
+    name: 'Bash',
+    kind: 'execute',
+    title: 'ls',
+    rawInput: { command: 'ls' },
+    locations: [{ path: '/w/x' }],
+    status: 'pending',
+  });
+  expect(asked[0]?.options.map((o) => o.optionId)).toEqual([
+    'allow-once',
+    'allow-with-updates',
+    'reject',
+  ]);
+  expect(asked[1]?.toolCall).toMatchObject({
+    _meta: { claudeCode: { mcpServer: { name: 'echo' } } },
+  });
+  expect(await peer.request('session/prompt', { sessionId, prompt: [] })).toEqual({
+    stopReason: 'cancelled',
+  });
+  // Kein dritter Turn im Skript: end_turn ohne Aktion.
+  expect(await peer.request('session/prompt', { sessionId, prompt: [] })).toEqual({
+    stopReason: 'end_turn',
+  });
+  child.stdin.end();
+  await exited;
+  const perms = (await readRecord(record)).filter((r) => r.method === 'session/request_permission');
+  expect(perms.map((p) => p.result)).toEqual([
+    { outcome: { outcome: 'selected', optionId: 'allow-once' } },
+    { outcome: { outcome: 'selected', optionId: 'reject' } },
+  ]);
+});
+
+test('mcp verbindet den Server aus session/new und ruft das Tool', async () => {
+  const { peer, child, exited, record, dir } = await start({
+    turns: [{ mcp: [{ server: 'echo', tool: 'echo', args: { text: 'hallo' } }] }],
+  });
+  const server = join(dir, 'echo-server.mjs');
+  writeFileSync(
+    server,
+    `import { createInterface } from 'node:readline';
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l);
+  if (m.method === 'initialize') out({ id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'echo', version: '0' } } });
+  else if (m.method === 'tools/list') out({ id: m.id, result: { tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] } });
+  else if (m.method === 'tools/call') out({ id: m.id, result: { content: [{ type: 'text', text: 'echo: ' + m.params.arguments.text + ' ' + process.env.MARK }] } });
+  else if (m.id !== undefined) out({ id: m.id, result: {} });
+});
+`,
+  );
+  await init(peer);
+  const { sessionId } = await newSession(peer, {
+    mcpServers: [
+      {
+        name: 'echo',
+        command: process.execPath,
+        args: [server],
+        env: [{ name: 'MARK', value: 'm1' }],
+      },
+    ],
+  });
+  expect(await peer.request('session/prompt', { sessionId, prompt: [] })).toEqual({
+    stopReason: 'end_turn',
+  });
+  child.stdin.end();
+  await exited;
+  const call = (await readRecord(record)).find((r) => r.method === 'mcp/call');
+  expect(call?.params).toEqual({ server: 'echo', tool: 'echo', args: { text: 'hallo' } });
+  expect(JSON.stringify(call?.result)).toContain('echo: hallo m1');
+});
+
+test("child: 'sleep' startet sleep in der Gruppe des Fake und schreibt die PID", async () => {
+  const { peer, child, exited, record } = await start({ turns: [{ child: 'sleep' }] });
+  await init(peer);
+  const { sessionId } = await newSession(peer);
+  await peer.request('session/prompt', { sessionId, prompt: [] });
+  const entry = (await readRecord(record)).find((r) => r.method === 'child');
+  const pid = (entry?.params as { pid: number } | undefined)?.pid ?? 0;
+  extraPids.push(pid);
+  expect(pid).toBeGreaterThan(0);
+  expect(pid).not.toBe(child.pid);
+  child.stdin.end();
+  await exited;
+});
+
+test("exit: 'mid_turn' beendet den Prozess vor der Antwort", async () => {
+  const { peer, exited } = await start({ turns: [{ updates: 1, exit: 'mid_turn' }] });
+  await init(peer);
+  const { sessionId } = await newSession(peer);
+  await expect(peer.request('session/prompt', { sessionId, prompt: [] })).rejects.toMatchObject({
+    code: -32000,
+  });
+  expect(await exited).toBe(0);
+});
+
+test("exit: 'after_turn' antwortet und beendet dann den Prozess", async () => {
+  const { peer, exited } = await start({ turns: [{ exit: 'after_turn' }] });
+  await init(peer);
+  const { sessionId } = await newSession(peer);
+  expect(await peer.request('session/prompt', { sessionId, prompt: [] })).toEqual({
+    stopReason: 'end_turn',
+  });
+  expect(await exited).toBe(0);
+});
+
+test('ignoreSigterm überlebt SIGTERM; SIGKILL beendet', async () => {
+  const { peer, child, exited } = await start({ turns: [{ ignoreSigterm: true }] });
+  await init(peer);
+  const { sessionId } = await newSession(peer);
+  await peer.request('session/prompt', { sessionId, prompt: [] });
+  child.kill('SIGTERM');
+  // Der Fake lebt noch, wenn er auf eine weitere Anfrage antwortet.
+  expect(await peer.request('session/set_mode', { sessionId, modeId: 'default' })).toEqual({});
+  child.kill('SIGKILL');
+  expect(await exited).toBeNull();
+});
