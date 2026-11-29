@@ -1,6 +1,6 @@
 /** Lokale Pfade der Repos (backe.md §2.11): `repo where` und `repo scan`. */
 import type { Dirent } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expandPath, physicalPath } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
@@ -9,7 +9,7 @@ import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { gitRemotes } from '../git/query.ts';
-import { exists } from '../store/files.ts';
+import { isMissing } from '../store/files.ts';
 import { openSnapshot } from './read.ts';
 import { m } from './repo-local.messages.ts';
 
@@ -37,12 +37,38 @@ export async function locateRepo(
     });
   }
   const path = expandPath(configured, { home: ctx.homes.home, base: ctx.homes.home });
-  if (!(await exists(path))) {
+  if (!(await present(path, canonical))) {
     throw new BackeError('not_found', m.pathMissing(path), {
       hint: m.pathMissingHint(canonical),
     });
   }
   return { name, url, canonical, ...(defaultRef === undefined ? {} : { defaultRef }), path };
+}
+
+/**
+ * Gibt es den eingetragenen Pfad? Fehlt er, `false`. Scheitert schon das Nachsehen (etwa ohne
+ * Suchrecht im Elternverzeichnis), ist der Eintrag unbrauchbar: `validation` wie bei `repo scan`.
+ */
+async function present(path: string, canonical: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    const code = (error as NodeJS.ErrnoException).code ?? String(error);
+    throw new BackeError('validation', m.notSearchable(path, code), {
+      hint: m.pathMissingHint(canonical),
+    });
+  }
+}
+
+/**
+ * Hat ein Fehler von `locateRepo` die Ursache »kein brauchbarer lokaler Pfad«: keiner
+ * eingetragen, er fehlt (`not_found`), oder er lässt sich nicht auflösen oder durchsuchen
+ * (`validation`)?
+ */
+export function noLocalPath(error: unknown): boolean {
+  return error instanceof BackeError && (error.code === 'not_found' || error.code === 'validation');
 }
 
 export type ScanEntry = {

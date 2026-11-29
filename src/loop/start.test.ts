@@ -1,0 +1,858 @@
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { gitInit } from '../../test/helpers/context.ts';
+import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
+import { fakeWatcher } from '../../test/helpers/watch.ts';
+import type { ResolvedContext } from '../context/resolve.ts';
+import { updateUserConfig } from '../context/user-config.ts';
+import { setLocale } from '../i18n/locale.ts';
+import { editIssue } from '../services/issues.ts';
+import { addRepo } from '../services/repos.ts';
+import { createSprint } from '../services/sprints.ts';
+import { syncNow } from '../services/sync.ts';
+import { readLoopConfig } from './config.ts';
+import { openStateDb } from './db/open.ts';
+import { insertOrder, kvGet, listOrders, listRuns, RECONSTRUCT_KEY } from './db/tables.ts';
+import { type Engine, startEngine, type TickResult } from './engine.ts';
+import { acquireInstance, instanceStatus } from './instance.ts';
+import { readJournal } from './journal.ts';
+import { withdrawOrder } from './orders.ts';
+import { setPaused } from './pause.ts';
+import type { Preview } from './preview.ts';
+import type { SpawnSpec } from './runtime/types.ts';
+import type { SetupStep } from './setup.ts';
+import { runService, type StartInput, type StartUi, startOrder, stopOrder } from './start.ts';
+
+const noSpawn = { sleep: async () => {}, spawn: () => {} };
+/** Die Instanz-Prüfung ohne Boot-Grenze, wie in `engine.test.ts`. */
+const lock = { bootTime: 0 };
+const TASK = 'backstube.workflow=task';
+const SPRINT = { kind: 'sprint', ref: 'w47' } as const;
+
+let f: LoopFixture;
+let owner: ResolvedContext;
+let engines: Engine[];
+/** Was die nächste Fake-Session tut; ohne Vorgabe lebt sie bis `kill`. */
+let script: (spec: SpawnSpec) => FakeStep;
+
+beforeEach(async () => {
+  script = () => ({ kind: 'hang' });
+  f = await loopFixture({ slots: ['bs-w1'], script: (spec) => script(spec) });
+  owner = await f.b.context();
+  engines = [];
+  await createSprint(owner, { slug: 'w47' });
+  // Die Engine legt die Arbeitskopien der Rollen an; dafür müssen sie gepusht sein.
+  await syncNow(owner, noSpawn);
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const e of engines) await e.stop();
+  await f.runtime.settle();
+  expect(f.runtime.errors).toEqual([]);
+});
+
+/** Ein Issue im Sprint `w47`, danach gepusht, damit `backstube` und die Slots es sehen. */
+async function issue(props: string[] = [TASK], repos?: string[]): Promise<string> {
+  const id = await f.issue({
+    title: 'work',
+    state: 'todo',
+    sprints: ['w47'],
+    props,
+    ...(repos === undefined ? {} : { repos }),
+  });
+  await syncNow(owner, noSpawn);
+  return id;
+}
+
+type Ui = StartUi & {
+  log: string[];
+  previews: Preview[];
+  steps: SetupStep[];
+  ticks: TickResult[];
+  /** Erfüllt sich, sobald Tick `n` gemeldet ist. */
+  ticked(n: number): Promise<void>;
+};
+
+function fakeUi(over: Partial<StartUi> & { onTick?: (r: TickResult) => void } = {}): Ui {
+  const waiting = new Map<number, () => void>();
+  const ui: Ui = {
+    log: [],
+    previews: [],
+    steps: [],
+    ticks: [],
+    tty: true,
+    verify: vi.fn(async () => []),
+    harnessCommand: vi.fn(async () => ['fake']),
+    notifyCommand: vi.fn(async () => undefined),
+    confirm: vi.fn(async () => true),
+    showPreview(p) {
+      ui.log.push('preview');
+      ui.previews.push(p);
+    },
+    showSetup(s) {
+      ui.log.push(`setup:${s.step}`);
+      ui.steps.push(s);
+    },
+    showTick(r) {
+      ui.log.push(`tick:${r.tick}`);
+      ui.ticks.push(r);
+      over.onTick?.(r);
+      waiting.get(r.tick)?.();
+    },
+    ticked(n) {
+      if (ui.ticks.some((t) => t.tick === n)) return Promise.resolve();
+      return new Promise((resolve) => waiting.set(n, resolve));
+    },
+    ...over,
+  };
+  return ui;
+}
+
+async function input(over: Partial<StartInput> = {}): Promise<StartInput> {
+  return {
+    homes: f.b.homes,
+    env: f.b.env,
+    backlog: 'acme',
+    runtimes: { acp: f.runtime },
+    lock,
+    sync: noSpawn,
+    watch: fakeWatcher().watch,
+    ctx: owner,
+    args: { ref: 'w47' },
+    dryRun: false,
+    yes: false,
+    ui: fakeUi(),
+    signal: new AbortController().signal,
+    ...over,
+  };
+}
+
+/** Eine laufende Instanz mit lebender PID (dieser Prozess), wie `backe loop run` sie einträgt. */
+function runningInstance(): { host: string; pid: number } {
+  const me = { host: hostname(), pid: process.pid };
+  acquireInstance(f.db, { ...me, started_at: new Date().toISOString() }, lock);
+  return me;
+}
+
+const orders = () => listOrders(f.db).map((o) => [o.kind, o.ref, o.state]);
+
+describe('startOrder: setup', () => {
+  test('without config and with a terminal the setup runs before the preview', async () => {
+    await rm(f.paths.config);
+    await issue();
+    const handedTo = runningInstance();
+    const ui = fakeUi();
+
+    const outcome = await startOrder(await input({ ui }));
+
+    const firstPreview = ui.log.indexOf('preview');
+    expect(ui.log.slice(0, firstPreview)).toContain('setup:config');
+    expect(ui.log.slice(firstPreview)).toEqual(['preview']);
+    expect(outcome.setup).toEqual(ui.steps);
+    expect((await readLoopConfig(f.paths.config))?.human).toBe(f.b.handle);
+    expect(outcome.handedTo).toEqual(handedTo);
+    expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
+  test('without config and without a terminal it is usage with a hint on backe loop init; nothing is written', async () => {
+    setLocale('en');
+    try {
+      await rm(f.paths.config);
+      await issue();
+      const ui = fakeUi({ tty: false });
+
+      const err = await catchErrAsync(async () => startOrder(await input({ ui })));
+
+      expect(err.code).toBe('usage');
+      expect(err.hint).toContain('backe loop init');
+      expect(existsSync(f.paths.config)).toBe(false);
+      expect(orders()).toEqual([]);
+      expect(ui.log).toEqual([]);
+    } finally {
+      setLocale('de');
+    }
+  });
+
+  test('a repo the config does not know yet is set up; the preview finds its local path', async () => {
+    const dir = join(f.b.homes.home, 'code', 'webapp');
+    await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
+    await gitInit(dir);
+    await updateUserConfig(f.b.homes.backeHome, () => [
+      { path: ['repos', 'github.com/acme/webapp'], value: dir },
+    ]);
+    owner = await f.b.context();
+    await issue([TASK], ['webapp']);
+    runningInstance();
+    const ui = fakeUi();
+
+    const outcome = await startOrder(await input({ ui }));
+
+    // Die Fixture deklariert die Properties nicht: Mit Config holt die Einrichtung sie nach.
+    expect(ui.steps.map((s) => [s.step, s.status])).toEqual([
+      ['repos', 'warn'],
+      ['props', 'done'],
+      ['push', 'done'],
+      ['config', 'done'],
+    ]);
+    expect(ui.verify).toHaveBeenCalledWith('webapp', { verify: [], local_files: [] });
+    expect((await readLoopConfig(f.paths.config))?.repos.webapp).toBeDefined();
+    // Kein `repo_not_local` mehr; bis Modul 3 bleibt der Modus `repo` des Workflows ein Hindernis.
+    expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([
+      ['webapp', { code: 'unsupported_mode', detail: { mode: 'repo' } }],
+    ]);
+  });
+
+  test('a signal aborted during the setup places no order', async () => {
+    await rm(f.paths.config);
+    await issue();
+    runningInstance();
+    const ac = new AbortController();
+    // Ctrl-C außerhalb einer Frage: Die Einrichtung läuft zu Ende, der Auftrag entsteht nicht.
+    const ui = fakeUi({
+      harnessCommand: vi.fn(async () => {
+        ac.abort();
+        return ['fake'];
+      }),
+    });
+
+    await expect(startOrder(await input({ ui, signal: ac.signal }))).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+
+    expect(ui.log).not.toContain('preview');
+    expect(orders()).toEqual([]);
+  });
+
+  test('a known config without new repos runs no setup', async () => {
+    await issue();
+    runningInstance();
+    const ui = fakeUi();
+
+    const outcome = await startOrder(await input({ ui }));
+
+    expect(ui.steps).toEqual([]);
+    expect(outcome.setup).toBeUndefined();
+  });
+
+  test('without a terminal a repo the config does not know is left to the preview', async () => {
+    await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
+    await issue([TASK], ['webapp']);
+    runningInstance();
+    const ui = fakeUi({ tty: false });
+
+    const outcome = await startOrder(await input({ ui, yes: true }));
+
+    expect(ui.steps).toEqual([]);
+    expect(outcome.setup).toBeUndefined();
+    expect(outcome.preview.items[0]?.obstacle).toEqual({
+      code: 'repo_not_local',
+      detail: { repo: 'webapp' },
+    });
+    expect(outcome.created).toBe(true);
+  });
+  // Als root greift der Modus 000 nicht; dann gibt es nichts zu prüfen.
+  test.skipIf(process.getuid?.() === 0)(
+    'a repo whose local path cannot be searched is left to the preview as not local',
+    async () => {
+      const locked = join(f.b.homes.home, 'locked');
+      const dir = join(locked, 'webapp');
+      await gitInit(dir);
+      await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
+      await updateUserConfig(f.b.homes.backeHome, () => [
+        { path: ['repos', 'github.com/acme/webapp'], value: dir },
+      ]);
+      owner = await f.b.context();
+      await issue([TASK], ['webapp']);
+      runningInstance();
+      // Ohne Suchrecht im Elternverzeichnis scheitert schon `stat` auf den Pfad (`EACCES`).
+      await chmod(locked, 0o000);
+      try {
+        const outcome = await startOrder(await input({ ui: fakeUi({ tty: false }), yes: true }));
+
+        expect(outcome.preview.items[0]?.obstacle).toEqual({
+          code: 'repo_not_local',
+          detail: { repo: 'webapp' },
+        });
+        expect(outcome.created).toBe(true);
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    },
+  );
+
+  test.skipIf(process.getuid?.() === 0)(
+    'with a terminal a new repo whose local path cannot be searched is a warning of the setup and not local',
+    async () => {
+      const locked = join(f.b.homes.home, 'locked');
+      const dir = join(locked, 'webapp');
+      await gitInit(dir);
+      await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
+      await updateUserConfig(f.b.homes.backeHome, () => [
+        { path: ['repos', 'github.com/acme/webapp'], value: dir },
+      ]);
+      owner = await f.b.context();
+      await issue([TASK], ['webapp']);
+      runningInstance();
+      const ui = fakeUi();
+      await chmod(locked, 0o000);
+      try {
+        const outcome = await startOrder(await input({ ui, yes: true }));
+
+        expect(ui.steps.find((st) => st.step === 'repos')).toMatchObject({
+          status: 'warn',
+          detail: expect.stringContaining('EACCES'),
+        });
+        expect(ui.verify).not.toHaveBeenCalled();
+        expect(outcome.preview.items[0]?.obstacle).toEqual({
+          code: 'repo_not_local',
+          detail: { repo: 'webapp' },
+        });
+        expect(outcome.created).toBe(true);
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    },
+  );
+
+  test('an unknown --workflow without config and with a terminal sets nothing up', async () => {
+    await rm(f.paths.config);
+    await issue();
+    const ui = fakeUi();
+
+    const err = await catchErrAsync(async () =>
+      startOrder(await input({ ui, args: { ref: 'w47', workflow: 'nope' } })),
+    );
+
+    expect(err.code).toBe('usage');
+    expect(ui.log).toEqual([]);
+    expect(existsSync(f.paths.config)).toBe(false);
+    expect(orders()).toEqual([]);
+  });
+
+  test('--target sprint is usage before anything is set up or written', async () => {
+    await rm(f.paths.config);
+    await issue();
+    const ui = fakeUi();
+
+    const err = await catchErrAsync(async () =>
+      startOrder(await input({ ui, args: { ref: 'w47', target: 'sprint' } })),
+    );
+
+    expect(err.code).toBe('usage');
+    expect(ui.log).toEqual([]);
+    expect(existsSync(f.paths.config)).toBe(false);
+    expect(orders()).toEqual([]);
+  });
+});
+
+describe('startOrder: workflow and obstacles', () => {
+  test('an unknown --workflow is usage and lists the known workflows', async () => {
+    await issue();
+    const err = await catchErrAsync(async () =>
+      startOrder(await input({ args: { ref: 'w47', workflow: 'nope' } })),
+    );
+    expect(err.code).toBe('usage');
+    expect(`${err.message} ${err.hint ?? ''}`).toContain('direct, task');
+    expect(orders()).toEqual([]);
+  });
+
+  test('with obstacles and a declined question there is no order', async () => {
+    await issue(['backstube.workflow=nope']);
+    const ui = fakeUi({ confirm: vi.fn(async () => false) });
+
+    const outcome = await startOrder(await input({ ui }));
+
+    expect(ui.confirm).toHaveBeenCalledWith(
+      'Issues, die auf on_hold gingen: 1. Den Auftrag trotzdem annehmen?',
+    );
+    expect(outcome.preview.obstacles).toBe(1);
+    expect(outcome.order).toBeUndefined();
+    expect(orders()).toEqual([]);
+  });
+
+  test('with obstacles -y places the order without asking', async () => {
+    await issue(['backstube.workflow=nope']);
+    runningInstance();
+    const ui = fakeUi();
+
+    const outcome = await startOrder(await input({ ui, yes: true }));
+
+    expect(ui.confirm).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ created: true, order: { kind: 'sprint', ref: 'w47' } });
+    expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
+  test('with obstacles, without a terminal and without -y it is usage with a hint on -y', async () => {
+    await issue(['backstube.workflow=nope']);
+    const ui = fakeUi({ tty: false });
+
+    const err = await catchErrAsync(async () => startOrder(await input({ ui })));
+
+    expect(err.code).toBe('usage');
+    expect(err.hint).toContain('-y');
+    expect(ui.confirm).not.toHaveBeenCalled();
+    expect(orders()).toEqual([]);
+  });
+
+  test('a dry run without config and without a resolved user is usage', async () => {
+    await rm(f.paths.config);
+    await issue();
+    const ctx = { ...owner, user: { ...owner.user, value: undefined } };
+    const err = await catchErrAsync(async () => startOrder(await input({ ctx, dryRun: true })));
+    expect(err.code).toBe('usage');
+  });
+
+  test('--dry-run shows the preview only: no order, no setup, the base config without a file', async () => {
+    await rm(f.paths.config);
+    const id = await issue(['backstube.workflow=nope']);
+    const ui = fakeUi();
+
+    const outcome = await startOrder(
+      await input({ ui, dryRun: true, args: { ref: 'w47', workflow: 'task' } }),
+    );
+
+    expect(ui.log).toEqual(['preview']);
+    expect(ui.confirm).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ preview: ui.previews[0] });
+    expect(outcome.preview.target).toEqual(SPRINT);
+    expect(outcome.preview.items.map((i) => [i.id, i.obstacle?.code])).toEqual([
+      [id, 'unknown_workflow'],
+    ]);
+    expect(existsSync(f.paths.config)).toBe(false);
+    expect(orders()).toEqual([]);
+  });
+
+  test('the preview carries the emergency brake from state.db', async () => {
+    await issue();
+    await setPaused({ homes: f.b.homes, backlog: 'acme', pause: true });
+
+    const outcome = await startOrder(await input({ dryRun: true }));
+
+    expect(outcome.preview.paused).toEqual({ all: true, repos: [] });
+  });
+
+  describe('an unreadable state.db', () => {
+    const CONTENTS = [
+      ['a file that is no database', 'not a database, not a database, not a database'],
+      ['an empty file', ''],
+    ] as const;
+
+    /** Ersetzt `state.db` samt `-wal`/`-shm` durch `content`. */
+    async function breakStateDb(content: string): Promise<void> {
+      f.db.close();
+      for (const suffix of ['', '-wal', '-shm']) {
+        await rm(f.paths.stateDb + suffix, { force: true });
+      }
+      await writeFile(f.paths.stateDb, content);
+    }
+
+    test.each(CONTENTS)(
+      '%s: --dry-run shows the preview with nothing paused',
+      async (_n, content) => {
+        await issue();
+        await breakStateDb(content);
+
+        const outcome = await startOrder(await input({ dryRun: true }));
+
+        expect(outcome.preview.paused).toEqual({ all: false, repos: [] });
+        expect(outcome.preview.items).toHaveLength(1);
+        f.db = openStateDb(f.paths.stateDb).db;
+      },
+    );
+
+    test('any other error reading it surfaces from --dry-run instead of showing nothing paused', async () => {
+      await issue();
+      f.db.close();
+      for (const suffix of ['', '-wal', '-shm']) {
+        await rm(f.paths.stateDb + suffix, { force: true });
+      }
+      // Ein Verzeichnis am Platz der Datei: kein Defekt, den `openStateDb` in die Quarantäne legte.
+      await mkdir(f.paths.stateDb);
+      try {
+        await expect(startOrder(await input({ dryRun: true }))).rejects.toThrow();
+      } finally {
+        await rm(f.paths.stateDb, { recursive: true });
+        f.db = openStateDb(f.paths.stateDb).db;
+      }
+    });
+
+    test.each(CONTENTS)(
+      '%s: start heals it as before and places the order',
+      async (_n, content) => {
+        await issue();
+        await breakStateDb(content);
+        const ac = new AbortController();
+        const ui = fakeUi({ onTick: () => ac.abort() });
+
+        const outcome = await startOrder(await input({ ui, signal: ac.signal }));
+
+        expect(outcome).toMatchObject({ created: true, order: { kind: 'sprint', ref: 'w47' } });
+        f.db = openStateDb(f.paths.stateDb).db;
+        expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+        // Eine kaputte Datei wandert in die Quarantäne (`backstube.md §2.9.4`), eine leere nicht.
+        const quarantined = (await readdir(join(f.paths.stateDb, '..'))).filter((name) =>
+          name.startsWith('state.db.corrupt-'),
+        );
+        expect(quarantined.length > 0).toBe(content !== '');
+      },
+    );
+  });
+});
+
+describe('startOrder: instance', () => {
+  test('a running instance gets the order handed over; no engine starts', async () => {
+    await issue();
+    const handedTo = runningInstance();
+    const ui = fakeUi();
+
+    const outcome = await startOrder(await input({ ui }));
+
+    expect(outcome).toMatchObject({ created: true, handedTo, order: { state: 'active' } });
+    expect(ui.ticks).toEqual([]);
+    expect(f.runtime.spawned).toEqual([]);
+    expect(kvGet(f.db, 'tick')).toBeUndefined();
+    expect(instanceStatus(f.db, lock)).toMatchObject({ running: true, pid: process.pid });
+  });
+
+  test('the order carries the defaults of the arguments', async () => {
+    await issue();
+    runningInstance();
+    const args = { ref: 'w47', level: 'top', workflow: 'task', close: false } as const;
+
+    const outcome = await startOrder(await input({ args }));
+
+    expect(outcome.order).toMatchObject({ level: 'top', workflow: 'task', close: 0 });
+  });
+
+  test('a second start for the same target hands over the existing order', async () => {
+    await issue();
+    runningInstance();
+    const first = await startOrder(await input());
+    const second = await startOrder(await input());
+    expect(second.created).toBe(false);
+    expect(second.order?.id).toBe(first.order?.id);
+    expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
+  test('a second start with other options keeps the live order, previews it and names what it ignores', async () => {
+    await issue([]);
+    runningInstance();
+    await startOrder(await input({ args: { ref: 'w47', workflow: 'task' } }));
+    const ui = fakeUi();
+
+    const second = await startOrder(
+      await input({ ui, args: { ref: 'w47', workflow: 'direct', level: 'top', close: false } }),
+    );
+
+    expect(second).toMatchObject({ created: false, ignored: ['level', 'workflow', 'close'] });
+    expect(second.preview.items.map((i) => [i.workflow, i.workflow_source])).toEqual([
+      ['task', 'order'],
+    ]);
+    expect(listOrders(f.db)).toMatchObject([{ workflow: 'task', level: null, close: 1 }]);
+  });
+
+  test('a dry run for a target with a live order previews that order and names what it ignores', async () => {
+    await issue([]);
+    runningInstance();
+    await startOrder(await input({ args: { ref: 'w47', workflow: 'task' } }));
+
+    const outcome = await startOrder(
+      await input({ dryRun: true, args: { ref: 'w47', workflow: 'direct' } }),
+    );
+
+    expect(outcome.order).toBeUndefined();
+    expect(outcome.ignored).toEqual(['workflow']);
+    expect(outcome.preview.items[0]?.workflow).toBe('task');
+  });
+
+  test('a second start with the options of the live order ignores nothing', async () => {
+    await issue([]);
+    runningInstance();
+    const args = { ref: 'w47', workflow: 'task' };
+    await startOrder(await input({ args }));
+    const second = await startOrder(await input({ args }));
+    expect(second.created).toBe(false);
+    expect(second).not.toHaveProperty('ignored');
+  });
+
+  test('an instance that starts between the check and the engine takes the order over', async () => {
+    await issue();
+    const other = { host: hostname(), pid: 4242 };
+    acquireInstance(f.db, { ...other, started_at: new Date().toISOString() }, lock);
+    // Die Prüfung von `start` sieht den Eintrag tot, jede spätere lebend: Die andere Instanz
+    // startet zwischen der Prüfung und `startEngine`.
+    let checks = 0;
+    const racing = { bootTime: 0, isAlive: (pid: number) => pid === other.pid && ++checks > 1 };
+    const ui = fakeUi();
+
+    const outcome = await startOrder(await input({ ui, lock: racing }));
+
+    expect(outcome).toMatchObject({ created: true, handedTo: other, order: { state: 'active' } });
+    expect(ui.ticks).toEqual([]);
+    expect(f.runtime.spawned).toEqual([]);
+    expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
+  test('a rival still starting is a conflict whose hint says the order is placed', async () => {
+    await issue();
+    const other = { host: hostname(), pid: 4242 };
+    acquireInstance(f.db, { ...other, started_at: new Date().toISOString() }, lock);
+    // Nur `acquireInstance` in `startEngine` sieht den Eintrag lebend; davor die Prüfung von
+    // `start` und danach das erneute Lesen nicht: Die andere Instanz hat noch nichts eingetragen.
+    let checks = 0;
+    const starting = { bootTime: 0, isAlive: (pid: number) => pid === other.pid && ++checks === 2 };
+    setLocale('en');
+    try {
+      const err = await catchErrAsync(async () => startOrder(await input({ lock: starting })));
+
+      expect(err.code).toBe('conflict');
+      expect(err.hint).toContain('The order is placed');
+      expect(err.hint).toContain('`backe loop status` shows the instance');
+      expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+    } finally {
+      setLocale('de');
+    }
+  });
+
+  test('the instance check and the placement hold the write lock of state.db', async () => {
+    await issue();
+    const me = runningInstance();
+    const other = new DatabaseSync(f.paths.stateDb, { timeout: 0 });
+    // Während `start` die Instanz prüft, will eine zweite Verbindung einen Auftrag für dasselbe
+    // Ziel anlegen, wie ein paralleler `start`.
+    let competing: unknown;
+    const watching = {
+      bootTime: 0,
+      isAlive: (pid: number) => {
+        try {
+          insertOrder(other, SPRINT);
+          competing = 'written';
+        } catch (error) {
+          competing = error;
+        }
+        return pid === me.pid;
+      },
+    };
+    try {
+      const outcome = await startOrder(await input({ lock: watching }));
+
+      expect(competing).toMatchObject({ errcode: 5 });
+      expect(outcome).toMatchObject({ created: true, handedTo: me });
+      expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+      // Danach ist die Sperre frei.
+      insertOrder(other, { kind: 'issue', ref: 'x' });
+    } finally {
+      other.close();
+    }
+  });
+
+  test('without an instance the loop runs in the foreground until no order is live', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Ein Auftrag ohne Issues: Nichts läuft, sobald er zurückgezogen ist.
+    const ui = fakeUi({
+      onTick: (r) => {
+        if (r.tick === 2) withdrawOrder(f.db, SPRINT);
+      },
+    });
+
+    const done = startOrder(await input({ ui }));
+    await ui.ticked(1);
+    // Tick 1 ließ den Auftrag `active`: Die Schleife schläft bis `tick_s` und tickt erneut.
+    await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
+    const outcome = await done;
+
+    expect(ui.ticks.map((t) => t.tick)).toEqual([1, 2]);
+    expect(outcome).toMatchObject({ created: true, order: { state: 'active' } });
+    expect(outcome.handedTo).toBeUndefined();
+    expect(orders()).toEqual([['sprint', 'w47', 'stopped']]);
+    expect(f.runtime.spawned).toEqual([]);
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+  });
+
+  test('a withdrawn order with a running phase keeps the foreground loop until the phase ends', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Die Session lebt, bis der Test sie ihre Phase abschließen lässt.
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    script = (spec) => ({
+      kind: 'finish',
+      write: async (ctx) => {
+        await gate;
+        await editIssue(ctx, spec.issue, { props: ['backstube.status=done'] });
+      },
+    });
+    await issue();
+    const ui = fakeUi();
+
+    let ended = false;
+    const done = startOrder(await input({ ui })).finally(() => {
+      ended = true;
+    });
+    await ui.ticked(1);
+    expect(f.runtime.spawned).toHaveLength(1);
+    withdrawOrder(f.db, SPRINT);
+    await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
+    await ui.ticked(2);
+    // Kein Auftrag mehr, aber der Run läuft: Die Schleife schläft wieder und tickt nach `tick_s`
+    // erneut. Endete sie nach Tick 2, erfüllte sich `done` statt Tick 3.
+    await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
+    await Promise.race([ui.ticked(3), done]);
+    expect(ended).toBe(false);
+    expect(ui.ticks.map((t) => t.tick)).toEqual([1, 2, 3]);
+    expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
+    expect(f.runtime.killed).toEqual([]);
+
+    // Das Ende der Session weckt die Schleife; sie endet, sobald der Run geschlossen ist.
+    release();
+    await done;
+
+    expect(ui.ticks.length).toBeGreaterThan(3);
+    expect(f.runtime.killed).toEqual([]);
+    expect(listRuns(f.db).map((r) => r.status)).not.toContain('running');
+    expect(orders()).toEqual([['sprint', 'w47', 'stopped']]);
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+  });
+
+  test('an aborted foreground loop ends; the order stays active and the run stays running', async () => {
+    await issue();
+    const ac = new AbortController();
+    const ui = fakeUi({ onTick: () => ac.abort() });
+
+    await startOrder(await input({ ui, signal: ac.signal }));
+
+    expect(ui.ticks.map((t) => t.tick)).toEqual([1]);
+    expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+    expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
+    expect(f.runtime.killed).toHaveLength(1);
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+  });
+
+  test('a start on a lost state.db still reconstructs the runs of held issues', async () => {
+    const held = await f.issue({
+      title: 'held',
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      sprints: ['w47'],
+      props: [TASK, 'backstube.status=running'],
+    });
+    await syncNow(owner, noSpawn);
+    f.db.close();
+    for (const suffix of ['', '-wal', '-shm']) await rm(f.paths.stateDb + suffix, { force: true });
+    const ac = new AbortController();
+    const ui = fakeUi({ onTick: () => ac.abort() });
+
+    await startOrder(await input({ ui, signal: ac.signal }));
+
+    f.db = openStateDb(f.paths.stateDb).db;
+    const journal = readJournal(f.db, { limit: 100 }).events;
+    expect(journal.filter((e) => e.action === 'reconstruct_run').map((e) => e.issue_id)).toEqual([
+      held,
+      held,
+    ]);
+    expect(kvGet(f.db, RECONSTRUCT_KEY)).toBeUndefined();
+  });
+});
+
+describe('runService', () => {
+  test('without config it is usage with a hint on backe loop init', async () => {
+    setLocale('en');
+    try {
+      await rm(f.paths.config);
+      const { homes, env, backlog, runtimes, signal } = await input();
+      const err = await catchErrAsync(() =>
+        runService({ homes, env, backlog, runtimes, lock, signal, ui: fakeUi() }),
+      );
+      expect(err.code).toBe('usage');
+      expect(err.hint).toContain('backe loop init');
+    } finally {
+      setLocale('de');
+    }
+  });
+
+  test('with config it runs without orders until the signal aborts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ac = new AbortController();
+    const ui = fakeUi({
+      onTick: (r) => {
+        if (r.tick === 2) ac.abort();
+      },
+    });
+    const done = runService({
+      homes: f.b.homes,
+      env: f.b.env,
+      backlog: 'acme',
+      runtimes: { acp: f.runtime },
+      lock,
+      sync: noSpawn,
+      watch: fakeWatcher().watch,
+      ui,
+      signal: ac.signal,
+    });
+    await ui.ticked(1);
+    await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
+    await done;
+
+    expect(ui.ticks.map((t) => [t.tick, t.actions])).toEqual([
+      [1, []],
+      [2, []],
+    ]);
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+  });
+});
+
+describe('stopOrder', () => {
+  test('without a target it withdraws the order of the context sprint; running phases stay', async () => {
+    await issue();
+    f.order('sprint', 'w47');
+    const engine = await startEngine({
+      homes: f.b.homes,
+      env: f.b.env,
+      backlog: 'acme',
+      runtimes: { acp: f.runtime },
+      lock,
+      sync: noSpawn,
+    });
+    engines.push(engine);
+    await engine.tick();
+    expect(f.runtime.spawned).toHaveLength(1);
+
+    const stopped = await stopOrder({
+      homes: f.b.homes,
+      backlog: 'acme',
+      ctx: await f.b.context({ sprint: 'w47' }),
+      args: {},
+    });
+
+    expect(stopped).toMatchObject({ kind: 'sprint', ref: 'w47', state: 'stopped' });
+    await engine.tick();
+    const journal = readJournal(engine.deps.db, { limit: 100 }).events;
+    expect(journal.filter((e) => e.action === 'kill')).toEqual([]);
+    expect(f.runtime.killed).toEqual([]);
+    expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
+  });
+
+  test('without a live order it is not_found', async () => {
+    const err = await catchErrAsync(() =>
+      stopOrder({ homes: f.b.homes, backlog: 'acme', ctx: owner, args: { ref: 'w47' } }),
+    );
+    expect(err.code).toBe('not_found');
+  });
+
+  test('without a state.db it is not_found and creates none', async () => {
+    f.db.close();
+    for (const suffix of ['', '-wal', '-shm']) await rm(f.paths.stateDb + suffix, { force: true });
+    const err = await catchErrAsync(() =>
+      stopOrder({ homes: f.b.homes, backlog: 'acme', ctx: owner, args: { ref: 'w47' } }),
+    );
+    expect(err.code).toBe('not_found');
+    expect(existsSync(f.paths.stateDb)).toBe(false);
+  });
+});

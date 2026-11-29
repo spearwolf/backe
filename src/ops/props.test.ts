@@ -1,5 +1,12 @@
-import { catchErr } from '../../test/helpers/catch.ts';
+import { catchErr, reasonOf } from '../../test/helpers/catch.ts';
 import { cfg, I, snap } from '../../test/helpers/snapshot.ts';
+import { BacklogConfigSchema, type PropDeclaration } from '../core/schemas.ts';
+import { readJsonc } from '../store/jsonc.ts';
+import { BACKLOG_CONFIG } from '../store/layout.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
+import { type ApplyContext, applyOperation } from './apply.ts';
+import { applyBatch } from './batch.ts';
+import type { Operation } from './operation.ts';
 import {
   checkPropFilter,
   checkProps,
@@ -9,6 +16,7 @@ import {
   propMatches,
   propViolations,
 } from './props.ts';
+import { isViolation, taintKeys } from './replay.ts';
 
 const config = cfg({
   props: {
@@ -381,5 +389,171 @@ describe('propViolations', () => {
       `${I(2)}:a`,
       `${I(2)}:b`,
     ]);
+  });
+});
+
+describe('props.declare', () => {
+  const NOW = '2026-11-29T08:00:00Z';
+  const ctx = (actor = 'spw'): ApplyContext => ({ actor, now: NOW });
+  const SKIP: PropDeclaration = { type: 'boolean', description: 'Issue nicht anfassen' };
+  const ROUND: PropDeclaration = { type: 'integer', description: 'Zähler' };
+  const declare = (props: Record<string, PropDeclaration>): Operation => ({
+    op: 'props.declare',
+    props,
+  });
+  const TEXT = [
+    '{',
+    '  // keep me',
+    '  "version": 1,',
+    '  "name": "acme",',
+    '  "id_prefix": "bk",',
+    '  "admins": ["spw"]',
+    '}',
+    '',
+  ].join('\n');
+  const configFile = (r: { changes: { path: string; content: unknown }[] }) => {
+    const change = r.changes.find((c) => c.path === BACKLOG_CONFIG);
+    if (typeof change?.content !== 'string') throw new Error('backlog.jsonc nicht geschrieben');
+    return change.content;
+  };
+  const declared = (props: Record<string, PropDeclaration>): BacklogSnapshot =>
+    snap({ config: { props } });
+
+  test('props.declare adds undeclared keys and keeps comments', () => {
+    const s: BacklogSnapshot = { ...snap(), configText: TEXT };
+    const r = applyOperation(s, declare({ 'backstube.skip': SKIP }), ctx());
+    expect(r.noop).toBe(false);
+    expect(r.changes.map((c) => c.path)).toEqual([BACKLOG_CONFIG]);
+    const text = configFile(r);
+    expect(text).toContain('// keep me');
+    expect(BacklogConfigSchema.parse(readJsonc(text, BACKLOG_CONFIG)).props).toEqual({
+      'backstube.skip': SKIP,
+    });
+    expect(r.snapshot.config.props).toEqual({ 'backstube.skip': SKIP });
+    expect(r.snapshot.configText).toBe(text);
+    expect(r.recorded).toEqual(declare({ 'backstube.skip': SKIP }));
+  });
+
+  /** Text, den `after` gegenüber `before` an genau einer Stelle einfügt; sonst `undefined`. */
+  const insertionOf = (before: string, after: string): string | undefined => {
+    let head = 0;
+    while (head < before.length && before[head] === after[head]) head++;
+    const inserted = after.slice(head, head + after.length - before.length);
+    return before.slice(0, head) + inserted + before.slice(head) === after ? inserted : undefined;
+  };
+
+  test.each([
+    ['a one-line array neighbour', TEXT.replace('["spw"]', '["spw", "bob"]')],
+    [
+      'a one-line declaration in props',
+      TEXT.replace(
+        '"admins": ["spw"]',
+        '"admins": ["spw"],\n  "props": { "note": { "type": "string", "description": "n" } }',
+      ),
+    ],
+    ['a tab-indented file', TEXT.replace(/^ {2}/gm, '\t')],
+  ])('props.declare keeps %s byte-identical outside the new key', (_, text) => {
+    const r = applyOperation(
+      { ...snap(), configText: text },
+      declare({ 'backstube.skip': SKIP }),
+      ctx(),
+    );
+    const after = configFile(r);
+    const inserted = insertionOf(text, after);
+    expect(inserted).toContain('"backstube.skip"');
+    expect(inserted).not.toMatch(text.includes('\t') ? /\n +/ : /\t/);
+    expect(BacklogConfigSchema.parse(readJsonc(after, BACKLOG_CONFIG)).props).toMatchObject({
+      'backstube.skip': SKIP,
+    });
+  });
+
+  test('props.declare records only the keys it adds', () => {
+    const s = declared({ 'backstube.skip': SKIP });
+    const r = applyOperation(
+      s,
+      declare({ 'backstube.skip': SKIP, 'backstube.round': ROUND }),
+      ctx(),
+    );
+    expect(r.recorded).toEqual(declare({ 'backstube.round': ROUND }));
+    expect(r.snapshot.config.props).toEqual({ 'backstube.skip': SKIP, 'backstube.round': ROUND });
+  });
+
+  test('props.declare needs the text of backlog.jsonc in the snapshot', () => {
+    const { configText: _, ...bare } = snap();
+    const err = catchErr(() => applyOperation(bare, declare({ 'backstube.skip': SKIP }), ctx()));
+    expect(err.code).toBe('unexpected');
+  });
+
+  test('props.declare is a no-op for an identical declaration', () => {
+    const r = applyOperation(
+      declared({ 'backstube.skip': SKIP }),
+      declare({ 'backstube.skip': SKIP }),
+      ctx(),
+    );
+    expect(r.noop).toBe(true);
+    expect(r.changes).toEqual([]);
+  });
+
+  test('props.declare rejects a different declaration', () => {
+    const s = declared({ 'backstube.skip': { ...SKIP, description: 'anders' } });
+    const err = catchErr(() =>
+      applyOperation(s, declare({ 'backstube.round': ROUND, 'backstube.skip': SKIP }), ctx()),
+    );
+    expect(err.code).toBe('conflict');
+    expect(err.details).toEqual({ reason: 'exists', ids: ['backstube.skip'] });
+    expect(err.message).toContain('backstube.skip');
+  });
+
+  test('props.declare requires an admin', () => {
+    const err = catchErr(() =>
+      applyOperation(snap(), declare({ 'backstube.skip': SKIP }), ctx('alice')),
+    );
+    expect(reasonOf(err)).toBe('policy');
+    expect(err.message).toContain('alice');
+  });
+
+  test('props.declare without new keys needs no admin', () => {
+    const r = applyOperation(
+      declared({ 'backstube.skip': SKIP }),
+      declare({ 'backstube.skip': SKIP }),
+      ctx('alice'),
+    );
+    expect(r.noop).toBe(true);
+  });
+
+  test('later operations of the same batch see the new declaration', () => {
+    const s = snap({ issues: [{ id: I(1) }] });
+    const err = catchErr(() =>
+      applyBatch(
+        s,
+        [
+          declare({ 'backstube.round': ROUND }),
+          { op: 'issue.edit', id: I(1), props: { 'backstube.round': { from: null, to: 'x' } } },
+        ],
+        ctx(),
+      ),
+    );
+    expect(reasonOf(err)).toBe('prop');
+  });
+
+  test('replay of props.declare after a concurrent identical declaration is a no-op', () => {
+    const base = snap();
+    const local = applyOperation(base, declare({ 'backstube.skip': SKIP }), ctx());
+    const remote = applyOperation(base, declare({ 'backstube.skip': SKIP }), ctx());
+    expect(applyOperation(remote.snapshot, local.recorded, ctx()).noop).toBe(true);
+  });
+
+  test('replay of props.declare after a different declaration lands in conflicts', () => {
+    const base = snap();
+    const local = applyOperation(base, declare({ 'backstube.skip': SKIP }), ctx());
+    const remote = applyOperation(
+      base,
+      declare({ 'backstube.skip': { ...SKIP, description: 'x' } }),
+      ctx(),
+    );
+    const err = catchErr(() => applyOperation(remote.snapshot, local.recorded, ctx()));
+    expect(isViolation(err)).toBe(true);
+    expect(err.code).toBe('conflict');
+    expect(taintKeys([local.recorded], [])).toEqual(['config:props.backstube.skip']);
   });
 });

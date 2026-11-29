@@ -63,6 +63,21 @@ export function shardOf(id: string): string {
 
 const MAX_LISTED_CANDIDATES = 10;
 
+const PREFIXED_RE = /^([a-z]{2,6})-(.*)$/s;
+
+/**
+ * Ist `input` weder eine volle ID noch lang genug für eine Kurzform? Dann wirft `resolveShortId`
+ * `validation`, bevor es Kandidaten sucht; ein Aufrufer, dessen Argument auch etwas anderes sein
+ * kann (ein Sprint-Slug), fragt so vorher, statt die Meldung zu deuten.
+ */
+export function tooShortForShortId(input: string): boolean {
+  const wanted = input.toLowerCase();
+  if (isIssueId(wanted)) return false;
+  const prefixed = PREFIXED_RE.exec(wanted);
+  const short = prefixed === null ? wanted : (prefixed[2] as string);
+  return short.length < MIN_SHORT_LENGTH;
+}
+
 /**
  * Löst eine Eingabe gegen die bekannten IDs auf, ohne Groß-/Kleinschreibung. Eine volle ID
  * gilt exakt; sonst zählt die Eingabe als Anfang des Zufallsteils. Ein Präfix samt Bindestrich
@@ -77,7 +92,7 @@ export function resolveShortId(input: string, ids: readonly string[]): string {
     throw new BackeError('not_found', m.issueNotFound(wanted));
   }
   const notFound = () => new BackeError('not_found', m.noIdMatches(input));
-  const prefixed = /^([a-z]{2,6})-(.*)$/s.exec(wanted);
+  const prefixed = PREFIXED_RE.exec(wanted);
   if (prefixed !== null && !ids.some((id) => id.startsWith(`${prefixed[1]}-`))) throw notFound();
   const short = prefixed === null ? wanted : (prefixed[2] as string);
   if (short.length < MIN_SHORT_LENGTH) {

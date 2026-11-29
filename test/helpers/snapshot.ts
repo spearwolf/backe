@@ -35,6 +35,12 @@ export function cfg(partial: Partial<BacklogConfig> = {}): BacklogConfig {
   });
 }
 
+/** Text von `backlog.jsonc` zu `cfg(partial)`: nur die gesetzten Keys, wie eine echte Datei. */
+function configTextOf(partial: Partial<BacklogConfig> = {}): string {
+  const data = { version: 1, name: 'acme', id_prefix: 'bk', admins: ['spw'], ...partial };
+  return `${JSON.stringify(data, null, 2)}\n`;
+}
+
 /** Issue-ID Nummer `n`: `I(1) === 'bk-t0001'`. */
 export function I(n: number): string {
   return `bk-t${String(n).padStart(4, '0')}`;
@@ -95,6 +101,7 @@ export function snap(spec: SnapSpec = {}): BacklogSnapshot {
   });
   return {
     config: cfg(spec.config),
+    configText: configTextOf(spec.config),
     users: sortedByKey([...handles].map(([h, extra]) => user(h, extra))),
     projects: sortedByKey(
       (spec.projects ?? []).map((p) => [

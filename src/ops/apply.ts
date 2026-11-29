@@ -29,6 +29,7 @@ import { violation } from './invariants.ts';
 import { issueCreate, issueEdit, issueLink, issueRank, issueUnlink } from './issue-ops.ts';
 import type { Notice } from './notice.ts';
 import { type Operation, PLACEHOLDER_RE, referencedIds } from './operation.ts';
+import { propsDeclare } from './props-declare.ts';
 import { issueClaim, issueMove, issueReopen, issueResume } from './state-ops.ts';
 
 export type ApplyContext = {
@@ -113,6 +114,8 @@ function dispatch(d: Draft, op: Operation): Operation {
       return userRm(d, op);
     case 'entity.edit':
       return entityEdit(d, op);
+    case 'props.declare':
+      return propsDeclare(d, op);
   }
 }
 

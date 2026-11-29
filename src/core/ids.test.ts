@@ -7,6 +7,7 @@ import {
   resolveShortId,
   shardOf,
   shortSha,
+  tooShortForShortId,
 } from './ids.ts';
 
 const bytes =
@@ -65,6 +66,17 @@ test('isIssueId rejects non-crockford chars and bad prefixes', () => {
   expect(isIssueId('bk-7f3k2', 'bk')).toBe(true);
   expect(isIssueId('bk-7f3k2c')).toBe(true);
   expect(isIssueId('bk-7f3k')).toBe(false);
+});
+
+test('tooShortForShortId matches the length rule of resolveShortId', () => {
+  expect(['ab', 'AB', 'bk-ab', 'bk-'].map(tooShortForShortId)).toEqual([true, true, true, true]);
+  expect(['abc', 'bk-abc', 'bk-7f3k2', 'w47'].map(tooShortForShortId)).toEqual([
+    false,
+    false,
+    false,
+    false,
+  ]);
+  expect(catchErr(() => resolveShortId('bk-ab', ['bk-abcde'])).code).toBe('validation');
 });
 
 describe('resolveShortId', () => {

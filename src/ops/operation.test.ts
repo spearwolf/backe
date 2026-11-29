@@ -390,6 +390,21 @@ describe('field rules', () => {
     expect(invalidOp({ op: 'user.rm', handle: 'me' })).toBe('validation');
   });
 
+  test('props.declare needs at least one valid key with a valid declaration', () => {
+    const skip = { type: 'boolean', description: 'Skip' };
+    expect(decodeOp(JSON.stringify({ op: 'props.declare', props: { 'a.b': skip } })).op).toBe(
+      'props.declare',
+    );
+    expect(invalidOp({ op: 'props.declare', props: {} })).toBe('validation');
+    expect(invalidOp({ op: 'props.declare', props: { Bad: skip } })).toBe('validation');
+    expect(
+      invalidOp({ op: 'props.declare', props: { k: { type: 'enum', description: 'x' } } }),
+    ).toBe('validation');
+    expect(invalidOp({ op: 'props.declare', props: { k: { type: 'boolean' } } })).toBe(
+      'validation',
+    );
+  });
+
   test('entity.edit: fields from KEY_ORDER of the kind, key valid for the kind', () => {
     const ok = {
       op: 'entity.edit',
@@ -594,6 +609,23 @@ describe('summaries', () => {
     [
       { op: 'entity.edit', kind: 'sprint', key: 's1', set: { title: { from: 'a', to: 'b' } } },
       'entity edit sprint s1',
+    ],
+    [
+      {
+        op: 'props.declare',
+        props: {
+          'backstube.skip': { type: 'boolean', description: 'Skip' },
+          'backstube.round': { type: 'integer', description: 'Round' },
+        },
+      },
+      'props declare 2 properties (backstube.round, …)',
+    ],
+    [
+      {
+        op: 'props.declare',
+        props: { 'backstube.skip': { type: 'boolean', description: 'Skip' } },
+      },
+      'props declare backstube.skip',
     ],
   ])('%j → %s', (op, expected) => expect(summarizeOp(op)).toBe(expected));
 

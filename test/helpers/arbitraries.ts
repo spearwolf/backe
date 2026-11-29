@@ -412,6 +412,25 @@ const arbEntityEdit = fc
       .map(([key, sections]) => ({ op: 'entity.edit', kind, key, ...sections }));
   });
 
+const arbNonEmpty = arbString().filter((s) => s !== '');
+
+/** Gültige Deklaration einer Property (backe.md §2.24); `values`/`ordered` nur bei `enum`. */
+const arbPropDeclaration = fc.oneof(
+  fc.record({
+    type: fc.constantFrom('string', 'integer', 'number', 'boolean', 'json'),
+    description: arbNonEmpty,
+  }),
+  fc.record(
+    {
+      type: fc.constant('enum'),
+      description: arbNonEmpty,
+      values: nonEmptyUnique(arbNonEmpty, 4),
+      ordered: fc.boolean(),
+    },
+    { requiredKeys: ['type', 'description', 'values'] },
+  ),
+);
+
 /** Gültige Operationen aus allen Einträgen des Operationskatalogs, `content` inklusive. */
 export function arbOperation(): fc.Arbitrary<Operation> {
   const pausedFrom = fc.constantFrom('backlog', 'todo', 'in_progress', 'review');
@@ -549,6 +568,13 @@ export function arbOperation(): fc.Arbitrary<Operation> {
     variant('user.revoke_key', { handle: arbHandle, key: arbSshKey }, { revoked: arbTimestamp }),
     variant('user.rm', { handle: arbHandle }),
     arbEntityEdit,
+    variant('props.declare', {
+      props: fc.dictionary(arbPropKey, arbPropDeclaration, {
+        minKeys: 1,
+        maxKeys: 3,
+        noNullPrototype: true,
+      }),
+    }),
   ];
   // Die Generatoren sind nur strukturell typisiert; der Roundtrip-Test prüft jede Ausgabe
   // gegen OperationSchema.

@@ -12,6 +12,12 @@ export function holdText(r: HoldReason): string {
       return `Unknown harness '${d.harness}'; it is not defined in harnesses`;
     case 'unsupported_mode':
       return `Unsupported working mode '${d.mode}'; only 'scratch' is available`;
+    case 'repo_missing':
+      return 'The workflow needs a repository; set repos or backstube.repo';
+    case 'repo_not_local':
+      return `Repository '${d.repo}' has no local path (see backe repo where)`;
+    case 'verify_missing':
+      return `Repository '${d.repo}' has no verify commands; the merge phase needs them`;
   }
 }
 

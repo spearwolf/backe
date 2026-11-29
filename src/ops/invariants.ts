@@ -6,6 +6,7 @@
 
 import { BackeError, type ErrorCode } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
+import { sameValue } from '../core/same-value.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
 import { isSettled } from '../core/state.ts';
 import type { Draft } from './draft.ts';
@@ -63,32 +64,6 @@ export function violation(
     details,
     ...(extra.hint === undefined ? {} : { hint: extra.hint }),
   });
-}
-
-/**
- * Strukturgleichheit für Frontmatter-Werte, iterativ; Key-Reihenfolge spielt keine Rolle, ein Key
- * mit `undefined` gilt als nicht vorhanden.
- */
-export function sameValue(a: unknown, b: unknown): boolean {
-  const stack: [unknown, unknown][] = [[a, b]];
-  for (let pair = stack.pop(); pair !== undefined; pair = stack.pop()) {
-    const [x, y] = pair;
-    if (x === y) continue;
-    if (typeof x !== 'object' || typeof y !== 'object' || x === null || y === null) return false;
-    if (Array.isArray(x) !== Array.isArray(y)) return false;
-    if (Array.isArray(x) && Array.isArray(y)) {
-      if (x.length !== y.length) return false;
-      x.forEach((item, i) => {
-        stack.push([item, y[i]]);
-      });
-      continue;
-    }
-    const xs = x as Record<string, unknown>;
-    const ys = y as Record<string, unknown>;
-    const keys = new Set([...Object.keys(xs), ...Object.keys(ys)]);
-    for (const k of keys) stack.push([xs[k], ys[k]]);
-  }
-  return true;
 }
 
 /** Einträge von `after`, die `before` nicht hat. */

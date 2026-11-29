@@ -5,12 +5,15 @@
  */
 
 import { compareCodeUnits } from '../core/compare.ts';
+import { applyConfigEdit } from '../core/config-edit.ts';
 import { BackeError } from '../core/errors.ts';
 import { CROCKFORD, defaultRandomBytes } from '../core/ids.ts';
+import { sameValue } from '../core/same-value.ts';
 import {
   type EntityKind,
   type Issue,
   type Project,
+  type PropDeclaration,
   type Repo,
   type Sprint,
   type User,
@@ -20,6 +23,7 @@ import type { State } from '../core/state.ts';
 import type { FileChange } from '../store/files.ts';
 import { canonicalBody, serializeEntityFile } from '../store/frontmatter.ts';
 import {
+  BACKLOG_CONFIG,
   commentFileName,
   commentsDir,
   GITATTRIBUTES,
@@ -34,7 +38,7 @@ import {
 import type { BacklogSnapshot, Problem, StoredEntity } from '../store/snapshot.ts';
 import type { ApplyContext } from './apply.ts';
 import { m } from './draft.messages.ts';
-import { checkIssueInvariants, sameValue, violation } from './invariants.ts';
+import { checkIssueInvariants, violation } from './invariants.ts';
 import { LayeredMap } from './layered-map.ts';
 import type { Notice } from './notice.ts';
 
@@ -102,6 +106,8 @@ export class Draft {
   readonly #files = new Map<string, string | Uint8Array | null>();
   readonly #notices: Notice[] = [];
   #attributes: string | undefined;
+  #config: BacklogSnapshot['config'];
+  #configText: string | undefined;
   #snapshot: BacklogSnapshot;
   #revision = 0;
 
@@ -110,6 +116,8 @@ export class Draft {
     this.#base = base;
     this.#snapshot = base;
     this.#attributes = base.attributes;
+    this.#config = base.config;
+    this.#configText = base.configText;
     this.#changes = {
       issues: new Map(),
       users: new Map(),
@@ -125,7 +133,11 @@ export class Draft {
    * ausgegebener Snapshot ändert sich danach nicht mehr.
    */
   get snapshot(): BacklogSnapshot {
-    if (this.#dirty.size === 0 && this.#snapshot.attributes === this.#attributes) {
+    if (
+      this.#dirty.size === 0 &&
+      this.#snapshot.attributes === this.#attributes &&
+      this.#snapshot.config === this.#config
+    ) {
       return this.#snapshot;
     }
     const fresh: Partial<Record<MapName, AnyMap>> = {};
@@ -137,13 +149,15 @@ export class Draft {
       ...this.#snapshot,
       ...fresh,
       attributes: this.#attributes,
+      config: this.#config,
+      configText: this.#configText,
     } as BacklogSnapshot;
     return this.#snapshot;
   }
 
-  /** Config des Basis-Snapshots; ein Draft ändert sie nie, das Lesen kopiert also keine Maps. */
+  /** Config inklusive eigener Deklarationen (`declareProp`); das Lesen kopiert keine Maps. */
   get config(): BacklogSnapshot['config'] {
-    return this.#base.config;
+    return this.#config;
   }
 
   /** Inhalt der `.gitattributes` inklusive eigener Änderung; liest nicht den Snapshot und baut ihn nicht neu. */
@@ -289,6 +303,19 @@ export class Draft {
     this.putFile(GITATTRIBUTES, content);
   }
 
+  /**
+   * Trägt die Deklaration `key` in `.backe/backlog.jsonc` ein (backe.md §2.24): Der Text wird nur
+   * an dieser Stelle gepatcht, Kommentare und übrige Formatierung bleiben. Spätere Operationen
+   * dieses Drafts prüfen gegen die neue Config.
+   */
+  declareProp(key: string, decl: PropDeclaration): void {
+    const text = this.#configText;
+    if (text === undefined) throw new BackeError('unexpected', m.configTextMissing(BACKLOG_CONFIG));
+    this.#configText = applyConfigEdit(text, ['props', key], decl);
+    this.#config = { ...this.#config, props: { ...this.#config.props, [key]: decl } };
+    this.putFile(BACKLOG_CONFIG, this.#configText);
+  }
+
   notice(n: Notice): void {
     this.#notices.push(n);
   }
@@ -331,7 +358,13 @@ export class Draft {
       if (!removedDirs.some((dir) => path.startsWith(dir))) changes.push({ path, content });
     }
     changes.sort((a, b) => compareCodeUnits(a.path, b.path));
-    const snapshot = { ...this.#base, ...plain, attributes: this.#attributes } as BacklogSnapshot;
+    const snapshot = {
+      ...this.#base,
+      ...plain,
+      attributes: this.#attributes,
+      config: this.#config,
+      configText: this.#configText,
+    } as BacklogSnapshot;
     return { snapshot, changes, notices: [...this.#notices] };
   }
 

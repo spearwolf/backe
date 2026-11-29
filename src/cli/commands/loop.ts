@@ -1,13 +1,30 @@
 /**
- * `backe loop plan|tick|status|log|pause|resume` (backstube.md §2.13). Die Engine lädt nur per `await import()`
- * aus `src/loop/index.ts`, damit `node:sqlite` in einem eigenen Chunk bleibt (§2.14); Typen
- * kommen per `import type`.
+ * `backe loop start|stop|run|init|doctor|plan|tick|status|log|pause|resume` (backstube.md §2.13).
+ * Die Engine lädt nur per `await import()` aus `src/loop/index.ts`, damit `node:sqlite` in einem
+ * eigenen Chunk bleibt (backstube.md §2.14); Typen kommen per `import type`.
  */
 import type { Command } from 'commander';
 import { BackeError } from '../../core/errors.ts';
-import type { Action, JournalEvent, LoopState, PlanResult } from '../../loop/index.ts';
+import type {
+  Action,
+  JournalEvent,
+  LoopState,
+  OrderArgs,
+  OrderOption,
+  PlanResult,
+  Preview,
+  PreviewItem,
+  SetupAsk,
+  SetupStep,
+  StartOutcome,
+  StartUi,
+  TickResult,
+} from '../../loop/index.ts';
+import { doctorFailure } from '../../services/doctor.ts';
+import { type CliIo, commandAborted } from '../io.ts';
 import { action, type CommandEnv, emit, limitArg, type Runtime, subcommand } from '../options.ts';
-import { columns, json, lines, renderHints } from '../output.ts';
+import { columns, json, lines, renderHints, safeText } from '../output.ts';
+import { checkLines } from './doctor.ts';
 import { m } from './loop.messages.ts';
 
 type LogOpts = { limit?: string; before?: string };
@@ -59,6 +76,219 @@ function actionRow(a: Action): ActionRow {
     case 'claim':
       return { ...base, slot: a.slot, detail: `orders ${a.orders.join(',')}` };
   }
+}
+
+/** Antwort auf eine Ja/Nein-Frage: `y`, `yes`, `j`, `ja` (in jeder Schreibung) sind Ja, alles andere Nein. */
+const isYes = (answer: string): boolean => /^(y|yes|j|ja)$/i.test(answer.trim());
+
+/**
+ * Ein Kommando in Wörter zerlegt: Leerraum trennt, einfache und doppelte Anführungszeichen halten
+ * zusammen, was zwischen ihnen steht, auch Leerraum und die jeweils andere Sorte; ein Wort darf
+ * gequotete und ungequotete Teile mischen (`--x="a b"`). Escapes gibt es nicht. Leer heißt: keine
+ * Wörter; ein nicht geschlossenes Anführungszeichen `undefined`.
+ */
+export function commandWords(answer: string): string[] | undefined {
+  const words: string[] = [];
+  let word: string | undefined;
+  let quote: string | undefined;
+  for (const ch of answer) {
+    if (quote !== undefined) {
+      if (ch === quote) quote = undefined;
+      else word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      word ??= '';
+    } else if (/\s/.test(ch)) {
+      if (word !== undefined) words.push(word);
+      word = undefined;
+    } else {
+      word = (word ?? '') + ch;
+    }
+  }
+  if (quote !== undefined) return undefined;
+  if (word !== undefined) words.push(word);
+  return words;
+}
+
+/** `commandWords` für eine Antwort; ein offenes Anführungszeichen ist `validation`. */
+function words(answer: string): string[] {
+  const parsed = commandWords(answer);
+  if (parsed === undefined) {
+    throw new BackeError('validation', m.unclosedQuote(answer), { hint: m.unclosedQuoteHint });
+  }
+  return parsed;
+}
+
+/**
+ * Die Rückfragen der Einrichtung im Terminal: jede Frage über `io.prompt` mit `abortOnEnd`, denn
+ * eine leere Antwort heißt hier »kein verify«, »keine Meldungen« oder »nein«; Ctrl-C und das Ende
+ * der Eingabe brechen stattdessen ab, ebenso `signal`, das Signal des Befehls aus `withAbort`.
+ * Kommandos zerfallen nach `commandWords`, `verify` an Semikolons, weil jeder Eintrag selbst ein
+ * Kommando mit Argumenten ist.
+ */
+export function setupAsk(io: CliIo, signal?: AbortSignal): SetupAsk {
+  const ask = (question: string) =>
+    io.prompt(question, { abortOnEnd: true, ...(signal === undefined ? {} : { signal }) });
+  return {
+    verify: async (repo) =>
+      (await ask(m.askVerify(repo)))
+        .split(';')
+        .map((c) => c.trim())
+        .filter((c) => c !== ''),
+    harnessCommand: async () => words(await ask(m.askHarness)),
+    notifyCommand: async () => {
+      const command = words(await ask(m.askNotify));
+      return command.length === 0 ? undefined : command;
+    },
+    confirm: async (message) => isYes(await ask(`${message}${m.confirmSuffix}`)),
+  };
+}
+
+type HoldText = (r: NonNullable<PreviewItem['obstacle']>) => string;
+
+/** Bereitschaft eines Issues; lässt der Claim es aus, dessen Grund statt »wartet«. */
+function readiness(i: PreviewItem): string {
+  if (i.ready) return m.ready;
+  if (i.not_ready === undefined) return m.waiting;
+  return i.not_ready.code === 'phase_close'
+    ? m.closing
+    : m.repoPaused(i.not_ready.detail.repo ?? '');
+}
+
+/**
+ * Vorschau als Zeilen: Ziel, je Issue eine Zeile in `next`-Reihenfolge, die Notbremse, falls sie
+ * greift, zuletzt die Zahl der Hindernisse.
+ */
+export function previewLines(p: Preview, hold: HoldText): string[] {
+  const paused = pausedParts(p.paused);
+  const rows = p.items.map((i) => [
+    i.id,
+    i.state,
+    readiness(i),
+    `${i.workflow} (${i.workflow_source})`,
+    i.repo ?? '',
+    i.depends_on.join(','),
+    i.obstacle === undefined ? '' : hold(i.obstacle),
+  ]);
+  return [
+    safeText(`${p.target.kind} ${p.target.ref}`),
+    ...(rows.length === 0 ? [m.noIssues] : columns(rows)),
+    ...(paused.length === 0 ? [] : [m.dispatchPaused(paused)]),
+    ...(p.obstacles > 0 ? [m.onHold(p.obstacles)] : []),
+  ];
+}
+
+/** `StartOutcome` für `--format json`: `handedTo` wird `handed_to`, der Rest ist schon snake_case. */
+export function startOutcomeJson(o: StartOutcome): Record<string, unknown> {
+  const { handedTo, ...rest } = o;
+  return { ...rest, ...(handedTo === undefined ? {} : { handed_to: handedTo }) };
+}
+
+function showSetup(env: CommandEnv, s: SetupStep): void {
+  if (env.format === 'text') env.out(lines([safeText(`${s.status}  ${s.step}  ${s.detail}`)]));
+}
+
+/** Je Tick mit Aktionen deren Zeilen; ein Tick ohne Aktionen bleibt still. */
+function showTick(env: CommandEnv, r: TickResult): void {
+  if (env.format !== 'text' || r.actions.length === 0) return;
+  env.out(lines(actionLines(r.actions.map(actionRow))));
+}
+
+/**
+ * Die Oberfläche von `start`: Fortschritt nur im Text-Modus, JSON bleibt dem Ergebnis vorbehalten.
+ * Mit `--format json` fragt `start` nie, auch nicht im Terminal: Es verhält sich wie ohne eines.
+ * `signal` beendet eine offene Frage (`setupAsk`).
+ */
+export function startUi(env: CommandEnv, hold: HoldText, signal?: AbortSignal): StartUi {
+  return {
+    ...setupAsk(env.io, signal),
+    tty: env.format === 'text' && env.io.stdinIsTTY && env.io.isTTY,
+    showPreview: (p) => {
+      if (env.format === 'text') env.out(lines(previewLines(p, hold)));
+    },
+    showSetup: (step) => showSetup(env, step),
+    showTick: (r) => showTick(env, r),
+  };
+}
+
+/**
+ * Führt `fn` mit einem `AbortSignal` aus, das Ctrl-C (`SIGINT`) und das Stopp-Signal einer
+ * Unit (`SIGTERM`) auslösen; die Listener sind danach wieder entfernt. Der Grund des Abbruchs ist
+ * `commandAborted()`, den `run` wie Ctrl-C behandelt.
+ */
+export async function withAbort<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort(commandAborted());
+  process.on('SIGINT', abort);
+  process.on('SIGTERM', abort);
+  try {
+    return await fn(controller.signal);
+  } finally {
+    process.removeListener('SIGINT', abort);
+    process.removeListener('SIGTERM', abort);
+  }
+}
+
+type StartOpts = {
+  project?: string;
+  sprint?: string;
+  issue?: string;
+  level?: string;
+  workflow?: string;
+  target?: string;
+  close?: boolean;
+  dryRun?: boolean;
+  yes?: boolean;
+};
+
+/** Auftragsargumente aus Positionsargument und Optionen; Werte der Auswahlflags werden geprüft. */
+function orderArgs(ref: string | undefined, opts: StartOpts): OrderArgs {
+  const { level, target } = opts;
+  if (level !== undefined && level !== 'leaf' && level !== 'top') {
+    throw new BackeError('validation', m.invalidLevel(level), { hint: m.invalidLevelHint });
+  }
+  if (target !== undefined && target !== 'default' && target !== 'sprint') {
+    throw new BackeError('validation', m.invalidTarget(target), { hint: m.invalidTargetHint });
+  }
+  return {
+    ...(ref === undefined ? {} : { ref }),
+    ...(opts.sprint === undefined ? {} : { sprint: opts.sprint }),
+    ...(opts.issue === undefined ? {} : { issue: opts.issue }),
+    ...(opts.project === undefined ? {} : { project: opts.project }),
+    ...(level === undefined ? {} : { level }),
+    ...(opts.workflow === undefined ? {} : { workflow: opts.workflow }),
+    ...(target === undefined ? {} : { target }),
+    ...(opts.close === false ? { close: false } : {}),
+  };
+}
+
+/** Das Flag je Option, die `start` gegenüber einem laufenden Auftrag ignoriert. */
+const OPTION_FLAG: Record<OrderOption, string> = {
+  level: '--level',
+  workflow: '--workflow',
+  target: '--target',
+  close: '--no-close',
+};
+
+/** Der Hinweis auf ignorierte Optionen; leer, wenn keine. */
+function ignoredText(o: StartOutcome): string[] {
+  if (o.ignored === undefined) return [];
+  return [m.optionsIgnored(o.ignored.map((key) => OPTION_FLAG[key]).join(', '))];
+}
+
+/**
+ * Der Rest der Textausgabe von `start` nach Vorschau und Fortschritt: was aus dem Auftrag wurde;
+ * bei `--dry-run` nur der Hinweis auf ignorierte Optionen.
+ */
+export function outcomeText(o: StartOutcome, dryRun: boolean): string[] {
+  if (dryRun) return ignoredText(o);
+  if (o.order === undefined) return [m.orderDeclined];
+  const { kind, ref } = o.order;
+  return [
+    (o.created === true ? m.orderPlaced : m.orderExists)(kind, ref),
+    ...ignoredText(o),
+    ...(o.handedTo === undefined ? [] : [m.handedTo(o.handedTo.host, o.handedTo.pid)]),
+  ];
 }
 
 function actionsOut(env: CommandEnv, actions: readonly Action[]): void {
@@ -168,6 +398,127 @@ function beforeArg(value: string | undefined): number | undefined {
 
 export function loopCommands(program: Command, rt: Runtime): void {
   const loop = subcommand(program, 'loop', m.description);
+
+  const targetOptions = (cmd: Command): Command =>
+    cmd
+      .option(m.projectFlags, m.projectOption)
+      .option('--sprint <slug>', m.sprintOption)
+      .option('--issue <id>', m.issueOption);
+
+  targetOptions(subcommand(loop, 'start [target]', m.startDescription))
+    .option('--level <leaf|top>', m.levelOption)
+    .option('--workflow <name>', m.workflowOption)
+    .option('--target <default|sprint>', m.targetOption)
+    .option('--no-close', m.noCloseOption)
+    .option('--dry-run', m.dryRunOption)
+    .option('-y, --yes', m.yesOption)
+    .action(
+      action(
+        rt,
+        async (env, ref: string | undefined, opts: StartOpts) => {
+          const { startOrder, holdText } = await loadLoop();
+          const args = orderArgs(ref, opts);
+          const { ctx, input } = await engineInput(env);
+          const outcome = await withAbort((signal) =>
+            startOrder({
+              ...input,
+              runtimes: {},
+              ctx,
+              args,
+              dryRun: opts.dryRun === true,
+              yes: opts.yes === true,
+              ui: startUi(env, holdText, signal),
+              signal,
+            }),
+          );
+          if (env.format === 'json') env.out(json(startOutcomeJson(outcome)));
+          else env.out(lines(outcomeText(outcome, opts.dryRun === true)));
+        },
+        { statusLine: () => false },
+      ),
+    );
+
+  targetOptions(subcommand(loop, 'stop [target]', m.stopDescription)).action(
+    action(
+      rt,
+      async (env, ref: string | undefined, opts: StartOpts) => {
+        const { stopOrder } = await loadLoop();
+        const { ctx, input } = await engineInput(env);
+        const order = await stopOrder({
+          homes: input.homes,
+          backlog: input.backlog,
+          ctx,
+          args: orderArgs(ref, opts),
+        });
+        emit(env, { order }, () => lines([m.orderStopped(order.kind, order.ref)]));
+      },
+      { statusLine: () => false },
+    ),
+  );
+
+  subcommand(loop, 'run', m.runDescription).action(
+    action(
+      rt,
+      async (env) => {
+        const { runService } = await loadLoop();
+        const { input } = await engineInput(env);
+        await withAbort((signal) =>
+          runService({ ...input, runtimes: {}, ui: { showTick: (r) => showTick(env, r) }, signal }),
+        );
+      },
+      { statusLine: () => false },
+    ),
+  );
+
+  subcommand(loop, 'init', m.initDescription).action(
+    action(
+      rt,
+      async (env) => {
+        if (!(env.io.stdinIsTTY && env.io.isTTY)) {
+          throw new BackeError('usage', m.initNoTerminal, { hint: m.initNoTerminalHint });
+        }
+        const { runSetup } = await loadLoop();
+        const { ctx } = await engineInput(env);
+        const { steps } = await runSetup({
+          ctx,
+          homes: env.homes,
+          repos: [],
+          ask: setupAsk(env.io),
+          report: (step) => showSetup(env, step),
+        });
+        if (env.format === 'json') env.out(json({ steps }));
+      },
+      { statusLine: () => false },
+    ),
+  );
+
+  subcommand(loop, 'doctor', m.doctorDescription)
+    .option('--fix', m.doctorFixOption)
+    .action(
+      action(
+        rt,
+        async (env, opts: { fix?: boolean }) => {
+          const { runLoopDoctor } = await loadLoop();
+          const { ctx } = await engineInput(env);
+          const checks = await runLoopDoctor({
+            ctx,
+            homes: env.homes,
+            env: env.io.env,
+            ...(opts.fix === true ? { fix: true } : {}),
+          });
+          emit(
+            env,
+            {
+              checks: checks.map(({ id, status, detail, hint }) => ({ id, status, detail, hint })),
+            },
+            () => lines(checkLines(checks)),
+          );
+          const failure = doctorFailure(checks);
+          if (failure !== undefined) throw failure;
+        },
+        { statusLine: () => false },
+      ),
+    );
 
   subcommand(loop, 'plan', m.planDescription).action(
     action(

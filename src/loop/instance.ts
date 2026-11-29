@@ -6,6 +6,14 @@ import { m } from './instance.messages.ts';
 
 export type InstanceInfo = { host: string; pid: number; started_at: string };
 
+/** Ergebnis von `instanceStatus`: Host und PID gibt es nur bei einer laufenden Instanz. */
+export type InstanceStatus =
+  | { running: true; host: string; pid: number }
+  | { running: false; host: null; pid: null };
+
+/** Der Ruhezustand: keine Instanz. */
+export const NO_INSTANCE: InstanceStatus = Object.freeze({ running: false, host: null, pid: null });
+
 const KEY = 'instance';
 
 /** SQLite meldet `SQLITE_BUSY`, wenn eine andere Verbindung die Schreibsperre hält. */
@@ -75,12 +83,9 @@ export function acquireInstance(db: DatabaseSync, me: InstanceInfo, opts: LockOp
 }
 
 /** Läuft eine Instanz? Urteilt wie `acquireInstance`. */
-export function instanceStatus(
-  db: DatabaseSync,
-  opts: LockOptions = {},
-): { running: boolean; host: string | null; pid: number | null } {
+export function instanceStatus(db: DatabaseSync, opts: LockOptions = {}): InstanceStatus {
   const entry = readInstance(db);
-  if (entry === undefined || !live(entry, opts)) return { running: false, host: null, pid: null };
+  if (entry === undefined || !live(entry, opts)) return NO_INSTANCE;
   return { running: true, host: entry.host, pid: entry.pid };
 }
 

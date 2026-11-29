@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { isIssueId } from '../core/ids.ts';
 import { isHandle, isProjectPath, isRepoName, isSprintSlug, PROP_KEY_RE } from '../core/names.ts';
@@ -13,6 +14,7 @@ import {
   IssueSchema,
   KEY_ORDER,
   ProjectSchema,
+  PropDeclarationsSchema,
   RepoSchema,
   SprintSchema,
   UserSchema,
@@ -345,6 +347,12 @@ const UserRevokeKey = z.strictObject({
 
 const UserRm = z.strictObject({ op: z.literal('user.rm'), handle: Handle });
 
+/** Ergänzt Deklarationen in `backlog.jsonc` (backe.md §2.24). */
+const PropsDeclare = z.strictObject({
+  op: z.literal('props.declare'),
+  props: PropDeclarationsSchema.refine(hasKeys, NOT_EMPTY),
+});
+
 const ENTITY_KEY_CHECKS = {
   project: isProjectPath,
   sprint: isSprintSlug,
@@ -434,6 +442,7 @@ export const OperationSchema = z.discriminatedUnion(
     UserRevokeKey,
     UserRm,
     EntityEdit,
+    PropsDeclare,
   ],
   {
     error: (iss) => {
@@ -547,6 +556,15 @@ export function decodeBatchBody(text: string): Operation[] {
 
 // --- Zusammenfassung -----------------------------------------------------------------------
 
+/**
+ * Ein Key steht für sich; mehrere werden gezählt und nur mit dem ersten (nach Code-Units) genannt,
+ * damit das Subject kurz bleibt. Die volle Liste trägt der Trailer.
+ */
+function propsSubject(keys: readonly string[]): string {
+  const [first] = [...keys].sort(compareCodeUnits);
+  return keys.length === 1 ? `${first}` : `${keys.length} properties (${first}, …)`;
+}
+
 function subjectOf(op: Operation): string | undefined {
   switch (op.op) {
     case 'issue.create':
@@ -569,6 +587,8 @@ function subjectOf(op: Operation): string | undefined {
       return op.handle;
     case 'entity.edit':
       return `${op.kind} ${op.key}`;
+    case 'props.declare':
+      return propsSubject(Object.keys(op.props));
     default:
       return op.id;
   }

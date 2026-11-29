@@ -29,7 +29,7 @@ import { syncCommands } from './commands/sync.ts';
 import { uiCommand } from './commands/ui.ts';
 import { userCommands } from './commands/user.ts';
 import { verifyCommand } from './commands/verify.ts';
-import type { CliIo } from './io.ts';
+import { type CliIo, isCliAbort } from './io.ts';
 import {
   addGlobalOptions,
   commandPath,
@@ -222,7 +222,20 @@ async function fallbackFormat(io: CliIo): Promise<Format> {
   }
 }
 
-/** Führt einen Aufruf aus und liefert den Exit-Code; wirft nie. */
+/** Exit-Code nach Ctrl-C wie beim Tod durch `SIGINT` (128 + 2). */
+const ABORT_EXIT = 130;
+
+/**
+ * Ein Abbruch durch den Menschen (Ctrl-C bei einer Frage, das abgebrochene Signal des Befehls) ist
+ * kein Fehler des Aufrufs. Nur diese beiden zählen (`isCliAbort`); ein anderer `AbortError`, etwa
+ * aus einem abgebrochenen Request, ist ein Fehler wie jeder andere.
+ */
+const isAbort = isCliAbort;
+
+/**
+ * Führt einen Aufruf aus und liefert den Exit-Code; wirft nie. Ein Abbruch endet wie Ctrl-C ohne
+ * Fehlermeldung mit 130, im Text-Modus nur mit dem Zeilenumbruch, den die offene Frage nicht bekam.
+ */
 export async function run(io: CliIo): Promise<number> {
   const rt: Runtime = { io, stdin: { taken: false }, state: {} };
   let program: Command | undefined;
@@ -231,6 +244,10 @@ export async function run(io: CliIo): Promise<number> {
     await program.parseAsync(io.argv, { from: 'user' });
     return 0;
   } catch (caught) {
+    if (isAbort(caught)) {
+      if ((rt.state.format ?? 'text') === 'text') io.stderr('\n');
+      return ABORT_EXIT;
+    }
     let err = caught;
     let helped: { message: string; help: string } | undefined;
     if (caught instanceof CommanderError && program !== undefined) {

@@ -27,7 +27,7 @@ import {
   type StepEventRow,
   selectStepEventsSince,
 } from './db/tables.ts';
-import { instanceStatus } from './instance.ts';
+import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { loopPaths } from './paths.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
@@ -217,8 +217,7 @@ function issueWorkflows(
 
 /** `instance` samt `last_tick` einer geöffneten `state.db`; ohne Datenbank der Ruhezustand. */
 function instanceOf(db: DatabaseSync | undefined, lock?: LockOptions): LoopState['instance'] {
-  const instance =
-    db === undefined ? { running: false, host: null, pid: null } : instanceStatus(db, lock);
+  const instance = db === undefined ? NO_INSTANCE : instanceStatus(db, lock);
   return { ...instance, last_tick: lastTick(db) };
 }
 

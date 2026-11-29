@@ -344,6 +344,27 @@ describe('claimIssue', () => {
     expect(await revParse(t.remote, 'refs/heads/main')).toBe(remote);
   });
 
+  test("with sync 'always' a claim in manual mode syncs blocking and has one winner", async () => {
+    const [x] = (await shared('X')) as [string];
+    const manual = (ctx: ResolvedContext): ResolvedContext => ({
+      ...ctx,
+      userConfig: {
+        ...ctx.userConfig,
+        backlogs: { acme: { ...ctx.userConfig.backlogs?.acme, sync: { mode: 'manual' } } },
+      },
+    });
+
+    const won = await claimIssue(manual(agent()), x, noSleep, { sync: 'always' });
+    const lost = await catchErrAsync(() =>
+      nextClaim(manual(spw()), { all: true }, noSleep, { sync: 'always' }),
+    );
+
+    expect(won.local).toBeUndefined();
+    expect(won.pushed).toBe(await revParse(t.remote, 'refs/heads/main'));
+    expect(lost.code).toBe('not_found');
+    expect((await issueOf(t.spw.root, x))?.assignee).toBe('claude-1');
+  });
+
   test('a non-claimable issue exits with conflict', async () => {
     const [x] = (await shared('X')) as [string];
     const y = await writeOp(agent(), { op: 'issue.create', title: 'Y', depends_on: [x] });

@@ -38,6 +38,11 @@ export type Problem = { path: string; message: string; kind?: EntityKind; key?: 
 
 export type BacklogSnapshot = {
   config: BacklogConfig;
+  /**
+   * Text von `.backe/backlog.jsonc`, aus dem `config` stammt; `props.declare` patcht ihn samt
+   * Kommentaren. Fehlt nur in Snapshots, die nicht aus einem Baum geladen sind.
+   */
+  configText?: string;
   users: Map<string, StoredEntity<User>>;
   projects: Map<string, StoredEntity<Project>>;
   sprints: Map<string, StoredEntity<Sprint>>;
@@ -351,7 +356,10 @@ async function loadIssues(
 
 // --- Öffentliche API ---------------------------------------------------------------------
 
-async function loadConfig(src: TreeSource, origin: string): Promise<BacklogConfig> {
+async function loadConfig(
+  src: TreeSource,
+  origin: string,
+): Promise<{ config: BacklogConfig; text: string }> {
   const bytes = await src.read(BACKLOG_CONFIG);
   if (bytes === undefined) {
     throw new BackeError('not_found', m.noBacklogFound(BACKLOG_CONFIG, origin));
@@ -365,7 +373,7 @@ async function loadConfig(src: TreeSource, origin: string): Promise<BacklogConfi
     });
     throw new BackeError('validation', lines.join('\n'));
   }
-  return result.data;
+  return { config: result.data, text };
 }
 
 async function loadAttributes(src: TreeSource): Promise<string | undefined> {
@@ -382,7 +390,7 @@ export async function loadSnapshotFrom(
   src: TreeSource,
   origin = m.defaultOrigin,
 ): Promise<BacklogSnapshot> {
-  const config = await loadConfig(src, origin);
+  const { config, text: configText } = await loadConfig(src, origin);
   const problems: Problem[] = [];
   const users = await withSortedProblems(problems, (p) => loadNamed<User>(src, 'user', p));
   const projects = await withSortedProblems(problems, (p) => loadProjects(src, p));
@@ -390,7 +398,7 @@ export async function loadSnapshotFrom(
   const repos = await withSortedProblems(problems, (p) => loadNamed<Repo>(src, 'repo', p));
   const issues = await withSortedProblems(problems, (p) => loadIssues(src, p));
   const attributes = await loadAttributes(src);
-  return { config, users, projects, sprints, repos, issues, problems, attributes };
+  return { config, configText, users, projects, sprints, repos, issues, problems, attributes };
 }
 
 /**

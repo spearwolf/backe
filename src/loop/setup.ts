@@ -1,0 +1,325 @@
+/**
+ * Einrichtung der Backstube nach `backstube.md §2.3.2`: erst Rollen prüfen und Repos,
+ * Harness-Kommando und Meldungs-Kommando erfragen, dann Identitäten der Rollen und Properties aus
+ * `backstube.md §2.4` schreiben und pushen, zuletzt `config.jsonc` in einem Zug.
+ * Was sich nicht erkennen lässt, fragt die injizierte `SetupAsk`; ob ein Terminal da ist,
+ * entscheidet der Aufrufer. Skills und Remote Control kommen mit den Modulen, die sie bauen.
+ */
+import { type Env, findOnPath, type Homes } from '../context/paths.ts';
+import { type ResolvedContext, requireWriter, resolveContext } from '../context/resolve.ts';
+import { BackeError } from '../core/errors.ts';
+import { sameValue } from '../core/same-value.ts';
+import type { PropDeclaration } from '../core/schemas.ts';
+import { createAgent } from '../services/agent.ts';
+import { syncStatus } from '../services/background.ts';
+import { declareProps, mayDeclareProps } from '../services/props-declare.ts';
+import { openSnapshot } from '../services/read.ts';
+import { locateRepo, noLocalPath } from '../services/repo-local.ts';
+import { type SyncDeps, syncNow } from '../services/sync.ts';
+import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
+import { type ConfigSet, updateLoopConfig } from './config-write.ts';
+import { loopPaths } from './paths.ts';
+import { BACKSTUBE_PROPS } from './props.ts';
+import { detectRepo, type RepoDetection } from './repo-detect.ts';
+import { m } from './setup.messages.ts';
+
+export type SetupAsk = {
+  verify(repo: string, detected: RepoDetection): Promise<string[]>;
+  harnessCommand(): Promise<string[]>;
+  notifyCommand(): Promise<string[] | undefined>;
+  confirm(message: string): Promise<boolean>;
+};
+
+export type SetupStep = {
+  step: 'identities' | 'props' | 'repos' | 'harness' | 'notify' | 'push' | 'config';
+  status: 'done' | 'skipped' | 'warn';
+  detail: string;
+};
+
+export type SetupInput = {
+  ctx: ResolvedContext;
+  homes: Homes;
+  repos: readonly string[];
+  ask: SetupAsk;
+  report?: (s: SetupStep) => void;
+  /** Abhängigkeiten der Sync-Runde nach den Writes (Tests: ohne Hintergrundprozess). */
+  sync?: SyncDeps;
+};
+
+/**
+ * Geprüfte Kommandos des ACP-Adapters von Claude Code, in Vorrangreihenfolge. Bewusst leer: Ein
+ * Kommando wird nicht geraten; bis eines geprüft ist, fragt die Einrichtung danach.
+ */
+export const HARNESS_CANDIDATES: readonly (readonly string[])[] = [];
+
+type Emit = (step: SetupStep['step'], status: SetupStep['status'], detail: string) => void;
+
+/** Rollen der Backstube nach `backstube.md §2.2`: `triage` nur, wenn die Config sie setzt. */
+export function loopRoles(cfg: LoopConfig): string[] {
+  const roles = ['backstube', ...cfg.slots, cfg.reviewer, cfg.questions.as];
+  if (cfg.triage !== null) roles.push(cfg.triage);
+  return roles;
+}
+
+/** Repos aus `repos`, die `cfg` noch nicht kennt, ohne Doppelte und in ihrer Reihenfolge. */
+export function missingRepos(cfg: LoopConfig, repos: readonly string[]): string[] {
+  return [...new Set(repos)].filter((name) => !Object.hasOwn(cfg.repos, name));
+}
+
+/** Erster Kandidat, dessen Programm auf dem `PATH` liegt. */
+export async function findHarness(
+  env: Env,
+  candidates: readonly (readonly string[])[] = HARNESS_CANDIDATES,
+): Promise<string[] | undefined> {
+  for (const command of candidates) {
+    const [bin] = command;
+    if (bin !== undefined && (await findOnPath(env, bin)) !== undefined) return [...command];
+  }
+  return undefined;
+}
+
+/**
+ * Der Kontext neu aufgelöst, wie `roleContexts` in `engine.ts` es für die Rollen tut: derselbe
+ * Backlog und derselbe Handle, alles Übrige (User-Config samt Identitäten, Key, Arbeitskopie) liest
+ * `resolveContext` von der Platte. Liegt der Backlog in der eigenen oder einer gebundenen
+ * Arbeitskopie, geht sie als Pfad mit, damit die Writes dort bleiben; sonst geht der Name mit.
+ */
+function reresolve(ctx: ResolvedContext): Promise<ResolvedContext> {
+  const { root, workingCopy, value } = ctx.backlog;
+  const backlog = root !== undefined && root === workingCopy ? root : value;
+  return resolveContext({
+    cwd: ctx.homes.backeHome,
+    env: ctx.env,
+    flags: { backlog, ...(ctx.user.value === undefined ? {} : { as: ctx.user.value }) },
+  });
+}
+
+/**
+ * Die Rollen ohne Identität auf diesem Host. Passen Identität und User einer Rolle nicht
+ * zusammen, bricht die Einrichtung mit `conflict` ab, bevor sie fragt oder schreibt: Eine Rolle,
+ * die User des Backlogs ist, aber hier keine Identität hat (zweiter Host, gelöschte User-Config),
+ * und eine mit Identität hier, die kein User des Backlogs ist (etwa weil die Sync-Runde ihren
+ * Commit in die Konfliktablage gelegt hat).
+ */
+async function checkRoles(
+  ctx: ResolvedContext,
+  roles: readonly string[],
+  human: string,
+): Promise<string[]> {
+  const backlog = ctx.backlog.value;
+  const known = ctx.userConfig.identities?.[backlog] ?? {};
+  const { snapshot } = await openSnapshot(ctx);
+  const missing = roles.filter((role) => known[role] === undefined);
+  const foreign = missing.find((role) => snapshot.users.has(role));
+  if (foreign !== undefined) {
+    throw new BackeError('conflict', m.roleWithoutIdentity(foreign), {
+      hint: m.roleWithoutIdentityHint(backlog, foreign),
+    });
+  }
+  const orphan = roles.find((role) => known[role] !== undefined && !snapshot.users.has(role));
+  if (orphan !== undefined) {
+    throw new BackeError('conflict', m.identityWithoutUser(orphan), {
+      hint: m.identityWithoutUserHint(backlog, orphan, human),
+    });
+  }
+  return missing;
+}
+
+/** Legt die Rollen aus `missing` als Agents an; `checkRoles` hat sie vorher geprüft. */
+async function setupIdentities(
+  ctx: ResolvedContext,
+  roles: readonly string[],
+  missing: readonly string[],
+  emit: Emit,
+): Promise<ResolvedContext> {
+  const { handle: operator } = requireWriter(ctx);
+  for (const role of roles) {
+    if (!missing.includes(role)) {
+      emit('identities', 'skipped', m.identityExists(role));
+      continue;
+    }
+    await createAgent(ctx, { handle: role });
+    emit('identities', 'done', m.identityCreated(role, operator));
+  }
+  return missing.length === 0 ? ctx : reresolve(ctx);
+}
+
+/**
+ * Deklariert die fehlenden Keys aus `BACKSTUBE_PROPS`; liefert, ob ein Commit entstand. Ein anders
+ * deklarierter Key ist ein Hand-Edit (`backe.md §2.24`) und bleibt eine Warnung mit seinem Namen,
+ * wie in `backe loop doctor`. Fehlende Admin-Rechte prüft die Einrichtung selbst, statt sie an
+ * der `policy`-Verletzung zu erkennen, die auch andere Ursachen hat; sie bleiben eine Warnung,
+ * denn nicht deklarierte Properties bleiben frei. Jeder Fehler des Writes bricht ab.
+ */
+async function setupProps(ctx: ResolvedContext, human: string, emit: Emit): Promise<boolean> {
+  const { snapshot } = await openSnapshot(ctx);
+  const declared = snapshot.config.props;
+  const missing: Record<string, PropDeclaration> = {};
+  const differ: string[] = [];
+  for (const [key, decl] of Object.entries(BACKSTUBE_PROPS)) {
+    if (!Object.hasOwn(declared, key)) missing[key] = decl;
+    else if (!sameValue(declared[key], decl)) differ.push(key);
+  }
+  const count = Object.keys(missing).length;
+  if (differ.length > 0) emit('props', 'warn', m.propsDiffer(differ.join(', ')));
+  if (count === 0) {
+    if (differ.length === 0) emit('props', 'skipped', m.propsPresent);
+    return false;
+  }
+  if (!mayDeclareProps(snapshot, human)) {
+    emit('props', 'warn', m.propsNotAdmin(human, count, snapshot.config.admins.join(', ')));
+    return false;
+  }
+  const { added } = await declareProps(ctx, missing);
+  emit('props', 'done', m.propsDeclared(added.length));
+  return true;
+}
+
+/**
+ * Eintrag für ein Repo: lokaler Pfad über `locateRepo`, Werte aus `detectRepo`, `verify` nur
+ * gefragt, wenn nichts erkannt wurde. Ohne lokalen Pfad bleibt das Repo ohne Eintrag.
+ */
+async function setupRepo(
+  ctx: ResolvedContext,
+  name: string,
+  ask: SetupAsk,
+  emit: Emit,
+): Promise<ConfigSet | undefined> {
+  let path: string;
+  try {
+    ({ path } = await locateRepo(ctx, name));
+  } catch (error) {
+    if (!noLocalPath(error)) throw error;
+    emit('repos', 'warn', m.repoNotLocal(name, (error as BackeError).message));
+    return undefined;
+  }
+  const detected = await detectRepo(path);
+  const verify = detected.verify.length > 0 ? detected.verify : await ask.verify(name, detected);
+  if (verify.length > 0) emit('repos', 'done', m.repoDetected(name, verify.join(', ')));
+  else emit('repos', 'warn', m.repoNoVerify(name));
+  return { path: ['repos', name], value: { ...detected, verify } };
+}
+
+async function setupHarness(
+  ctx: ResolvedContext,
+  harness: string,
+  ask: SetupAsk,
+  emit: Emit,
+): Promise<ConfigSet> {
+  const found = await findHarness(ctx.env);
+  const command = found ?? (await ask.harnessCommand());
+  if (command.length === 0) {
+    throw new BackeError('validation', m.harnessEmpty, { hint: m.harnessEmptyHint });
+  }
+  emit('harness', 'done', (found ? m.harnessFound : m.harnessGiven)(command.join(' ')));
+  return { path: ['harnesses', harness], value: { runtime: 'acp', command } };
+}
+
+/** Ungepushte Commits der Arbeitskopie und ihr Remote, wie `backe sync status` sie zählt. */
+const pending = (ctx: ResolvedContext, sync: SyncDeps | undefined) =>
+  syncStatus(ctx, sync?.lock === undefined ? {} : { lock: sync.lock });
+
+/**
+ * Blockierende Sync-Runde nach den Writes der Einrichtung, auch im Modus `manual`: Die
+ * Arbeitskopien der Rollen klonen vom Hub (`backstube.md §2.2`, `§2.9.3`), die Engine startet
+ * also erst mit gepushten Identitäten. Sie läuft, solange die Arbeitskopie dem Remote Commits
+ * voraus hat, auch wenn sie ein abgebrochener Lauf geschrieben hat. Ohne Remote meldet sie das
+ * nur, wenn dieser Lauf geschrieben hat (`wrote`). Ein Fehler der Runde bricht die Einrichtung ab,
+ * bevor die Config entsteht, ebenso eine Runde, die Commits in die Konfliktablage legt oder nichts
+ * pusht, solange danach noch etwas ungepusht ist; ohne Push und ohne Rest trug das Remote den
+ * Stand schon.
+ */
+async function pushSetup(
+  ctx: ResolvedContext,
+  sync: SyncDeps | undefined,
+  wrote: boolean,
+  emit: Emit,
+): Promise<void> {
+  const { remote, unpushed } = await pending(ctx, sync);
+  if (remote === undefined) {
+    if (wrote) emit('push', 'skipped', m.setupNoRemote);
+    return;
+  }
+  if (unpushed === 0) return;
+  const round = await syncNow(ctx, sync);
+  const pushed = round.pushed !== undefined;
+  if (round.conflicts.length > 0 || (!pushed && (await pending(ctx, sync)).unpushed > 0)) {
+    throw new BackeError('sync', m.setupNotPushed(round.conflicts.length), {
+      hint: 'backe sync status',
+    });
+  }
+  emit('push', pushed ? 'done' : 'skipped', pushed ? m.setupPushed : m.setupOnRemote);
+}
+
+async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undefined> {
+  const command = await ask.notifyCommand();
+  if (command === undefined || command.length === 0) {
+    emit('notify', 'skipped', m.notifyNone);
+    return undefined;
+  }
+  emit('notify', 'done', m.notifyGiven(command.join(' ')));
+  return { path: ['notify'], value: { command } };
+}
+
+/**
+ * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
+ * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), und die
+ * Properties, die noch fehlen. Erst prüft und fragt sie alles (Rollen, Repos, Harness,
+ * Meldungen), dann schreibt sie Identitäten und Properties: Ein Abbruch bei einer Frage
+ * hinterlässt nichts im Backlog. Jeder Schritt
+ * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt;
+ * was noch ungepusht ist, pusht sie vor der Config (`pushSetup`). Geschrieben wird die Config
+ * zuletzt in einem `updateLoopConfig`-Aufruf.
+ */
+export async function runSetup(
+  input: SetupInput,
+): Promise<{ config: LoopConfig; steps: SetupStep[] }> {
+  const { homes, ask } = input;
+  const steps: SetupStep[] = [];
+  const emit: Emit = (step, status, detail) => {
+    const s: SetupStep = { step, status, detail };
+    steps.push(s);
+    input.report?.(s);
+  };
+  // Frisch aufgelöst: Ein abgebrochener Lauf kann schon Identitäten eingetragen haben.
+  let ctx = await reresolve(input.ctx);
+  const file = loopPaths(homes, ctx.backlog.value).config;
+  const existing = await readLoopConfig(file);
+  const sets: ConfigSet[] = [];
+
+  if (existing === undefined) {
+    const { handle: human } = requireWriter(ctx);
+    const base = LoopConfigSchema.parse({ human });
+    const roles = loopRoles(base);
+    const missing = await checkRoles(ctx, roles, human);
+    sets.push({ path: ['human'], value: human });
+    const repos = missingRepos(base, input.repos);
+    if (repos.length === 0) emit('repos', 'skipped', m.noRepos);
+    for (const name of repos) {
+      const set = await setupRepo(ctx, name, ask, emit);
+      if (set) sets.push(set);
+    }
+    sets.push(await setupHarness(ctx, base.harness, ask, emit));
+    const notify = await setupNotify(ask, emit);
+    if (notify) sets.push(notify);
+    ctx = await setupIdentities(ctx, roles, missing, emit);
+    const declared = await setupProps(ctx, human, emit);
+    await pushSetup(ctx, input.sync, missing.length > 0 || declared, emit);
+  } else {
+    for (const name of missingRepos(existing, input.repos)) {
+      const set = await setupRepo(ctx, name, ask, emit);
+      if (set) sets.push(set);
+    }
+    // Wer erst nach der Einrichtung Admin wurde, deklariert die Properties mit einem neuen `init`.
+    const declared = await setupProps(ctx, requireWriter(ctx).handle, emit);
+    await pushSetup(ctx, input.sync, declared, emit);
+    if (sets.length === 0) {
+      emit('config', 'skipped', m.configUnchanged(file));
+      return { config: existing, steps };
+    }
+  }
+
+  const config = await updateLoopConfig(file, sets);
+  emit('config', 'done', m.configWritten(file));
+  return { config, steps };
+}

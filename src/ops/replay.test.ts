@@ -271,6 +271,16 @@ describe('taintKeys', () => {
     ).toEqual(['repo:web']);
   });
 
+  test('props.declare taints each declared key, so another key is not dragged along', () => {
+    const decl = { type: 'boolean', description: 'x' } as const;
+    const ab = taintKeys([{ op: 'props.declare', props: { a: decl, 'b.c': decl } }], []);
+    expect(ab).toEqual(['config:props.a', 'config:props.b.c']);
+    const other = taintKeys([{ op: 'props.declare', props: { d: decl } }], []);
+    expect(other.filter((k) => ab.includes(k))).toEqual([]);
+    const same = taintKeys([{ op: 'props.declare', props: { d: decl, a: decl } }], []);
+    expect(same.filter((k) => ab.includes(k))).toEqual(['config:props.a']);
+  });
+
   test('taint over created ids reaches ids the operations do not name', () => {
     expect(
       taintKeys(

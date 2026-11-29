@@ -6,6 +6,7 @@
 
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
+import { sameValue } from '../core/same-value.ts';
 import {
   type Comment,
   type EntityKind,
@@ -20,7 +21,7 @@ import { planTransition } from '../core/state.ts';
 import { canonicalBody, entriesInFileOrder, parseEntityFile } from '../store/frontmatter.ts';
 import { classifyPath, misplacedIssueFile, parseCommentFileName } from '../store/layout.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
-import { sameValue, violation } from './invariants.ts';
+import { violation } from './invariants.ts';
 import { bodyHash, type Operation, type OpOf } from './operation.ts';
 import { m } from './translate.messages.ts';
 

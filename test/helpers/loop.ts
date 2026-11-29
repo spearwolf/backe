@@ -27,24 +27,28 @@ export type LoopFixture = {
   as(role: string): Promise<ResolvedContext>;
   issue(fields: IssueCreateInput): Promise<string>;
   order(kind: OrderKind, ref: string): number;
-  /** Abhängigkeiten der Engine über Fixture und Fake-Runtime; Sync-Runden ohne Hintergrundprozess. */
+  /**
+   * Abhängigkeiten der Engine über Fixture und Fake-Runtime; Sync-Runden ohne Hintergrundprozess.
+   */
   deps(over?: Partial<EngineDeps>): EngineDeps;
 };
 
 const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
 
 /**
- * Backlog mit Remote, den Rollen der Backstube, geschriebener `config.jsonc`, geöffneter
- * `state.db`, Fake-Runtime und `deps()` für die Engine.
+ * Backlog mit Remote (ohne `remote: false`), den Rollen der Backstube, geschriebener
+ * `config.jsonc`, geöffneter `state.db`, Fake-Runtime und `deps()` für die Engine.
  */
 export async function loopFixture(
   opts: {
     slots?: string[];
     limits?: Partial<LoopConfig['limits']>;
     script?: (spec: SpawnSpec) => FakeStep;
+    /** Ohne Remote syncen die Arbeitskopien über den lokalen Hub (`backe.md §2.16.1`). */
+    remote?: boolean;
   } = {},
 ): Promise<LoopFixture> {
-  const b = await testBacklog({ remote: true });
+  const b = await testBacklog({ remote: opts.remote ?? true });
   const owner = await b.context();
   for (const handle of ROLES) await createAgent(owner, { handle });
   const paths = loopPaths(b.homes, owner.backlog.value);
@@ -67,7 +71,8 @@ export async function loopFixture(
       ctx = (async () => {
         // Fern vom Backlog auflösen (sonst bindet der cwd jede Rolle an die Arbeitskopie des
         // Owners) und die Arbeitskopie der Rolle anlegen, falls es sie noch nicht gibt.
-        // Der Clone prüft, dass die Rolle schon gepusht ist: der Owner pusht ohne Hintergrundprozess.
+        // Der Clone prüft, dass die Rolle schon gepusht ist: der Owner pusht ohne
+        // Hintergrundprozess.
         await syncNow(owner, { sleep: async () => {}, spawn: () => {} });
         const resolve = () => b.context({ as: role }, b.homes.backeHome);
         await ensureWorkingCopy(await resolve(), role);
