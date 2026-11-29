@@ -5,6 +5,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
+import { tooShortForShortId } from '../core/ids.ts';
+import { resolveIssueRef } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import {
   insertOrder,
@@ -31,8 +33,9 @@ export type OrderTarget = { kind: OrderKind; ref: string };
 
 /**
  * Löst das Ziel auf: genau eines aus `ref`, `--sprint`, `--issue`, `-p`; ohne Angabe der Sprint des
- * Kontexts. Ein `ref`, das auf Sprint und Issue passt, ist `ambiguous`; unbekannte Ziele sind
- * `not_found`. `--target sprint` ist noch nicht gebaut (`usage`).
+ * Kontexts. Issues gehen auch per Kurzform (`backe.md §2.5`), `ref` eines Issues ist immer die volle
+ * ID, damit `stop` mit einer Kurzform denselben Auftrag trifft. Ein `ref`, das auf Sprint und Issue
+ * passt, ist `ambiguous`; unbekannte Ziele sind `not_found`. `--target sprint` ist noch nicht gebaut (`usage`).
  */
 export function resolveOrderTarget(
   ctx: ResolvedContext,
@@ -56,10 +59,7 @@ export function resolveOrderTarget(
     }
     return { kind: 'sprint', ref: args.sprint };
   }
-  if (args.issue !== undefined) {
-    if (!s.issues.has(args.issue)) throw new BackeError('not_found', m.issueNotFound(args.issue));
-    return { kind: 'issue', ref: args.issue };
-  }
+  if (args.issue !== undefined) return { kind: 'issue', ref: resolveIssueRef(s, args.issue) };
   if (args.project !== undefined) {
     if (!s.projects.has(args.project)) {
       throw new BackeError('not_found', m.projectNotFound(args.project));
@@ -74,13 +74,32 @@ export function resolveOrderTarget(
     return { kind: 'sprint', ref: sprint };
   }
   const isSprint = s.sprints.has(args.ref);
-  const isIssue = s.issues.has(args.ref);
-  if (isSprint && isIssue) {
-    throw new BackeError('ambiguous', m.ambiguous(args.ref), { hint: m.ambiguousHint });
-  }
+  const issue = issueOf(s, args.ref, isSprint);
+  if (isSprint && issue !== undefined) throw sprintOrIssue(args.ref);
   if (isSprint) return { kind: 'sprint', ref: args.ref };
-  if (isIssue) return { kind: 'issue', ref: args.ref };
+  if (issue !== undefined) return { kind: 'issue', ref: issue };
   throw new BackeError('not_found', m.notFound(args.ref));
+}
+
+const sprintOrIssue = (ref: string) =>
+  new BackeError('ambiguous', m.ambiguous(ref), { hint: m.ambiguousHint });
+
+/**
+ * Die volle Issue-ID, die das Positionsargument als ID oder Kurzform trifft (`resolveIssueRef`,
+ * `backe.md §2.5`); trifft es keine, `undefined`, denn es kann ein Sprint sein. Aus demselben
+ * Grund ist ein Argument, das für eine Kurzform zu kurz ist, kein Fehler. Ein mehrdeutiger Anfang
+ * bleibt der Fehler des Resolvers, außer das Argument ist zugleich ein Sprint.
+ */
+function issueOf(s: BacklogSnapshot, ref: string, isSprint: boolean): string | undefined {
+  if (tooShortForShortId(ref)) return undefined;
+  try {
+    return resolveIssueRef(s, ref);
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    if (error.code === 'not_found') return undefined;
+    if (error.code === 'ambiguous' && isSprint) throw sprintOrIssue(ref);
+    throw error;
+  }
 }
 
 /** Der laufende Auftrag (`active` oder `stuck`) für das Ziel, falls es einen gibt. */
