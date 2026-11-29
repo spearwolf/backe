@@ -12,6 +12,7 @@ import { createAgent } from '../services/agent.ts';
 import { declareProps, mayDeclareProps } from '../services/props-declare.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
+import { type SyncDeps, syncNow } from '../services/sync.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import { type ConfigSet, updateLoopConfig } from './config-write.ts';
 import { loopPaths } from './paths.ts';
@@ -38,6 +39,8 @@ export type SetupInput = {
   repos: readonly string[];
   ask: SetupAsk;
   report?: (s: SetupStep) => void;
+  /** Abhängigkeiten der Sync-Runde nach den Writes (Tests: ohne Hintergrundprozess). */
+  sync?: SyncDeps;
 };
 
 /**
@@ -176,6 +179,23 @@ async function setupHarness(
   return { path: ['harnesses', harness], value: { runtime: 'acp', command } };
 }
 
+/**
+ * Blockierende Sync-Runde nach den Writes der Einrichtung, auch im Modus `manual`: Die
+ * Arbeitskopien der Rollen klonen vom Hub (§2.2, §2.9.3), die Engine startet also erst mit
+ * gepushten Identitäten. Gemeldet wird sie beim letzten Schritt, der geschrieben hat. Ein Fehler
+ * bricht die Einrichtung ab, bevor die Config entsteht.
+ */
+async function pushSetup(
+  ctx: ResolvedContext,
+  step: 'identities' | 'props',
+  sync: SyncDeps | undefined,
+  emit: Emit,
+): Promise<void> {
+  const round = await syncNow(ctx, sync);
+  if (round.skipped === 'no_remote') emit(step, 'skipped', m.setupNoRemote);
+  else emit(step, 'done', m.setupPushed);
+}
+
 async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undefined> {
   const command = await ask.notifyCommand();
   if (command === undefined || command.length === 0) {
@@ -190,6 +210,7 @@ async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undef
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
  * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«). Jeder Schritt
  * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt.
+ * Hat sie Identitäten oder Properties geschrieben, pusht sie die vor der Config (`pushSetup`).
  * Geschrieben wird die Config zuletzt in einem `updateLoopConfig`-Aufruf.
  */
 export async function runSetup(
@@ -223,6 +244,12 @@ export async function runSetup(
     sets.push(await setupHarness(ctx, base.harness, ask, emit));
     const notify = await setupNotify(ask, emit);
     if (notify) sets.push(notify);
+    const wrote = steps.findLast(
+      (s) => (s.step === 'identities' || s.step === 'props') && s.status === 'done',
+    );
+    if (wrote !== undefined) {
+      await pushSetup(ctx, wrote.step as 'identities' | 'props', input.sync, emit);
+    }
   } else {
     for (const name of missingRepos(existing, input.repos)) {
       const set = await setupRepo(ctx, name, ask, emit);

@@ -25,6 +25,8 @@ export const m = catalog({
     harnessEmptyHint: 'The setup needs the command that starts the ACP adapter of Claude Code',
     notifyGiven: (command: string) => `Notifications via ${command}`,
     notifyNone: 'No notification command; backe loop doctor will warn',
+    setupPushed: 'Pushed the setup commits, so the working copies of the roles can clone them',
+    setupNoRemote: 'No remote: the setup commits stay here, the roles clone from this working copy',
     configWritten: (file: string) => `Wrote ${file}`,
     configUnchanged: (file: string) => `${file} stays as it is`,
   },
@@ -53,6 +55,10 @@ export const m = catalog({
       'Die Einrichtung braucht das Kommando, das den ACP-Adapter von Claude Code startet',
     notifyGiven: (command: string) => `Meldungen über ${command}`,
     notifyNone: 'Kein Kommando für Meldungen; backe loop doctor warnt',
+    setupPushed:
+      'Commits der Einrichtung gepusht, damit die Arbeitskopien der Rollen sie klonen können',
+    setupNoRemote:
+      'Kein Remote: Die Commits der Einrichtung bleiben hier, die Rollen klonen von dieser Arbeitskopie',
     configWritten: (file: string) => `${file} geschrieben`,
     configUnchanged: (file: string) => `${file} bleibt, wie sie ist`,
   },

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -6,6 +6,8 @@ import { gitInit } from '../../test/helpers/context.ts';
 import { revParse, type TestBacklog, testBacklog, testKey } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { readUserConfig, updateUserConfig } from '../context/user-config.ts';
+import { BackeError } from '../core/errors.ts';
+import { git } from '../git/exec.ts';
 import { setLocale } from '../i18n/locale.ts';
 import { addRepo } from '../services/repos.ts';
 import { executeWrite } from '../services/write.ts';
@@ -14,6 +16,7 @@ import { loadSnapshot } from '../store/snapshot.ts';
 import { LoopConfigSchema, readLoopConfig } from './config.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
+import { m } from './setup.messages.ts';
 import {
   findHarness,
   HARNESS_CANDIDATES,
@@ -109,6 +112,8 @@ test('a fresh backlog gets roles, properties, repos, harness and notify in one c
     ['repos', 'done'],
     ['harness', 'done'],
     ['notify', 'done'],
+    // Ohne Remote bleibt der Push der Einrichtung aus.
+    ['props', 'skipped'],
     ['config', 'done'],
   ]);
   expect(reported).toEqual(steps);
@@ -291,6 +296,75 @@ test('step details are available in English', async () => {
   } finally {
     setLocale('de');
   }
+});
+
+describe('push of the setup', () => {
+  const noSpawn = { sleep: async () => {}, spawn: () => {} };
+  /** Der Stand von `main` auf dem Remote. */
+  const remoteHead = async (remote: string) =>
+    (await git(['rev-parse', 'refs/heads/main'], { cwd: remote })).stdout.trim();
+
+  test('identities and properties reach the remote before the config, also in sync mode manual', async () => {
+    b = await testBacklog({ remote: true });
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', 'acme', 'sync', 'mode'], value: 'manual' },
+    ]);
+    ctx = await b.context();
+
+    const { steps } = await runSetup({
+      ctx,
+      homes: b.homes,
+      repos: [],
+      ask: fakeAsk(),
+      sync: noSpawn,
+    });
+
+    expect(await remoteHead(b.remote as string)).toBe(await revParse(b.root, 'HEAD'));
+    const pushed = steps.filter((x) => x.detail === m.setupPushed);
+    expect(pushed.map((x) => [x.step, x.status])).toEqual([['props', 'done']]);
+    expect(steps.at(-1)?.step).toBe('config');
+    expect(steps.indexOf(pushed[0] as SetupStep)).toBe(steps.length - 2);
+  });
+
+  test('a failing push aborts the setup before the config', async () => {
+    b = await testBacklog({ remote: true });
+    ctx = await b.context();
+    await rm(b.remote as string, { recursive: true, force: true });
+
+    const err = await catchErrAsync(() =>
+      runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn }),
+    );
+
+    expect(err).toBeInstanceOf(BackeError);
+    expect(await readLoopConfig(configFile())).toBeUndefined();
+  });
+
+  test('without a remote the commits stay local and the step says so', async () => {
+    const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+    expect(steps.filter((x) => x.detail === m.setupNoRemote).map((x) => x.status)).toEqual([
+      'skipped',
+    ]);
+  });
+
+  test('a setup that writes nothing to the backlog does not sync', async () => {
+    b = await testBacklog({ remote: true });
+    ctx = await b.context();
+    await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn });
+    await rm(configFile());
+    // Ohne Remote scheiterte jede Runde: Ein zweiter Lauf, der nichts schreibt, versucht keine.
+    await rm(b.remote as string, { recursive: true, force: true });
+
+    const { steps } = await runSetup({
+      ctx,
+      homes: b.homes,
+      repos: [],
+      ask: fakeAsk(),
+      sync: noSpawn,
+    });
+
+    expect(steps.filter((x) => x.detail === m.setupPushed)).toEqual([]);
+    expect(await readLoopConfig(configFile())).toBeDefined();
+  });
 });
 
 describe('findHarness', () => {

@@ -188,6 +188,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
       repos,
       ask: ui,
       report,
+      ...(input.sync === undefined ? {} : { sync: input.sync }),
     }));
   }
 
