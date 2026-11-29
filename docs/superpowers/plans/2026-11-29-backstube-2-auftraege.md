@@ -20,7 +20,7 @@ Alle aus dem Gesamtplan, dazu:
 - Ziel `sprint` ist nicht gebaut (§6 »Danach«): `--target sprint` → `usage` mit Hinweis, dass nur `default` verfügbar ist.
 - Was die Vorschau als Hindernis zeigt, ist kein Fehler (§2.3.1). Das Anhalten beim Dispatch für Repo-Hindernisse kommt mit Modul 3, wo `Workdirs` den lokalen Pfad ohnehin braucht; bis dahin hält Modul 1 jedes Issue mit `cwd: worktree|repo` als `unsupported_mode` an.
 - Der Proposal-Status als Hindernis (§2.5.7 Punkt 2) kommt mit Modul 6; bis dahin zeigt die Vorschau ein Issue mit Proposal-Bezug als `unknown_workflow` (`superpowers` fehlt), wie der Dispatch es anhält.
-- Skills installieren und Remote Control prüfen (§2.3.2 Punkt 3) kommen mit den Modulen, die diese Artefakte bauen (3 und 5); Modul 2 richtet nur Harness-Kommando und Meldungs-Kommando ein.
+- Skills installieren und Remote Control prüfen (§2.3.2 Punkt 4) kommen mit den Modulen, die diese Artefakte bauen (3 und 5); Modul 2 richtet nur Harness-Kommando und Meldungs-Kommando ein.
 - Ein ACP-Adapter-Kommando wird nicht geraten: `HARNESS_CANDIDATES` ist leer, bis die Vorab-Prüfung (a) ein geprüftes Kommando liefert; bis dahin fragt `init` danach.
 
 ## Review Focus
