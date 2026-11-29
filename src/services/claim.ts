@@ -60,8 +60,8 @@ type Setup = {
 
 /**
  * Arbeitskopie (bei Bedarf geklont) und ob der Claim nur lokal geht: ohne Git-Remote
- * `sync.remote` oder im wirksamen Modus `manual`, außer mit `sync: 'always'`. Warnungen und Hinweise eines frischen Klons
- * kommen mit.
+ * `sync.remote` oder im wirksamen Modus `manual`, außer mit `sync: 'always'`. Warnungen und
+ * Hinweise eines frischen Klons kommen mit.
  */
 async function claimSetup(ctx: ResolvedContext, opts: ClaimOptions): Promise<Setup> {
   const { handle, workingCopy } = requireWriter(ctx);
