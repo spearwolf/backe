@@ -83,6 +83,10 @@ const loops = () => events.filter((e) => e.event === 'loop').map((e) => e.data a
 const journals = () =>
   events.filter((e) => e.event === 'loop_journal').map((e) => (e.data as LoopJournalJson).entries);
 
+/** `restart` je `loop_journal`; `undefined` ohne Neustart. */
+const restarts = () =>
+  events.filter((e) => e.event === 'loop_journal').map((e) => (e.data as LoopJournalJson).restart);
+
 async function removeStateDb(): Promise<void> {
   for (const suffix of ['', '-wal', '-shm'])
     await rm(`${f.paths.stateDb}${suffix}`, { force: true });
@@ -165,13 +169,36 @@ test('a deleted and recreated state.db (new inode) is followed by its next commi
     journalSkip(db, { tick: 9, issue_id: issue, action: 'hold', rule: '2.1' }, 'new');
     await settle(w);
     expect(loops().map((s) => s.instance.last_tick)).toEqual([TICK]);
-    // Die neue Datenbank zählt ihr Journal von vorn; ihr erster Eintrag ist neu.
+    // Die neue Datenbank zählt ihr Journal von vorn; ihr erster Eintrag ist neu, und das
+    // Ereignis sagt den Clients, dass die alten Einträge nicht mehr gelten.
     expect(journals().map((entries) => entries.map((e) => e.tick))).toEqual([[9]]);
+    expect(restarts()).toEqual([true]);
 
     events.length = 0;
     kvSet(db, 'last_tick', '2026-11-28T11:00:00.000Z');
+    journalSkip(db, { tick: 10, issue_id: issue, action: 'hold', rule: '2.1' }, 'next');
     await settle(w);
-    expect(names()).toEqual(['loop']);
+    expect(names()).toEqual(['loop', 'loop_journal']);
+    // Nur das erste Ereignis nach dem Ersetzen trägt den Neustart.
+    expect(restarts()).toEqual([undefined]);
+  } finally {
+    db.close();
+  }
+});
+
+test('a recreated state.db without journal rows still sends loop_journal with restart', async () => {
+  const issue = await f.issue({ title: 'Task', state: 'todo' });
+  journalSkip(f.db, { tick: 1, issue_id: issue, action: 'hold', rule: '2.1' }, 'old');
+  const w = await start();
+  f.db.close();
+  await removeStateDb();
+  const { db } = openStateDb(f.paths.stateDb);
+  try {
+    kvSet(db, 'last_tick', TICK);
+    await settle(w);
+    expect(events.filter((e) => e.event === 'loop_journal').map((e) => e.data)).toEqual([
+      { entries: [], restart: true },
+    ]);
   } finally {
     db.close();
   }

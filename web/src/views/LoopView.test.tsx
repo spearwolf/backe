@@ -1,5 +1,5 @@
 import { setLocale } from '@backe/i18n/locale.ts';
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HIGHLIGHT_MS } from '../app/backlog-list.ts';
 import { m as w } from '../components/write/write.messages.ts';
@@ -324,23 +324,58 @@ test('the journal filter narrows the rows to one issue and back', async () => {
   expect(journal()).toHaveLength(3);
 });
 
-test('More loads older entries for the active filter', async () => {
+test('the journal loads its first page on opening, without a live event', async () => {
+  const urls: string[] = [];
+  view({
+    state: loopState(),
+    fetch: async (url) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ events: [entry(2, { issue: tid(1) }), entry(1)] }));
+    },
+  });
+  await waitFor(() => expect(journal()).toHaveLength(2));
+  expect(urls).toEqual(['/api/b/acme/loop/journal']);
+  expect(journal().map((r) => r[2])).toEqual([tid(1), '']);
+});
+
+test('a filter loads its first page, More the next; all issues shows no older ones', async () => {
   const user = userEvent.setup();
   const urls: string[] = [];
+  const pages: Record<string, unknown> = {
+    '/api/b/acme/loop/journal?before=5': {
+      events: [entry(4, { issue: tid(2) })],
+      next_before: 4,
+    },
+    [`/api/b/acme/loop/journal?issue=${tid(1)}&before=4`]: {
+      events: [entry(3, { issue: tid(1) })],
+      next_before: 3,
+    },
+    [`/api/b/acme/loop/journal?issue=${tid(1)}&before=3`]: {
+      events: [entry(1, { issue: tid(1) })],
+    },
+  };
   view({
     state: loopState(),
     journal: [entry(5, { issue: tid(1) }), entry(6, { issue: tid(2) })],
     fetch: async (url) => {
       urls.push(url);
-      return new Response(JSON.stringify({ events: [entry(2, { issue: tid(1) })] }));
+      return new Response(JSON.stringify(pages[url]));
     },
   });
-  await user.selectOptions(screen.getByRole('combobox', { name: m.journalFilter }), tid(1));
+  const ids = () => journal().map((r) => r[0]);
+  const time = (id: number) => formatTime(entry(id).created_at);
+  await waitFor(() => expect(ids()).toEqual([time(6), time(5), time(4)]));
+  const select = screen.getByRole('combobox', { name: m.journalFilter });
+  await user.selectOptions(select, tid(1));
+  await waitFor(() => expect(ids()).toEqual([time(5), time(3)]));
   await user.click(screen.getByRole('button', { name: m.more }));
-  expect(urls).toEqual([`/api/b/acme/loop/journal?issue=${tid(1)}`]);
-  expect(journal().map((r) => r[1])).toHaveLength(2);
+  await waitFor(() => expect(ids()).toEqual([time(5), time(3), time(1)]));
   // Die Seite meldete das Ende: kein »Mehr« mehr.
   expect(screen.queryByRole('button', { name: m.more })).toBeNull();
+  expect(urls).toEqual(Object.keys(pages));
+  // Ohne Filter stehen nur die lückenlos geladenen Einträge, nicht die älteren des Issues.
+  await user.selectOptions(select, m.allIssues);
+  expect(ids()).toEqual([time(6), time(5), time(4)]);
 });
 
 describe('highlight', () => {

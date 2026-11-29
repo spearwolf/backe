@@ -1,6 +1,6 @@
 import type { JournalEvent, StepStatus } from '@backe/loop/read-model-types.ts';
 import { Check, CircleDot, type LucideIcon, SkipForward, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { LoopStore } from '../../data/loop-store.ts';
 import { useSignal } from '../../data/use-signal.ts';
 import { formatTime } from '../../lib/format.ts';
@@ -85,15 +85,22 @@ function Row({
 
 /**
  * Journal der Backstube (ui.md §2.18): neueste oben, auf ein Issue filterbar, ältere über »Mehr«.
- * Der Client hält die Einträge aller Issues; der Filter schneidet nur die Anzeige.
+ * Der Server schickt nur neue Einträge (ui.md §2.4.1 Punkt 6); die erste Seite des Filters lädt
+ * das Panel selbst, beim Öffnen, beim Wechsel des Filters und nach einem Neubeginn des Journals.
  */
 export function JournalPanel({ backlog, loop, issue, onIssue }: Props) {
   const journal = useSignal(loop.journal);
+  const rows = useSignal(loop.rows(issue));
   const more = useSignal(loop.hasMore(issue));
   const loading = useSignal(loop.loading);
+  const generation = useSignal(loop.generation);
   // Zeilen, die schon beim Öffnen des Tabs da waren, heben sich nicht hervor.
   const [initial] = useState(() => new Set(journal.map((e) => e.id)));
-  const rows = issue === undefined ? journal : journal.filter((e) => e.issue === issue);
+  useEffect(() => {
+    // `generation` nur als Anlass: Nach einem Neubeginn fehlt dem Filter seine erste Seite.
+    void generation;
+    loop.ensure(issue).catch(() => {});
+  }, [loop, issue, generation]);
   const issues = [
     ...new Set([
       ...journal.flatMap((e) => (e.issue === null ? [] : [e.issue])),

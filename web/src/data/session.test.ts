@@ -183,4 +183,15 @@ describe('openSession loop events', () => {
     expect(urls).toContain('/api/b/main/loop/journal');
     session.dispose();
   });
+
+  it('passes restart of loop_journal on: the old entries go, the new journal loads', () => {
+    const { session, es, urls } = setup();
+    es()?.emitEvent('hello', hello(1));
+    es()?.emitEvent('loop_journal', { entries: [{ id: 7, created_at: 'a' }] });
+    urls.length = 0;
+    es()?.emitEvent('loop_journal', { entries: [{ id: 1, created_at: 'b' }], restart: true });
+    expect(session.loop.journal.value.map((e) => e.id)).toEqual([1]);
+    expect(urls).toContain('/api/b/main/loop/journal?before=1');
+    session.dispose();
+  });
 });

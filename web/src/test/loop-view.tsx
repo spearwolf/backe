@@ -105,7 +105,10 @@ export function view(
     upload: (async () => ({ commit: null })) as never,
     refresh: async () => {},
   });
-  const loop = new LoopStore(backlog, opts.fetch as never);
+  // Ohne eigenen Fetch antwortet das Journal mit einer leeren letzten Seite: Das Panel lädt beim
+  // Öffnen seine erste Seite, und die Tests sehen nur die Einträge, die sie selbst anhängen.
+  const fetch = opts.fetch ?? (async () => new Response(JSON.stringify({ events: [] })));
+  const loop = new LoopStore(backlog, fetch as never);
   if (opts.state !== undefined) loop.apply(opts.state);
   if (opts.journal !== undefined) loop.appendJournal(opts.journal);
   const access = { backlog, canWrite: opts.canWrite ?? true, me: 'spw', writes };

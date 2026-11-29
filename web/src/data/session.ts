@@ -184,7 +184,7 @@ export function openSession(backlog: string, deps: Partial<ConnectionDeps> = {})
       if (typeof state === 'object' && state !== null) loop.apply(state);
     }),
     connection.on('loop_journal', (j) => {
-      if (Array.isArray(j?.entries)) loop.appendJournal(j.entries);
+      if (Array.isArray(j?.entries)) loop.appendJournal(j.entries, { restart: j.restart === true });
     }),
     connection.on('reset', reload),
     // Ohne Stream kommt kein hello; den Grund (404 ohne Arbeitskopie, 401 nach einem Neustart)

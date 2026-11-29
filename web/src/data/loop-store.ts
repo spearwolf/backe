@@ -11,7 +11,7 @@ import {
 import { ApiError, type Fetch, loopJournal, loopState } from './api-client.ts';
 import { EntityTable } from './store.ts';
 
-/** Höchstens so viele Journal-Einträge hält der Client; ältere kommen über `loadMore`. */
+/** So viele Journal-Einträge hält der Client; ältere kommen über `loadMore`. */
 export const JOURNAL_LIMIT = 500;
 
 type Slot = LoopState['slots'][number];
@@ -21,6 +21,9 @@ type Round = LoopState['rounds'][number];
 
 export const queueKey = (q: Pick<Queue, 'repo' | 'target'>): string => `${q.repo}:${q.target}`;
 
+const NONE = Number.POSITIVE_INFINITY;
+const END = Number.NEGATIVE_INFINITY;
+
 /**
  * Clientzustand des Tabs Loop (ui.md §2.5, §2.18): Skalare als ein Signal, Slots, Queues und
  * Läufe als ein Signal je Eintrag plus Schlüsselliste (`EntityTable`). `apply` fasst nur die
@@ -28,6 +31,11 @@ export const queueKey = (q: Pick<Queue, 'repo' | 'target'>): string => `${q.repo
  * `queue:<repo>:<target>`, `run:<id>`, `journal:<id>`) hoch, wenn sich ein schon bekannter Eintrag
  * ändert oder ein Journal-Eintrag eintrifft; die Ansicht hebt ihn dann 1,5 s lang hervor (wie die
  * Backlog-Liste mit `HIGHLIGHT_MS`).
+ *
+ * Das Journal ist eine Liste aller geladenen Einträge. Je Filter (`''` = alle, sonst die Issue-ID)
+ * gibt es eine Untergrenze: Ab ihr aufwärts kennt der Client jeden Eintrag des Filters, und sie ist
+ * der Seitenzeiger (`before`) der nächsten Seite. `rows` zeigt nur, was über der Grenze liegt; so
+ * entsteht weder eine Lücke noch eine Zeitleiste, in der ältere Einträge nur eines Issues stehen.
  */
 export class LoopStore {
   readonly present = createSignal(false, { attach: this });
@@ -43,7 +51,7 @@ export class LoopStore {
   readonly runs = new EntityTable<Run>((r) => r.id, this);
   /** Fehlgeschlagene Runden je Issue, in Serverreihenfolge. */
   readonly rounds = new EntityTable<{ issue: string; rounds: Round[] }>((r) => r.issue, this);
-  /** Neueste zuerst. */
+  /** Alle geladenen Einträge, neueste zuerst; die Ansicht liest `rows`. */
   readonly journal = createSignal<readonly JournalEvent[]>([], { attach: this });
 
   /**
@@ -73,11 +81,25 @@ export class LoopStore {
 
   readonly #json = new Map<string, string>();
   readonly #changed = new Map<string, Signal<number>>();
-  /** Seitenzeiger je Filter (`''` = alle, sonst die Issue-ID): `before` der nächsten Seite. */
-  readonly #cursors = new Map<string, { before: number | undefined }>();
+  /**
+   * Untergrenze je Filter. Fehlt sie, kennt der Filter nichts Eigenes (ein Issue erbt dann die von
+   * `''`); `END` heißt: alles geladen.
+   */
+  readonly #floors = createSignal<ReadonlyMap<string, number>>(new Map(), { attach: this });
+  /** Filter, für die schon eine Seite kam; `ensure` lädt nur für die anderen. */
+  readonly #paged = new Set<string>();
   readonly #more = new Map<string, Signal<boolean>>();
+  readonly #rows = new Map<string, SignalReader<readonly JournalEvent[]>>();
   readonly #inflight = new Map<string, Promise<void>>();
+  /** So viele Einträge hält der Client; was »Mehr« lädt, hebt die Grenze bis zum Neubeginn. */
+  #limit = JOURNAL_LIMIT;
   readonly loading = createSignal(false, { attach: this });
+  /**
+   * Zählt jeden Neubeginn des Journals hoch (Neustart, Lücke nach dem Wiederverbinden). Antworten
+   * auf Anfragen von davor verwirft der Store; die Ansicht lädt danach die erste Seite ihres
+   * Filters neu (`ensure`).
+   */
+  readonly generation = createSignal(0, { attach: this });
   readonly #backlog: string;
   readonly #fetch: Fetch | undefined;
   #disposed = false;
@@ -96,15 +118,53 @@ export class LoopStore {
     return s;
   }
 
-  /** Gibt es ältere Einträge für den Filter? `true`, bis eine Seite das Ende gemeldet hat. */
+  /** Gibt es ältere Einträge für den Filter? `true`, bis seine Untergrenze das Ende erreicht. */
   hasMore(issue?: string): Signal<boolean> {
     const key = issue ?? '';
     let s = this.#more.get(key);
     if (s === undefined) {
-      s = createSignal(true, { attach: this });
+      s = createSignal(this.#floorOf(key) !== END, { attach: this });
       this.#more.set(key, s);
     }
     return s;
+  }
+
+  /**
+   * Die Zeilen eines Filters, neueste zuerst, nur ab seiner Untergrenze. Ein Issue-Filter sieht
+   * auch, was die Seiten ohne Filter geladen haben; ohne Filter fehlen dagegen ältere Einträge, die
+   * nur die Seiten eines Issues brachten.
+   */
+  rows(issue?: string): SignalReader<readonly JournalEvent[]> {
+    const key = issue ?? '';
+    let rows = this.#rows.get(key);
+    if (rows === undefined) {
+      rows = createMemo(
+        (): readonly JournalEvent[] => {
+          const floor = this.#floorOf(key, this.#floors.get());
+          return this.journal
+            .get()
+            .filter((e) => e.id >= floor && (issue === undefined || e.issue === issue));
+        },
+        { attach: this },
+      );
+      this.#rows.set(key, rows);
+    }
+    return rows;
+  }
+
+  /** Untergrenze, ab der die Ansicht des Filters vollständig ist; ein Issue erbt die von `''`. */
+  #floorOf(key: string, floors: ReadonlyMap<string, number> = this.#floors.value): number {
+    const all = floors.get('') ?? NONE;
+    return key === '' ? all : Math.min(all, floors.get(key) ?? NONE);
+  }
+
+  #setFloors(next: ReadonlyMap<string, number>): void {
+    this.#floors.set(next);
+    for (const [key, more] of this.#more) more.set(this.#floorOf(key, next) !== END);
+  }
+
+  #setFloor(key: string, floor: number): void {
+    this.#setFloors(new Map(this.#floors.value).set(key, floor));
   }
 
   #prune(key: string): void {
@@ -192,14 +252,24 @@ export class LoopStore {
     });
   }
 
+  /**
+   * Verschmilzt Einträge mit dem Bestand, neueste zuerst. Mit `cap` schneidet es auf `#limit`; die
+   * Untergrenzen aller Filter rücken dann auf den ältesten behaltenen Eintrag, damit keine Ansicht
+   * eine Lücke zeigt und »Mehr« dort weiterlädt.
+   */
   #merge(entries: readonly JournalEvent[], cap: boolean): JournalEvent[] {
     const byId = new Map<number, JournalEvent>();
     for (const e of this.journal.value) byId.set(e.id, e);
     for (const e of entries) byId.set(e.id, e);
     const all = [...byId.values()].sort((a, b) => b.id - a.id);
-    if (!cap) return all;
-    for (const e of all.slice(JOURNAL_LIMIT)) this.#prune(`journal:${e.id}`);
-    return all.slice(0, JOURNAL_LIMIT);
+    if (!cap || all.length <= this.#limit) return all;
+    const kept = all.slice(0, this.#limit);
+    for (const e of all.slice(this.#limit)) this.#prune(`journal:${e.id}`);
+    const cut = (kept.at(-1) as JournalEvent).id;
+    const floors = new Map(this.#floors.value);
+    for (const [key, floor] of floors) if (floor < cut) floors.set(key, cut);
+    this.#setFloors(floors);
+    return kept;
   }
 
   /** Dieselbe ID mit anderem `created_at`: Der Server hat sein Journal neu begonnen. */
@@ -208,61 +278,98 @@ export class LoopStore {
     return entries.some((e) => known.has(e.id) && known.get(e.id) !== e.created_at);
   }
 
+  /** Neubeginn: Laufende Anfragen zählen nicht mehr. */
+  #bump(): void {
+    this.#inflight.clear();
+    this.loading.set(false);
+    this.generation.set(this.generation.value + 1);
+  }
+
   #resetJournal(): void {
     for (const e of this.journal.value) this.#prune(`journal:${e.id}`);
     this.journal.set([]);
-    this.#cursors.clear();
-    for (const s of this.#more.values()) s.set(true);
-  }
-
-  #setCursor(issue: string | undefined, next: number | undefined): void {
-    this.#cursors.set(issue ?? '', { before: next });
-    this.hasMore(issue).set(next !== undefined);
-  }
-
-  /** Neue Einträge aus `loop_journal` (älteste zuerst); doppelte IDs zählen einmal. */
-  appendJournal(entries: readonly JournalEvent[]): void {
-    if (this.#disposed || entries.length === 0) return;
-    const restarted = this.#restarted(entries);
-    const known = new Set(this.journal.value.map((e) => e.id));
-    batch(() => {
-      if (restarted) this.#resetJournal();
-      this.journal.set(this.#merge(entries, true));
-      for (const e of entries) if (restarted || !known.has(e.id)) this.#touch(`journal:${e.id}`);
-    });
-    if (restarted) this.resync().catch(() => {});
+    this.#limit = JOURNAL_LIMIT;
+    this.#paged.clear();
+    this.#setFloors(new Map());
+    this.#bump();
   }
 
   /**
-   * Ältere Einträge anhängen. Der Zeiger gehört zum Filter und kommt aus `next_before` der
-   * letzten Seite, nicht aus dem Bestand: Einträge anderer Filter dürfen ihn nicht verschieben.
-   * Ein zweiter Aufruf während des Ladens teilt sich dessen Anfrage.
+   * Neue Einträge aus `loop_journal` (älteste zuerst); doppelte IDs zählen einmal. Mit `restart`
+   * (ui.md §2.4.3) verwirft es vorher alle Einträge und Untergrenzen und lädt danach die Seite unter
+   * den neuen Einträgen. Live-Einträge schließen lückenlos an alles an, was seit dem Verbinden kam:
+   * Hat die Ansicht ohne Filter noch keine Untergrenze, beginnt sie bei ihnen.
+   */
+  appendJournal(entries: readonly JournalEvent[], opts: { restart?: boolean } = {}): void {
+    if (this.#disposed) return;
+    // Ein neuer Serverprozess auf einer ersetzten Datei meldet keinen Neustart; die IDs verraten ihn.
+    const restart = opts.restart === true || this.#restarted(entries);
+    if (entries.length === 0 && !restart) return;
+    const known = new Set(this.journal.value.map((e) => e.id));
+    batch(() => {
+      if (restart) this.#resetJournal();
+      if (entries.length === 0) return;
+      if (!this.#floors.value.has('')) this.#setFloor('', Math.min(...entries.map((e) => e.id)));
+      this.journal.set(this.#merge(entries, true));
+      for (const e of entries) if (restart || !known.has(e.id)) this.#touch(`journal:${e.id}`);
+    });
+    if (restart) this.loadMore().catch(() => {});
+  }
+
+  /**
+   * Lädt die erste Seite eines Filters, für den noch keine kam: beim Öffnen des Journals, beim
+   * Wechsel des Filters und nach einem Neubeginn. Ist schon alles bekannt, fragt es nichts.
+   */
+  ensure(issue?: string): Promise<void> {
+    const key = issue ?? '';
+    if (this.#paged.has(key) || this.#floorOf(key) === END) return Promise.resolve();
+    return this.loadMore(issue);
+  }
+
+  /**
+   * Ältere Einträge anhängen: die Seite unter der Untergrenze des Filters, ohne Untergrenze die
+   * neueste. Die neue Grenze kommt aus `next_before`, nicht aus dem Bestand: Einträge anderer Filter
+   * verschieben sie nicht. Ein zweiter Aufruf während des Ladens teilt sich dessen Anfrage; eine
+   * Antwort nach einem Neubeginn zählt nicht.
    */
   loadMore(issue?: string): Promise<void> {
     const key = issue ?? '';
     const running = this.#inflight.get(key);
     if (running !== undefined) return running;
-    const cursor = this.#cursors.get(key);
-    if (cursor !== undefined && cursor.before === undefined) return Promise.resolve();
-    const run = (async () => {
+    const floor = this.#floorOf(key);
+    if (floor === END) return Promise.resolve();
+    const before = floor === NONE ? undefined : floor;
+    const generation = this.generation.value;
+    // Vor dem ersten `await` belegt; `finally` vergleicht damit.
+    let run!: Promise<void>;
+    run = (async () => {
       try {
         const page = await loopJournal(
           this.#backlog,
           {
             ...(issue !== undefined ? { issue } : {}),
-            ...(cursor?.before !== undefined ? { before: cursor.before } : {}),
+            ...(before !== undefined ? { before } : {}),
           },
           this.#fetch,
         );
-        if (this.#disposed) return;
+        if (this.#disposed || generation !== this.generation.value) return;
+        if (this.#restarted(page.events)) {
+          batch(() => this.#resetJournal());
+          this.loadMore().catch(() => {});
+          return;
+        }
         batch(() => {
-          if (this.#restarted(page.events)) this.#resetJournal();
           this.journal.set(this.#merge(page.events, false));
-          this.#setCursor(issue, page.next_before);
+          // Was »Mehr« holt, schneidet der nächste Live-Eintrag nicht wieder ab.
+          this.#limit = Math.max(this.#limit, this.journal.value.length);
+          this.#paged.add(key);
+          this.#setFloor(key, page.next_before ?? END);
         });
       } finally {
-        this.#inflight.delete(key);
-        this.loading.set(this.#inflight.size > 0);
+        if (this.#inflight.get(key) === run) {
+          this.#inflight.delete(key);
+          this.loading.set(this.#inflight.size > 0);
+        }
       }
     })();
     this.#inflight.set(key, run);
@@ -270,17 +377,35 @@ export class LoopStore {
     return run;
   }
 
-  /** Nach dem `hello` eines Wiederverbindens: erste Seite holen und mit dem Bestand verschmelzen. */
+  /**
+   * Nach dem `hello` eines Wiederverbindens: die neueste Seite holen und mit dem Bestand
+   * verschmelzen. Reicht sie bis in die lückenlose Ansicht ohne Filter, bleiben alle Untergrenzen.
+   * Sonst fehlt dazwischen etwas: Die Ansicht ohne Filter beginnt dann bei der Seite, die
+   * Issue-Filter verlieren ihre Grenze und laden neu.
+   */
   async resync(): Promise<void> {
+    const all = this.#floorOf('');
+    const top = this.journal.value[0]?.id;
+    const known = top !== undefined && top >= all ? top : END;
+    const generation = this.generation.value;
     const page = await loopJournal(this.#backlog, {}, this.#fetch);
-    if (this.#disposed) return;
+    if (this.#disposed || generation !== this.generation.value) return;
+    if (this.#restarted(page.events)) {
+      batch(() => this.#resetJournal());
+      await this.loadMore();
+      return;
+    }
     batch(() => {
-      if (this.#restarted(page.events)) this.#resetJournal();
+      const next = page.next_before ?? END;
+      if (next <= known) {
+        this.#setFloor('', Math.min(all, next));
+      } else {
+        this.#paged.clear();
+        this.#setFloors(new Map([['', next]]));
+        this.#bump();
+      }
+      this.#paged.add('');
       this.journal.set(this.#merge(page.events, true));
-      // Eine womöglich offene Lücke holt `loadMore` über den neuen Zeiger nach; Merge dedupliziert.
-      this.#cursors.clear();
-      for (const s of this.#more.values()) s.set(true);
-      this.#setCursor(undefined, page.next_before);
     });
   }
 

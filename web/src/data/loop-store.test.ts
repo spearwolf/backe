@@ -152,7 +152,11 @@ describe('LoopStore journal', () => {
     expect(s.hasMore().value).toBe(true);
     await s.loadMore();
     await s.loadMore();
-    expect(urls).toEqual(['/api/b/main/loop/journal', '/api/b/main/loop/journal?before=4']);
+    // Die Live-Einträge sind lückenlos: Die erste Seite beginnt unter ihnen.
+    expect(urls).toEqual([
+      '/api/b/main/loop/journal?before=6',
+      '/api/b/main/loop/journal?before=4',
+    ]);
     expect(s.journal.value.map((e) => e.id)).toEqual([7, 6, 5, 4, 3]);
     expect(s.hasMore().value).toBe(false);
     await s.loadMore();
@@ -190,7 +194,72 @@ describe('LoopStore journal', () => {
     s.appendJournal([entry(5), entry(4)]);
     s.appendJournal([fresh]);
     expect(s.journal.value.map((e) => e.id)).toEqual([5]);
-    await vi.waitFor(() => expect(urls).toEqual(['/api/b/main/loop/journal']));
+    await vi.waitFor(() => expect(urls).toEqual(['/api/b/main/loop/journal?before=5']));
+  });
+
+  it('restart from loop_journal drops entries and floors, then loads below the new entries', async () => {
+    const { fetch, urls } = pageFetch([
+      { events: [entry(9), entry(8)], next_before: 8 },
+      { events: [] },
+    ]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(10)]);
+    await s.loadMore();
+    expect(
+      s
+        .rows()()
+        .map((e) => e.id),
+    ).toEqual([10, 9, 8]);
+    const generation = s.generation.value;
+    s.appendJournal([entry(2), entry(1)], { restart: true });
+    expect(s.journal.value.map((e) => e.id)).toEqual([2, 1]);
+    expect(s.generation.value).toBe(generation + 1);
+    await vi.waitFor(() => expect(urls.at(-1)).toBe('/api/b/main/loop/journal?before=1'));
+    await vi.waitFor(() => expect(s.hasMore().value).toBe(false));
+    expect(
+      s
+        .rows()()
+        .map((e) => e.id),
+    ).toEqual([2, 1]);
+  });
+
+  it('restart without entries empties the journal and loads the first page', async () => {
+    const { fetch, urls } = pageFetch([{ events: [entry(1)] }]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(7)]);
+    s.appendJournal([], { restart: true });
+    expect(s.journal.value).toEqual([]);
+    await vi.waitFor(() => expect(s.journal.value.map((e) => e.id)).toEqual([1]));
+    expect(urls).toEqual(['/api/b/main/loop/journal']);
+  });
+
+  it('a page asked for before a restart is ignored when it comes back', async () => {
+    const urls: string[] = [];
+    let release: (r: Response) => void = () => {};
+    const reply = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body)));
+    const fetch = vi.fn((url: string) => {
+      urls.push(url);
+      if (urls.length === 1) return new Promise<Response>((resolve) => (release = resolve));
+      if (urls.length === 2) return reply({ events: [entry(2, 'bk-1')], next_before: 2 });
+      return reply({ events: [] });
+    });
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(50, 'bk-1')]);
+    const stale = s.loadMore('bk-1');
+    s.appendJournal([entry(3)], { restart: true });
+    await vi.waitFor(() => expect(s.journal.value.map((e) => e.id)).toEqual([3, 2]));
+    // Die alte Anfrage blockiert den Filter nicht mehr: Er fragt neu, unter der neuen Grenze.
+    await s.loadMore('bk-1');
+    release(new Response(JSON.stringify({ events: [entry(40, 'bk-1')], next_before: 40 })));
+    await stale;
+    expect(urls).toEqual([
+      '/api/b/main/loop/journal?issue=bk-1&before=50',
+      '/api/b/main/loop/journal?before=3',
+      '/api/b/main/loop/journal?issue=bk-1&before=2',
+    ]);
+    expect(s.journal.value.map((e) => e.id)).toEqual([3, 2]);
+    expect(s.hasMore('bk-1').value).toBe(false);
+    expect(s.loading.value).toBe(false);
   });
 
   it('prunes changedAt of removed keys and capped journal ids', () => {
@@ -202,6 +271,115 @@ describe('LoopStore journal', () => {
     s.appendJournal([entry(1)]);
     s.appendJournal(Array.from({ length: JOURNAL_LIMIT }, (_, i) => entry(i + 2)));
     expect(s.changedAt('journal:1').value).toBe(0);
+  });
+
+  it('ensure loads the first page once, without a live event', async () => {
+    const { fetch, urls } = pageFetch([{ events: [entry(3), entry(2)], next_before: 2 }]);
+    const s = new LoopStore('main', fetch);
+    expect(s.rows()()).toEqual([]);
+    await s.ensure();
+    await s.ensure();
+    expect(urls).toEqual(['/api/b/main/loop/journal']);
+    expect(
+      s
+        .rows()()
+        .map((e) => e.id),
+    ).toEqual([3, 2]);
+    expect(s.hasMore().value).toBe(true);
+  });
+
+  it('ensure for an issue loads its first page below the known range', async () => {
+    const { fetch, urls } = pageFetch([
+      { events: [] },
+      { events: [entry(4, 'bk-1')], next_before: 4 },
+    ]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(8, 'bk-1'), entry(9)]);
+    await s.ensure();
+    // Alles ohne Filter ist geladen: Auch das Issue kennt dann alles und fragt nicht.
+    await s.ensure('bk-1');
+    expect(urls).toEqual(['/api/b/main/loop/journal?before=8']);
+
+    const t = new LoopStore('main', fetch);
+    t.appendJournal([entry(8, 'bk-1'), entry(9)]);
+    await t.ensure('bk-1');
+    await t.ensure('bk-1');
+    expect(urls.at(-1)).toBe('/api/b/main/loop/journal?issue=bk-1&before=8');
+    expect(
+      t
+        .rows('bk-1')()
+        .map((e) => e.id),
+    ).toEqual([8, 4]);
+  });
+
+  it('the unfiltered view hides older entries only one issue brought in', async () => {
+    const { fetch, urls } = pageFetch([{ events: [entry(3, 'bk-1')], next_before: 3 }]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(9, 'bk-1'), entry(10, 'bk-2')]);
+    await s.loadMore('bk-1');
+    expect(urls).toEqual(['/api/b/main/loop/journal?issue=bk-1&before=9']);
+    expect(
+      s
+        .rows()()
+        .map((e) => e.id),
+    ).toEqual([10, 9]);
+    expect(
+      s
+        .rows('bk-1')()
+        .map((e) => e.id),
+    ).toEqual([9, 3]);
+  });
+
+  it('entries paged in with More survive the next live entry without a gap', async () => {
+    const older = Array.from({ length: 100 }, (_, i) => entry(100 - i));
+    const { fetch, urls } = pageFetch([{ events: older, next_before: 1 }, { events: [] }]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal(Array.from({ length: JOURNAL_LIMIT }, (_, i) => entry(101 + i)));
+    await s.loadMore();
+    expect(s.journal.value).toHaveLength(JOURNAL_LIMIT + 100);
+    s.appendJournal([entry(601)]);
+    const ids = s
+      .rows()()
+      .map((e) => e.id);
+    expect(ids).toHaveLength(JOURNAL_LIMIT + 100);
+    expect(ids.at(0)).toBe(601);
+    expect(ids.at(-1)).toBe(2);
+    // Dicht: keine Lücke zwischen dem neuesten und dem ältesten gezeigten Eintrag.
+    expect(ids.every((id, i) => i === 0 || ids[i - 1] === id + 1)).toBe(true);
+    expect(s.hasMore().value).toBe(true);
+    await s.loadMore();
+    expect(urls.at(-1)).toBe('/api/b/main/loop/journal?before=2');
+  });
+
+  it('a trim moves every floor to the oldest kept entry and reopens More', async () => {
+    const { fetch, urls } = pageFetch([{ events: [] }, { events: [] }]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(1, 'bk-1')]);
+    await s.loadMore();
+    await s.loadMore('bk-1');
+    expect([s.hasMore().value, s.hasMore('bk-1').value]).toEqual([false, false]);
+    s.appendJournal(Array.from({ length: JOURNAL_LIMIT }, (_, i) => entry(2 + i, 'bk-1')));
+    expect(s.journal.value.at(-1)?.id).toBe(2);
+    expect([s.hasMore().value, s.hasMore('bk-1').value]).toEqual([true, true]);
+    urls.length = 0;
+    s.loadMore('bk-1').catch(() => {});
+    expect(urls).toEqual(['/api/b/main/loop/journal?issue=bk-1&before=2']);
+  });
+
+  it('resync with a gap starts the unfiltered view at the new page', async () => {
+    const page = Array.from({ length: 10 }, (_, i) => entry(30 - i));
+    const { fetch } = pageFetch([{ events: page, next_before: 21 }]);
+    const s = new LoopStore('main', fetch);
+    s.appendJournal([entry(4), entry(5)]);
+    const generation = s.generation.value;
+    await s.resync();
+    expect(
+      s
+        .rows()()
+        .map((e) => e.id),
+    ).toEqual(page.map((e) => e.id));
+    expect(s.generation.value).toBe(generation + 1);
+    expect(s.hasMore().value).toBe(true);
   });
 
   it('resync fills the gap after reconnecting', async () => {

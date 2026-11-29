@@ -78,6 +78,11 @@ export class LoopWatch {
   #current: { json: LoopJson; text: string } | undefined;
   /** Höchste ausgelieferte Journal-ID der aktuellen `state.db`. */
   #lastId = 0;
+  /**
+   * `state.db` wurde ersetzt: Das nächste `loop_journal` trägt `restart: true`, auch ohne Einträge,
+   * damit Clients die Einträge der alten Datei verwerfen (`ui.md` §2.4.3).
+   */
+  #restart = false;
   /** Das letzte Lesen ist gescheitert: Der nächste Anlass liest erneut, auch ohne Änderung. */
   #failed = false;
   #readDue = false;
@@ -175,7 +180,10 @@ export class LoopWatch {
         this.#probe?.close();
         this.#probe = undefined;
         // Eine neue Datenbank beginnt ihr Journal von vorn; alle ihre Einträge sind neu.
-        if (identity !== undefined) this.#lastId = 0;
+        if (identity !== undefined) {
+          this.#lastId = 0;
+          this.#restart = true;
+        }
         this.#dbIdentity = identity;
         changed = true;
       }
@@ -233,8 +241,9 @@ export class LoopWatch {
 
   /**
    * Liest Lesemodell und neue Journal-Einträge und sendet, was sich geändert hat: `loop` nur bei
-   * anderem JSON, `loop_journal` nur mit neuen Einträgen. Ohne Loop-Config gibt es keinen Stand
-   * und kein Ereignis. Scheitert es, bleibt alles, wie es war.
+   * anderem JSON, `loop_journal` nur mit neuen Einträgen oder nach einer ersetzten `state.db`
+   * (`restart: true`). Ohne Loop-Config gibt es keinen Stand und kein Ereignis. Scheitert es,
+   * bleibt alles, wie es war.
    */
   async #read(): Promise<void> {
     let state: LoopJson | undefined;
@@ -265,9 +274,14 @@ export class LoopWatch {
       }
     }
     const last = entries.at(-1);
-    if (last !== undefined) {
-      this.#lastId = last.id;
-      this.#opts.emit({ event: 'loop_journal', data: { entries } });
+    if (last !== undefined) this.#lastId = last.id;
+    if (last !== undefined || this.#restart) {
+      const restart = this.#restart;
+      this.#restart = false;
+      this.#opts.emit({
+        event: 'loop_journal',
+        data: restart ? { entries, restart: true } : { entries },
+      });
     }
   }
 

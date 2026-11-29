@@ -18,7 +18,10 @@ import {
 import { test as base, expect, type FakeLoop, fakeLoop } from './fixture.ts';
 
 type Loop = FakeLoop & {
-  /** Drei Issues in `acme`: `first` hält `bs-w1`, `next` folgt ihm, `merging` steht in der Queue. */
+  /**
+   * Drei Issues in `acme`: `first` hält `bs-w1`, `next` folgt ihm, `merging` steht in der Queue.
+   * Das Journal hat schon vor dem Start der Seite einen Eintrag (`hold` für `merging`).
+   */
   ids: { first: string; next: string; merging: string };
   /** ID des laufenden Merge-Jobs. */
   job: number;
@@ -57,6 +60,15 @@ const test = base.extend<{ loop: Loop }>({
         branch: `backstube/${ids.merging}`,
         status: 'running',
         step: 'apply',
+      });
+      insertStepEvent(loop.db, {
+        tick: 1,
+        issue_id: ids.merging,
+        run_id: null,
+        action: 'hold',
+        rule: '2.1',
+        status: 'skipped',
+        payload_json: null,
       });
       await use({ ...loop, ids, job: job.id });
     } finally {
@@ -125,6 +137,14 @@ test('shows a slot change and a merge step from state.db live', async ({ app, lo
 
   updateMergeJob(loop.db, loop.job, { step: 'verify', verify_started_at: now });
   await expect(queue).toContainText('4/6 verify');
+});
+
+test('shows journal entries written before the page opened', async ({ app, loop }) => {
+  await openLoopTab(app);
+  // Der Server schickt nur neue Einträge; den alten holt die erste Seite des Journals.
+  const row = region(app, 'Journal').getByRole('row').filter({ hasText: 'hold' });
+  await expect(row).toContainText(loop.ids.merging);
+  await expect(row).toContainText('2.1');
 });
 
 test('pauses at once and resumes after the dialog', async ({ app, loop }) => {
