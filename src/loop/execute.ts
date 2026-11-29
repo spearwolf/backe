@@ -32,6 +32,8 @@ import type { WorkflowDef } from './config.ts';
 import {
   insertMergeJob,
   insertRun,
+  kvDelete,
+  kvIncr,
   listOrders,
   listRuns,
   type OrderRow,
@@ -43,11 +45,18 @@ import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, Skipped } from './journal.ts';
 import type { LoopPaths } from './paths.ts';
 import { spawnEnv, startPrompt } from './prompt.ts';
+import type { ReaperMemory } from './reaper.ts';
 import { startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import type { SnapshotDeps } from './snapshot.ts';
-import type { Workdirs } from './workdirs.ts';
-import { backstubeView, mainRepoRef, resolveStart, type StartPlan } from './workflows.ts';
+import type { Prepared, Workdirs } from './workdirs.ts';
+import {
+  backstubeView,
+  type Hold,
+  mainRepoRef,
+  resolveStart,
+  type StartPlan,
+} from './workflows.ts';
 
 /**
  * Stellen, an denen ein Test einen Absturz simuliert: nach dem Push eines Claims (`claimed`), nach
@@ -59,6 +68,8 @@ export type CrashPoint = 'claimed' | 'run_inserted' | 'props_written';
 export type EngineDeps = SnapshotDeps & {
   paths: LoopPaths;
   workdirs: Workdirs;
+  /** Gedächtnis des Reapers für die Lebenszeit dieser Engine. */
+  reaper: ReaperMemory;
   workflows: Map<string, WorkflowDef>;
   now(): Date;
   tick: number;
@@ -366,6 +377,42 @@ async function publishStart(deps: EngineDeps, issue: string, run: string): Promi
   if (session !== run) throw new BackeError('conflict', m.startNotPublished(issue, run));
 }
 
+/** `kv`-Schlüssel der Fehlschläge von `prepare` in Folge, je Issue und Phase. */
+const prepareFailuresKey = (issue: string, phase: string): string =>
+  `prepare_failures:${issue}:${phase}`;
+
+/**
+ * `workdirs.prepare` mit Zähler (`backstube.md §2.5.3`, Punkt 2): Ein Wurf (etwa ein gescheiterter
+ * Fetch) überspringt den Start in diesem Tick; der Zähler in `kv` wächst. Erreicht er
+ * `limits.attempts` in Folge, wird daraus der Hold `prepare_failed` mit der letzten Meldung. Jedes
+ * andere Ergebnis setzt ihn zurück. `kv` statt Journal: Dort hieße ein `failed` des Starts nicht
+ * sicher, dass `prepare` scheiterte (auch Push und Claim scheitern dort), und das Journal wird gekürzt.
+ */
+async function prepareCounted(
+  deps: EngineDeps,
+  s: Start,
+  issue: Issue,
+  workflow: WorkflowDef,
+): Promise<Prepared | Hold> {
+  const key = prepareFailuresKey(s.issue, s.plan.phase.name);
+  try {
+    const prepared = await deps.workdirs.prepare({ issue, workflow });
+    kvDelete(deps.db, key);
+    return prepared;
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    const failures = kvIncr(deps.db, key);
+    if (failures < deps.cfg.limits.attempts) throw error;
+    kvDelete(deps.db, key);
+    return {
+      hold: {
+        code: 'prepare_failed',
+        detail: { attempts: String(failures), message: error.message },
+      },
+    };
+  }
+}
+
 /**
  * Startet eine Phase: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Run-Zeile ohne Handle,
  * Props als `backstube` und gepusht, `spawn`, Handle. `s.slot` ist die Identität der Session.
@@ -385,7 +432,7 @@ async function startPhase(
   // Überholt, bevor etwas entsteht: keine Run-Zeile, der ersetzte Run bleibt, wie er ist.
   checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
-  const prepared = await deps.workdirs.prepare({ issue, workflow });
+  const prepared = await prepareCounted(deps, s, issue, workflow);
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));
     if (s.replaces !== undefined) closeReplaced(deps, s.issue, s.replaces);

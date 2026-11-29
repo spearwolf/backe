@@ -11,6 +11,7 @@ import { openStateDb } from '../../src/loop/db/open.ts';
 import { insertOrder, type OrderKind } from '../../src/loop/db/tables.ts';
 import type { EngineDeps } from '../../src/loop/execute.ts';
 import { type LoopPaths, loopPaths } from '../../src/loop/paths.ts';
+import { reaperMemory } from '../../src/loop/reaper.ts';
 import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
 import { loopWorkdirs } from '../../src/loop/workdirs.ts';
 import { resolveWorkflows } from '../../src/loop/workflows.ts';
@@ -116,6 +117,7 @@ export async function loopFixture(
         activeJobs: new Set(),
         paths,
         workdirs: loopWorkdirs({ paths, homes: b.homes, cfg: used, as }),
+        reaper: reaperMemory(),
         workflows: resolveWorkflows(used),
         now: () => new Date(),
         tick: 1,

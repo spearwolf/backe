@@ -13,6 +13,7 @@ import {
   insertMergeJob,
   insertOrder,
   insertRun,
+  kvGet,
   listMergeJobs,
   listRuns,
   type RunRow,
@@ -127,6 +128,49 @@ describe('start_phase', () => {
     expect(backstubeView(await seen('backstube', id))).toMatchObject({ attempts: 0 });
     expect(backstubeView(await seen('backstube', id)).status).toBeUndefined();
     expect(f.runtime.spawned).toEqual([]);
+  });
+
+  /** Workdirs, deren `prepare` nach `script` wirft (`true`) oder an die echten weitergibt. */
+  function flaky(script: boolean[]): EngineDeps {
+    const real = deps().workdirs;
+    return deps({
+      workdirs: {
+        ...real,
+        prepare: async (input) => {
+          if (script.shift() === true) throw new BackeError('unexpected', 'git fetch failed');
+          return real.prepare(input);
+        },
+      },
+    });
+  }
+
+  test('a transient prepare failure followed by success holds nothing and resets the count', async () => {
+    const id = await heldIssue();
+    const d = flaky([true, false]);
+    await runAll(await plan(d), d);
+    await runAll(await plan(d), d);
+
+    expect(statuses('start_phase')).toEqual(['started', 'failed', 'started', 'succeeded']);
+    expect((await seen('backstube', id)).state).toBe('in_progress');
+    expect(listRuns(f.db)).toHaveLength(1);
+    expect(kvGet(f.db, `prepare_failures:${id}:run`)).toBeUndefined();
+  });
+
+  test('limits.attempts prepare failures in a row put the issue on hold with the last error', async () => {
+    const id = await heldIssue();
+    const d = flaky([true, true]);
+    await runAll(await plan(d), d);
+    expect((await seen('backstube', id)).state).toBe('in_progress');
+    await runAll(await plan(d), d);
+
+    expect(statuses('start_phase')).toEqual(['started', 'failed', 'started', 'succeeded']);
+    expect(listRuns(f.db)).toEqual([]);
+    expect((await seen('backstube', id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body.trim()).toBe(
+      'Preparing the working directory failed 2 times in a row; last error: git fetch failed',
+    );
+    expect(kvGet(f.db, `prepare_failures:${id}:run`)).toBeUndefined();
   });
 
   test('creates the run, writes the props and spawns in scratch as the slot', async () => {

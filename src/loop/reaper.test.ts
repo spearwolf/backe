@@ -187,8 +187,8 @@ test('kills the living group of an ended run or a run of an earlier instance via
   const recent = new Date(NOW.getTime() - 60_000).toISOString();
   const ended = run('bk-a', handles.ended, 'done', { ended_at: recent });
   run('bk-dead', 'fake-gone', 'done', { ended_at: recent });
-  // Außerhalb der Sieben-Tage-Grenze sucht der Reaper nicht mehr.
-  run('bk-b', handles.old, 'done', { ended_at: '2026-05-01T00:00:00.000Z' });
+  // Außerhalb der 24-Stunden-Grenze sucht der Reaper nicht mehr.
+  run('bk-b', handles.old, 'done', { ended_at: '2026-05-31T09:00:00.000Z' });
   const earlier = run('bk-c', handles.earlier, 'running', {
     started_at: '2025-12-31T00:00:00.000Z',
   });
@@ -230,6 +230,50 @@ test('a failing liveness check skips the run', async () => {
   };
   await reap(f.deps({ now: () => NOW, runtimes: { acp: runtime } }));
   expect(journal().filter((e) => e.action === 'kill')).toEqual([]);
+});
+
+test('a handle once seen gone is never checked again by the same engine', async () => {
+  run('bk-a', 'fake-gone', 'done', { ended_at: NOW.toISOString() });
+  const alive = vi.fn(async () => false);
+  const runtime: HarnessRuntime = { ...restarted(), alive };
+  const d = f.deps({ now: () => NOW, runtimes: { acp: runtime } });
+  await reap(d);
+  await reap(d);
+  expect(alive).toHaveBeenCalledTimes(1);
+});
+
+test('a failing search for traces or logs is journalled and the reaper goes on', async () => {
+  // `logs` ist eine Datei statt eines Verzeichnisses.
+  await mkdir(f.paths.dir, { recursive: true });
+  await writeFile(f.paths.logs, 'not a directory');
+  const d = deps();
+  d.workdirs = {
+    ...d.workdirs,
+    traces: async () => {
+      throw new BackeError('unexpected', 'git for-each-ref failed');
+    },
+  };
+  insertStepEvent(
+    f.db,
+    {
+      tick: 1,
+      issue_id: null,
+      run_id: null,
+      action: 'x',
+      rule: '2.1',
+      status: 'succeeded',
+      payload_json: null,
+    },
+    new Date('2026-01-01T00:00:00.000Z'),
+  );
+  await reap(d);
+  const failed = journal().filter((e) => e.status === 'failed');
+  expect(failed.map((e) => [e.action, e.rule])).toEqual([
+    ['traces', 'reaper'],
+    ['prune_logs', 'reaper'],
+  ]);
+  // Das Journal wurde trotzdem gekürzt.
+  expect(journal().filter((e) => e.action === 'x')).toEqual([]);
 });
 
 test('removes logs older than 90 days', async () => {
@@ -311,5 +355,74 @@ describe('worktrees', () => {
     expect(await hasBranch(clone, ids.cancelled)).toBe(false);
     // Ohne Sprint bleibt der Branch eines abgebrochenen Issues stehen.
     expect(await hasBranch(clone, ids.rejected)).toBe(true);
+  });
+  /** Ein `done`-Issue mit Worktree unter `web`; liefert ID und Pfad. */
+  async function doneWithWorktree(): Promise<{ id: string; path: string; clone: string }> {
+    const { clone } = await addCodeRepo(f, 'web');
+    const id = await f.issue({ title: 'done', state: 'done', repos: ['web'] });
+    await syncNow(await f.b.context(), noSpawnSync);
+    const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { web: { verify: ['true'] } } });
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    const issue = snapshot.issues.get(id)?.data as Issue;
+    await f.deps({ cfg }).workdirs.prepare({ issue, workflow: BUILTIN_WORKFLOWS.direct });
+    return { id, path: join(f.paths.worktrees, 'web', id), clone };
+  }
+
+  test('an issue with a run on running keeps its worktree', async () => {
+    const { id, path } = await doneWithWorktree();
+    run(id, 'fake-none');
+    await reap(deps());
+    expect(existsSync(path)).toBe(true);
+    expect(journal().filter((e) => e.action === 'cleanup')).toEqual([]);
+  });
+
+  test('an issue whose latest run still has a living session keeps its worktree', async () => {
+    const { id, path } = await doneWithWorktree();
+    const handle = await f.runtime.spawn(spec('a'));
+    // Endete vor dem Fenster des Reapers: Er beendet die Gruppe nicht, sie lebt noch.
+    run(id, handle, 'done', { ended_at: '2026-05-30T00:00:00.000Z' });
+    const runtime = restarted();
+    await reap(f.deps({ now: () => NOW, runtimes: { acp: runtime } }));
+    expect(existsSync(path)).toBe(true);
+    await f.runtime.kill(handle);
+    await reap(f.deps({ now: () => NOW, runtimes: { acp: runtime } }));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test('an unclear liveness keeps the worktree; a run without a known runtime does not', async () => {
+    const { id, path } = await doneWithWorktree();
+    run(id, 'fake-x', 'done', { ended_at: '2026-05-30T00:00:00.000Z' });
+    const runtime: HarnessRuntime = {
+      ...restarted(),
+      alive: async () => {
+        throw new BackeError('unexpected', 'ps failed');
+      },
+    };
+    await reap(f.deps({ now: () => NOW, runtimes: { acp: runtime } }));
+    expect(existsSync(path)).toBe(true);
+    // Ohne Runtime für den Harness gibt es keine Session, die das Verzeichnis noch nutzt.
+    await reap(f.deps({ now: () => NOW, runtimes: {} }));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test('a cleanup that cannot succeed is tried once per engine', async () => {
+    await addCodeRepo(f, 'web');
+    const id = await f.issue({ title: 'done', state: 'done', repos: ['web'] });
+    await syncNow(await f.b.context(), noSpawnSync);
+    // Ein Verzeichnis, das kein Worktree ist: `cleanup` lässt es liegen.
+    const path = join(f.paths.worktrees, 'web', id);
+    await mkdir(path, { recursive: true });
+    const d = deps();
+    await reap(d);
+    await reap(d);
+    expect(existsSync(path)).toBe(true);
+    expect(
+      journal()
+        .filter((e) => e.action === 'cleanup')
+        .map((e) => e.status),
+    ).toEqual(['started', 'succeeded']);
+    // Eine neue Engine versucht es wieder.
+    await reap(deps());
+    expect(journal().filter((e) => e.action === 'cleanup')).toHaveLength(4);
   });
 });

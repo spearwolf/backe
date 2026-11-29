@@ -74,7 +74,8 @@ export type HoldReason = {
     | 'worktree_failed'
     | 'dir_outside'
     | 'dir_missing'
-    | 'local_file_outside';
+    | 'local_file_outside'
+    | 'prepare_failed';
   detail: Record<string, string>;
 };
 

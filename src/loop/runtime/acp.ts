@@ -38,7 +38,7 @@ export type AcpDeps = {
   logs: string;
   graceMs?: number;
   now?: () => Date;
-  /** Ausgabe von `ps -A -o pid=,pgid=`. */
+  /** Ausgabe von `ps -A -o pid=,pgid=,etime=`. */
   ps?: () => Promise<string>;
   /** Boot-Zeitpunkt in ms seit Epoch; Default wie in `lockHolderLive`. */
   bootTime?: number;
@@ -73,18 +73,57 @@ const errorText = (error: unknown): string =>
 const execFileAsync = promisify(execFile);
 
 async function psGroups(): Promise<string> {
-  const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,pgid=']);
+  const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,pgid=,etime=']);
   return stdout;
 }
 
-/** Die PGIDs aus der Ausgabe von `ps -A -o pid=,pgid=`. */
-function groupsOf(text: string): Set<number> {
-  const groups = new Set<number>();
+/** Ein Prozess aus `ps`; `elapsedMs` fehlt, wenn `etime` nicht lesbar ist. */
+type Proc = { pid: number; pgid: number; elapsedMs?: number };
+
+/** `etime` von `ps` (`[[dd-]hh:]mm:ss`) in Millisekunden; sonst `undefined`. */
+export function parseEtime(text: string): number | undefined {
+  const match = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(text);
+  if (!match) return undefined;
+  const [days, hours, minutes, seconds] = [match[1], match[2], match[3], match[4]].map((v) =>
+    Number(v ?? 0),
+  ) as [number, number, number, number];
+  return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+}
+
+/** Die Prozesse aus der Ausgabe von `ps -A -o pid=,pgid=,etime=`. */
+function processesOf(text: string): Proc[] {
+  const procs: Proc[] = [];
   for (const line of text.split('\n')) {
-    const pgid = Number(line.trim().split(/\s+/)[1]);
-    if (Number.isInteger(pgid)) groups.add(pgid);
+    const [pid, pgid, etime] = line.trim().split(/\s+/);
+    const p = { pid: Number(pid), pgid: Number(pgid) };
+    if (!Number.isInteger(p.pid) || !Number.isInteger(p.pgid) || line.trim() === '') continue;
+    const elapsedMs = etime === undefined ? undefined : parseEtime(etime);
+    procs.push(elapsedMs === undefined ? p : { ...p, elapsedMs });
   }
-  return groups;
+  return procs;
+}
+
+/** Die PGIDs aus der Ausgabe von `ps`. */
+function groupsOf(text: string): Set<number> {
+  return new Set(processesOf(text).map((p) => p.pgid));
+}
+
+/** Wie weit der Start des Gruppenführers laut `ps` von der Startzeit im Handle abweichen darf. */
+const LEADER_TOLERANCE_MS = 10_000;
+
+/**
+ * Ist die Gruppe in `ps` noch die des Handles? Ohne Mitglieder nicht. Lebt der Gruppenführer
+ * (`pid == pgid`), muss sein Start (`now − etime`) zur Startzeit im Handle passen, sonst trägt ein
+ * späterer Prozess die wiederverwendete PID. Ist der Führer fort, aber die Gruppe hat noch
+ * Mitglieder, ist es die ursprüngliche: Linux vergibt eine PID nicht neu, solange sie als PGID
+ * in Gebrauch ist.
+ */
+function sameGroup(procs: Proc[], pgid: number, started: number, now: number): boolean {
+  if (!procs.some((p) => p.pgid === pgid)) return false;
+  const leader = procs.find((p) => p.pid === pgid);
+  if (leader === undefined) return true;
+  if (leader.pgid !== pgid || leader.elapsedMs === undefined) return false;
+  return Math.abs(now - leader.elapsedMs - started) <= LEADER_TOLERANCE_MS;
 }
 
 /** `acp:<pgid>:<started_ms>`; PGID 0 und 1 träfen die eigene Gruppe bzw. jeden Prozess. */
@@ -195,16 +234,23 @@ export class AcpRuntime implements HarnessRuntime {
     return handle;
   }
 
-  /** Eigener Handle: Prozess läuft. Fremder: nach dem Boot gestartet und Gruppe mit Mitgliedern. */
+  /**
+   * Eigener Handle: Prozess läuft. Fremder: nach dem Boot gestartet, und die Gruppe ist laut `ps`
+   * noch die des Handles (`sameGroup`), nicht eine spätere mit wiederverwendeter PID.
+   */
   async alive(handle: string): Promise<boolean> {
     const own = this.sessions.get(handle);
     if (own) return !own.exited;
     const parsed = parseHandle(handle);
     if (!parsed) return false;
-    const groups = groupsOf(await this.ps());
+    const procs = processesOf(await this.ps());
+    const now = this.now().getTime();
     return lockHolderLive(
       { pid: parsed.pgid, time: parsed.started },
-      { isAlive: (pgid) => groups.has(pgid), bootTime: this.deps.bootTime },
+      {
+        isAlive: (pgid) => sameGroup(procs, pgid, parsed.started, now),
+        bootTime: this.deps.bootTime,
+      },
     );
   }
 

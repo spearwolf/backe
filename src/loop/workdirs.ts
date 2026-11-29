@@ -5,7 +5,7 @@
  * späterer Tick beheben kann (etwa ein gescheiterter Fetch), wirft.
  */
 import type { Stats } from 'node:fs';
-import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
 import { expandPath, type Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
@@ -170,17 +170,48 @@ async function worktreeDirs(deps: WorkdirDeps): Promise<Map<string, string[]>> {
   return found;
 }
 
+/** `realpath` des tiefsten vorhandenen Vorfahren von `path` (oder von `path` selbst). */
+async function realAncestor(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if (!isMissing(error) || parent === path) throw fsFailure(path, error);
+    return realAncestor(parent);
+  }
+}
+
+/**
+ * Liegt `path` auch über Symlinks hinweg in `root`? Geprüft wird der tiefste vorhandene Vorfahr:
+ * Was danach erst entsteht, entsteht dort. Ein Symlink, den eine Session oder ein Commit auf ein
+ * Verzeichnis außerhalb setzt, führt so nie hinaus.
+ */
+async function realInside(root: string, path: string): Promise<boolean> {
+  const realRoot = await realAncestor(root);
+  const real = await realAncestor(path);
+  return real === realRoot || real.startsWith(`${realRoot}${sep}`);
+}
+
 /**
  * Kopiert `files` aus dem Clone in den Worktree, jedes Mal frisch: Die alte Kopie fällt vorher
  * weg, auch wenn die Session sie durch einen Symlink oder ein Verzeichnis ersetzt hat; so schreibt
- * `copyFile` nie durch einen Link in eine fremde Datei. Was im Clone fehlt oder keine Datei ist,
- * entfällt.
+ * `copyFile` nie durch einen Link in eine fremde Datei. Führt ein Elternverzeichnis über einen
+ * Symlink aus dem Worktree hinaus (etwa auf den Clone des Menschen), wird nichts angefasst, und
+ * das Ergebnis ist ein Hold. Was im Clone fehlt oder keine Datei ist, entfällt.
  */
-async function copyLocalFiles(clone: string, worktree: string, files: string[]): Promise<void> {
+async function copyLocalFiles(
+  repo: string,
+  clone: string,
+  worktree: string,
+  files: string[],
+): Promise<Hold | undefined> {
   for (const rel of files) {
     const from = join(clone, rel);
     const to = join(worktree, rel);
     if (!(await isFile(from))) continue;
+    if (!(await realInside(worktree, dirname(to)))) {
+      return { hold: { code: 'local_file_outside', detail: { repo, file: rel } } };
+    }
     try {
       await rm(to, { recursive: true, force: true });
       await mkdir(dirname(to), { recursive: true });
@@ -189,6 +220,7 @@ async function copyLocalFiles(clone: string, worktree: string, files: string[]):
       throw new BackeError('unexpected', m.copyFailed(rel, (error as Error).message));
     }
   }
+  return undefined;
 }
 
 /**
@@ -236,6 +268,9 @@ async function within(root: string, issue: Issue, repo: string): Promise<string 
   if (typeof dir !== 'string') return root;
   const cwd = join(root, dir);
   if (!(await isDirectory(cwd))) return { hold: { code: 'dir_missing', detail: { repo, dir } } };
+  // Ein eingecheckter Symlink als `dir` führt sonst aus dem Repo hinaus.
+  if (!(await realInside(root, cwd)))
+    return { hold: { code: 'dir_outside', detail: { repo, dir } } };
   return cwd;
 }
 
@@ -277,8 +312,13 @@ export function loopWorkdirs(deps: WorkdirDeps): Workdirs {
     }
     const link = `${main.name}@${branch}`;
     if (!(issue.repos ?? []).includes(link)) await linkIssue(ctx, id, link);
-    await copyLocalFiles(main.path, path, repoSettings(deps, main.name).local_files);
-    return path;
+    const copied = await copyLocalFiles(
+      main.name,
+      main.path,
+      path,
+      repoSettings(deps, main.name).local_files,
+    );
+    return copied ?? path;
   }
 
   return {

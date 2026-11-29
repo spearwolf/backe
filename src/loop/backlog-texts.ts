@@ -26,6 +26,8 @@ export function holdText(r: HoldReason): string {
       return `backstube.dir '${d.dir}' does not exist in repository '${d.repo}'`;
     case 'local_file_outside':
       return `local_files entry '${d.file}' of repository '${d.repo}' leads out of the worktree`;
+    case 'prepare_failed':
+      return `Preparing the working directory failed ${d.attempts} times in a row; last error: ${d.message}`;
   }
 }
 

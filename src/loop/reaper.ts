@@ -13,7 +13,7 @@ import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { listRuns, type RunRow } from './db/tables.ts';
 import type { EngineDeps } from './execute.ts';
-import { type JournalEntry, journaled, pruneJournal } from './journal.ts';
+import { type JournalEntry, journaled, journalFailed, pruneJournal } from './journal.ts';
 
 /** States, in denen ein Issue kein Arbeitsverzeichnis mehr braucht. */
 const FINISHED: readonly State[] = ['done', 'cancelled', 'rejected'];
@@ -22,13 +22,25 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Wie weit der Reaper bei beendeten Runs nach einer noch lebenden Gruppe sucht. Er läuft beim
- * Start und alle zehn Ticks; eine Gruppe, die eine Woche lang jeden Lauf überstanden hätte, gibt
- * es nicht. Die Grenze hält den Lauf unabhängig von der Länge der Historie.
+ * Start und alle zehn Ticks; eine Gruppe, die einen Tag lang jeden Lauf überstanden hätte, gibt
+ * es nicht, und je kürzer das Fenster, desto seltener trifft eine alte PGID auf eine neue Gruppe.
+ * Die Grenze hält den Lauf außerdem unabhängig von der Länge der Historie.
  */
-const ENDED_WITHIN_MS = 7 * DAY_MS;
+const ENDED_WITHIN_MS = DAY_MS;
 
 /** Alter, ab dem ein Session-Log wegfällt; wie beim Journal (`pruneJournal`). */
 const LOG_TTL_MS = 90 * DAY_MS;
+
+/**
+ * Was der Reaper je Engine-Instanz behält: Handles, deren Gruppe schon als beendet galt (sie wird
+ * nie wieder geprüft, eine wiederverwendete PGID nie signalisiert), und Aufräumversuche
+ * (`<id>:<keepBranch>`), damit einer, der nie gelingen kann, nicht alle zehn Ticks wiederkommt.
+ */
+export type ReaperMemory = { gone: Set<string>; cleaned: Set<string> };
+
+export function reaperMemory(): ReaperMemory {
+  return { gone: new Set(), cleaned: new Set() };
+}
 
 export async function reap(deps: EngineDeps): Promise<void> {
   await killOrphans(deps);
@@ -36,6 +48,24 @@ export async function reap(deps: EngineDeps): Promise<void> {
   await cleanWorkdirs(deps);
   await pruneLogs(deps);
   pruneJournal(deps.db, deps.now());
+}
+
+/**
+ * Führt `fn` aus; ein `BackeError` steht als `failed` im Journal und liefert `undefined`. Für
+ * Schritte, die im Erfolgsfall keinen Eintrag wert sind (Suche nach Spuren, Logs).
+ */
+async function quietly<T>(
+  deps: EngineDeps,
+  action: string,
+  fn: () => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    journalFailed(deps.db, { tick: deps.tick, action, rule: 'reaper' }, error, deps.now);
+    return undefined;
+  }
 }
 
 /** Ein Schritt des Reapers mit Journal; ein `BackeError` steht dort und hält ihn nicht an. */
@@ -93,10 +123,13 @@ async function killLeftovers(deps: EngineDeps): Promise<void> {
   ];
   for (const run of runs) {
     const { handle, harness } = run;
-    if (handle === null || harness === null) continue;
+    if (handle === null || harness === null || deps.reaper.gone.has(handle)) continue;
     if (deps.cfg.harnesses[harness]?.runtime !== 'acp') continue;
     try {
-      if (!(await runtime.alive(handle))) continue;
+      if (!(await runtime.alive(handle))) {
+        deps.reaper.gone.add(handle);
+        continue;
+      }
     } catch (error) {
       if (!(error instanceof BackeError)) throw error;
       continue;
@@ -118,22 +151,66 @@ function sprintClosed(issue: Issue, snapshot: BacklogSnapshot): boolean {
 }
 
 /**
+ * Issues, deren Arbeitsverzeichnis noch benutzt wird: mit einem Run auf `running` oder einem
+ * jüngsten Run, dessen Session laut Runtime noch lebt (etwa während der Frist nach `SIGTERM`).
+ */
+async function inUse(deps: EngineDeps, ids: Set<string>): Promise<Set<string>> {
+  const used = new Set<string>();
+  const latest = new Map<string, RunRow>();
+  for (const run of listRuns(deps.db, { issues: [...ids] })) {
+    if (run.status === 'running') used.add(run.issue_id);
+    // `listRuns` sortiert nach `started_at`: Der letzte je Issue ist der jüngste.
+    latest.set(run.issue_id, run);
+  }
+  for (const [id, run] of latest) {
+    if (used.has(id) || run.handle === null || run.harness === null) continue;
+    const kind = deps.cfg.harnesses[run.harness]?.runtime;
+    const runtime = kind === undefined ? undefined : deps.runtimes[kind];
+    if (runtime === undefined) continue;
+    try {
+      if (await runtime.alive(run.handle)) used.add(id);
+    } catch (error) {
+      if (!(error instanceof BackeError)) throw error;
+      // Unklar ist nicht frei: Das Verzeichnis bleibt bis zum nächsten Lauf.
+      used.add(id);
+    }
+  }
+  return used;
+}
+
+/**
  * Arbeitsverzeichnisse und Branches von Issues auf `done`, `cancelled` oder `rejected` →
  * `workdirs.cleanup` (`backstube.md §2.5.3`, Punkt 2): nach `done` samt Branch, sonst bleibt der
  * Branch, bis der Sprint des Issues geschlossen ist. Ein Issue ohne Verzeichnis, dessen Branch
- * bleiben soll, hat nichts zu tun. Was die Arbeitskopie von `backstube` nicht kennt, bleibt
- * liegen: Es könnte einem Issue gehören, das sie erst mit dem nächsten Sync sieht.
+ * bleiben soll, hat nichts zu tun, ebenso eines, dessen Verzeichnis noch benutzt wird (`inUse`).
+ * Was die Arbeitskopie von `backstube` nicht kennt, bleibt liegen: Es könnte einem Issue gehören,
+ * das sie erst mit dem nächsten Sync sieht. Jeder Versuch geschieht je Instanz einmal; verschwindet
+ * das Issue aus den Spuren, ist er gelungen und wird vergessen.
  */
 async function cleanWorkdirs(deps: EngineDeps): Promise<void> {
-  const { dirs, branches } = await deps.workdirs.traces();
+  const traces = await quietly(deps, 'traces', () => deps.workdirs.traces());
+  if (traces === undefined) return;
+  const { dirs, branches } = traces;
   const ids = new Set([...dirs, ...branches]);
+  for (const key of deps.reaper.cleaned) {
+    if (!ids.has(key.slice(0, key.lastIndexOf(':')))) deps.reaper.cleaned.delete(key);
+  }
   if (ids.size === 0) return;
   const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  const due: { id: string; keepBranch: boolean }[] = [];
   for (const id of ids) {
     const issue = snapshot.issues.get(id)?.data;
     if (issue === undefined || !FINISHED.includes(issue.state)) continue;
     const keepBranch = issue.state !== 'done' && !sprintClosed(issue, snapshot);
     if (!dirs.has(id) && (keepBranch || !branches.has(id))) continue;
+    if (deps.reaper.cleaned.has(`${id}:${keepBranch}`)) continue;
+    due.push({ id, keepBranch });
+  }
+  if (due.length === 0) return;
+  const used = await inUse(deps, new Set(due.map((d) => d.id)));
+  for (const { id, keepBranch } of due) {
+    if (used.has(id)) continue;
+    deps.reaper.cleaned.add(`${id}:${keepBranch}`);
     await step(deps, { action: 'cleanup', issue_id: id, payload: { issue: id, keepBranch } }, () =>
       deps.workdirs.cleanup(id, { keepBranch }),
     );
@@ -142,18 +219,18 @@ async function cleanWorkdirs(deps: EngineDeps): Promise<void> {
 
 /** Logs unter `<logs>/`, die seit `LOG_TTL_MS` nicht mehr geschrieben wurden. */
 async function pruneLogs(deps: EngineDeps): Promise<void> {
-  let names: string[];
-  try {
-    names = (await readdir(deps.paths.logs, { withFileTypes: true }))
-      .filter((d) => d.isFile())
-      .map((d) => d.name);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw error;
-  }
-  const cutoff = deps.now().getTime() - LOG_TTL_MS;
-  for (const name of names) {
-    const file = join(deps.paths.logs, name);
-    if ((await stat(file)).mtimeMs < cutoff) await rm(file, { force: true });
-  }
+  await quietly(deps, 'prune_logs', async () => {
+    const dir = deps.paths.logs;
+    const cutoff = deps.now().getTime() - LOG_TTL_MS;
+    try {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const file = join(dir, entry.name);
+        if ((await stat(file)).mtimeMs < cutoff) await rm(file, { force: true });
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw new BackeError('unexpected', `${dir}: ${(error as NodeJS.ErrnoException).code}`);
+    }
+  });
 }

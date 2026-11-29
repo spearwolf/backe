@@ -7,7 +7,7 @@ import { type FakeScript, fakeAgentCommand, readRecord } from '../../../test/hel
 import { tempDir } from '../../../test/helpers/backlog.ts';
 import { lifeline } from '../../../test/helpers/process.ts';
 import type { PhaseStatus } from '../issue-view.ts';
-import { type AcpDeps, type AcpHarness, AcpRuntime, FOLLOW_UP_PROMPT } from './acp.ts';
+import { type AcpDeps, type AcpHarness, AcpRuntime, FOLLOW_UP_PROMPT, parseEtime } from './acp.ts';
 import type { RuntimeEvent, SpawnSpec } from './types.ts';
 
 const groups: number[] = [];
@@ -488,7 +488,7 @@ test('nach Prozessende und Ende von drive gilt der Handle als fremd', async () =
   await s.exits.exited(handle);
   expect(await s.rt.alive(handle)).toBe(false);
   // Zeigte ps die Gruppe noch, hielte der fremde Pfad sie für lebend: Der eigene Eintrag ist weg.
-  listing = `${pgidOf(handle)} ${pgidOf(handle)}\n`;
+  listing = `${pgidOf(handle)} ${pgidOf(handle)} 00:00\n`;
   expect(await s.rt.alive(handle)).toBe(true);
   expect(s.rt.activity(handle)).toBeUndefined();
   expect(s.exits.count(handle)).toBe(1);
@@ -620,7 +620,7 @@ test('fremder Handle von vor dem Boot gilt als tot und wird nie signalisiert', a
   await asked.promise;
   const pgid = pgidOf(handle);
   const started = Number(handle.split(':')[2]);
-  const ps = vi.fn(async () => `${pgid} ${pgid}\n  4711 ${pgid}\n`);
+  const ps = vi.fn(async () => `${pgid} ${pgid} 00:00\n  4711 ${pgid} 00:00\n`);
   const other = new AcpRuntime({ ...s.deps, ps, bootTime: started + 60_000 });
   expect(await other.alive(handle)).toBe(false);
   const kill = vi.spyOn(process, 'kill');
@@ -629,10 +629,46 @@ test('fremder Handle von vor dem Boot gilt als tot und wird nie signalisiert', a
   // Nach dem Boot und mit Mitgliedern laut ps lebt derselbe Handle.
   const fresh = new AcpRuntime({ ...s.deps, ps, bootTime: started - 60_000 });
   expect(await fresh.alive(handle)).toBe(true);
-  const empty = new AcpRuntime({ ...s.deps, ps: async () => '1 1\n', bootTime: started - 60_000 });
+  const empty = new AcpRuntime({
+    ...s.deps,
+    ps: async () => '1 1 10:00\n',
+    bootTime: started - 60_000,
+  });
   expect(await empty.alive(handle)).toBe(false);
   status.resolve('done');
   await s.exits.exited(handle);
+});
+
+test.each([
+  ['05:07', 307_000],
+  ['01:02:03', 3_723_000],
+  ['2-01:00:00', 2 * 86_400_000 + 3_600_000],
+  ['x', undefined],
+  ['1:2', 62_000],
+])('parseEtime(%s)', (text, ms) => {
+  expect(parseEtime(text)).toBe(ms);
+});
+
+test('fremder Handle: die Gruppe muss noch die des Handles sein (PID-Wiederverwendung)', async () => {
+  const s = await setup({ turns: [] });
+  const now = Date.parse('2026-06-01T10:00:00.000Z');
+  const hourAgo = now - 3_600_000;
+  const handle = `acp:4242:${hourAgo}`;
+  const rt = (listing: string) =>
+    new AcpRuntime({ ...s.deps, ps: async () => listing, now: () => new Date(now), bootTime: 0 });
+  // Führer passt zur Startzeit (±10 s): dieselbe Gruppe.
+  expect(await rt('4242 4242 01:00:05\n').alive(handle)).toBe(true);
+  // Führer erst vor Kurzem gestartet: Die PID gehört einer späteren Gruppe, nie signalisieren.
+  const reused = rt('4242 4242 00:05\n4243 4242 00:04\n');
+  expect(await reused.alive(handle)).toBe(false);
+  const kill = vi.spyOn(process, 'kill');
+  await reused.kill(handle);
+  expect(kill).not.toHaveBeenCalled();
+  // Führer fort, Mitglieder da: die ursprüngliche Gruppe.
+  expect(await rt('4711 4242 00:30\n').alive(handle)).toBe(true);
+  // Unlesbares etime oder ein Führer in fremder Gruppe gilt als tot.
+  expect(await rt('4242 4242 ?\n').alive(handle)).toBe(false);
+  expect(await rt('4242 1 01:00:00\n4711 4242 00:30\n').alive(handle)).toBe(false);
 });
 
 test('scheitert ps, signalisiert kill auf einen fremden Handle nichts', async () => {

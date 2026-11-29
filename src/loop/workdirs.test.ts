@@ -303,6 +303,15 @@ describe('backstube.dir', () => {
     },
   );
 
+  it('a symlink as dir that leads out of the repo is dir_outside', async () => {
+    const { clone } = await codeRepo('web');
+    await symlink(f.b.homes.home, join(clone, 'ext'));
+    const issue = withProps(await newIssue(['web']), { 'backstube.dir': 'ext' });
+    expect(await workdirs().prepare({ issue, workflow: task })).toEqual({
+      hold: { code: 'dir_outside', detail: { repo: 'web', dir: 'ext' } },
+    });
+  });
+
   it('a missing subdirectory is dir_missing', async () => {
     await codeRepo('web');
     const issue = withProps(await newIssue(['web']), { 'backstube.dir': 'packages/nope' });
@@ -390,6 +399,31 @@ describe('local_files', () => {
       false,
     );
     expect(await readFile(foreign, 'utf8')).toBe('foreign\n');
+  });
+
+  it('a parent directory linked out of the worktree: hold, the human file stays', async () => {
+    const { clone } = await codeRepo('web');
+    await mkdir(join(clone, '.claude'));
+    await writeFile(join(clone, '.claude', 'settings.local.json'), 'human\n');
+    const issue = await newIssue(['web']);
+    const c = config({
+      repos: { web: { verify: ['true'], local_files: ['.claude/settings.local.json'] } },
+    });
+    const wd = workdirs(c);
+    const r = prepared(await wd.prepare({ issue, workflow: direct }));
+    // Die Session ersetzt `.claude` im Worktree durch einen Link auf das des Clones.
+    await rm(join(r.cwd, '.claude'), { recursive: true });
+    await symlink(join(clone, '.claude'), join(r.cwd, '.claude'));
+
+    expect(
+      await wd.prepare({ issue: await issueOf(issue.id as string), workflow: direct }),
+    ).toEqual({
+      hold: {
+        code: 'local_file_outside',
+        detail: { repo: 'web', file: '.claude/settings.local.json' },
+      },
+    });
+    expect(await readFile(join(clone, '.claude', 'settings.local.json'), 'utf8')).toBe('human\n');
   });
 
   it('a copy the worktree cannot take throws', async () => {

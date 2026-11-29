@@ -36,7 +36,7 @@ import { acquireInstance, releaseInstance } from './instance.ts';
 import { journaled, journalFailed } from './journal.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
 import { planTick } from './plan.ts';
-import { reap } from './reaper.ts';
+import { reap, reaperMemory } from './reaper.ts';
 import { identityOf, isHeld } from './rules/shared.ts';
 import type { HarnessRuntime, Runtimes } from './runtime/types.ts';
 import { buildSnapshot, type LoopSnapshot } from './snapshot.ts';
@@ -320,6 +320,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
     activeJobs: new Set(),
     paths,
     workdirs: loopWorkdirs({ paths, homes: input.homes, cfg, as }),
+    reaper: reaperMemory(),
     workflows,
     now,
     tick: Number(kvGet(db, 'tick') ?? 0),
