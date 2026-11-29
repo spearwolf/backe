@@ -1,3 +1,4 @@
+import { catchErrAsync } from '../../../test/helpers/catch.ts';
 import { revParse, testBacklog } from '../../../test/helpers/git.ts';
 import { setLocale } from '../../i18n/locale.ts';
 import { holdText } from '../../loop/backlog-texts.ts';
@@ -5,7 +6,9 @@ import type { Preview, PreviewItem } from '../../loop/index.ts';
 import type { CliIo } from '../io.ts';
 import type { CommandEnv } from '../options.ts';
 import { run } from '../run.ts';
+import { m } from './loop.messages.ts';
 import {
+  commandWords,
   outcomeText,
   previewLines,
   setupAsk,
@@ -43,6 +46,23 @@ function fake(answers: string[]): { io: CliIo; questions: string[]; strict: bool
 
 const detected = { verify: [], local_files: [] };
 
+describe('commandWords', () => {
+  test.each([
+    ['plain words split on any whitespace', 'npx  claude-acp\t--x', ['npx', 'claude-acp', '--x']],
+    ['single and double quotes group', `a 'b c' "d e"`, ['a', 'b c', 'd e']],
+    ['one quote kind is literal inside the other', `"it's" 'say "hi"'`, ["it's", 'say "hi"']],
+    ['quoted parts join the word they touch', `--x="a b"c`, ['--x=a bc']],
+    ['empty quotes are an empty argument', `a '' ""`, ['a', '', '']],
+    ['an empty answer is no words', '   ', []],
+  ])('%s', (_name, answer, words) => {
+    expect(commandWords(answer)).toEqual(words);
+  });
+
+  test.each([`a "b`, `'`, `a 'b" c`])('an unclosed quote in %s is undefined', (answer) => {
+    expect(commandWords(answer)).toBeUndefined();
+  });
+});
+
 describe('setupAsk', () => {
   test('verify splits on semicolons, trims and drops empty parts; empty answer is none', async () => {
     const f = fake(['pnpm run lint; pnpm test ;', '']);
@@ -50,6 +70,24 @@ describe('setupAsk', () => {
     expect(await ask.verify('app', detected)).toEqual(['pnpm run lint', 'pnpm test']);
     expect(f.questions[0]).toContain('app');
     expect(await ask.verify('app', detected)).toEqual([]);
+  });
+
+  test('harness and notify commands keep quoted arguments together', async () => {
+    const ask = setupAsk(
+      fake([`"/opt/my tools/acp" --name 'a b'`, `notify-send "Backstube ok"`]).io,
+    );
+    expect(await ask.harnessCommand()).toEqual(['/opt/my tools/acp', '--name', 'a b']);
+    expect(await ask.notifyCommand()).toEqual(['notify-send', 'Backstube ok']);
+  });
+
+  test('an unclosed quote in a command is validation, not a guessed command', async () => {
+    const err = await catchErrAsync(() => setupAsk(fake([`acp "--x`]).io).harnessCommand());
+    expect(err).toMatchObject({ code: 'validation', message: 'Unclosed quote in: acp "--x' });
+  });
+
+  test('the command questions say how to quote', () => {
+    expect(m.askHarness).toContain('quote');
+    expect(m.askNotify).toContain('quote');
   });
 
   test('harness and notify commands split on whitespace; empty notify is undefined', async () => {

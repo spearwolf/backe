@@ -1,7 +1,7 @@
 /**
- * `backe loop start|stop|run|init|doctor|plan|tick|status|log|pause|resume` (backstube.md §2.13). Die Engine lädt nur per `await import()`
- * aus `src/loop/index.ts`, damit `node:sqlite` in einem eigenen Chunk bleibt (§2.14); Typen
- * kommen per `import type`.
+ * `backe loop start|stop|run|init|doctor|plan|tick|status|log|pause|resume` (backstube.md §2.13).
+ * Die Engine lädt nur per `await import()` aus `src/loop/index.ts`, damit `node:sqlite` in einem
+ * eigenen Chunk bleibt (backstube.md §2.14); Typen kommen per `import type`.
  */
 import type { Command } from 'commander';
 import { BackeError } from '../../core/errors.ts';
@@ -81,14 +81,49 @@ function actionRow(a: Action): ActionRow {
 /** Antwort auf eine Ja/Nein-Frage: `y`, `yes`, `j`, `ja` (in jeder Schreibung) sind Ja, alles andere Nein. */
 const isYes = (answer: string): boolean => /^(y|yes|j|ja)$/i.test(answer.trim());
 
-/** Eine Antwort in Wörter zerlegt; leer heißt: keine. */
-const words = (answer: string): string[] => answer.split(/\s+/).filter((w) => w !== '');
+/**
+ * Ein Kommando in Wörter zerlegt: Leerraum trennt, einfache und doppelte Anführungszeichen halten
+ * zusammen, was zwischen ihnen steht, auch Leerraum und die jeweils andere Sorte; ein Wort darf
+ * gequotete und ungequotete Teile mischen (`--x="a b"`). Escapes gibt es nicht. Leer heißt: keine
+ * Wörter; ein nicht geschlossenes Anführungszeichen `undefined`.
+ */
+export function commandWords(answer: string): string[] | undefined {
+  const words: string[] = [];
+  let word: string | undefined;
+  let quote: string | undefined;
+  for (const ch of answer) {
+    if (quote !== undefined) {
+      if (ch === quote) quote = undefined;
+      else word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      word ??= '';
+    } else if (/\s/.test(ch)) {
+      if (word !== undefined) words.push(word);
+      word = undefined;
+    } else {
+      word = (word ?? '') + ch;
+    }
+  }
+  if (quote !== undefined) return undefined;
+  if (word !== undefined) words.push(word);
+  return words;
+}
+
+/** `commandWords` für eine Antwort; ein offenes Anführungszeichen ist `validation`. */
+function words(answer: string): string[] {
+  const parsed = commandWords(answer);
+  if (parsed === undefined) {
+    throw new BackeError('validation', m.unclosedQuote(answer), { hint: m.unclosedQuoteHint });
+  }
+  return parsed;
+}
 
 /**
  * Die Rückfragen der Einrichtung im Terminal: jede Frage über `io.prompt` mit `abortOnEnd`, denn
  * eine leere Antwort heißt hier »kein verify«, »keine Meldungen« oder »nein«; Ctrl-C und das Ende
- * der Eingabe brechen stattdessen ab. Kommandos zerfallen an Leerzeichen, `verify` an Semikolons,
- * weil jeder Eintrag selbst ein Kommando mit Argumenten ist.
+ * der Eingabe brechen stattdessen ab. Kommandos zerfallen nach `commandWords`, `verify` an
+ * Semikolons, weil jeder Eintrag selbst ein Kommando mit Argumenten ist.
  */
 export function setupAsk(io: CliIo): SetupAsk {
   const ask = (question: string) => io.prompt(question, { abortOnEnd: true });

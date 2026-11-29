@@ -9,7 +9,7 @@ export const m = catalog({
     runDescription: 'Run the Backstube for all orders; never ends by itself',
     initDescription: 'Set up the Backstube without placing an order',
     doctorDescription: 'Check the setup of the Backstube',
-    doctorFixOption: 'Not available for the Backstube',
+    doctorFixOption: 'Not available yet: exits with a hint',
     targetArg: 'Sprint or issue; without it the sprint of the context',
     projectFlags: '-p, --project <path>',
     projectOption: 'Order the issues of this project',
@@ -34,8 +34,12 @@ export const m = catalog({
     noIssues: 'No open issues',
     onHold: (n: number) => `${n} on hold`,
     askVerify: (repo: string) => `Verify commands for ${repo}, separated by ";" (empty for none): `,
-    askHarness: 'Command of the ACP adapter (e.g. an executable and its arguments): ',
-    askNotify: 'Command for notifications (empty for none): ',
+    askHarness:
+      'Command of the ACP adapter (an executable and its arguments; quote arguments with spaces in \'…\' or "…"): ',
+    askNotify:
+      'Command for notifications (empty for none; quote arguments with spaces in \'…\' or "…"): ',
+    unclosedQuote: (answer: string) => `Unclosed quote in: ${answer}`,
+    unclosedQuoteHint: 'Close the quote, or drop it if the argument has no spaces',
     confirmSuffix: ' [y/N] ',
     orderPlaced: (kind: string, ref: string) => `Order placed: ${kind} ${ref}`,
     orderExists: (kind: string, ref: string) => `Order already running: ${kind} ${ref}`,
@@ -93,7 +97,7 @@ export const m = catalog({
     runDescription: 'Die Backstube für alle Aufträge betreiben; endet nicht von selbst',
     initDescription: 'Die Backstube ohne Auftrag einrichten',
     doctorDescription: 'Die Einrichtung der Backstube prüfen',
-    doctorFixOption: 'Für die Backstube nicht verfügbar',
+    doctorFixOption: 'Noch nicht verfügbar: endet mit einem Hinweis',
     targetArg: 'Sprint oder Issue; ohne Angabe der Sprint des Kontexts',
     projectFlags: '-p, --project <pfad>',
     projectOption: 'Die Issues dieses Projekts beauftragen',
@@ -119,8 +123,13 @@ export const m = catalog({
     onHold: (n: number) => `${n} zurückgestellt`,
     askVerify: (repo: string) =>
       `Verify-Kommandos für ${repo}, getrennt durch ";" (leer für keine): `,
-    askHarness: 'Kommando des ACP-Adapters (Programm samt Argumenten): ',
-    askNotify: 'Kommando für Meldungen (leer für keins): ',
+    askHarness:
+      'Kommando des ACP-Adapters (Programm samt Argumenten; Argumente mit Leerzeichen in \'…\' oder "…" setzen): ',
+    askNotify:
+      'Kommando für Meldungen (leer für keins; Argumente mit Leerzeichen in \'…\' oder "…" setzen): ',
+    unclosedQuote: (answer: string) => `Nicht geschlossenes Anführungszeichen in: ${answer}`,
+    unclosedQuoteHint:
+      'Das Anführungszeichen schließen oder weglassen, wenn das Argument keine Leerzeichen hat',
     confirmSuffix: ' [j/N] ',
     orderPlaced: (kind: string, ref: string) => `Auftrag erteilt: ${kind} ${ref}`,
     orderExists: (kind: string, ref: string) => `Auftrag läuft schon: ${kind} ${ref}`,
