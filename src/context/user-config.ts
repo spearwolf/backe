@@ -163,7 +163,11 @@ function removeProperty(text: string, props: readonly Node[], prop: Node): strin
  * Wendet einen Edit an und ändert nur die betroffene Stelle: Einrückung und Zeilenende
  * werden aus der Datei übernommen, ein Kommentar hinter der Vorgänger-Property bleibt dort.
  */
-function applyConfigEdit(text: string, path: readonly (string | number)[], value: unknown): string {
+export function applyConfigEdit(
+  text: string,
+  path: readonly (string | number)[],
+  value: unknown,
+): string {
   const style = detectStyle(text);
   let node = parseTree(text, [], { allowTrailingComma: true });
   for (const [i, segment] of path.entries()) {

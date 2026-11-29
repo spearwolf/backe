@@ -1,0 +1,74 @@
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
+import type { BackeError } from '../core/errors.ts';
+import { readLoopConfig } from './config.ts';
+import { updateLoopConfig } from './config-write.ts';
+
+const COMMENTED = `// Host-Config der Backstube
+{
+  // wer die Rückfragen bekommt
+  "human": "spw", // der Mensch
+  /* Slots */
+  "slots": ["bs-w1"]
+}
+`;
+
+test('without a file one is created that readLoopConfig reads, creating the directory', async () => {
+  const file = join(await tempDir(), 'loop', 'demo', 'config.jsonc');
+  const config = await updateLoopConfig(file, [{ path: ['human'], value: 'spw' }]);
+  expect(config.human).toBe('spw');
+  expect(await readLoopConfig(file)).toEqual(config);
+});
+
+test('adding a repo keeps every other byte and comment', async () => {
+  const file = join(await tempDir(), 'config.jsonc');
+  await writeFile(file, COMMENTED);
+  await updateLoopConfig(file, [{ path: ['repos', 'webapp'], value: { verify: ['pnpm test'] } }]);
+  const after = await readFile(file, 'utf8');
+  // Alles bis zum Ende der letzten Property bleibt byte-gleich, danach folgt nur der neue Block.
+  const keep = COMMENTED.slice(0, COMMENTED.indexOf('["bs-w1"]') + '["bs-w1"]'.length);
+  expect(after.startsWith(keep)).toBe(true);
+  expect(after.slice(keep.length)).toBe(
+    ',\n  "repos": {\n    "webapp": {\n      "verify": [\n        "pnpm test"\n      ]\n    }\n  }\n}\n',
+  );
+  for (const comment of [
+    '// Host-Config der Backstube',
+    '// wer die Rückfragen bekommt',
+    '// der Mensch',
+    '/* Slots */',
+  ])
+    expect(after).toContain(comment);
+  expect((await readLoopConfig(file))?.repos.webapp?.verify).toEqual(['pnpm test']);
+});
+
+test('a set that violates the schema throws validation and leaves the file untouched', async () => {
+  const file = join(await tempDir(), 'config.jsonc');
+  await writeFile(file, COMMENTED);
+  const error = await updateLoopConfig(file, [{ path: ['slots'], value: [] }]).then(
+    () => undefined,
+    (e: unknown) => e as BackeError,
+  );
+  expect(error?.code).toBe('validation');
+  expect(await readFile(file, 'utf8')).toBe(COMMENTED);
+});
+
+test('a violating set on a missing file creates nothing', async () => {
+  const dir = await tempDir();
+  const file = join(dir, 'config.jsonc');
+  await expect(updateLoopConfig(file, [{ path: ['slots'], value: [] }])).rejects.toMatchObject({
+    code: 'validation',
+  });
+  expect(await readdir(dir)).toEqual([]);
+});
+
+test('several sets land in one write and leave no temp file behind', async () => {
+  const dir = await tempDir();
+  const file = join(dir, 'config.jsonc');
+  await updateLoopConfig(file, [
+    { path: ['human'], value: 'spw' },
+    { path: ['repos', 'api'], value: {} },
+  ]);
+  expect((await readLoopConfig(file))?.repos).toHaveProperty('api');
+  expect(await readdir(dir)).toEqual(['config.jsonc']);
+});
