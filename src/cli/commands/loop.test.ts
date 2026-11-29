@@ -1,8 +1,14 @@
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { catchErrAsync } from '../../../test/helpers/catch.ts';
 import { revParse, testBacklog } from '../../../test/helpers/git.ts';
 import { setLocale } from '../../i18n/locale.ts';
 import { holdText } from '../../loop/backlog-texts.ts';
 import type { Preview, PreviewItem } from '../../loop/index.ts';
+import { loopPaths } from '../../loop/paths.ts';
+import { createIssue } from '../../services/issues.ts';
+import { createSprint } from '../../services/sprints.ts';
 import type { CliIo } from '../io.ts';
 import type { CommandEnv } from '../options.ts';
 import { run } from '../run.ts';
@@ -134,6 +140,74 @@ test('an abort at a setup question ends backe loop init with 130, without an err
 
   expect(stderr.trim()).toBe('');
   expect(await revParse(b.root, 'HEAD')).toBe(head);
+});
+
+/**
+ * Ein Backlog mit `config.jsonc` und Sprint `s1`, dessen Issue einen unbekannten Workflow hat: Die
+ * Vorschau von `start` zeigt ein Hindernis. Dazu eine Fake-Ein- und Ausgabe mit Terminal.
+ */
+async function withObstacle(argv: string[], answers: string[]) {
+  const b = await testBacklog();
+  const ctx = await b.context();
+  await createSprint(ctx, { slug: 's1' });
+  await createIssue(ctx, {
+    title: 'Bake',
+    state: 'todo',
+    sprints: ['s1'],
+    props: ['backstube.workflow=nope'],
+  });
+  const paths = loopPaths(b.homes, ctx.backlog.value);
+  await mkdir(dirname(paths.config), { recursive: true });
+  await writeFile(
+    paths.config,
+    JSON.stringify({
+      human: b.handle,
+      harness: 'fake',
+      harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+    }),
+  );
+  const out = { stdout: '', stderr: '' };
+  const f = fake(answers);
+  const io: CliIo = {
+    ...f.io,
+    argv,
+    env: { ...b.env, BACKE_USER: b.handle },
+    cwd: b.root,
+    stdout: (x) => {
+      out.stdout += x;
+    },
+    stderr: (x) => {
+      out.stderr += x;
+    },
+  };
+  return { io, out, questions: f.questions, paths };
+}
+
+test('a declined order at the obstacle question places nothing and exits with 0', async () => {
+  const { io, out, questions, paths } = await withObstacle(['loop', 'start', 's1'], ['n']);
+
+  expect(await run(io)).toBe(0);
+
+  expect(questions).toEqual(['Issues that would go on hold: 1. Place the order anyway? [y/N] ']);
+  expect(out.stdout.trimEnd().split('\n').at(-1)).toBe(m.orderDeclined);
+  expect(existsSync(paths.stateDb)).toBe(false);
+});
+
+test('--format json never asks: obstacles without -y are usage with a hint on -y', async () => {
+  const { io, out, questions, paths } = await withObstacle(
+    ['loop', 'start', 's1', '--format', 'json'],
+    [],
+  );
+
+  expect(await run(io)).toBe(2);
+
+  expect(questions).toEqual([]);
+  expect(JSON.parse(out.stderr).error).toMatchObject({
+    code: 'usage',
+    hint: expect.stringContaining('-y'),
+  });
+  expect(out.stdout).toBe('');
+  expect(existsSync(paths.stateDb)).toBe(false);
 });
 
 const preview: Preview = {
@@ -299,5 +373,11 @@ describe('startUi', () => {
     const { io } = fake([]);
     const env = { io: { ...io, stdinIsTTY, isTTY }, format: 'text' } as unknown as CommandEnv;
     expect(startUi(env, holdText).tty).toBe(tty);
+  });
+
+  test('--format json never asks, even in a terminal', () => {
+    const { io } = fake([]);
+    const env = { io, format: 'json' } as unknown as CommandEnv;
+    expect(startUi(env, holdText).tty).toBe(false);
   });
 });

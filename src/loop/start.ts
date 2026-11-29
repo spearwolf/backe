@@ -1,8 +1,8 @@
 /**
  * `backe loop start`, `run` und `stop` nach `backstube.md §2.3.1`: Einrichtung beim ersten Start
  * (§2.3.2), Vorschau mit Rückfrage bei Hindernissen, Auftrag in `state.db`, dann Übergabe an eine
- * laufende Instanz oder die Schleife im Vordergrund. Ein Terminal gibt es nur, wenn `ui.tty` es
- * sagt; ohne eines richtet nichts ein und fragt nichts.
+ * laufende Instanz oder die Schleife im Vordergrund. Fragen darf `start` nur, wenn `ui.tty` es
+ * sagt; sonst richtet nichts ein und fragt nichts.
  */
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
@@ -51,7 +51,10 @@ import { m } from './start.messages.ts';
 import { resolveWorkflows } from './workflows.ts';
 
 export type StartUi = SetupAsk & {
-  /** Ein Terminal ist da (`io.stdinIsTTY && io.isTTY`): Einrichtung und Rückfrage sind möglich. */
+  /**
+   * Fragen sind möglich: Ein Terminal ist da (`io.stdinIsTTY && io.isTTY`), und die Ausgabe ist
+   * Text. Nur dann richtet `start` ein und fragt bei Hindernissen nach.
+   */
   tty: boolean;
   showPreview(p: Preview): void;
   showSetup(s: SetupStep): void;
@@ -216,12 +219,12 @@ async function loop(
 
 /**
  * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, bei fehlender Config oder neuen
- * Repos einrichten (nur mit Terminal, nie bei `dryRun`), Vorschau zeigen, bei Hindernissen
- * nachfragen (`yes` nimmt an; ohne Terminal ist es `usage`), Auftrag ablegen; ist `signal` bis
+ * Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau zeigen, bei Hindernissen
+ * nachfragen (`yes` nimmt an; ohne `ui.tty` ist es `usage`), Auftrag ablegen; ist `signal` bis
  * dahin abgebrochen, wirft `start` dessen `AbortError`, und kein Auftrag entsteht. Läuft eine
- * Instanz, übernimmt sie ihn; sonst läuft die Schleife im Vordergrund, bis `foregroundDone`
- * passt oder `signal` abbricht. Die Datenbank ist nur für Instanz-Prüfung und
- * Auftrag offen, nicht während der Schleife.
+ * Instanz, auch eine, die erst nach der Prüfung startet, übernimmt sie ihn; sonst läuft die
+ * Schleife im Vordergrund, bis `foregroundDone` passt oder `signal` abbricht. Die Datenbank ist
+ * nur für Vorschau, Instanz-Prüfung und Auftrag offen, nicht während der Schleife.
  */
 export async function startOrder(input: StartInput): Promise<StartOutcome> {
   const { ctx, args, ui } = input;

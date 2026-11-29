@@ -192,11 +192,14 @@ function showTick(env: CommandEnv, r: TickResult): void {
   env.out(lines(actionLines(r.actions.map(actionRow))));
 }
 
-/** Die Oberfläche von `start`: Fortschritt nur im Text-Modus, JSON bleibt dem Ergebnis vorbehalten. */
+/**
+ * Die Oberfläche von `start`: Fortschritt nur im Text-Modus, JSON bleibt dem Ergebnis vorbehalten.
+ * Mit `--format json` fragt `start` nie, auch nicht im Terminal: Es verhält sich wie ohne eines.
+ */
 export function startUi(env: CommandEnv, hold: HoldText): StartUi {
   return {
     ...setupAsk(env.io),
-    tty: env.io.stdinIsTTY && env.io.isTTY,
+    tty: env.format === 'text' && env.io.stdinIsTTY && env.io.isTTY,
     showPreview: (p) => {
       if (env.format === 'text') env.out(lines(previewLines(p, hold)));
     },
