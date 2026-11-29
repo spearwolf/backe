@@ -1,8 +1,15 @@
-import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { catchErr, catchErrAsync } from '../../test/helpers/catch.ts';
 import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { type IssueListQuery, listIssues } from './issue-list.ts';
+import { normalizeStates, openSnapshot } from './read.ts';
 import { executeWrite } from './write.ts';
+
+// Durchreichender Spy: zeigt, ob `listIssues` das Backlog lädt, bevor es die Eingabe ablehnt.
+vi.mock('./read.ts', async (original) => {
+  const mod = await original<typeof import('./read.ts')>();
+  return { ...mod, openSnapshot: vi.fn(mod.openSnapshot) };
+});
 
 let b: TestBacklog;
 let ctx: ResolvedContext;
@@ -128,6 +135,21 @@ test('the default hides settled issues', async () => {
   expect((await catchErrAsync(() => listIssues(ctx, { states: ['nope'] }))).code).toBe(
     'validation',
   );
+});
+
+test('invalid states are rejected before the backlog is loaded, also without a working copy', async () => {
+  const expected = catchErr(() => normalizeStates(['nope']));
+  const noCopy = { ...ctx, backlog: { ...ctx.backlog, root: undefined } } as ResolvedContext;
+  vi.mocked(openSnapshot).mockClear();
+
+  for (const c of [ctx, noCopy]) {
+    const err = await catchErrAsync(() => listIssues(c, { states: ['nope'] }));
+    expect({ code: err.code, message: err.message }).toEqual({
+      code: 'validation',
+      message: expected.message,
+    });
+  }
+  expect(vi.mocked(openSnapshot)).not.toHaveBeenCalled();
 });
 
 test('values within a flag are or, flags are and', async () => {

@@ -4,6 +4,7 @@
  */
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
+import type { State } from '../core/state.ts';
 import { type SelectedIssue, selectIssues } from '../ops/issue-query.ts';
 import { checkPropFilter, parsePropFilter } from '../ops/props.ts';
 import type { BacklogSnapshot, Problem } from '../store/snapshot.ts';
@@ -58,12 +59,15 @@ export async function listIssues(
   ctx: ResolvedContext,
   q: IssueListQuery,
 ): Promise<IssueListResult> {
-  checkListQuery(q);
+  // Die Eingabe zuerst: Ein falsches `--state` ist `validation`, auch ohne Arbeitskopie, und
+  // kostet kein Laden des Backlogs.
+  const states = checkListQuery(q);
   const { snapshot } = await openSnapshot(ctx);
-  return listIssuesIn(ctx, snapshot, q);
+  return selectListed(ctx, snapshot, q, states);
 }
 
-function checkListQuery(q: IssueListQuery): void {
+/** Prüft die Anfrage ohne Backlog; liefert die normalisierten States. */
+function checkListQuery(q: IssueListQuery): State[] | 'all' | undefined {
   if (q.parent !== undefined && q.topLevel === true) {
     throw new BackeError('usage', m.parentAndTopLevelExclusive);
   }
@@ -72,6 +76,7 @@ function checkListQuery(q: IssueListQuery): void {
       hint: m.limitExpects,
     });
   }
+  return q.states === undefined ? undefined : normalizeStates(q.states);
 }
 
 /**
@@ -83,9 +88,16 @@ export function listIssuesIn(
   s: BacklogSnapshot,
   q: IssueListQuery,
 ): IssueListResult {
-  checkListQuery(q);
-  const states = q.states === undefined ? undefined : normalizeStates(q.states);
+  return selectListed(ctx, s, q, checkListQuery(q));
+}
 
+/** Filtert `s` nach der geprüften Anfrage `q` mit ihren normalisierten `states`. */
+function selectListed(
+  ctx: ResolvedContext,
+  s: BacklogSnapshot,
+  q: IssueListQuery,
+  states: State[] | 'all' | undefined,
+): IssueListResult {
   const assignee =
     q.assignee === undefined || q.assignee === 'none' ? q.assignee : resolveHandle(ctx, q.assignee);
   const creator = q.creator === undefined ? undefined : resolveHandle(ctx, q.creator);

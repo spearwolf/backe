@@ -2,10 +2,11 @@
  * Loop-Zustand für den Event-Stream von `backe ui` (`ui.md` §2.4.1 Punkt 6, §2.4.3): ein flacher
  * Watch auf `<BACKE_HOME>/loop/<backlog>/`, eine gehaltene lesende Verbindung, die nur
  * `PRAGMA data_version` fragt, und das Lesemodell der Backstube (`backstube.md` §2.14), gelesen
- * erst, wenn sich etwas geändert hat, über den Backlog-Snapshot, den der Server ohnehin hält. Wie in `live.ts` setzen Anlässe nur Flags und Timer; eine
- * einzige Schleife liest nacheinander. Kein Lesefehler verlässt die Watch: Der letzte Stand bleibt,
- * und der nächste Anlass liest erneut. SQL und Schema bleiben in `src/loop/` (ADR-003); geladen
- * wird es nur per `await import()`, damit `node:sqlite` aus `cli.js` draußen bleibt.
+ * erst, wenn sich etwas geändert hat, über den Backlog-Snapshot, den der Server ohnehin hält. Wie
+ * in `live.ts` setzen Anlässe nur Flags und Timer; eine einzige Schleife liest nacheinander. Kein
+ * Lesefehler verlässt die Watch: Der letzte Stand bleibt, und der nächste Anlass liest erneut. SQL
+ * und Schema bleiben in `src/loop/` (ADR-003); geladen wird es nur per `await import()`, damit
+ * `node:sqlite` aus `cli.js` draußen bleibt.
  */
 import { statSync } from 'node:fs';
 import type { LockOptions } from '../context/lock.ts';
