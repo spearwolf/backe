@@ -24,6 +24,30 @@ function render(value: unknown, indent: string, style: Style): string {
   return JSON.stringify(value, null, style.unit).replace(/\n/g, style.eol + indent);
 }
 
+/** Trennzeichen eines einzeiligen Objekts: nach `:`, nach `,` und innen an den Klammern. */
+type Inline = { colon: string; comma: string; pad: string };
+
+/** Liest den Stil am Objekt selbst ab: Abstand nach dem letzten Key und hinter `{`. */
+function inlineStyle(text: string, obj: Node, last: Node): Inline {
+  const [keyNode, valueNode] = last.children as [Node, Node];
+  const spaced = (s: string) => /[ \t]/.test(s);
+  const colon = spaced(text.slice(keyNode.offset + keyNode.length, valueNode.offset));
+  const pad = spaced(text[obj.offset + 1] ?? '');
+  return { colon: colon ? ': ' : ':', comma: colon || pad ? ', ' : ',', pad: pad ? ' ' : '' };
+}
+
+/** Einzeilige Darstellung eines JSON-Werts im Stil `s`; `undefined`-Keys fallen wie bei JSON weg. */
+function renderInline(value: unknown, s: Inline): string {
+  if (Array.isArray(value)) return `[${value.map((v) => renderInline(v, s)).join(s.comma)}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value).filter(([, v]) => v !== undefined);
+    if (entries.length === 0) return '{}';
+    const body = entries.map(([k, v]) => `${JSON.stringify(k)}${s.colon}${renderInline(v, s)}`);
+    return `{${s.pad}${body.join(s.comma)}${s.pad}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
 function skipBlanks(text: string, from: number): number {
   let i = from;
   while (text[i] === ' ' || text[i] === '\t') i++;
@@ -82,10 +106,13 @@ function insertProperty(
       content: `${style.eol}${indent}${propText(indent)}${comma ? ',' : ''}`,
     });
   } else {
+    const inline = inlineStyle(text, obj, last);
+    const gap = inline.comma.slice(1);
+    const prop = `${JSON.stringify(key)}${inline.colon}${renderInline(value, inline)}`;
     edits.push({
       offset: anchor,
       length: 0,
-      content: `${comma ? '' : ','} ${propText('')}${comma ? ',' : ''}`,
+      content: `${comma ? '' : ','}${gap}${prop}${comma ? ',' : ''}`,
     });
   }
   if (multiline && !comma) edits.push({ offset: lastEnd, length: 0, content: ',' });
