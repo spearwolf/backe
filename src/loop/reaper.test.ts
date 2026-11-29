@@ -36,6 +36,7 @@ const spec = (run: string): SpawnSpec => ({
   addDirs: [],
   env: {},
   mcpServers: [],
+  allow: [],
 });
 
 function run(issue: string, handle: string, status: 'running' | 'done' = 'running') {

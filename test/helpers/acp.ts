@@ -19,7 +19,12 @@ export type FakeTurn = {
   mcp?: { server: string; tool: string; args: object }[];
   /** `sleep`: ein `sleep 3600` in der Prozessgruppe des Fake, seine PID steht im Record. */
   child?: 'sleep' | 'none';
-  /** SIGTERM wird ignoriert (für den SIGKILL-Pfad der Runtime). */
+  /**
+   * FIFO (etwa aus `lifeline`), die das `sleep`-Kind als stdout offen hält; der Fake schreibt die
+   * PID des Kinds hinein. So sieht ein Test dessen Ende als Ereignis.
+   */
+  childLifeline?: string;
+  /** SIGTERM und das Ende von stdin werden ignoriert (für den SIGKILL-Pfad der Runtime). */
   ignoreSigterm?: boolean;
   /** `mid_turn`: Prozess endet vor der Antwort auf `session/prompt`; `after_turn`: danach. */
   exit?: 'after_turn' | 'mid_turn' | 'never';

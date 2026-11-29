@@ -34,6 +34,10 @@ const HarnessSchema = z.strictObject({
   allow: z.array(z.string()).optional(),
   context: z.array(z.string()).optional(),
   project_mcp: z.boolean().optional(),
+  /** Permission-Modus, den die Backstube per `session/set_mode` setzt (`backstube.md §2.11.2`). */
+  mode: z.string().min(1).default('default'),
+  /** Geht unverändert als `_meta` an `session/new`. */
+  session_meta: z.record(z.string(), z.unknown()).optional(),
 });
 
 const RepoSchema = z.strictObject({

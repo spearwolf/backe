@@ -887,6 +887,7 @@ describe('run bookkeeping', () => {
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     const live = runRow(id, { handle });
     const dead = runRow(id, { handle: 'gone' });
@@ -932,6 +933,7 @@ describe('run bookkeeping', () => {
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     const r2 = runRow(stalled, { handle });
     const d = deps();

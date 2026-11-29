@@ -14,6 +14,7 @@ const spec = (slot = 'bs-w1'): SpawnSpec => ({
   addDirs: [],
   env: {},
   mcpServers: [],
+  allow: [],
 });
 
 let step: FakeStep;

@@ -117,7 +117,7 @@ test('a fresh backlog gets roles, properties, repos, harness and notify in one c
   const written = await readLoopConfig(configFile());
   expect(written).toEqual(config);
   expect(config.human).toBe('spw');
-  expect(config.harnesses['claude-acp']).toEqual({ runtime: 'acp', command: ACP });
+  expect(config.harnesses['claude-acp']).toEqual({ runtime: 'acp', command: ACP, mode: 'default' });
   expect(config.notify).toEqual({ command: NTFY });
   expect(config.repos.webapp).toMatchObject({
     verify: ['pnpm run lint', 'pnpm run test'],

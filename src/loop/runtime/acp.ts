@@ -1,0 +1,361 @@
+/**
+ * Runtime `acp` der Worker (`backstube.md §2.11.2`): je Run ein Agent-Prozess in eigener
+ * Prozessgruppe, ACP über stdio, Permission-Antworten nach der Allowlist und genau ein Folge-Prompt.
+ * Beendet wird immer die ganze Gruppe, damit Test-Runner und Dev-Server des Agents mit verschwinden:
+ * `SIGTERM`, nach der Frist `SIGKILL` (§2.9.4).
+ */
+import { type ChildProcessByStdio, execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { closeSync, openSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
+import { promisify } from 'node:util';
+import pkg from '../../../package.json' with { type: 'json' };
+import { lockHolderLive } from '../../context/lock.ts';
+import type { PhaseStatus } from '../issue-view.ts';
+import { m } from './acp.messages.ts';
+import { answer, decide, viewOf } from './allow.ts';
+import { RpcPeer } from './jsonrpc.ts';
+import type { HarnessRuntime, RuntimeEvent, SpawnSpec } from './types.ts';
+
+/** Der Folge-Prompt aus §2.11.2, wie der Start-Prompt fest englisch. */
+export const FOLLOW_UP_PROMPT =
+  'Finish the phase according to the backstube-worker contract, or report failed.';
+
+/** Frist zwischen `SIGTERM` und `SIGKILL` (§2.9.4). */
+const GRACE_MS = 30_000;
+
+/** Was die Runtime aus `harnesses.<name>` braucht. */
+export type AcpHarness = { command: string[]; mode?: string; sessionMeta?: unknown };
+
+export type AcpDeps = {
+  harness(name: string): AcpHarness;
+  /** `backstube.status` des Issues nach einem Turn; `undefined`, wenn nicht lesbar. */
+  phaseStatus(spec: SpawnSpec): Promise<PhaseStatus | undefined>;
+  report(e: RuntimeEvent): void;
+  /** Verzeichnis für `<run>.log` mit dem stderr des Agents. */
+  logs: string;
+  graceMs?: number;
+  now?: () => Date;
+  /** Ausgabe von `ps -A -o pid=,pgid=`. */
+  ps?: () => Promise<string>;
+  /** Boot-Zeitpunkt in ms seit Epoch; Default wie in `lockHolderLive`. */
+  bootTime?: number;
+};
+
+type Session = {
+  handle: string;
+  pgid: number;
+  spec: SpawnSpec;
+  child: ChildProcessByStdio<Writable, Readable, null>;
+  exited: boolean;
+  /** Die Runtime beendet die Session; ein Protokollfehler danach ist kein Fehlschlag mehr. */
+  stopping: boolean;
+  activity?: Date;
+};
+
+type Option = { optionId: string; kind: string };
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const isOption = (v: unknown): v is Option =>
+  isRecord(v) && typeof v.optionId === 'string' && typeof v.kind === 'string';
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+const execFileAsync = promisify(execFile);
+
+async function psGroups(): Promise<string> {
+  const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,pgid=']);
+  return stdout;
+}
+
+/** Die PGIDs aus der Ausgabe von `ps -A -o pid=,pgid=`. */
+function groupsOf(text: string): Set<number> {
+  const groups = new Set<number>();
+  for (const line of text.split('\n')) {
+    const pgid = Number(line.trim().split(/\s+/)[1]);
+    if (Number.isInteger(pgid)) groups.add(pgid);
+  }
+  return groups;
+}
+
+/** `acp:<pgid>:<started_ms>`; PGID 0 und 1 träfen die eigene Gruppe bzw. jeden Prozess. */
+function parseHandle(handle: string): { pgid: number; started: number } | undefined {
+  const match = /^acp:(\d+):(\d+)$/.exec(handle);
+  const pgid = Number(match?.[1]);
+  return match && pgid > 1 ? { pgid, started: Number(match[2]) } : undefined;
+}
+
+/** Signal an die ganze Gruppe; eine leere oder fremde Gruppe (ESRCH, EPERM) ist kein Fehler. */
+function signal(pgid: number, sig: NodeJS.Signals): void {
+  try {
+    process.kill(-pgid, sig);
+  } catch {
+    // Nichts mehr zu beenden, oder die Gruppe gehört nicht uns.
+  }
+}
+
+/** Zustand des gewünschten Modus im Angebot von `session/new`. */
+function modeState(modes: unknown, id: string): 'set' | 'active' | 'not_offered' {
+  const offer = isRecord(modes) ? modes : {};
+  const offered =
+    Array.isArray(offer.availableModes) &&
+    offer.availableModes.some((mode) => isRecord(mode) && mode.id === id);
+  if (!offered) return 'not_offered';
+  return offer.currentModeId === id ? 'active' : 'set';
+}
+
+export class AcpRuntime implements HarnessRuntime {
+  private readonly deps: AcpDeps;
+  private readonly sessions = new Map<string, Session>();
+  private readonly listeners = new Set<(handle: string) => void>();
+  /** Gruppen, deren `SIGKILL`-Frist läuft. */
+  private readonly grace = new Set<number>();
+
+  constructor(deps: AcpDeps) {
+    this.deps = deps;
+  }
+
+  /**
+   * Startet den Agent-Prozess und liefert den Handle, sobald der Prozess läuft; Handshake und Turns
+   * laufen danach in `drive`. Scheitert der Start selbst, wirft `spawn`.
+   */
+  async spawn(spec: SpawnSpec): Promise<string> {
+    const harness = this.deps.harness(spec.harness);
+    const [bin, ...args] = harness.command;
+    if (bin === undefined) throw new Error(m.noCommand(spec.harness));
+    await mkdir(this.deps.logs, { recursive: true });
+    // Synchron geöffnet und geschlossen: Zwischen `spawn` und der Rückgabe des Handles darf kein
+    // I/O-Schritt liegen, sonst könnte ein Prozessende vor dem Handle beim Aufrufer ankommen.
+    const log = openSync(join(this.deps.logs, `${spec.run}.log`), 'a');
+    let child: ChildProcessByStdio<Writable, Readable, null>;
+    try {
+      // Die Overloads von `spawn` kennen einen Dateideskriptor als stderr nicht; stdin und stdout
+      // sind Pipes, stderr ist für den Elternprozess `null`.
+      child = spawn(bin, args, {
+        cwd: spec.cwd,
+        env: { ...process.env, ...spec.env },
+        detached: true,
+        stdio: ['pipe', 'pipe', log],
+      }) as ChildProcessByStdio<Writable, Readable, null>;
+    } finally {
+      closeSync(log);
+    }
+    const pid = child.pid;
+    if (pid === undefined) {
+      const [error] = await once(child, 'error');
+      throw new Error(m.startFailed(spec.harness, bin, errorText(error)));
+    }
+    // Spätere Fehler (etwa ein Signal an einen toten Prozess) dürfen nicht als Event hochkommen.
+    child.on('error', () => undefined);
+    const handle = `acp:${pid}:${this.now().getTime()}`;
+    const session: Session = { handle, pgid: pid, spec, child, exited: false, stopping: false };
+    this.sessions.set(handle, session);
+    child.once('exit', () => {
+      session.exited = true;
+      for (const listener of [...this.listeners]) listener(handle);
+    });
+    const peer = new RpcPeer(child.stdout, child.stdin);
+    peer.onNotification('session/update', () => {
+      session.activity = this.now();
+    });
+    peer.onRequest('session/request_permission', async (params) =>
+      this.permission(session, params),
+    );
+    void this.drive(session, peer, harness);
+    return handle;
+  }
+
+  /** Eigener Handle: Prozess läuft. Fremder: nach dem Boot gestartet und Gruppe mit Mitgliedern. */
+  async alive(handle: string): Promise<boolean> {
+    const own = this.sessions.get(handle);
+    if (own) return !own.exited;
+    const parsed = parseHandle(handle);
+    if (!parsed) return false;
+    const groups = groupsOf(await this.ps());
+    return lockHolderLive(
+      { pid: parsed.pgid, time: parsed.started },
+      { isAlive: (pgid) => groups.has(pgid), bootTime: this.deps.bootTime },
+    );
+  }
+
+  /** Beendet die Gruppe; ein fremder Handle nur, wenn `alive` ihn für lebend hält. */
+  async kill(handle: string): Promise<void> {
+    const own = this.sessions.get(handle);
+    if (own) return this.end(own);
+    const parsed = parseHandle(handle);
+    if (!parsed) return;
+    await this.stop(parsed.pgid, () => this.alive(handle));
+  }
+
+  link(_handle: string): string | undefined {
+    return undefined;
+  }
+
+  async list(): Promise<string[]> {
+    return [...this.sessions.values()].filter((s) => !s.exited).map((s) => s.handle);
+  }
+
+  onExit(listener: (handle: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** Zeit des letzten `session/update`; der Inhalt wird nicht ausgewertet (§2.11.2). */
+  activity(handle: string): Date | undefined {
+    return this.sessions.get(handle)?.activity;
+  }
+
+  private now(): Date {
+    return (this.deps.now ?? (() => new Date()))();
+  }
+
+  private ps(): Promise<string> {
+    return (this.deps.ps ?? psGroups)();
+  }
+
+  /** Das Journal darf eine Session nie abbrechen: Fehler des Reporters bleiben hier. */
+  private report(e: RuntimeEvent): void {
+    try {
+      this.deps.report(e);
+    } catch {
+      // Ein verlorener Journal-Eintrag wiegt weniger als eine abgebrochene Session.
+    }
+  }
+
+  private permission(s: Session, params: unknown) {
+    const view = viewOf(params);
+    const decision = decide(view, {
+      allow: s.spec.allow,
+      cwd: s.spec.cwd,
+      addDirs: s.spec.addDirs,
+    });
+    if (!decision.allow) {
+      this.report({
+        run: s.spec.run,
+        kind: 'permission',
+        status: 'skipped',
+        payload: { view, reason: decision.reason },
+      });
+    }
+    const options = isRecord(params) && Array.isArray(params.options) ? params.options : [];
+    return answer(options.filter(isOption), decision.allow);
+  }
+
+  /** Der ganze Ablauf einer Session; lehnt nie ab und endet immer mit beendeter Gruppe. */
+  private async drive(s: Session, peer: RpcPeer, harness: AcpHarness): Promise<void> {
+    try {
+      await this.converse(s, peer, harness);
+    } catch (error) {
+      if (!s.stopping) {
+        this.report({
+          run: s.spec.run,
+          kind: 'turn_end',
+          status: 'failed',
+          payload: { reason: 'error', message: errorText(error) },
+        });
+      }
+    }
+    await this.end(s);
+  }
+
+  private async converse(s: Session, peer: RpcPeer, harness: AcpHarness): Promise<void> {
+    const { spec } = s;
+    const init = await peer.request<{
+      agentCapabilities?: { sessionCapabilities?: { additionalDirectories?: unknown } };
+    }>('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: { name: 'backe', version: pkg.version },
+    });
+    const dirs = init.agentCapabilities?.sessionCapabilities?.additionalDirectories !== undefined;
+    const created = await peer.request<{ sessionId: string; modes?: unknown }>('session/new', {
+      cwd: spec.cwd,
+      mcpServers: spec.mcpServers.map((server) => ({
+        name: server.name,
+        command: server.command[0],
+        args: server.command.slice(1),
+        env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+      })),
+      ...(dirs ? { additionalDirectories: spec.addDirs } : {}),
+      ...(harness.sessionMeta === undefined ? {} : { _meta: harness.sessionMeta }),
+    });
+    const { sessionId } = created;
+    const mode =
+      harness.mode === undefined
+        ? undefined
+        : { id: harness.mode, state: modeState(created.modes, harness.mode) };
+    if (mode?.state === 'set') {
+      await peer.request('session/set_mode', { sessionId, modeId: mode.id });
+    }
+    this.report({
+      run: spec.run,
+      kind: 'session',
+      status: 'succeeded',
+      payload: {
+        handle: s.handle,
+        session_id: sessionId,
+        ...(mode ? { mode } : {}),
+        additional_directories:
+          spec.addDirs.length === 0 ? 'none' : dirs ? 'passed' : 'not_supported',
+      },
+    });
+    const prompt = (text: string) =>
+      peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+    await prompt(spec.prompt);
+    if ((await this.deps.phaseStatus(spec)) !== 'running') return;
+    this.report({
+      run: spec.run,
+      kind: 'follow_up',
+      status: 'succeeded',
+      payload: { status: 'running' },
+    });
+    await prompt(FOLLOW_UP_PROMPT);
+    if ((await this.deps.phaseStatus(spec)) === 'running') {
+      this.report({
+        run: spec.run,
+        kind: 'turn_end',
+        status: 'failed',
+        payload: { reason: 'still_running' },
+      });
+    }
+  }
+
+  /**
+   * Beendet eine eigene Session: stdin zu, dann die Gruppe. Ist der Agent schon tot, zählt nur,
+   * ob seine Gruppe laut `ps` noch Mitglieder hat. Lehnt nie ab.
+   */
+  private async end(s: Session): Promise<void> {
+    s.stopping = true;
+    s.child.stdin.end();
+    await this.stop(s.pgid, async () => !s.exited || groupsOf(await this.ps()).has(s.pgid));
+  }
+
+  /**
+   * `SIGTERM` an die Gruppe, nach der Frist `SIGKILL`, beides nur, solange `there` die Gruppe für
+   * lebend hält; scheitert die Prüfung, wird nicht signalisiert. Der Timer hält den Prozess nicht
+   * am Leben: Endet die Backstube vorher, räumt der Reaper beim nächsten Start ab (§2.9.4).
+   */
+  private async stop(pgid: number, there: () => Promise<boolean>): Promise<void> {
+    if (!(await there().catch(() => false))) return;
+    signal(pgid, 'SIGTERM');
+    if (this.grace.has(pgid)) return;
+    this.grace.add(pgid);
+    const timer = setTimeout(() => {
+      this.grace.delete(pgid);
+      void there().then(
+        (yes) => {
+          if (yes) signal(pgid, 'SIGKILL');
+        },
+        () => undefined,
+      );
+    }, this.deps.graceMs ?? GRACE_MS);
+    timer.unref();
+  }
+}

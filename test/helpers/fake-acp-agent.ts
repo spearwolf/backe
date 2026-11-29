@@ -5,7 +5,7 @@
  * Record. Nur erasable TypeScript-Syntax, damit Node die Datei direkt ausführt.
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { RpcPeer } from '../../src/loop/runtime/jsonrpc.ts';
@@ -31,6 +31,7 @@ type McpServerSpec = {
 const peer = new RpcPeer(process.stdin, process.stdout);
 let mcpServers: McpServerSpec[] = [];
 let turn = 0;
+let stubborn = false;
 
 /** Registriert einen Request-Handler, der Params und Ergebnis protokolliert. */
 const handle = (method: string, fn: (params: never) => unknown): void => {
@@ -147,7 +148,12 @@ async function runPrompt(raw: unknown): Promise<unknown> {
   const t: FakeTurn = script.turns[turn] ?? {};
   const callNo = turn++;
   const { sessionId } = params;
-  if (t.ignoreSigterm) process.on('SIGTERM', () => undefined);
+  if (t.ignoreSigterm) {
+    process.on('SIGTERM', () => undefined);
+    // Auch das Ende von stdin beendet ihn nicht mehr; ohne offene Leitung hielte ihn sonst nichts.
+    stubborn = true;
+    setInterval(() => undefined, 1 << 30);
+  }
   for (let i = 0; i < (t.updates ?? 0); i++) {
     peer.notify('session/update', {
       sessionId,
@@ -158,8 +164,13 @@ async function runPrompt(raw: unknown): Promise<unknown> {
     });
   }
   if (t.child === 'sleep') {
-    const child = spawn('sleep', ['3600'], { stdio: 'ignore' });
+    const out = t.childLifeline === undefined ? 'ignore' : openSync(t.childLifeline, 'w');
+    const child = spawn('sleep', ['3600'], { stdio: ['ignore', out, 'ignore'] });
     child.unref();
+    if (typeof out === 'number') {
+      writeSync(out, `${child.pid}\n`);
+      closeSync(out);
+    }
     record('child', { pid: child.pid });
   }
   for (const [i, p] of (t.permissions ?? []).entries()) {
@@ -191,4 +202,6 @@ async function runPrompt(raw: unknown): Promise<unknown> {
 }
 
 // Schließt der Client die Leitung, endet der Agent; sonst hielte ihn nichts am Leben.
-void peer.closed.then(() => process.exit(0));
+void peer.closed.then(() => {
+  if (!stubborn) process.exit(0);
+});

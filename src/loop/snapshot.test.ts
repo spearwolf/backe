@@ -149,6 +149,7 @@ describe('buildSnapshot', () => {
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     const livingRun = run(issue, alive);
     const deadRun = run(issue, 'gone');

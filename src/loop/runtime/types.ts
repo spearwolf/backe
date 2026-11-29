@@ -14,6 +14,16 @@ export type SpawnSpec = {
   addDirs: string[];
   env: Record<string, string>;
   mcpServers: McpServerSpec[];
+  /** Permission-Allowlist dieses Starts im Format aus `backstube.md §2.11.2`. */
+  allow: string[];
+};
+
+/** Ereignis einer Runtime für das Journal; `payload` trägt englische Keys. */
+export type RuntimeEvent = {
+  run: string;
+  kind: 'session' | 'permission' | 'follow_up' | 'turn_end';
+  status: 'succeeded' | 'skipped' | 'failed';
+  payload: unknown;
 };
 
 export interface HarnessRuntime {
@@ -26,6 +36,8 @@ export interface HarnessRuntime {
   list(): Promise<string[]>;
   /** Meldet das Ende einer Session; der Rückgabewert meldet den Listener wieder ab. */
   onExit(listener: (handle: string) => void): () => void;
+  /** Zeitpunkt des letzten Lebenszeichens der Session, falls die Runtime eines kennt. */
+  activity?(handle: string): Date | undefined;
 }
 
 export type Runtimes = Partial<Record<'acp' | 'remote-control', HarnessRuntime>>;

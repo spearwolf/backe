@@ -405,6 +405,7 @@ describe('tick', () => {
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     kvSet(engine.deps.db, 'tick', '8');
     await engine.tick();
@@ -426,6 +427,7 @@ describe('tick', () => {
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     await start();
     expect(f.runtime.killed).toEqual([orphan]);

@@ -440,6 +440,7 @@ async function startPhase(
       addDirs: prepared.addDirs,
       env: spawnEnv({ slot: s.slot, issue: s.issue, phase }),
       mcpServers: [],
+      allow: [],
     });
   } catch (error) {
     closeRun(deps, run.id, 'failed');
