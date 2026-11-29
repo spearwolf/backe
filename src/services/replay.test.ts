@@ -3,6 +3,8 @@
  * Remote-Stand, der Agent `claude-1` hat lokale Commits, die auf den Remote-Stand neu aufgebaut
  * werden.
  */
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import {
   rawCommit,
@@ -14,16 +16,21 @@ import {
   twoClones,
 } from '../../test/helpers/git.ts';
 import { seqBytes } from '../../test/helpers/snapshot.ts';
+import { setIdentity } from '../context/registry.ts';
+import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
+import type { PropDeclaration } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
 import { parseCommitMessage, TRAILER_ACTOR, TRAILER_OP } from '../git/message.ts';
 import { gitTreeSource } from '../git/tree-source.ts';
 import { bodyHash, encodeOp, type Operation, summarizeOp } from '../ops/operation.ts';
-import { attachmentsDir } from '../store/layout.ts';
+import { attachmentsDir, BACKLOG_CONFIG } from '../store/layout.ts';
 import { listCommentsFrom, loadSnapshotFrom } from '../store/snapshot.ts';
 import { authorOf } from './env.ts';
+import { declareProps } from './props-declare.ts';
 import { type ManualResolver, type ReplayResult, readUnits, replayOnto } from './replay.ts';
 import { listConflicts, writeConflicts } from './sync-state.ts';
+import { ensureWorkingCopy } from './working-copy.ts';
 import { executeWrite, type WriteDeps, type WriteInput } from './write.ts';
 
 let t: Awaited<ReturnType<typeof twoClones>>;
@@ -678,4 +685,80 @@ test('shelved units keep the original attachment source under a rewritten id', a
   });
   await writeConflicts(wc, r.conflicts);
   expect(await listConflicts(wc)).toEqual(r.conflicts);
+});
+
+describe('props.declare in the replay', () => {
+  const SKIP: PropDeclaration = { type: 'boolean', description: 'Skip' };
+  const ROUND: PropDeclaration = { type: 'integer', description: 'Round' };
+  const NOTE: PropDeclaration = { type: 'string', description: 'Note' };
+
+  /** Zweiter menschlicher Admin `bob` mit eigener Arbeitskopie auf dem gepushten Stand. */
+  async function secondAdmin(): Promise<{ ctx: ResolvedContext; wc: string; key: TestKey }> {
+    const key = await testKey('bob');
+    await remote(
+      op({ op: 'user.add', handle: 'bob', name: 'Bob', kind: 'human', keys: [key.line] }),
+    );
+    const file = join(t.spw.root, BACKLOG_CONFIG);
+    const config = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+    await remote({
+      kind: 'manual',
+      subject: 'admins',
+      changes: [
+        {
+          path: BACKLOG_CONFIG,
+          content: `${JSON.stringify({ ...config, admins: ['spw', 'bob'] }, null, 2)}\n`,
+        },
+      ],
+    });
+    await pushRemote();
+    await setIdentity(t.spw.homes, 'acme', 'bob', key.priv);
+    const ctx = await t.spw.context({ as: 'bob', backlog: 'acme' });
+    const { root } = await ensureWorkingCopy(ctx, 'bob');
+    return { ctx, wc: root, key };
+  }
+
+  /** Spielt die lokalen Commits von `bob` seit `from` auf den Remote-Stand. */
+  async function replayBob(bob: { ctx: ResolvedContext; wc: string; key: TestKey }, from: string) {
+    await git(['fetch', '-q', 'origin'], { cwd: bob.wc });
+    return replayOnto(bob.wc, {
+      onto: await revParse(bob.wc, 'origin/main'),
+      units: await readUnits(bob.wc, { base: from, head: 'HEAD' }, 'bob'),
+      actor: 'bob',
+      key: bob.key.priv,
+      author: authorOf('bob', 'Bob'),
+      env: bob.ctx.env,
+      now: () => new Date('2026-11-19T08:00:00Z'),
+    });
+  }
+
+  test('identical declarations replay as no-op, a different one is shelved alone', async () => {
+    const bob = await secondAdmin();
+    const from = await revParse(bob.wc, 'HEAD');
+    await declareProps(t.spw.ctx, { 'backstube.skip': SKIP, 'backstube.round': ROUND });
+    await pushRemote();
+    const same = await declareProps(bob.ctx, { 'backstube.skip': SKIP });
+    const differing = await declareProps(bob.ctx, {
+      'backstube.round': { ...ROUND, description: 'Other' },
+    });
+    // Ein anderer Key wird vom abgelegten `backstube.round` nicht mitgerissen.
+    const other = await declareProps(bob.ctx, { 'backstube.note': NOTE });
+    expect([same.commit, differing.commit, other.commit]).not.toContain(undefined);
+
+    const r = await replayBob(bob, from);
+
+    expect(r.replayed).toBe(1);
+    expect(r.conflicts).toHaveLength(1);
+    expect(r.conflicts[0]?.reason).toMatchObject({ code: 'conflict', reason: 'exists' });
+    expect(r.conflicts[0]?.units.map((u) => u.sha)).toEqual([differing.commit]);
+    await writeConflicts(bob.wc, r.conflicts);
+    expect(await listConflicts(bob.wc)).toEqual(r.conflicts);
+    const { stdout } = await git(['log', '-1', '--format=%B', r.head], { cwd: bob.wc });
+    expect(parseCommitMessage(stdout).subject).toBe('props declare backstube.note');
+    const props = (await loadSnapshotFrom(await gitTreeSource(bob.wc, r.head))).config.props;
+    expect(props).toEqual({
+      'backstube.skip': SKIP,
+      'backstube.round': ROUND,
+      'backstube.note': NOTE,
+    });
+  });
 });
