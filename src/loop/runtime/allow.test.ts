@@ -51,7 +51,11 @@ describe('decide', () => {
     ['Backtick', exec('git status `git push`'), no('denylist')],
     ['Substitution', exec('git log $(git push)'), no('denylist')],
     ['Zeilenumbruch', exec('git status\ngit push'), no('denylist')],
-    ['Verkettung harmlos, Ganzes passt', exec('git status && git diff'), ok],
+    ['Verkettung harmlos, jedes Segment passt', exec('git status && git diff'), ok],
+    ['Verkettung mit nicht gelistetem Segment', exec('git status && rm x'), no('not_listed')],
+    ['Pipe mit nicht gelistetem Ziel', exec('git status | grep x'), no('not_listed')],
+    ['Semikolon, beide Segmente gelistet', exec('pnpm test; git log'), ok],
+    ['Substitution ohne Sperrlisten-Treffer', exec('git log $(rm x)'), no('not_listed')],
     ['Verkettung ohne Muster für das Ganze', exec('ls && rm x'), no('not_listed')],
     ['Leerraum wird getrimmt', exec('  git status  '), ok],
     ['edit unter cwd', withPaths('edit', '/work/wt/src/a.ts'), ok],
@@ -88,6 +92,16 @@ describe('decide', () => {
     const i = input(['delete', 'move']);
     expect(decide(withPaths('delete', '/work/wt/a'), i)).toEqual(ok);
     expect(decide(withPaths('move', '/work/other/a'), i)).toEqual(no('outside_workdir'));
+  });
+
+  it('Pipe ist erlaubt, wenn jedes Segment gelistet ist', () => {
+    expect(decide(exec('git status | grep x'), input(['execute:git *', 'execute:grep *']))).toEqual(
+      ok,
+    );
+  });
+
+  it('leeres Kommando aus Operatoren ist nicht gelistet', () => {
+    expect(decide(exec(';'), input(['execute:*']))).toEqual(no('not_listed'));
   });
 
   it('die Sperrliste schlägt auch execute:*', () => {

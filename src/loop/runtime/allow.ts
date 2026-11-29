@@ -127,7 +127,14 @@ export function decide(view: PermissionView, input: AllowInput): Decision {
       : { allow: false, reason: 'not_listed' };
   }
   if (view.kind === 'execute') {
-    return command !== undefined && matchesAny(allow, 'execute:', command)
+    if (command === undefined) return { allow: false, reason: 'not_listed' };
+    // Eine Substitution lässt sich nicht verlässlich zerlegen und wird abgelehnt.
+    if (/`|\$\(/.test(command)) return { allow: false, reason: 'not_listed' };
+    const parts = command
+      .split(new RegExp(COMPOUND, 'g'))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return parts.length > 0 && parts.every((c) => matchesAny(allow, 'execute:', c))
       ? { allow: true }
       : { allow: false, reason: 'not_listed' };
   }
