@@ -569,11 +569,14 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
     const stop = await cli(['loop', 'stop', 's1', '--format', 'json'], s);
     expect(stop.code).toBe(0);
     expect(JSON.parse(stop.stdout).order).toMatchObject({ kind: 'sprint', ref: 's1' });
-    // Kein Auftrag mehr, aber die Phase läuft: Der nächste Tick lässt den Vordergrund stehen.
+    // Kein Auftrag mehr, aber die Phase läuft: Der Vordergrund tickt nach `tick_s` weiter. Endete
+    // er nach Tick 2, erfüllte sich `done` statt Tick 3.
     await vi.advanceTimersByTimeAsync(cfg.limits.tick_s * 1000);
     await ticked(2);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(cfg.limits.tick_s * 1000);
+    await Promise.race([ticked(3), done]);
     expect(ended).toBe(false);
+    expect(ticks.map((t) => t.tick)).toEqual([1, 2, 3]);
 
     release();
     const outcome = await done;

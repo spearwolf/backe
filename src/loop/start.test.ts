@@ -646,9 +646,12 @@ describe('startOrder: instance', () => {
     withdrawOrder(f.db, SPRINT);
     await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
     await ui.ticked(2);
-    // Kein Auftrag mehr, aber der Run läuft: Die Schleife schläft wieder, statt zu enden.
-    await vi.advanceTimersByTimeAsync(0);
+    // Kein Auftrag mehr, aber der Run läuft: Die Schleife schläft wieder und tickt nach `tick_s`
+    // erneut. Endete sie nach Tick 2, erfüllte sich `done` statt Tick 3.
+    await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
+    await Promise.race([ui.ticked(3), done]);
     expect(ended).toBe(false);
+    expect(ui.ticks.map((t) => t.tick)).toEqual([1, 2, 3]);
     expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
     expect(f.runtime.killed).toEqual([]);
 
@@ -656,7 +659,7 @@ describe('startOrder: instance', () => {
     release();
     await done;
 
-    expect(ui.ticks.length).toBeGreaterThan(2);
+    expect(ui.ticks.length).toBeGreaterThan(3);
     expect(f.runtime.killed).toEqual([]);
     expect(listRuns(f.db).map((r) => r.status)).not.toContain('running');
     expect(orders()).toEqual([['sprint', 'w47', 'stopped']]);

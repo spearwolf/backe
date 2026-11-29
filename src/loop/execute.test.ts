@@ -606,6 +606,28 @@ describe('claim', () => {
     expect((await seen('backstube', id)).assignee).toBe('bs-w1');
   });
 
+  test('two slots in sync mode manual claim the issue of an issue order exactly once', async () => {
+    f.db.close();
+    f = await loopFixture({ slots: ['bs-w1', 'bs-w2'], script: () => ({ kind: 'hang' }) });
+    await updateUserConfig(f.b.homes.backeHome, () => [
+      { path: ['backlogs', 'acme', 'sync', 'mode'], value: 'manual' },
+    ]);
+    const id = await f.issue({ title: 'todo', state: 'todo', props: [TASK] });
+    f.order('issue', id);
+    const d = deps();
+    const actions = await plan(d);
+    expect(actions.filter((a) => a.kind === 'claim').map((a) => a.slot)).toEqual([
+      'bs-w1',
+      'bs-w2',
+    ]);
+
+    await runAll(actions, d);
+
+    expect(f.runtime.spawned.map((s) => [s.slot, s.issue])).toEqual([['bs-w1', id]]);
+    expect(statuses('claim')).toEqual(['started', 'succeeded', 'started', 'skipped']);
+    expect((await seen('backstube', id)).assignee).toBe('bs-w1');
+  });
+
   test('two slots without a remote share the local hub and claim one ready issue exactly once', async () => {
     f.db.close();
     f = await loopFixture({
