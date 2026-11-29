@@ -459,6 +459,12 @@ export const PropDeclarationSchema = z
     }
   });
 
+/** Deklarationen je Property-Key: `props` in `backlog.jsonc` und in `props.declare` (backe.md §2.24). */
+export const PropDeclarationsSchema = z.record(
+  z.string().regex(PROP_KEY_RE, { error: () => m.invalidPropKey }),
+  PropDeclarationSchema,
+);
+
 export const BacklogConfigSchema = z.strictObject({
   $schema: SchemaRef,
   version: z.number().int().min(1),
@@ -482,9 +488,7 @@ export const BacklogConfigSchema = z.strictObject({
     })
     .default({ max_bytes: 10485760, lfs: false }),
   props_strict: z.boolean().default(false),
-  props: z
-    .record(z.string().regex(PROP_KEY_RE, { error: () => m.invalidPropKey }), PropDeclarationSchema)
-    .default({}),
+  props: PropDeclarationsSchema.default({}),
 });
 
 /** Formatversion, die `backe` in `.backe/backlog.jsonc` schreibt und lesen kann. */

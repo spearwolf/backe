@@ -13,7 +13,7 @@ import {
   IssueSchema,
   KEY_ORDER,
   ProjectSchema,
-  PropDeclarationSchema,
+  PropDeclarationsSchema,
   RepoSchema,
   SprintSchema,
   UserSchema,
@@ -349,9 +349,7 @@ const UserRm = z.strictObject({ op: z.literal('user.rm'), handle: Handle });
 /** Ergänzt Deklarationen in `backlog.jsonc` (backe.md §2.24). */
 const PropsDeclare = z.strictObject({
   op: z.literal('props.declare'),
-  props: z
-    .record(z.string().regex(PROP_KEY_RE, { error: () => m.invalidPropKey }), PropDeclarationSchema)
-    .refine(hasKeys, NOT_EMPTY),
+  props: PropDeclarationsSchema.refine(hasKeys, NOT_EMPTY),
 });
 
 const ENTITY_KEY_CHECKS = {
