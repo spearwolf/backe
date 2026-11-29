@@ -52,6 +52,10 @@ type Session = {
   exited: boolean;
   /** Die Runtime beendet die Session; ein Protokollfehler danach ist kein Fehlschlag mehr. */
   stopping: boolean;
+  /** Die Gruppe war laut `ps` leer; ihre PGID wird nie wieder signalisiert (PID-Wiederverwendung). */
+  gone: boolean;
+  /** `drive` ist durch, samt `end`. */
+  finished: boolean;
   activity?: Date;
 };
 
@@ -153,11 +157,32 @@ export class AcpRuntime implements HarnessRuntime {
     // Spätere Fehler (etwa ein Signal an einen toten Prozess) dürfen nicht als Event hochkommen.
     child.on('error', () => undefined);
     const handle = `acp:${pid}:${this.now().getTime()}`;
-    const session: Session = { handle, pgid: pid, spec, child, exited: false, stopping: false };
+    const session: Session = {
+      handle,
+      pgid: pid,
+      spec,
+      child,
+      exited: false,
+      stopping: false,
+      gone: false,
+      finished: false,
+    };
     this.sessions.set(handle, session);
     child.once('exit', () => {
       session.exited = true;
-      for (const listener of [...this.listeners]) listener(handle);
+      // Der Agent ist von selbst gestorben: Seine Gruppe geht mit. Sonst hielte ein Nachfahre, der
+      // stdout geerbt hat, die Leitung offen, und `drive` sähe nie ihr Ende. stdout wird hier nicht
+      // zerstört: `exit` kann vor den letzten Zeilen des Agents kommen, die gingen dann verloren.
+      if (!session.stopping) void this.stop(pid, () => this.groupThere(session));
+      this.release(session);
+      for (const listener of [...this.listeners]) {
+        try {
+          listener(handle);
+        } catch {
+          // Ein werfender Listener hält die übrigen nicht auf.
+        }
+      }
+      this.prune(session);
     });
     const peer = new RpcPeer(child.stdout, child.stdin);
     peer.onNotification('session/update', () => {
@@ -263,6 +288,36 @@ export class AcpRuntime implements HarnessRuntime {
       }
     }
     await this.end(s);
+    s.finished = true;
+    this.prune(s);
+  }
+
+  /** Ein beendeter Handle, dessen `drive` durch ist, gilt danach als fremd (Boot-Regel und `ps`). */
+  private prune(s: Session): void {
+    if (s.exited && s.finished) this.sessions.delete(s.handle);
+  }
+
+  /**
+   * Netz für Nachfahren außerhalb der Gruppe, die stdout geerbt haben: Ist die Leitung eine Frist
+   * nach dem Prozessende noch offen, wird sie geschlossen, damit offene Anfragen scheitern und
+   * `drive` endet.
+   */
+  private release(s: Session): void {
+    const timer = setTimeout(() => {
+      s.child.stdout.destroy();
+      s.child.stdin.destroy();
+    }, this.deps.graceMs ?? GRACE_MS);
+    timer.unref();
+    s.child.stdout.once('close', () => clearTimeout(timer));
+  }
+
+  /** Lebt die Gruppe einer eigenen Session? Einmal leer, bleibt sie für immer leer. */
+  private async groupThere(s: Session): Promise<boolean> {
+    if (s.gone) return false;
+    if (!s.exited) return true;
+    const live = groupsOf(await this.ps()).has(s.pgid);
+    if (!live) s.gone = true;
+    return live;
   }
 
   private async converse(s: Session, peer: RpcPeer, harness: AcpHarness): Promise<void> {
@@ -334,13 +389,14 @@ export class AcpRuntime implements HarnessRuntime {
   private async end(s: Session): Promise<void> {
     s.stopping = true;
     s.child.stdin.end();
-    await this.stop(s.pgid, async () => !s.exited || groupsOf(await this.ps()).has(s.pgid));
+    await this.stop(s.pgid, () => this.groupThere(s));
   }
 
   /**
    * `SIGTERM` an die Gruppe, nach der Frist `SIGKILL`, beides nur, solange `there` die Gruppe für
    * lebend hält; scheitert die Prüfung, wird nicht signalisiert. Der Timer hält den Prozess nicht
-   * am Leben: Endet die Backstube vorher, räumt der Reaper beim nächsten Start ab (§2.9.4).
+   * am Leben: Endet die Backstube vorher, bleibt die Gruppe über den gespeicherten Handle
+   * erreichbar; `alive` und `kill` als fremder Handle beenden sie später (Reaper, Regel 2.8).
    */
   private async stop(pgid: number, there: () => Promise<boolean>): Promise<void> {
     if (!(await there().catch(() => false))) return;

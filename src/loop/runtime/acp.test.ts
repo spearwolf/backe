@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import pkg from '../../../package.json' with { type: 'json' };
@@ -10,6 +11,8 @@ import { type AcpDeps, type AcpHarness, AcpRuntime, FOLLOW_UP_PROMPT } from './a
 import type { RuntimeEvent, SpawnSpec } from './types.ts';
 
 const groups: number[] = [];
+/** Einzelne Prozesse außerhalb jeder Testgruppe (`sleep-escape`). */
+const pids: number[] = [];
 
 afterEach(() => {
   vi.useRealTimers();
@@ -19,6 +22,14 @@ afterEach(() => {
       process.kill(-pgid, 'SIGKILL');
     } catch {
       // Gruppe schon leer.
+    }
+  }
+  for (const pid of pids.splice(0)) {
+    if (pid <= 0) continue; // `kill(0)` träfe die eigene Prozessgruppe.
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // schon tot
     }
   }
 });
@@ -367,6 +378,7 @@ test('stirbt der Agent mitten im Turn, meldet onExit ihn und die Gruppe samt Kin
   expect(await child.pid).toBeGreaterThan(0);
   await s.exits.exited(handle);
   expect(await s.rt.alive(handle)).toBe(false);
+  // Das Kind endet ohne Zutun des Tests: Die Runtime selbst beendet die Gruppe des toten Agenten.
   await child.gone;
   await s.rt.kill(handle);
   expect(s.events.at(-1)).toMatchObject({
@@ -376,7 +388,7 @@ test('stirbt der Agent mitten im Turn, meldet onExit ihn und die Gruppe samt Kin
   });
 });
 
-test('kill auf einen eigenen, schon beendeten Handle beendet das verbliebene Kind', async () => {
+test('endet der Agent nach dem Turn von selbst, geht seine Gruppe samt Kind mit', async () => {
   const dir = await tempDir();
   const child = lifeline(dir, 'child');
   const status = gate<PhaseStatus>();
@@ -388,9 +400,110 @@ test('kill auf einen eigenen, schon beendeten Handle beendet das verbliebene Kin
   await child.pid;
   await s.exits.exited(handle);
   expect(await s.rt.list()).toEqual([]);
-  await s.rt.kill(handle);
+  // `phaseStatus` hängt noch: Nicht `drive`, sondern das Prozessende beendet die Gruppe.
   await child.gone;
+  await s.rt.kill(handle);
   status.resolve('done');
+});
+
+test('erbt ein Kind stdout, endet die Session trotzdem: Gruppe beendet, turn_end failed', async () => {
+  const dir = await tempDir();
+  const child = lifeline(dir, 'child');
+  const ended = gate<void>();
+  const events: RuntimeEvent[] = [];
+  const s = await setup(
+    { turns: [{ child: 'sleep-inherit', childLifeline: child.path, exit: 'mid_turn' }] },
+    {
+      deps: {
+        report: (e) => {
+          events.push(e);
+          if (e.kind === 'turn_end') ended.resolve();
+        },
+      },
+    },
+  );
+  const handle = await s.spawn();
+  await child.pid;
+  await s.exits.exited(handle);
+  await child.gone;
+  await ended.promise;
+  expect(events.at(-1)).toMatchObject({
+    kind: 'turn_end',
+    status: 'failed',
+    payload: { reason: 'error' },
+  });
+  expect(await s.rt.list()).toEqual([]);
+});
+
+test('hält ein Nachfahre außerhalb der Gruppe stdout offen, schließt die Runtime die Leitung nach der Frist', async () => {
+  const ended = gate<void>();
+  const events: RuntimeEvent[] = [];
+  const s = await setup(
+    { turns: [{ child: 'sleep-escape', exit: 'mid_turn' }] },
+    {
+      deps: {
+        graceMs: 1000,
+        report: (e) => {
+          events.push(e);
+          if (e.kind === 'turn_end') ended.resolve();
+        },
+      },
+    },
+  );
+  const handle = await s.spawn();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await s.exits.exited(handle);
+  const entry = (await readRecord(s.record)).find((r) => r.method === 'child');
+  const pid = (entry?.params as { pid?: number } | undefined)?.pid;
+  expect(pid).toBeGreaterThan(0);
+  if (pid !== undefined) pids.push(pid);
+  expect(events.map((e) => e.kind)).toEqual(['session']);
+  await vi.advanceTimersByTimeAsync(1000);
+  await ended.promise;
+  expect(events.at(-1)).toMatchObject({ kind: 'turn_end', payload: { reason: 'error' } });
+});
+
+test('eine einmal leere Gruppe wird nie wieder geprüft oder signalisiert', async () => {
+  const status = gate<PhaseStatus>();
+  const ps = vi.fn(async () => '');
+  const s = await setup(
+    { turns: [{ exit: 'after_turn' }] },
+    { phaseStatus: () => status.promise, deps: { ps } },
+  );
+  const handle = await s.spawn();
+  await s.exits.exited(handle);
+  await s.rt.kill(handle);
+  const calls = ps.mock.calls.length;
+  const kill = vi.spyOn(process, 'kill');
+  await s.rt.kill(handle);
+  expect(ps.mock.calls.length).toBe(calls);
+  expect(kill).not.toHaveBeenCalled();
+  status.resolve('done');
+});
+
+test('nach Prozessende und Ende von drive gilt der Handle als fremd', async () => {
+  let listing = '';
+  const s = await setup({ turns: [{}] }, { deps: { ps: async () => listing } });
+  const handle = await s.spawn();
+  await s.exits.exited(handle);
+  expect(await s.rt.alive(handle)).toBe(false);
+  // Zeigte ps die Gruppe noch, hielte der fremde Pfad sie für lebend: Der eigene Eintrag ist weg.
+  listing = `${pgidOf(handle)} ${pgidOf(handle)}\n`;
+  expect(await s.rt.alive(handle)).toBe(true);
+  expect(s.rt.activity(handle)).toBeUndefined();
+  expect(s.exits.count(handle)).toBe(1);
+});
+
+test('ein werfender onExit-Listener hält die übrigen nicht auf', async () => {
+  const s = await setup({ turns: [{}] });
+  s.rt.onExit(() => {
+    throw new Error('listener kaputt');
+  });
+  const seen: string[] = [];
+  s.rt.onExit((h) => seen.push(h));
+  const handle = await s.spawn();
+  await s.exits.exited(handle);
+  expect(seen).toEqual([handle]);
 });
 
 test('kill mit ignoriertem SIGTERM schickt nach graceMs SIGKILL an die Gruppe', async () => {
@@ -447,25 +560,27 @@ test('Standardfrist ist 30 s', async () => {
   expect(kill.mock.calls.map((c) => c[1])).toEqual(['SIGTERM', 'SIGTERM', 'SIGKILL']);
 });
 
-test('fremder Handle: lebt das Kind des toten Agenten noch, ist er lebendig und kill beendet die Gruppe', async () => {
+test('fremder Handle nach Neustart: lebt das Kind des toten Agenten noch, ist er lebendig und kill beendet die Gruppe', async () => {
   const dir = await tempDir();
   const child = lifeline(dir, 'child');
-  const status = gate<PhaseStatus>();
-  const s = await setup(
-    { turns: [{ child: 'sleep', childLifeline: child.path, exit: 'after_turn' }] },
-    { phaseStatus: () => status.promise },
-  );
-  const handle = await s.spawn();
+  // Die Gruppe einer früheren Instanz: Ihr Leiter ist tot, sein Kind lebt, keine Runtime kennt sie.
+  const leader = spawn('sh', ['-c', 'exec >"$0"; sleep 3600 & echo $!', child.path], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  const pgid = leader.pid as number;
+  groups.push(pgid);
+  const handle = `acp:${pgid}:${Date.now()}`;
+  const leaderExit = once(leader, 'exit');
   await child.pid;
-  await s.exits.exited(handle);
+  await leaderExit;
 
-  const other = new AcpRuntime({ ...s.deps });
-  expect(await other.list()).toEqual([]);
-  expect(await other.alive(handle)).toBe(true);
-  expect(other.activity(handle)).toBeUndefined();
-  await other.kill(handle);
+  const s = await setup({ turns: [] });
+  expect(await s.rt.list()).toEqual([]);
+  expect(await s.rt.alive(handle)).toBe(true);
+  expect(s.rt.activity(handle)).toBeUndefined();
+  await s.rt.kill(handle);
   await child.gone;
-  status.resolve('done');
 });
 
 test('fremder Handle mit lebendem Agenten: kill beendet ihn', async () => {

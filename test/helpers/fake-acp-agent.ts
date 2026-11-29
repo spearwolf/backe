@@ -163,9 +163,14 @@ async function runPrompt(raw: unknown): Promise<unknown> {
       },
     });
   }
-  if (t.child === 'sleep') {
+  if (t.child !== undefined && t.child !== 'none') {
     const out = t.childLifeline === undefined ? 'ignore' : openSync(t.childLifeline, 'w');
-    const child = spawn('sleep', ['3600'], { stdio: ['ignore', out, 'ignore'] });
+    // `sleep` hält die Lebenslinie als stdout; die anderen erben stdout des Fake und halten sie
+    // als stderr.
+    const child = spawn('sleep', ['3600'], {
+      stdio: t.child === 'sleep' ? ['ignore', out, 'ignore'] : ['ignore', 'inherit', out],
+      detached: t.child === 'sleep-escape',
+    });
     child.unref();
     if (typeof out === 'number') {
       writeSync(out, `${child.pid}\n`);
