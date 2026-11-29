@@ -243,9 +243,9 @@ async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undef
 /**
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
  * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), und die
- * Properties, die noch fehlen. Erst prüft und
- * fragt sie alles (Rollen, Repos, Harness, Meldungen), dann schreibt sie Identitäten und
- * Properties: Ein Abbruch bei einer Frage hinterlässt nichts im Backlog. Jeder Schritt
+ * Properties, die noch fehlen. Erst prüft und fragt sie alles (Rollen, Repos, Harness,
+ * Meldungen), dann schreibt sie Identitäten und Properties: Ein Abbruch bei einer Frage
+ * hinterlässt nichts im Backlog. Jeder Schritt
  * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt;
  * was noch ungepusht ist, pusht sie vor der Config (`pushSetup`). Geschrieben wird die Config
  * zuletzt in einem `updateLoopConfig`-Aufruf.
@@ -282,11 +282,8 @@ export async function runSetup(
     const notify = await setupNotify(ask, emit);
     if (notify) sets.push(notify);
     ctx = await setupIdentities(ctx, roles, missing, emit);
-    await setupProps(ctx, human, emit);
-    const wrote = steps.some(
-      (s) => (s.step === 'identities' || s.step === 'props') && s.status === 'done',
-    );
-    await pushSetup(ctx, input.sync, wrote, emit);
+    const declared = await setupProps(ctx, human, emit);
+    await pushSetup(ctx, input.sync, missing.length > 0 || declared, emit);
   } else {
     for (const name of missingRepos(existing, input.repos)) {
       const set = await setupRepo(ctx, name, ask, emit);
