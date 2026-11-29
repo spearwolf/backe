@@ -35,9 +35,8 @@ export type OrderTarget = { kind: OrderKind; ref: string };
  * Löst das Ziel auf: genau eines aus `ref`, `--sprint`, `--issue`, `-p`; ohne Angabe der Sprint des
  * Kontexts, wobei ein leerer als keiner zählt. Issues gehen auch per Kurzform (`backe.md §2.5`);
  * `ref` eines Issues ist immer die volle ID, damit `stop` mit einer Kurzform denselben Auftrag
- * trifft. Ein `ref`, das auf Sprint und
- * Issue passt, ist `ambiguous`; unbekannte Ziele sind `not_found`. `--target sprint` ist noch nicht
- * gebaut (`usage`).
+ * trifft. Ein `ref`, das auf Sprint und Issue passt, ist `ambiguous`; unbekannte Ziele sind
+ * `not_found`. `--target sprint` ist noch nicht gebaut (`usage`).
  */
 export function resolveOrderTarget(
   ctx: ResolvedContext,
