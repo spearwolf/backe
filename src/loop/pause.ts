@@ -2,7 +2,7 @@ import type { Homes } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
 import { assertRepoName } from '../core/names.ts';
 import { readLoopConfig } from './config.ts';
-import { openStateDb, openStateDbReadOnly } from './db/open.ts';
+import { hasKvTable, openStateDb, openStateDbReadOnly } from './db/open.ts';
 import { kvSet, RECONSTRUCT_KEY } from './db/tables.ts';
 import { loopPaths } from './paths.ts';
 import { m } from './pause.messages.ts';
@@ -15,11 +15,15 @@ export type SetPausedInput = {
   repo?: string;
 };
 
-/** Stand der Notbremse laut `state.db`, nur lesend; ohne Datei ist nichts pausiert. */
+/**
+ * Stand der Notbremse laut `state.db`, nur lesend. Ohne Datei ist nichts pausiert, ebenso in einer
+ * leeren Datenbank ohne `kv`-Tabelle, die `openStateDb` erst aufbaut.
+ */
 export function readPausedFile(stateDb: string): { all: boolean; repos: string[] } {
   const db = openStateDbReadOnly(stateDb);
   if (db === undefined) return { all: false, repos: [] };
   try {
+    if (!hasKvTable(db)) return { all: false, repos: [] };
     return readPaused(db);
   } finally {
     db.close();

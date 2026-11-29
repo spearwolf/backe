@@ -75,8 +75,11 @@ export function openMemoryCopy(src: DatabaseSync): DatabaseSync {
 /** Primäre SQLite-Fehlercodes, die einen Defekt der Datei melden: `SQLITE_CORRUPT`, `SQLITE_NOTADB`. */
 const CORRUPT_CODES = [11, 26];
 
-/** Meldet der Fehler eine kaputte Datei? Erweiterte Codes zählen über ihren primären Code. */
-function isCorrupt(error: unknown): boolean {
+/**
+ * Meldet der Fehler eine kaputte Datei? Erweiterte Codes zählen über ihren primären Code. Genau
+ * diese Fehler beantwortet `openStateDb` mit Quarantäne und Neuaufbau.
+ */
+export function isCorrupt(error: unknown): boolean {
   const code = (error as { errcode?: unknown } | null)?.errcode;
   return typeof code === 'number' && CORRUPT_CODES.includes(code & 0xff);
 }
@@ -141,12 +144,20 @@ function migrate(db: DatabaseSync): boolean {
   }
 }
 
+/**
+ * Hat die Datenbank eine `kv`-Tabelle? Ohne sie ist sie leer (etwa eine Datei mit 0 Bytes), und
+ * `openStateDb` baut das Schema von vorn auf.
+ */
+export function hasKvTable(db: DatabaseSync): boolean {
+  return (
+    db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get() !==
+    undefined
+  );
+}
+
 /** 0 für eine Datenbank ohne `kv`-Tabelle (leer), sonst der Wert aus `schema_version`. */
 function readVersion(db: DatabaseSync): number {
-  const hasKv = db
-    .prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'kv'")
-    .get();
-  if (hasKv === undefined) return 0;
+  if (!hasKvTable(db)) return 0;
   const row = db.prepare("SELECT value FROM kv WHERE key = 'schema_version'").get() as
     | { value: string }
     | undefined;

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -371,6 +371,22 @@ describe('startOrder: workflow and obstacles', () => {
         f.db = openStateDb(f.paths.stateDb).db;
       },
     );
+
+    test('any other error reading it surfaces from --dry-run instead of showing nothing paused', async () => {
+      await issue();
+      f.db.close();
+      for (const suffix of ['', '-wal', '-shm']) {
+        await rm(f.paths.stateDb + suffix, { force: true });
+      }
+      // Ein Verzeichnis am Platz der Datei: kein Defekt, den `openStateDb` in die Quarantäne legte.
+      await mkdir(f.paths.stateDb);
+      try {
+        await expect(startOrder(await input({ dryRun: true }))).rejects.toThrow();
+      } finally {
+        await rm(f.paths.stateDb, { recursive: true });
+        f.db = openStateDb(f.paths.stateDb).db;
+      }
+    });
 
     test.each(CONTENTS)(
       '%s: start heals it as before and places the order',

@@ -13,7 +13,7 @@ import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
 import type { WatchFn } from '../services/watch.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
-import { openMemoryStateDb, openStateDb } from './db/open.ts';
+import { isCorrupt, openMemoryStateDb, openStateDb } from './db/open.ts';
 import {
   kvSet,
   listMergeJobs,
@@ -102,15 +102,17 @@ function draftOrder(target: OrderTarget, args: OrderArgs, at: Date): OrderRow {
 }
 
 /**
- * Stand der Notbremse für die Vorschau. Eine unlesbare `state.db` (keine Datenbank, leer) zählt als
- * »nichts pausiert«: Über sie entscheidet erst `openStateDb` beim Annehmen des Auftrags, das eine
- * kaputte Datei in die Quarantäne legt und neu aufbaut (`backstube.md §2.9.4`), statt dass schon
- * die Vorschau abbricht.
+ * Stand der Notbremse für die Vorschau. Eine kaputte `state.db` zählt als »nichts pausiert«, denn
+ * `openStateDb` legt sie beim Annehmen des Auftrags in die Quarantäne und baut sie neu auf
+ * (`backstube.md §2.9.4`); die Vorschau bricht daran nicht vorher ab. Welcher Fehler als kaputt
+ * gilt, entscheidet dieselbe Prüfung wie dort (`isCorrupt`). Jeder andere Fehler (keine Rechte,
+ * gesperrt, ein Verzeichnis am Platz der Datei) bricht ab, statt eine Pause zu verschweigen.
  */
 function pausedForPreview(stateDb: string): Preview['paused'] {
   try {
     return readPausedFile(stateDb);
-  } catch {
+  } catch (error) {
+    if (!isCorrupt(error)) throw error;
     return { all: false, repos: [] };
   }
 }
