@@ -32,8 +32,11 @@ export async function resolveBase(
   const matching = (await gitRemotes(clone)).filter((r) => tryNormalize(r.url) === wanted);
   const remote = matching.find((r) => r.name === 'origin') ?? matching[0];
   if (remote === undefined) return { ref: `refs/heads/${repo.defaultRef}` };
-  await git(['fetch', remote.name, repo.defaultRef], { cwd: clone });
-  return { ref: `refs/remotes/${remote.name}/${repo.defaultRef}`, remote: remote.name };
+  const ref = `refs/remotes/${remote.name}/${repo.defaultRef}`;
+  // Explizite Refspec statt der konfigurierten: ein verengtes oder fehlendes `remote.<name>.fetch`
+  // ließe die Basis sonst veraltet stehen.
+  await git(['fetch', remote.name, `+refs/heads/${repo.defaultRef}:${ref}`], { cwd: clone });
+  return { ref, remote: remote.name };
 }
 
 /** Pfade und Branches der bei `clone` registrierten Worktrees (`git worktree list --porcelain`). */
@@ -111,9 +114,23 @@ export async function removeWorktree(input: {
 }): Promise<void> {
   const { clone, branch } = input;
   const path = resolve(input.path);
-  // Exit 128: kein registrierter Worktree an diesem Pfad; verwaiste Einträge räumt prune ab.
-  await git(['worktree', 'remove', '--force', path], { cwd: clone, okExitCodes: [128] });
+  const isRegistered = async (): Promise<boolean> => {
+    const real = await realOrUndefined(path);
+    for (const wt of await registeredWorktrees(clone)) {
+      if (wt.path === path || (real !== undefined && (await realOrUndefined(wt.path)) === real)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // Nur ein nicht registrierter Pfad ist "schon weg"; jeder andere Fehler von `remove` zählt.
+  // Doppeltes `--force`: auch ein Lock, den eine abgestürzte Session hinterließ, hält nicht auf.
+  // Fehlt das Verzeichnis, räumt `prune` die verwaiste Registrierung ab.
+  if ((await isRegistered()) && (await realOrUndefined(path)) !== undefined) {
+    await git(['worktree', 'remove', '--force', '--force', path], { cwd: clone });
+  }
   await git(['worktree', 'prune'], { cwd: clone });
+  if (await isRegistered()) throw new BackeError('unexpected', m.stillRegistered(path));
   if (branch !== undefined && (await branchExists(clone, branch))) {
     await git(['branch', '-D', branch], { cwd: clone });
   }

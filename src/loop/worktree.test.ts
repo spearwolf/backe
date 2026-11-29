@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { bareRemote, revParse } from '../../test/helpers/git.ts';
@@ -161,4 +161,56 @@ test('removeWorktree mit und ohne branch; Fehlendes ist kein Fehler', async () =
 
   await removeWorktree({ clone, path: p2, branch: 'backstube/two' });
   expect((await g(clone, 'worktree', 'list', '--porcelain')).stdout).not.toContain('wt/');
+});
+
+test('removeWorktree entfernt einen gesperrten Worktree', async () => {
+  const { tmp, clone } = await newClone();
+  const path = join(tmp, 'wt', 'locked');
+  await ensureWorktree({ clone, path, branch: 'backstube/locked', base: MAIN });
+  await g(clone, 'worktree', 'lock', path);
+  await removeWorktree({ clone, path, branch: 'backstube/locked' });
+  expect(existsSync(path)).toBe(false);
+  expect((await g(clone, 'branch', '--list', 'backstube/locked')).stdout).toBe('');
+});
+
+test('removeWorktree: ein echt scheiternder remove kommt als unexpected an', async () => {
+  const { tmp, clone } = await newClone();
+  const path = join(tmp, 'wt', 'stuck');
+  await ensureWorktree({ clone, path, branch: 'backstube/stuck', base: MAIN });
+  const sub = join(path, 'sub');
+  await mkdir(sub);
+  await writeFile(join(sub, 'f'), 'x');
+  await chmod(sub, 0o500);
+  try {
+    const err = await removeWorktree({ clone, path }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BackeError);
+    expect((err as BackeError).code).toBe('unexpected');
+  } finally {
+    await chmod(sub, 0o700);
+  }
+});
+
+test('resolveBase holt auch ohne konfigurierte Fetch-Refspec den frischen Stand', async () => {
+  const { tmp, clone, remote } = await withRemote();
+  const other = join(tmp, 'other');
+  await g(tmp, 'clone', '-q', remote, other);
+  const tip = await commit(other, 'b');
+  await g(other, 'push', '-q', 'origin', 'main');
+  await g(clone, 'config', '--unset-all', 'remote.origin.fetch');
+  const base = await resolveBase(clone, repoOf(normalizeRepoUrl(remote)));
+  expect(await revParse(clone, base.ref)).toBe(tip);
+});
+
+test('Branch an anderem Pfad ausgecheckt: unexpected mit git-Meldung', async () => {
+  const { tmp, clone } = await newClone();
+  await ensureWorktree({ clone, path: join(tmp, 'wt', 'a'), branch: 'backstube/x', base: MAIN });
+  const err = await ensureWorktree({
+    clone,
+    path: join(tmp, 'wt', 'b'),
+    branch: 'backstube/x',
+    base: MAIN,
+  }).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(BackeError);
+  expect((err as BackeError).code).toBe('unexpected');
+  expect((err as BackeError).message).toContain('git worktree');
 });
