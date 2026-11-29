@@ -63,7 +63,14 @@ export type StartPlan = {
 };
 
 export type HoldReason = {
-  code: 'unknown_workflow' | 'unknown_phase' | 'unknown_harness' | 'unsupported_mode';
+  code:
+    | 'unknown_workflow'
+    | 'unknown_phase'
+    | 'unknown_harness'
+    | 'unsupported_mode'
+    | 'repo_missing'
+    | 'repo_not_local'
+    | 'verify_missing';
   detail: Record<string, string>;
 };
 
