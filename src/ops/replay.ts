@@ -58,6 +58,7 @@ export function rewriteCollisions(
  * `<kind>:<subjekt>` je Subjekt einer Operation, die keine Issue-Operation ist: `project.mv` nennt
  * beide Pfade, `project.rm` mit `reassign` auch das Ziel. `repo.add` ohne Namen nennt den Namen,
  * den die Ableitung aus der URL ohne Kollision vergibt; aufgezeichnet trägt die Operation ihn ja.
+ * `props.declare` hat kein Subjekt außer der Config und nennt `config`.
  */
 function entityKeysOf(op: Operation): string[] {
   switch (op.op) {
@@ -83,6 +84,8 @@ function entityKeysOf(op: Operation): string[] {
       return [`user:${op.handle}`];
     case 'entity.edit':
       return [`${op.kind}:${op.key}`];
+    case 'props.declare':
+      return ['config'];
     default:
       return [];
   }

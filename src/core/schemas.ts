@@ -432,7 +432,8 @@ function normalizesWithoutError(s: string): boolean {
   }
 }
 
-const PropDeclarationSchema = z
+/** Deklaration einer Custom Property in `backlog.jsonc` (backe.md §2.24). */
+export const PropDeclarationSchema = z
   .strictObject({
     type: z.enum(['string', 'integer', 'number', 'boolean', 'enum', 'json']),
     description: nonEmpty,
@@ -552,6 +553,7 @@ export const ProjectLocalConfigSchema = z.strictObject({
 });
 
 export type BacklogConfig = z.infer<typeof BacklogConfigSchema>;
+export type PropDeclaration = z.infer<typeof PropDeclarationSchema>;
 export type UserConfig = z.infer<typeof UserConfigSchema>;
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
 export type ProjectLocalConfig = z.infer<typeof ProjectLocalConfigSchema>;

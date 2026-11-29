@@ -13,6 +13,7 @@ import {
   IssueSchema,
   KEY_ORDER,
   ProjectSchema,
+  PropDeclarationSchema,
   RepoSchema,
   SprintSchema,
   UserSchema,
@@ -345,6 +346,14 @@ const UserRevokeKey = z.strictObject({
 
 const UserRm = z.strictObject({ op: z.literal('user.rm'), handle: Handle });
 
+/** Ergänzt Deklarationen in `backlog.jsonc` (backe.md §2.24). */
+const PropsDeclare = z.strictObject({
+  op: z.literal('props.declare'),
+  props: z
+    .record(z.string().regex(PROP_KEY_RE, { error: () => m.invalidPropKey }), PropDeclarationSchema)
+    .refine(hasKeys, NOT_EMPTY),
+});
+
 const ENTITY_KEY_CHECKS = {
   project: isProjectPath,
   sprint: isSprintSlug,
@@ -434,6 +443,7 @@ export const OperationSchema = z.discriminatedUnion(
     UserRevokeKey,
     UserRm,
     EntityEdit,
+    PropsDeclare,
   ],
   {
     error: (iss) => {
@@ -569,6 +579,8 @@ function subjectOf(op: Operation): string | undefined {
       return op.handle;
     case 'entity.edit':
       return `${op.kind} ${op.key}`;
+    case 'props.declare':
+      return Object.keys(op.props).join(' ');
     default:
       return op.id;
   }

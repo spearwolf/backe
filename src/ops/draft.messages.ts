@@ -20,6 +20,7 @@ export const m = catalog({
     randomSourceShort: (got: number) => `Random source returned ${got} instead of 3 bytes`,
     noFreeCommentName: (attempts: number) =>
       `No free comment file name found after ${attempts} attempts`,
+    configTextMissing: (file: string) => `The snapshot does not carry the text of ${file}`,
   },
   de: {
     labelIssue: 'Issue',
@@ -40,5 +41,6 @@ export const m = catalog({
     randomSourceShort: (got: number) => `Zufallsquelle lieferte ${got} statt 3 Bytes`,
     noFreeCommentName: (attempts: number) =>
       `Kein freier Kommentar-Dateiname nach ${attempts} Versuchen gefunden`,
+    configTextMissing: (file: string) => `Der Snapshot trägt den Text von ${file} nicht`,
   },
 });

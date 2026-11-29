@@ -5,11 +5,9 @@
 
 import { BackeError } from '../core/errors.ts';
 import { PROP_KEY_RE } from '../core/names.ts';
-import type { BacklogConfig, PropValue } from '../core/schemas.ts';
+import type { BacklogConfig, PropDeclaration, PropValue } from '../core/schemas.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { m } from './props.messages.ts';
-
-type PropDeclaration = NonNullable<BacklogConfig['props']>[string];
 
 function declarationOf(config: BacklogConfig, key: string): PropDeclaration | undefined {
   const declared = config.props;
