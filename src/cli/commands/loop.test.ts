@@ -170,7 +170,8 @@ test('an AbortError from neither the prompt nor the command signal is an error, 
     },
   };
 
-  expect(await run(io)).not.toBe(130);
+  // Kein `BackeError`: Exit-Code 1 wie jeder unerwartete Fehler (`backe.md §2.18`).
+  expect(await run(io)).toBe(1);
 
   expect(stderr).toContain('fetch aborted');
 });
