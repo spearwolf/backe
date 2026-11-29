@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { isIssueId } from '../core/ids.ts';
 import { isHandle, isProjectPath, isRepoName, isSprintSlug, PROP_KEY_RE } from '../core/names.ts';
@@ -555,6 +556,15 @@ export function decodeBatchBody(text: string): Operation[] {
 
 // --- Zusammenfassung -----------------------------------------------------------------------
 
+/**
+ * Ein Key steht für sich; mehrere werden gezählt und nur mit dem ersten (nach Code-Units) genannt,
+ * damit das Subject kurz bleibt. Die volle Liste trägt der Trailer.
+ */
+function propsSubject(keys: readonly string[]): string {
+  const [first] = [...keys].sort(compareCodeUnits);
+  return keys.length === 1 ? `${first}` : `${keys.length} properties (${first}, …)`;
+}
+
 function subjectOf(op: Operation): string | undefined {
   switch (op.op) {
     case 'issue.create':
@@ -578,7 +588,7 @@ function subjectOf(op: Operation): string | undefined {
     case 'entity.edit':
       return `${op.kind} ${op.key}`;
     case 'props.declare':
-      return Object.keys(op.props).join(' ');
+      return propsSubject(Object.keys(op.props));
     default:
       return op.id;
   }

@@ -618,7 +618,14 @@ describe('summaries', () => {
           'backstube.round': { type: 'integer', description: 'Round' },
         },
       },
-      'props declare backstube.skip backstube.round',
+      'props declare 2 properties (backstube.round, …)',
+    ],
+    [
+      {
+        op: 'props.declare',
+        props: { 'backstube.skip': { type: 'boolean', description: 'Skip' } },
+      },
+      'props declare backstube.skip',
     ],
   ])('%j → %s', (op, expected) => expect(summarizeOp(op)).toBe(expected));
 
