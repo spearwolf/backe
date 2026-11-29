@@ -9,6 +9,10 @@ export const m = catalog({
       `${role} is a user of the backlog but has no identity on this host`,
     roleWithoutIdentityHint: (backlog: string, role: string) =>
       `Copy the key of ${role} from the host that created it and add identities.${backlog}.${role}.key to the user config; then run backe loop init again`,
+    identityWithoutUser: (role: string) =>
+      `${role} has an identity on this host but is no user of the backlog`,
+    identityWithoutUserHint: (backlog: string, role: string, human: string) =>
+      `Remove identities.${backlog}.${role} from the user config (backe config edit), or add the user with backe user add ${role} --agent --operator ${human} --key <the .pub file of its key>; then run backe loop init again`,
     propsDeclared: (n: number) => `Declared ${n} backstube properties`,
     propsPresent: 'All backstube properties are already declared',
     propsNotAdmin: (handle: string, n: number, admins: string) =>
@@ -45,6 +49,10 @@ export const m = catalog({
       `${role} ist User des Backlogs, hat auf diesem Host aber keine Identität`,
     roleWithoutIdentityHint: (backlog: string, role: string) =>
       `Den Key von ${role} vom Host holen, der ihn angelegt hat, identities.${backlog}.${role}.key in der User-Config eintragen und backe loop init erneut ausführen`,
+    identityWithoutUser: (role: string) =>
+      `${role} hat auf diesem Host eine Identität, ist aber kein User des Backlogs`,
+    identityWithoutUserHint: (backlog: string, role: string, human: string) =>
+      `identities.${backlog}.${role} aus der User-Config entfernen (backe config edit) oder den User mit backe user add ${role} --agent --operator ${human} --key <die .pub-Datei seines Keys> anlegen; danach backe loop init erneut ausführen`,
     propsDeclared: (n: number) => `${n} backstube-Properties deklariert`,
     propsPresent: 'Alle backstube-Properties sind schon deklariert',
     propsNotAdmin: (handle: string, n: number, admins: string) =>

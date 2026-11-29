@@ -6,8 +6,7 @@
  * entscheidet der Aufrufer. Skills und Remote Control kommen mit den Modulen, die sie bauen.
  */
 import { type Env, findOnPath, type Homes } from '../context/paths.ts';
-import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
-import { readUserConfig } from '../context/user-config.ts';
+import { type ResolvedContext, requireWriter, resolveContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { sameValue } from '../core/same-value.ts';
 import type { PropDeclaration } from '../core/schemas.ts';
@@ -80,18 +79,33 @@ export async function findHarness(
 }
 
 /**
- * Der Kontext mit der User-Config, wie sie jetzt auf der Platte liegt. Mehr ändert die
- * Einrichtung nicht: Neue Identitäten betreffen weder Arbeitskopie noch Key des Menschen.
+ * Der Kontext neu aufgelöst, wie `roleContexts` in `engine.ts` es für die Rollen tut: derselbe
+ * Backlog und derselbe Handle, alles Übrige (User-Config samt Identitäten, Key, Arbeitskopie) liest
+ * `resolveContext` von der Platte. Liegt der Backlog in der eigenen oder einer gebundenen
+ * Arbeitskopie, geht sie als Pfad mit, damit die Writes dort bleiben; sonst geht der Name mit.
  */
-async function withFreshUserConfig(ctx: ResolvedContext): Promise<ResolvedContext> {
-  return { ...ctx, userConfig: await readUserConfig(ctx.homes.backeHome) };
+function reresolve(ctx: ResolvedContext): Promise<ResolvedContext> {
+  const { root, workingCopy, value } = ctx.backlog;
+  const backlog = root !== undefined && root === workingCopy ? root : value;
+  return resolveContext({
+    cwd: ctx.homes.backeHome,
+    env: ctx.env,
+    flags: { backlog, ...(ctx.user.value === undefined ? {} : { as: ctx.user.value }) },
+  });
 }
 
 /**
- * Die Rollen ohne Identität auf diesem Host. Ist eine davon schon User des Backlogs (zweiter Host,
- * gelöschte User-Config), bricht die Einrichtung mit `conflict` ab, bevor sie fragt oder schreibt.
+ * Die Rollen ohne Identität auf diesem Host. Passen Identität und User einer Rolle nicht
+ * zusammen, bricht die Einrichtung mit `conflict` ab, bevor sie fragt oder schreibt: Eine Rolle,
+ * die User des Backlogs ist, aber hier keine Identität hat (zweiter Host, gelöschte User-Config),
+ * und eine mit Identität hier, die kein User des Backlogs ist (etwa weil die Sync-Runde ihren
+ * Commit in die Konfliktablage gelegt hat).
  */
-async function checkRoles(ctx: ResolvedContext, roles: readonly string[]): Promise<string[]> {
+async function checkRoles(
+  ctx: ResolvedContext,
+  roles: readonly string[],
+  human: string,
+): Promise<string[]> {
   const backlog = ctx.backlog.value;
   const known = ctx.userConfig.identities?.[backlog] ?? {};
   const { snapshot } = await openSnapshot(ctx);
@@ -100,6 +114,12 @@ async function checkRoles(ctx: ResolvedContext, roles: readonly string[]): Promi
   if (foreign !== undefined) {
     throw new BackeError('conflict', m.roleWithoutIdentity(foreign), {
       hint: m.roleWithoutIdentityHint(backlog, foreign),
+    });
+  }
+  const orphan = roles.find((role) => known[role] !== undefined && !snapshot.users.has(role));
+  if (orphan !== undefined) {
+    throw new BackeError('conflict', m.identityWithoutUser(orphan), {
+      hint: m.identityWithoutUserHint(backlog, orphan, human),
     });
   }
   return missing;
@@ -121,7 +141,7 @@ async function setupIdentities(
     await createAgent(ctx, { handle: role });
     emit('identities', 'done', m.identityCreated(role, operator));
   }
-  return missing.length === 0 ? ctx : withFreshUserConfig(ctx);
+  return missing.length === 0 ? ctx : reresolve(ctx);
 }
 
 /**
@@ -260,8 +280,8 @@ export async function runSetup(
     steps.push(s);
     input.report?.(s);
   };
-  // Frisch gelesen: Ein abgebrochener Lauf kann schon Identitäten eingetragen haben.
-  let ctx = await withFreshUserConfig(input.ctx);
+  // Frisch aufgelöst: Ein abgebrochener Lauf kann schon Identitäten eingetragen haben.
+  let ctx = await reresolve(input.ctx);
   const file = loopPaths(homes, ctx.backlog.value).config;
   const existing = await readLoopConfig(file);
   const sets: ConfigSet[] = [];
@@ -270,7 +290,7 @@ export async function runSetup(
     const { handle: human } = requireWriter(ctx);
     const base = LoopConfigSchema.parse({ human });
     const roles = loopRoles(base);
-    const missing = await checkRoles(ctx, roles);
+    const missing = await checkRoles(ctx, roles, human);
     sets.push({ path: ['human'], value: human });
     const repos = missingRepos(base, input.repos);
     if (repos.length === 0) emit('repos', 'skipped', m.noRepos);
@@ -290,9 +310,8 @@ export async function runSetup(
       if (set) sets.push(set);
     }
     // Wer erst nach der Einrichtung Admin wurde, deklariert die Properties mit einem neuen `init`.
-    if (await setupProps(ctx, requireWriter(ctx).handle, emit)) {
-      await pushSetup(ctx, input.sync, true, emit);
-    }
+    const declared = await setupProps(ctx, requireWriter(ctx).handle, emit);
+    await pushSetup(ctx, input.sync, declared, emit);
     if (sets.length === 0) {
       emit('config', 'skipped', m.configUnchanged(file));
       return { config: existing, steps };

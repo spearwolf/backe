@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -10,8 +10,9 @@ import {
   testBacklog,
   testKey,
 } from '../../test/helpers/git.ts';
+import { setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { readUserConfig, updateUserConfig } from '../context/user-config.ts';
+import { readUserConfig, updateUserConfig, userConfigPath } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { setLocale } from '../i18n/locale.ts';
@@ -76,6 +77,17 @@ const NODE_REPO = {
 };
 
 const configFile = () => loopPaths(b.homes, 'acme').config;
+
+/** User-Config als Text und die Dateien unter `keys/`: was die Einrichtung auf dem Host schreibt. */
+async function hostState(): Promise<{ userConfig: string; keys: string[] }> {
+  let keys: string[] = [];
+  try {
+    keys = (await readdir(join(b.homes.backeHome, 'keys'), { recursive: true })).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  return { userConfig: await readFile(userConfigPath(b.homes.backeHome), 'utf8'), keys };
+}
 const byStep = (steps: SetupStep[], step: SetupStep['step']) =>
   steps.filter((s) => s.step === step);
 
@@ -163,17 +175,71 @@ test('a role that is a backlog user without an identity here aborts before anyth
     },
   });
   const head = await revParse(b.root, 'HEAD');
+  const host = await hostState();
   const ask = fakeAsk();
 
   const err = await catchErrAsync(() => runSetup({ ctx, homes: b.homes, repos: [], ask }));
 
   expect(err.code).toBe('conflict');
-  expect(err.message).toContain('bs-review');
+  expect(err.message).toBe(m.roleWithoutIdentity('bs-review'));
   expect(err.hint).toContain('identities.acme.bs-review');
   expect(await revParse(b.root, 'HEAD')).toBe(head);
   expect((await loadSnapshot(b.root)).users.has('backstube')).toBe(false);
   expect(await readLoopConfig(configFile())).toBeUndefined();
+  expect(await hostState()).toEqual(host);
   expect(ask.harnessCommand).not.toHaveBeenCalled();
+});
+
+test('a role with an identity here that is no backlog user aborts before anything is written', async () => {
+  const stray = await testKey('stray');
+  await setIdentity(b.homes, 'acme', 'bs-w2', stray.priv);
+  const head = await revParse(b.root, 'HEAD');
+  const host = await hostState();
+  const ask = fakeAsk();
+
+  const err = await catchErrAsync(() => runSetup({ ctx, homes: b.homes, repos: [], ask }));
+
+  expect(err.code).toBe('conflict');
+  expect(err.message).toBe(m.identityWithoutUser('bs-w2'));
+  expect(err.hint).toBe(m.identityWithoutUserHint('acme', 'bs-w2', 'spw'));
+  expect(err.hint).toContain('identities.acme.bs-w2');
+  expect(await revParse(b.root, 'HEAD')).toBe(head);
+  expect((await loadSnapshot(b.root)).users.has('backstube')).toBe(false);
+  expect(await readLoopConfig(configFile())).toBeUndefined();
+  expect(await hostState()).toEqual(host);
+  expect(ask.harnessCommand).not.toHaveBeenCalled();
+});
+
+test('a run aborted in the middle of the identities creates only the missing ones on the next run', async () => {
+  // Ein Key-File am Platz von bs-w2 lässt dessen Anlage scheitern, nachdem backstube und bs-w1
+  // schon angelegt sind.
+  const blocker = join(b.homes.backeHome, 'keys', 'acme', 'bs-w2');
+  await mkdir(join(blocker, '..'), { recursive: true });
+  await writeFile(blocker, '');
+  const err = await catchErrAsync(() =>
+    runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() }),
+  );
+  expect(err.code).toBe('conflict');
+  const half = await loadSnapshot(b.root);
+  expect(ROLES.filter((role) => half.users.has(role))).toEqual(['backstube', 'bs-w1']);
+  expect(await readLoopConfig(configFile())).toBeUndefined();
+  await rm(blocker);
+
+  const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+
+  expect(byStep(steps, 'identities').map((x) => [x.status, x.detail])).toEqual([
+    ['skipped', m.identityExists('backstube')],
+    ['skipped', m.identityExists('bs-w1')],
+    ['done', m.identityCreated('bs-w2', 'spw')],
+    ['done', m.identityCreated('bs-review', 'spw')],
+    ['done', m.identityCreated('bs-ask', 'spw')],
+  ]);
+  const s = await loadSnapshot(b.root);
+  for (const role of ROLES) expect(s.users.has(role)).toBe(true);
+  const identities = (await readUserConfig(b.homes.backeHome)).identities?.acme ?? {};
+  expect(Object.keys(identities).sort()).toEqual([...ROLES, 'spw'].sort());
+  expect(s.config.props).toEqual(BACKSTUBE_PROPS);
+  expect(await readLoopConfig(configFile())).toBeDefined();
 });
 
 test('an abort at a question leaves the backlog untouched; the next run sets everything up', async () => {
@@ -320,14 +386,14 @@ test('a repo without a local path is a warning naming backe repo scan and gets n
   expect(config.repos).toEqual({});
 });
 
-test('no notify command leaves notify out; an empty harness command is rejected', async () => {
+test('no notify command leaves notify out', async () => {
   const quiet = fakeAsk({ notifyCommand: vi.fn<SetupAsk['notifyCommand']>(async () => undefined) });
   const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: quiet });
   expect(config.notify).toBeUndefined();
   expect(byStep(steps, 'notify').map((x) => x.status)).toEqual(['skipped']);
+});
 
-  b = await testBacklog();
-  ctx = await b.context();
+test('an empty harness command is rejected before anything is written', async () => {
   const empty = fakeAsk({ harnessCommand: vi.fn<SetupAsk['harnessCommand']>(async () => []) });
   const head = await revParse(b.root, 'HEAD');
   const err = await catchErrAsync(() => runSetup({ ctx, homes: b.homes, repos: [], ask: empty }));
@@ -371,6 +437,33 @@ describe('push of the setup', () => {
     expect(steps.slice(-2).map((x) => [x.step, x.status, x.detail])).toEqual([
       ['push', 'done', m.setupPushed],
       ['config', 'done', expect.any(String)],
+    ]);
+  });
+
+  test('with a config in place, unpushed commits are pushed although nothing is written', async () => {
+    b = await testBacklog({ remote: true });
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', 'acme', 'sync', 'mode'], value: 'manual' },
+    ]);
+    ctx = await b.context();
+    await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn });
+    await executeWrite(ctx, { kind: 'op', op: { op: 'issue.create', title: 'A' } });
+    const head = await revParse(b.root, 'HEAD');
+    expect(await remoteHead(b.remote as string)).not.toBe(head);
+
+    const { steps } = await runSetup({
+      ctx,
+      homes: b.homes,
+      repos: [],
+      ask: fakeAsk(),
+      sync: noSpawn,
+    });
+
+    expect(await remoteHead(b.remote as string)).toBe(head);
+    expect(steps.map((x) => [x.step, x.status])).toEqual([
+      ['props', 'skipped'],
+      ['push', 'done'],
+      ['config', 'skipped'],
     ]);
   });
 
