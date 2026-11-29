@@ -87,6 +87,8 @@ export class LoopWatch {
   #failed = false;
   #readDue = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** Entprellt Datei-Ereignisse, bevor `#check` `data_version` fragt. */
+  #eventTimer: ReturnType<typeof setTimeout> | undefined;
   #running: Promise<void> | undefined;
   #stopped = false;
 
@@ -115,7 +117,7 @@ export class LoopWatch {
 
   async #open(): Promise<void> {
     const w = unnamedSelf(this.#opts.watch ?? fsWatch);
-    this.#handle = w(this.#paths.dir, { recursive: false }, () => this.#check(false));
+    this.#handle = w(this.#paths.dir, { recursive: false }, () => this.#onEvent());
     this.#dbIdentity = fileSignature(this.#paths.stateDb)?.identity;
     this.#configSig = fileSignature(this.#paths.config)?.full;
     this.#probe = this.#openProbe();
@@ -167,9 +169,21 @@ export class LoopWatch {
   }
 
   /**
+   * Ein Datei-Ereignis fragt `data_version` erst, wenn das Verzeichnis die Entprellung lang ruhig
+   * war. Sofort zu fragen verpasste Commits: inotify meldet die WAL-Frames, bevor SQLite den Commit
+   * im `-shm` sichtbar macht, und dieses Sichtbarmachen geht per mmap, ohne eigenes Ereignis.
+   */
+  #onEvent(): void {
+    if (this.#stopped) return;
+    clearTimeout(this.#eventTimer);
+    this.#eventTimer = setTimeout(() => this.#check(false), LOOP_DEBOUNCE_MS);
+  }
+
+  /**
    * Ein Anlass: Ist `state.db` ersetzt (andere Identität) oder verschwunden, öffnet es die Probe
    * neu; hat sich `data_version` oder die Config geändert oder scheiterte das letzte Lesen, liest
-   * es nach der Entprellung neu. Wirft nie: Der Aufrufer ist ein Watch-Listener oder ein Timer.
+   * es neu: nach einem Datei-Ereignis sofort, denn `#onEvent` hat schon entprellt, im Takt nach der
+   * Entprellung. Wirft nie: Der Aufrufer ist ein Timer.
    */
   #check(tick: boolean): void {
     if (this.#stopped) return;
@@ -199,7 +213,8 @@ export class LoopWatch {
         changed = true;
       }
       if (tick && !changed && this.#instanceMoved()) changed = true;
-      if (changed) this.#schedule();
+      if (changed && tick) this.#schedule();
+      else if (changed) this.#readNow();
     } catch {
       // Ein Programmierfehler kostet nur diesen Blick; der nächste Takt sieht wieder hin.
     }
@@ -223,6 +238,12 @@ export class LoopWatch {
       this.#readDue = true;
       this.#kick();
     }, LOOP_DEBOUNCE_MS);
+  }
+
+  #readNow(): void {
+    clearTimeout(this.#timer);
+    this.#readDue = true;
+    this.#kick();
   }
 
   #kick(): void {
@@ -313,6 +334,7 @@ export class LoopWatch {
   stop(): void {
     this.#stopped = true;
     clearTimeout(this.#timer);
+    clearTimeout(this.#eventTimer);
     this.#handle?.close();
     this.#probe?.close();
     this.#probe = undefined;

@@ -101,6 +101,20 @@ test('a commit in state.db reported by the watcher is exactly one loop event', a
   expect(w.current()?.instance.last_tick).toBe(TICK);
 });
 
+test('an event that arrives before its commit is visible still reads the commit', async () => {
+  const w = await start();
+  // inotify meldet die WAL-Frames, bevor SQLite den Commit im `-shm` sichtbar macht; das geht per
+  // mmap und meldet sich nie. Danach kommt kein Ereignis mehr.
+  f.db.exec('BEGIN IMMEDIATE');
+  kvSet(f.db, 'last_tick', TICK);
+  fw.emit(f.paths.dir, 'state.db-wal');
+  f.db.exec('COMMIT');
+  await w.idle();
+  await vi.advanceTimersByTimeAsync(LOOP_DEBOUNCE_MS);
+  await w.idle();
+  expect(loops().map((l) => l.instance.last_tick)).toEqual([TICK]);
+});
+
 test('an event without a changed data_version reads nothing, a patch reads again', async () => {
   const w = await start();
   // Der Umfang hängt am Backlog: Ein Lesen nach diesem Write sähe das neue Issue.
