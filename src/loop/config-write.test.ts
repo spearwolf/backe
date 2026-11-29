@@ -1,7 +1,9 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
+import { catchErrAsync } from '../../test/helpers/catch.ts';
 import type { BackeError } from '../core/errors.ts';
+import { m } from './config.messages.ts';
 import { readLoopConfig } from './config.ts';
 import { updateLoopConfig } from './config-write.ts';
 
@@ -81,4 +83,46 @@ test('several sets land in one write and leave no temp file behind', async () =>
   ]);
   expect((await readLoopConfig(file))?.repos).toHaveProperty('api');
   expect(await readdir(dir)).toEqual(['config.jsonc']);
+});
+
+test('a violating set in a missing directory removes the directories it created', async () => {
+  const base = await tempDir();
+  const file = join(base, 'loop', 'demo', 'config.jsonc');
+  await expect(updateLoopConfig(file, [{ path: ['slots'], value: [] }])).rejects.toMatchObject({
+    code: 'validation',
+  });
+  expect(await readdir(base)).toEqual([]);
+});
+
+test('a directory that existed before stays after a failed call', async () => {
+  const base = await tempDir();
+  await mkdir(join(base, 'loop'));
+  const file = join(base, 'loop', 'demo', 'config.jsonc');
+  await expect(updateLoopConfig(file, [{ path: ['slots'], value: [] }])).rejects.toMatchObject({
+    code: 'validation',
+  });
+  expect(await readdir(base)).toEqual(['loop']);
+  expect(await readdir(join(base, 'loop'))).toEqual([]);
+});
+
+test('an existing file with a syntax error is validation with its line and stays', async () => {
+  const file = join(await tempDir(), 'config.jsonc');
+  const broken = '{\n  "human": "spw",\n  "slots": [\n}\n';
+  await writeFile(file, broken);
+  const error = await catchErrAsync(() =>
+    updateLoopConfig(file, [{ path: ['repos', 'a'], value: {} }]),
+  );
+  expect([error.code, error.message]).toEqual(['validation', m.syntax(file, 4, 'ValueExpected')]);
+  expect(await readFile(file, 'utf8')).toBe(broken);
+});
+
+test('an edit that cannot be applied is unexpected and leaves the file', async () => {
+  const file = join(await tempDir(), 'config.jsonc');
+  const before = '{\n  "human": "spw"\n  , "slots": ["bs-w1"]\n}\n';
+  await writeFile(file, before);
+  const error = await catchErrAsync(() =>
+    updateLoopConfig(file, [{ path: ['human'], value: undefined }]),
+  );
+  expect([error.code, error.message]).toEqual(['unexpected', m.editNotApplied(file)]);
+  expect(await readFile(file, 'utf8')).toBe(before);
 });
