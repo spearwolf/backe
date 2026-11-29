@@ -86,23 +86,41 @@ function readyIds(
   snapshot: BacklogSnapshot,
   order: OrderRow,
   listed: ReadonlySet<string>,
-): Set<string> {
+): string[] {
   const exclude = [...snapshot.issues.keys()].filter((id) => !listed.has(id));
-  const ready = new Set<string>();
+  const ready: string[] = [];
+  // Wie `claimIn` der Engine: der Umfang des Auftrags ausdrücklich, nie der Kontext.
+  const scope =
+    order.kind === 'sprint'
+      ? { sprint: order.ref }
+      : order.kind === 'project'
+        ? { project: order.ref }
+        : {};
   for (;;) {
     try {
       const { issue } = pickNext(ctx, snapshot, ctx.user.value ?? '', {
         level: order.level === 'top' ? 'top' : 'leaf',
         all: true,
+        ...scope,
         exclude,
       });
-      ready.add(issue.id);
+      ready.push(issue.id);
       exclude.push(issue.id);
     } catch (err) {
       if ((err as { code?: string }).code === 'not_found') return ready;
       throw err;
     }
   }
+}
+
+/** Der Kontext ohne Sprint-, Projekt- und Repo-Filter, auch ohne die per Flag gesetzten. */
+function withoutFilters(ctx: ResolvedContext): ResolvedContext {
+  return {
+    ...ctx,
+    sprint: { ...ctx.sprint, value: undefined },
+    project: { ...ctx.project, value: undefined },
+    repo: { ...ctx.repo, value: undefined },
+  };
 }
 
 export function buildPreview(input: {
@@ -112,10 +130,18 @@ export function buildPreview(input: {
   order: OrderRow;
   local: ReadonlyMap<string, string>;
 }): Preview {
-  const { ctx, snapshot, cfg, order, local } = input;
+  const { snapshot, cfg, order, local } = input;
+  const ctx = withoutFilters(input.ctx);
   const workflows = resolveWorkflows(cfg);
-  const issues = openInScope(ctx, order, snapshot);
-  const ready = readyIds(ctx, snapshot, order, new Set(issues.map((i) => i.id)));
+  const open = openInScope(ctx, order, snapshot);
+  const picked = readyIds(ctx, snapshot, order, new Set(open.map((i) => i.id)));
+  const ready = new Set(picked);
+  // Reihenfolge von `backe next`: zuerst die gelieferten in Lieferreihenfolge, dann der Rest.
+  const byId = new Map(open.map((i) => [i.id, i]));
+  const issues = [
+    ...picked.map((id) => byId.get(id) as Issue),
+    ...open.filter((i) => !ready.has(i.id)),
+  ];
 
   const items = issues.map((issue): PreviewItem => {
     const { workflow, workflowSource } = pickWorkflow(backstubeView(issue), order, cfg);

@@ -93,7 +93,7 @@ describe('buildPreview', () => {
     expect(p.items.map((i) => i.id)).toEqual([I(1)]);
   });
 
-  it('orders by rank and flags readiness by dependencies', () => {
+  it('lists ready issues in the order next delivers, then the rest', () => {
     const p = preview([
       { id: I(1), rank: 2, depends_on: [I(2)] },
       { id: I(2), rank: 3 },
@@ -101,10 +101,46 @@ describe('buildPreview', () => {
     ]);
     expect(p.items.map((i) => [i.id, i.ready])).toEqual([
       [I(3), true],
+      [I(2), true],
       [I(1), false],
+    ]);
+    expect(p.items[2]?.depends_on).toEqual([I(2)]);
+  });
+
+  it('puts todo ahead of backlog although the backlog issue ranks higher', () => {
+    const p = preview([
+      { id: I(1), state: 'backlog', rank: 1 },
+      { id: I(2), state: 'todo', rank: 2 },
+    ]);
+    expect(p.items.map((i) => i.id)).toEqual([I(2), I(1)]);
+  });
+
+  it('puts the issue with more open dependents first on equal rank', () => {
+    const p = preview([{ id: I(1) }, { id: I(2) }, { id: I(3), depends_on: [I(2)] }]);
+    expect(p.items.map((i) => [i.id, i.ready])).toEqual([
+      [I(2), true],
+      [I(1), true],
+      [I(3), false],
+    ]);
+  });
+
+  it('ignores a flag-sourced context filter that differs from the order', () => {
+    const flagged = {
+      ...ctx,
+      sprint: { value: 'other', source: { kind: 'flag' } },
+      project: { value: 'zzz', source: { kind: 'flag' } },
+    } as unknown as ResolvedContext;
+    const p = buildPreview({
+      ctx: flagged,
+      snapshot: inSprint({ id: I(1) }, { id: I(2) }),
+      cfg: config(),
+      order: order(),
+      local,
+    });
+    expect(p.items.map((i) => [i.id, i.ready])).toEqual([
+      [I(1), true],
       [I(2), true],
     ]);
-    expect(p.items[1]?.depends_on).toEqual([I(2)]);
   });
 
   it('marks every ready issue, not only the first one next would deliver', () => {
@@ -123,8 +159,8 @@ describe('buildPreview', () => {
       local,
     });
     expect(p.items.map((i) => [i.id, i.ready])).toEqual([
-      [I(1), false],
       [I(2), true],
+      [I(1), false],
     ]);
   });
 
