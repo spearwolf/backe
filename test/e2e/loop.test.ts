@@ -1,7 +1,7 @@
 /**
  * `backe loop plan|tick|status|log` als echter Prozess gegen `dist/cli.js` (backstube.md §2.13).
  * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
- * auf der Platte, weil `backe loop init` und `backe loop order` erst spätere Module bauen.
+ * auf der Platte: Der Prozess hat kein Terminal, und die Einrichtung läuft nur mit einem.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -279,4 +279,81 @@ test('pause without config is not_found', async () => {
   const r = await cli(['loop', 'pause', '--format', 'json'], s);
   expect(r.code).toBe(3);
   expect(JSON.parse(r.stderr).error.code).toBe('not_found');
+});
+
+/** Ein Sprint `s1` mit einem Issue, ohne Auftrag; die Rollen sehen es nach dem Sync. */
+async function sprintWithIssue(s: Setup): Promise<string> {
+  expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
+  const created = await cli(['new', '-t', 'Bake', '--state', 'todo', '--sprint', 's1'], s);
+  expect(created.code).toBe(0);
+  expect((await cli(['sync'], s)).code).toBe(0);
+  return created.stdout.trim();
+}
+
+test('start --dry-run previews the issues as columns and places no order', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const id = await sprintWithIssue(s);
+  const text = await cli(['loop', 'start', 's1', '--dry-run'], s);
+  expect(text.code).toBe(0);
+  const [head, row] = text.stdout.trimEnd().split('\n');
+  expect(head).toBe('sprint s1');
+  expect(row?.split(/\s{2,}/).slice(0, 3)).toEqual([id, 'todo', 'ready']);
+  expect(row).toContain('direct (config)');
+  const json = await cli(['loop', 'start', '--sprint', 's1', '--dry-run', '--format', 'json'], s);
+  expect(json.code).toBe(0);
+  const out = JSON.parse(json.stdout);
+  expect(out.preview.target).toEqual({ kind: 'sprint', ref: 's1' });
+  expect(out.preview.items[0]).toMatchObject({ id, workflow_source: 'config', depends_on: [] });
+  expect(out.order).toBeUndefined();
+  const status = JSON.parse((await cli(['loop', 'status', '--format', 'json'], s)).stdout);
+  expect(status.orders).toEqual([]);
+});
+
+test('start without config and without a terminal is usage with the init hint, in de', async () => {
+  const s = await setup();
+  await sprintWithIssue(s);
+  const de = { ...s, env: { ...s.env, BACKE_LANG: 'de' } };
+  const r = await cli(['loop', 'start', 's1', '--format', 'json'], de);
+  expect(r.code).toBe(2);
+  expect(JSON.parse(r.stderr).error).toMatchObject({
+    code: 'usage',
+    hint: 'In einem Terminal mit `backe loop init` einrichten',
+  });
+});
+
+test('init and run without a terminal or config are usage', async () => {
+  const s = await setup();
+  const init = await cli(['loop', 'init', '--format', 'json'], s);
+  expect(init.code).toBe(2);
+  expect(JSON.parse(init.stderr).error.code).toBe('usage');
+  const run = await cli(['loop', 'run', '--format', 'json'], s);
+  expect(run.code).toBe(2);
+  expect(JSON.parse(run.stderr).error).toMatchObject({
+    code: 'usage',
+    hint: 'Set it up in a terminal with `backe loop init`',
+  });
+});
+
+test('stop withdraws the order of the sprint and a second stop is not_found', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await readyIssue(s);
+  const stopped = await cli(['loop', 'stop', 's1', '--format', 'json'], s);
+  expect(stopped.code).toBe(0);
+  expect(JSON.parse(stopped.stdout).order).toMatchObject({ kind: 'sprint', ref: 's1' });
+  const text = await cli(['loop', 'stop', '--sprint', 's1'], s);
+  expect(text.code).toBe(3);
+});
+
+test('doctor reports the missing config as a failure with exit code 2', async () => {
+  const s = await setup();
+  const r = await cli(['loop', 'doctor', '--format', 'json'], s);
+  expect(r.code).toBe(2);
+  const out = JSON.parse(r.stdout);
+  expect(out.checks.find((c: { id: string }) => c.id === 'loop.config')).toMatchObject({
+    status: 'fail',
+  });
+  const text = await cli(['loop', 'doctor'], s);
+  expect(text.stdout).toMatch(/^fail {2}loop\.config /m);
 });

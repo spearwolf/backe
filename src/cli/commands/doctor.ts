@@ -6,7 +6,7 @@ import { lines, safeText } from '../output.ts';
 import { m } from './doctor.messages.ts';
 
 /** Je Prüfung `<status>  <id>  <detail>`, bei `warn`/`fail` der Hint direkt darunter. */
-function checkLines(checks: readonly DoctorCheck[]): string[] {
+export function checkLines(checks: readonly DoctorCheck[]): string[] {
   return checks.flatMap((c) => [
     safeText(`${c.status}  ${c.id}  ${c.detail}`),
     ...(c.status !== 'ok' && c.hint !== undefined ? [safeText(`  → ${c.hint}`)] : []),

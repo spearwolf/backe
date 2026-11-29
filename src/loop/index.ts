@@ -4,7 +4,9 @@
  * es nie lädt.
  */
 export type { Action, RuleId } from './actions.ts';
+export { holdText } from './backlog-texts.ts';
 export { type DataVersionProbe, openDataVersionProbe } from './db/probe.ts';
+export { runLoopDoctor } from './doctor.ts';
 export {
   type Engine,
   type EngineInput,
@@ -25,7 +27,7 @@ export {
   readLoopInstance,
   readLoopState,
 } from './read-model.ts';
-export type { SetupAsk, SetupStep } from './setup.ts';
+export { runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 export {
   type LoopHooks,
   runService,
