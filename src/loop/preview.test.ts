@@ -176,10 +176,10 @@ describe('buildPreview', () => {
       { id: I(2), repos: ['web'] },
       { id: I(3), props: { 'backstube.workflow': 'task' } },
     ]);
-    expect(p.obstacles).toBe(2);
+    expect(p.obstacles).toBe(1);
     expect(p.items.map((i) => i.obstacle?.code)).toEqual([
       'unknown_workflow',
-      'unsupported_mode',
+      undefined,
       undefined,
     ]);
   });
@@ -194,7 +194,7 @@ describe('buildPreview', () => {
     );
     expect(p.items.map((i) => [i.repo, i.obstacle?.code])).toEqual([
       ['bare', 'verify_missing'],
-      ['web@main', 'unsupported_mode'],
+      ['web@main', undefined],
     ]);
   });
 
@@ -332,23 +332,10 @@ describe('obstacles', () => {
       'verify_missing',
       'bare',
     ],
-    // Bis Modul 3 hält der Dispatch `worktree` und `repo` mit Repo an (`workdirs.ts`).
-    [
-      'direct with local repo and verify',
-      { id: I(1), repos: ['web'] },
-      direct,
-      local,
-      'unsupported_mode',
-    ],
+    ['direct with local repo and verify', { id: I(1), repos: ['web'] }, direct, local, undefined],
     ['optional repo absent', { id: I(1) }, task, local, undefined],
     ['optional repo not local', { id: I(1), repos: ['web'] }, task, none, 'repo_not_local', 'web'],
-    [
-      'no merge phase needs no verify',
-      { id: I(1), repos: ['bare'] },
-      task,
-      local,
-      'unsupported_mode',
-    ],
+    ['no merge phase needs no verify', { id: I(1), repos: ['bare'] }, task, local, undefined],
     [
       'an invalid repo name has no local path',
       { id: I(1), props: { 'backstube.repo': 'not a repo' } },
@@ -369,8 +356,6 @@ describe('obstacles', () => {
     const item = p.items[0];
     expect(item?.obstacle?.code).toBe(code);
     if (repo !== undefined) expect(item?.obstacle?.detail.repo).toBe(repo);
-    if (code === 'unsupported_mode')
-      expect(item?.obstacle?.detail.mode).toBe(cfg.workflow === 'direct' ? 'worktree' : 'repo');
     expect(p.obstacles).toBe(code === undefined ? 0 : 1);
   });
 });

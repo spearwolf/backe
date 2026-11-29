@@ -62,12 +62,26 @@ async function realOrUndefined(path: string): Promise<string | undefined> {
   }
 }
 
-async function branchExists(clone: string, branch: string): Promise<boolean> {
+/** Gibt es den lokalen Branch `branch` im Clone? */
+export async function branchExists(clone: string, branch: string): Promise<boolean> {
   const r = await git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
     cwd: clone,
     okExitCodes: [1],
   });
   return r.exitCode === 0;
+}
+
+/**
+ * Issue-IDs der lokalen Branches `backstube/<id>` im Clone; Sprint-Branches
+ * (`backstube/sprint/<slug>`, `backstube.md §2.6.1`) tragen einen weiteren Schrägstrich und zählen
+ * nicht.
+ */
+export async function issueBranches(clone: string): Promise<string[]> {
+  const { stdout } = await git(
+    ['for-each-ref', '--format=%(refname:strip=3)', 'refs/heads/backstube/'],
+    { cwd: clone },
+  );
+  return stdout.split('\n').filter((id) => id !== '' && !id.includes('/'));
 }
 
 /**

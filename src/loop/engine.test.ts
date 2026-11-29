@@ -10,7 +10,7 @@ import { openSnapshot } from '../services/read.ts';
 import { type SyncDeps, syncNow } from '../services/sync.ts';
 import { insertMergeJob, kvGet, kvSet, listMergeJobs, listRuns } from './db/tables.ts';
 import { type Engine, planOnce, startEngine, type TickResult } from './engine.ts';
-import { instanceStatus } from './instance.ts';
+import { instanceStatus, releaseInstance } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { setPaused } from './pause.ts';
 import type { HarnessRuntime, Runtimes, SpawnSpec } from './runtime/types.ts';
@@ -200,6 +200,46 @@ describe('restart of the Backstube', () => {
     expect(instanceStatus(f.db, lock).running).toBe(false);
     await expect(engine.stop()).resolves.toBeUndefined();
     await f.runtime.kill((await f.runtime.list())[0] as string);
+  });
+
+  test('stop kills a session whose agent is dead but whose group lives: kill checks for itself', async () => {
+    await heldIssue();
+    const killed: string[] = [];
+    const runtime: HarnessRuntime = {
+      spawn: (spec) => f.runtime.spawn(spec),
+      alive: async () => false,
+      kill: async (handle) => {
+        killed.push(handle);
+        await f.runtime.kill(handle);
+      },
+      link: (handle) => f.runtime.link(handle),
+      list: async () => [],
+      onExit: (listener) => f.runtime.onExit(listener),
+    };
+    const engine = await start({ runtimes: { acp: runtime } });
+    // Ohne lebende Session sähe Regel 2.3 einen Absturz; hier geht es nur um das Ende.
+    await engine.tick();
+    const [run] = listRuns(engine.deps.db);
+    await stop(engine);
+    expect(killed).toEqual([run?.handle]);
+  });
+
+  test('a run of an earlier instance whose group still lives is killed at the start, then restarted', async () => {
+    const id = await heldIssue();
+    const first = await start();
+    await first.tick();
+    const [run] = listRuns(first.deps.db);
+    // Die Instanz endet ohne `stop`: Die Gruppe der Session lebt weiter.
+    releaseInstance(first.deps.db, process.pid);
+    first.deps.db.close();
+    engines = [];
+
+    advance(60_000);
+    const second = await start();
+    expect(f.runtime.killed).toEqual([run?.handle]);
+    const t = await second.tick();
+    expect(t.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: run?.id }]);
+    expect(backstubeView(await seen('backstube', id)).attempts).toBe(0);
   });
 
   test('a tick woken during stop books nothing; ticks after stop do nothing', async () => {

@@ -18,7 +18,6 @@ import { backstubeView, mainRepoRef } from './issue-view.ts';
 import type { OrderTarget } from './orders.ts';
 import { repoOf } from './rules/shared.ts';
 import { type LoopSnapshot, orderScope } from './snapshot.ts';
-import { unsupportedMode } from './workdirs.ts';
 import {
   type HoldReason,
   pickWorkflow,
@@ -64,7 +63,7 @@ export type Preview = {
 /**
  * Hindernis, das ein Workflow durch das Repo des Issues hat (`backstube.md §2.5.3`, Punkt 1): ein
  * verlangtes Repo fehlt am Issue, das Repo hat keinen lokalen Pfad, oder ein Workflow mit
- * `merge`-Phase trifft ein Repo ohne `verify`. Die Vorschau und (mit Modul 3) der Dispatch rufen
+ * `merge`-Phase trifft ein Repo ohne `verify`. Die Vorschau und der Dispatch (`workdirs.ts`) rufen
  * dieselbe Funktion, damit beide übereinstimmen.
  */
 export function repoObstacle(
@@ -242,9 +241,9 @@ export function buildPreview(input: {
 }
 
 /**
- * Hindernis eines auflösbaren Starts: zuerst das Repo (`repoObstacle`), das auch nach Modul 3
- * behoben sein muss, sonst der Modus, den der Dispatch bis Modul 3 anhält (`unsupportedMode`).
- * `resolveStart` hat den Workflow gefunden, `workflows` kennt ihn also.
+ * Hindernis eines auflösbaren Starts durch sein Repo (`repoObstacle`). Was erst das Anlegen des
+ * Arbeitsverzeichnisses zeigt (`target_missing`, `worktree_failed`, `backstube.dir`), sieht die
+ * Vorschau nicht. `resolveStart` hat den Workflow gefunden, `workflows` kennt ihn also.
  */
 function startObstacle(
   issue: Issue,
@@ -254,5 +253,5 @@ function startObstacle(
   local: ReadonlyMap<string, string>,
 ): HoldReason | undefined {
   const wf = workflows.get(plan.workflow) as WorkflowDef;
-  return repoObstacle(issue, wf, cfg, local) ?? unsupportedMode(issue, wf);
+  return repoObstacle(issue, wf, cfg, local);
 }

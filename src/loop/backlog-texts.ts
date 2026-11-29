@@ -10,14 +10,22 @@ export function holdText(r: HoldReason): string {
       return `Unknown phase '${d.phase}' in workflow '${d.workflow}'`;
     case 'unknown_harness':
       return `Unknown harness '${d.harness}'; it is not defined in harnesses`;
-    case 'unsupported_mode':
-      return `Unsupported working mode '${d.mode}'; only 'scratch' is available`;
     case 'repo_missing':
       return 'The workflow needs a repository; set repos or backstube.repo';
     case 'repo_not_local':
       return `Repository '${d.repo}' has no local path (see backe repo where)`;
     case 'verify_missing':
       return `Repository '${d.repo}' has no verify commands; the merge phase needs them`;
+    case 'target_missing':
+      return `Repository '${d.repo}' has no default_ref; a worktree branches from the target branch`;
+    case 'worktree_failed':
+      return `The worktree for repository '${d.repo}' could not be created: ${d.message}`;
+    case 'dir_outside':
+      return `backstube.dir '${d.dir}' leads out of repository '${d.repo}'; use a path inside it`;
+    case 'dir_missing':
+      return `backstube.dir '${d.dir}' does not exist in repository '${d.repo}'`;
+    case 'local_file_outside':
+      return `local_files entry '${d.file}' of repository '${d.repo}' leads out of the worktree`;
   }
 }
 

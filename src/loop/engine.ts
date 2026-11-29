@@ -40,7 +40,7 @@ import { reap } from './reaper.ts';
 import { identityOf, isHeld } from './rules/shared.ts';
 import type { HarnessRuntime, Runtimes } from './runtime/types.ts';
 import { buildSnapshot, type LoopSnapshot } from './snapshot.ts';
-import { scratchWorkdirs } from './workdirs.ts';
+import { loopWorkdirs } from './workdirs.ts';
 import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
 /**
@@ -268,14 +268,18 @@ function releaseAndClose(db: DatabaseSync): void {
   db.close();
 }
 
-/** Beendet die lebenden Sessions; die Runs bleiben `running` für Regel 2.8 des nächsten Starts. */
+/**
+ * Beendet die Sessions der laufenden Runs; die Runs bleiben `running` für Regel 2.8 des nächsten
+ * Starts. Ohne Vorab-Prüfung per `alive`: `kill` prüft selbst, und eine Gruppe, deren Agent schon
+ * tot ist, deren Kindprozesse aber leben, gilt für `alive` als beendet und bliebe sonst stehen.
+ */
 async function killSessions(deps: EngineDeps): Promise<unknown> {
   let first: unknown;
   for (const run of listRuns(deps.db, { status: ['running'] })) {
     const runtime = runtimeOf(deps, run.harness);
     if (run.handle === null || runtime === undefined) continue;
     try {
-      if (await runtime.alive(run.handle)) await runtime.kill(run.handle);
+      await runtime.kill(run.handle);
     } catch (error) {
       first ??= error;
     }
@@ -306,15 +310,16 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
     db.close();
     throw error;
   }
+  const as = roleContexts(input.homes, input.env, input.backlog);
   const deps: EngineDeps = {
     db,
     cfg,
     runtimes: input.runtimes,
-    as: roleContexts(input.homes, input.env, input.backlog),
+    as,
     instanceStartedAt: startedAt,
     activeJobs: new Set(),
     paths,
-    workdirs: scratchWorkdirs(paths),
+    workdirs: loopWorkdirs({ paths, homes: input.homes, cfg, as }),
     workflows,
     now,
     tick: Number(kvGet(db, 'tick') ?? 0),

@@ -202,10 +202,8 @@ describe('startOrder: setup', () => {
     ]);
     expect(ui.verify).toHaveBeenCalledWith('webapp', { verify: [], local_files: [] });
     expect((await readLoopConfig(f.paths.config))?.repos.webapp).toBeDefined();
-    // Kein `repo_not_local` mehr; bis Modul 3 bleibt der Modus `repo` des Workflows ein Hindernis.
-    expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([
-      ['webapp', { code: 'unsupported_mode', detail: { mode: 'repo' } }],
-    ]);
+    // Kein `repo_not_local` mehr: Der Modus `repo` hat jetzt ein Arbeitsverzeichnis.
+    expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([['webapp', undefined]]);
   });
 
   test('a signal aborted during the setup places no order', async () => {

@@ -107,6 +107,28 @@ function runRow(issue: string, over: Partial<Omit<RunRow, 'id' | 'ended_at'>> = 
 const runOf = (id: string) => listRuns(f.db).find((r) => r.id === id);
 
 describe('start_phase', () => {
+  test('a working directory that throws (e.g. a failing fetch) inserts no run and books nothing', async () => {
+    const id = await heldIssue();
+    const d = deps({
+      workdirs: {
+        prepare: async () => {
+          throw new BackeError('unexpected', 'git fetch failed');
+        },
+        cleanup: async () => {},
+        traces: async () => ({ dirs: new Set(), branches: new Set() }),
+      },
+    });
+    const actions = await plan(d);
+
+    await runAll(actions, d);
+
+    expect(listRuns(f.db)).toEqual([]);
+    expect(statuses('start_phase')).toEqual(['started', 'failed']);
+    expect(backstubeView(await seen('backstube', id))).toMatchObject({ attempts: 0 });
+    expect(backstubeView(await seen('backstube', id)).status).toBeUndefined();
+    expect(f.runtime.spawned).toEqual([]);
+  });
+
   test('creates the run, writes the props and spawns in scratch as the slot', async () => {
     const id = await heldIssue();
     const d = deps();
@@ -276,7 +298,7 @@ describe('start_phase', () => {
     });
   });
 
-  test('a workflow the workdir cannot serve puts the issue on hold instead', async () => {
+  test('an obstacle of the working directory puts the issue on hold instead', async () => {
     const id = await heldIssue(['backstube.workflow=direct', 'backstube.repo=webapp']);
     const d = deps();
     const actions = await plan(d);
@@ -288,7 +310,7 @@ describe('start_phase', () => {
     expect(listRuns(f.db)).toEqual([]);
     expect((await seen('backstube', id)).state).toBe('on_hold');
     const comments = await listIssueComments(await f.as('backstube'), id);
-    expect(comments.at(-1)?.body).toContain("Unsupported working mode 'worktree'");
+    expect(comments.at(-1)?.body).toContain("Repository 'webapp' has no local path");
   });
 
   test('a failing spawn closes the run as failed and books the crash', async () => {

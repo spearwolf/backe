@@ -187,15 +187,24 @@ export function updateRun(db: DatabaseSync, id: string, patch: RunPatch): void {
   update(db, 'runs', ['status', 'handle', 'heartbeat_at', 'ended_at'], id, patch);
 }
 
+/** `endedSince`: nur Runs mit `ended_at` ab diesem Zeitpunkt (ISO). */
 export function listRuns(
   db: DatabaseSync,
-  filter: { issues?: string[]; status?: RunStatus[] } = {},
+  filter: { issues?: string[]; status?: RunStatus[]; endedSince?: string } = {},
 ): RunRow[] {
   const { sql, params } = where([
     ['issue_id', filter.issues],
     ['status', filter.status],
   ]);
-  return db.prepare(`SELECT * FROM runs${sql} ORDER BY started_at, id`).all(...params) as RunRow[];
+  if (filter.endedSince === undefined) {
+    return db
+      .prepare(`SELECT * FROM runs${sql} ORDER BY started_at, id`)
+      .all(...params) as RunRow[];
+  }
+  const ended = `${sql === '' ? ' WHERE' : `${sql} AND`} ended_at >= ?`;
+  return db
+    .prepare(`SELECT * FROM runs${ended} ORDER BY started_at, id`)
+    .all(...params, filter.endedSince) as RunRow[];
 }
 
 // --- step_events ----------------------------------------------------------

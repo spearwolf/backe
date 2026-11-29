@@ -1,13 +1,19 @@
 import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { addCodeRepo, type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import { BackeError } from '../core/errors.ts';
+import type { Issue } from '../core/schemas.ts';
+import { git } from '../git/exec.ts';
+import { openSnapshot } from '../services/read.ts';
+import { closeSprint, createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
-import { insertRun, insertStepEvent, updateRun } from './db/tables.ts';
+import { LoopConfigSchema } from './config.ts';
+import { insertRun, insertStepEvent, type RunRow, updateRun } from './db/tables.ts';
 import { readJournal } from './journal.ts';
 import { reap } from './reaper.ts';
 import type { HarnessRuntime, SpawnSpec } from './runtime/types.ts';
+import { BUILTIN_WORKFLOWS } from './workflows.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 const NOW = new Date('2026-06-01T10:00:00.000Z');
@@ -39,19 +45,30 @@ const spec = (run: string): SpawnSpec => ({
   allow: [],
 });
 
-function run(issue: string, handle: string, status: 'running' | 'done' = 'running') {
+function run(
+  issue: string,
+  handle: string,
+  status: 'running' | 'done' = 'running',
+  over: { harness?: string; started_at?: string; ended_at?: string } = {},
+): RunRow {
+  const started = over.started_at ?? NOW.toISOString();
   const row = insertRun(f.db, {
     issue_id: issue,
     phase: 'run',
     slot: 'bs-w1',
-    harness: 'fake',
+    harness: over.harness ?? 'fake',
     cwd: '/x',
     handle,
     status: 'running',
-    started_at: NOW.toISOString(),
-    heartbeat_at: NOW.toISOString(),
+    started_at: started,
+    heartbeat_at: started,
   });
-  if (status !== 'running') updateRun(f.db, row.id, { status });
+  if (status !== 'running') {
+    updateRun(f.db, row.id, {
+      status,
+      ...(over.ended_at === undefined ? {} : { ended_at: over.ended_at }),
+    });
+  }
   return row;
 }
 
@@ -145,4 +162,154 @@ test('prunes journal entries older than 90 days', async () => {
   insertStepEvent(f.db, entry, new Date('2026-05-01T00:00:00.000Z'));
   await reap(deps());
   expect(journal().map((e) => e.created_at)).toEqual(['2026-05-01T00:00:00.000Z']);
+});
+
+/** Die Fake-Runtime, wie eine neue Instanz sie sieht: `list()` kennt keinen früheren Handle. */
+function restarted(): HarnessRuntime {
+  return {
+    spawn: (s) => f.runtime.spawn(s),
+    alive: (h) => f.runtime.alive(h),
+    kill: (h) => f.runtime.kill(h),
+    link: () => undefined,
+    list: async () => [],
+    onExit: (l) => f.runtime.onExit(l),
+  };
+}
+
+test('kills the living group of an ended run or a run of an earlier instance via its stored handle', async () => {
+  const handles = {
+    ended: await f.runtime.spawn(spec('a')),
+    old: await f.runtime.spawn(spec('b')),
+    earlier: await f.runtime.spawn(spec('c')),
+    current: await f.runtime.spawn(spec('d')),
+    ask: await f.runtime.spawn(spec('e')),
+  };
+  const recent = new Date(NOW.getTime() - 60_000).toISOString();
+  const ended = run('bk-a', handles.ended, 'done', { ended_at: recent });
+  run('bk-dead', 'fake-gone', 'done', { ended_at: recent });
+  // Außerhalb der Sieben-Tage-Grenze sucht der Reaper nicht mehr.
+  run('bk-b', handles.old, 'done', { ended_at: '2026-05-01T00:00:00.000Z' });
+  const earlier = run('bk-c', handles.earlier, 'running', {
+    started_at: '2025-12-31T00:00:00.000Z',
+  });
+  run('bk-d', handles.current);
+  // Rückfrage-Sessions (remote-control) übernimmt der Neustart, der Reaper beendet sie nicht.
+  run('bk-e', handles.ask, 'done', { harness: 'ask', ended_at: recent });
+  const cfg = LoopConfigSchema.parse({
+    ...f.cfg,
+    harnesses: { ...f.cfg.harnesses, ask: { runtime: 'remote-control', command: ['ask'] } },
+  });
+  const runtime = restarted();
+
+  await reap(
+    f.deps({ now: () => NOW, cfg, runtimes: { acp: runtime, 'remote-control': runtime } }),
+  );
+
+  expect(f.runtime.killed).toEqual([handles.ended, handles.earlier]);
+  const kills = journal().filter((e) => e.action === 'kill' && e.status === 'succeeded');
+  expect(kills.map((e) => [e.rule, e.run_id, e.issue_id])).toEqual([
+    ['reaper', ended.id, 'bk-a'],
+    ['reaper', earlier.id, 'bk-c'],
+  ]);
+  for (const h of [handles.old, handles.current, handles.ask]) await f.runtime.kill(h);
+});
+
+test('without an acp runtime there is no group to look for', async () => {
+  run('bk-a', 'fake-x', 'done', { ended_at: NOW.toISOString() });
+  await reap(f.deps({ now: () => NOW, runtimes: {} }));
+  expect(journal().filter((e) => e.action === 'kill')).toEqual([]);
+});
+
+test('a failing liveness check skips the run', async () => {
+  run('bk-a', 'fake-x', 'done', { ended_at: NOW.toISOString() });
+  const runtime: HarnessRuntime = {
+    ...restarted(),
+    alive: async () => {
+      throw new BackeError('unexpected', 'ps failed');
+    },
+  };
+  await reap(f.deps({ now: () => NOW, runtimes: { acp: runtime } }));
+  expect(journal().filter((e) => e.action === 'kill')).toEqual([]);
+});
+
+test('removes logs older than 90 days', async () => {
+  await mkdir(join(f.paths.logs, 'sub'), { recursive: true });
+  const old = join(f.paths.logs, 'old.log');
+  const young = join(f.paths.logs, 'young.log');
+  await writeFile(old, 'x');
+  await writeFile(young, 'y');
+  await utimes(old, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+  await utimes(young, new Date('2026-05-01T00:00:00Z'), new Date('2026-05-01T00:00:00Z'));
+  await reap(deps());
+  expect(existsSync(old)).toBe(false);
+  expect(existsSync(young)).toBe(true);
+  expect(existsSync(join(f.paths.logs, 'sub'))).toBe(true);
+});
+
+describe('worktrees', () => {
+  const noSpawnSync = { sleep: async () => {}, spawn: () => {} };
+  const hasBranch = async (clone: string, id: string) =>
+    (
+      await git(['show-ref', '--verify', '--quiet', `refs/heads/backstube/${id}`], {
+        cwd: clone,
+        okExitCodes: [1],
+      })
+    ).exitCode === 0;
+
+  test('done: worktree and branch go; cancelled and rejected: the branch stays until the sprint is closed; open and unknown stay', async () => {
+    const { clone } = await addCodeRepo(f, 'web');
+    const owner = await f.b.context();
+    await createSprint(owner, { slug: 's1' });
+    const repos = ['web'];
+    const ids = {
+      done: await f.issue({ title: 'done', state: 'done', repos, sprints: ['s1'] }),
+      cancelled: await f.issue({ title: 'c', state: 'cancelled', repos, sprints: ['s1'] }),
+      rejected: await f.issue({ title: 'r', state: 'rejected', repos }),
+      open: await f.issue({ title: 'o', state: 'in_progress', repos }),
+    };
+    await syncNow(owner, noSpawnSync);
+    const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { web: { verify: ['true'] } } });
+    const d = f.deps({ now: () => NOW, cfg });
+    const backstube = await f.as('backstube');
+    const { snapshot } = await openSnapshot(backstube);
+    const path = (id: string) => join(f.paths.worktrees, 'web', id);
+    for (const id of Object.values(ids)) {
+      const issue = snapshot.issues.get(id)?.data as Issue;
+      const r = await d.workdirs.prepare({ issue, workflow: BUILTIN_WORKFLOWS.direct });
+      expect(r).toMatchObject({ cwd: path(id) });
+    }
+    await git(['worktree', 'add', '-q', '-b', 'backstube/bk-unknown', path('bk-unknown')], {
+      cwd: clone,
+    });
+    await syncNow(backstube, noSpawnSync);
+
+    await reap(d);
+
+    expect(existsSync(path(ids.done))).toBe(false);
+    expect(await hasBranch(clone, ids.done)).toBe(false);
+    for (const id of [ids.cancelled, ids.rejected]) {
+      expect(existsSync(path(id))).toBe(false);
+      expect(await hasBranch(clone, id)).toBe(true);
+    }
+    expect(existsSync(path(ids.open))).toBe(true);
+    expect(existsSync(path('bk-unknown'))).toBe(true);
+    const cleanups = journal().filter((e) => e.action === 'cleanup' && e.status === 'succeeded');
+    expect(cleanups.map((e) => e.issue_id).sort()).toEqual(
+      [ids.done, ids.cancelled, ids.rejected].sort(),
+    );
+
+    // Ein zweiter Lauf hat nichts zu tun, solange der Sprint offen ist.
+    await reap(d);
+    expect(journal().filter((e) => e.action === 'cleanup')).toHaveLength(6);
+
+    await syncNow(owner, noSpawnSync);
+    await closeSprint(owner, 's1', {});
+    await syncNow(owner, noSpawnSync);
+    await syncNow(backstube, noSpawnSync);
+    await reap(d);
+
+    expect(await hasBranch(clone, ids.cancelled)).toBe(false);
+    // Ohne Sprint bleibt der Branch eines abgebrochenen Issues stehen.
+    expect(await hasBranch(clone, ids.rejected)).toBe(true);
+  });
 });

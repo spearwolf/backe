@@ -67,10 +67,14 @@ export type HoldReason = {
     | 'unknown_workflow'
     | 'unknown_phase'
     | 'unknown_harness'
-    | 'unsupported_mode'
     | 'repo_missing'
     | 'repo_not_local'
-    | 'verify_missing';
+    | 'verify_missing'
+    | 'target_missing'
+    | 'worktree_failed'
+    | 'dir_outside'
+    | 'dir_missing'
+    | 'local_file_outside';
   detail: Record<string, string>;
 };
 

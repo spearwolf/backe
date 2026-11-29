@@ -7,5 +7,6 @@ test('loopPaths liegt unter BACKE_HOME/loop/<backlog>', () => {
     stateDb: '/b/loop/acme/state.db',
     worktrees: '/b/loop/acme/worktrees',
     scratch: '/b/loop/acme/scratch',
+    logs: '/b/loop/acme/logs',
   });
 });

@@ -211,8 +211,16 @@ describe('phase navigation', () => {
   });
 });
 
-test('holdText names the details of an unsupported mode', () => {
-  expect(holdText({ code: 'unsupported_mode', detail: { mode: 'worktree' } })).toContain(
-    "'worktree'",
-  );
+test.each([
+  [{ code: 'target_missing', detail: { repo: 'web' } }, ["'web'", 'default_ref']],
+  [{ code: 'worktree_failed', detail: { repo: 'web', message: 'boom' } }, ["'web'", 'boom']],
+  [{ code: 'dir_outside', detail: { repo: 'web', dir: '../x' } }, ["'../x'", "'web'"]],
+  [{ code: 'dir_missing', detail: { repo: 'web', dir: 'pkg' } }, ["'pkg'", "'web'"]],
+  [
+    { code: 'local_file_outside', detail: { repo: 'web', file: '../x' } },
+    ["'../x'", 'local_files'],
+  ],
+] as const)('holdText names the details of %j', (reason, parts) => {
+  const text = holdText({ code: reason.code, detail: { ...reason.detail } });
+  for (const part of parts) expect(text).toContain(part);
 });
