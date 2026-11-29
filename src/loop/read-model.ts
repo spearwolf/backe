@@ -2,7 +2,8 @@
  * Lesemodell der Backstube (`backstube.md §2.14`): der einzige Ort, der weiß, was das Schema von
  * `state.db` bedeutet. `backe loop status --format json` und der Tab Loop lesen nur dies.
  * Alles hier liest: `state.db` über eine lesende Verbindung, das Backlog über die Arbeitskopie
- * des übergebenen Kontexts; nichts wird angelegt oder geschrieben.
+ * des übergebenen Kontexts oder aus einem übergebenen Snapshot; nichts wird angelegt oder
+ * geschrieben.
  */
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
@@ -11,6 +12,7 @@ import type { Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
 import { openSnapshot } from '../services/read.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { openStateDbReadOnly } from './db/open.ts';
 import {
@@ -49,6 +51,11 @@ export type ReadModelInput = {
   backlog: string;
   ctx: ResolvedContext;
   lock?: LockOptions;
+  /**
+   * Der Backlog-Snapshot, wie ihn `openSnapshot(ctx)` liefert, etwa der zuletzt ausgelieferte
+   * eines Live-Watchers (`ui.md` §2.4.2); fehlt er, lädt ihn das Lesemodell aus der Arbeitskopie.
+   */
+  snapshot?: BacklogSnapshot;
   /** Testhaken: wird nach dem ersten Lesen aus `state.db` aufgerufen (innerhalb der Lese-Transaktion). */
   afterFirstRead?: () => void;
 };
@@ -194,15 +201,15 @@ function lastTick(db: DatabaseSync | undefined): string | null {
 
 /**
  * Setzt den Zustand der Backstube zusammen. Ohne `config.jsonc` `undefined`; ohne `state.db`
- * leere Listen, `instance.running: false` und `last_tick: null`. Das Backlog liest ein einziger
- * `openSnapshot` über die Arbeitskopie des Kontexts.
+ * leere Listen, `instance.running: false` und `last_tick: null`. Das Backlog kommt aus
+ * `input.snapshot`, sonst aus einem einzigen `openSnapshot` über die Arbeitskopie des Kontexts.
  */
 export async function readLoopState(input: ReadModelInput): Promise<LoopState | undefined> {
   const paths = loopPaths(input.homes, input.backlog);
   const cfg = await readLoopConfig(paths.config);
   if (cfg === undefined) return undefined;
 
-  const { snapshot } = await openSnapshot(input.ctx);
+  const snapshot = input.snapshot ?? (await openSnapshot(input.ctx)).snapshot;
   const all = new Map<string, Issue>();
   for (const [id, stored] of snapshot.issues) all.set(id, stored.data);
 
@@ -216,7 +223,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
     const scope = new Set<string>();
     const orders: LoopState['orders'] = [];
     for (const order of allOrders) {
-      const ids = (await orderScope(input.ctx, order, all)).filter((id) => all.has(id));
+      const ids = orderScope(input.ctx, order, snapshot, all).filter((id) => all.has(id));
       const done = ids.filter((id) => settled(all.get(id) as Issue)).length;
       orders.push({
         id: order.id,

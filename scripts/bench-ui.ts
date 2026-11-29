@@ -1103,12 +1103,13 @@ try {
     fake = await setUpLoop(bench, nextLoopIssue());
     server = await startServer(bench);
     const loopGoal = 'Commit in `state.db` → Tab Loop ≤ 500 ms';
-    // Das Lesemodell allein, wie es der Server nach jeder Änderung liest: `GET …/loop`.
+    // Zum Vergleich das Lesemodell, das den Backlog-Snapshot selbst lädt (`GET …/loop`, wie
+    // `backe loop status`); die Loop-Watch liest es über den Snapshot des Live-Watchers.
     const reads: number[] = [];
     for (let r = 0; r < RUNS; r++) reads.push((await timedGet(server, 'loop')).ms);
     rows.push({
       goal: loopGoal,
-      what: `davon Lesemodell (\`GET …/loop\`), Median aus ${RUNS}`,
+      what: `zum Vergleich: Lesemodell mit eigenem Snapshot (\`GET …/loop\`), Median aus ${RUNS}`,
       value: ms(median(reads)),
       ok: undefined,
     });

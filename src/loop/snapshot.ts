@@ -6,8 +6,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
-import { listIssues } from '../services/issue-list.ts';
+import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import { openSnapshot } from '../services/read.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import type { LoopConfig } from './config.ts';
 import {
   type FailureRow,
@@ -77,23 +78,25 @@ export function readPaused(db: DatabaseSync): LoopSnapshot['paused'] {
 /**
  * Umfang eines Auftrags einschließlich erledigter, abgebrochener und abgelehnten Issues: Ob ein
  * Auftrag fertig ist, entscheidet sich daran, dass keines mehr offen ist (`backstube.md §2.3.3`).
- * Sprint und Projekt filtert `listIssues` über alle States; ein Issue-Auftrag läuft in-memory
- * breitenweise über die `parent`-Beziehung aus `all`, auch durch erledigte Zwischenebenen.
+ * Sprint und Projekt filtert `listIssuesIn` über alle States; ein Issue-Auftrag läuft in-memory
+ * breitenweise über die `parent`-Beziehung aus `all`, auch durch erledigte Zwischenebenen. Alles
+ * kommt aus `snapshot` (dem Stand, aus dem auch `all` stammt); nichts wird neu geladen.
  */
-export async function orderScope(
+export function orderScope(
   ctx: ResolvedContext,
   order: OrderRow,
+  snapshot: BacklogSnapshot,
   all: Map<string, Issue>,
-): Promise<string[]> {
+): string[] {
   const ids = (items: { issue: Issue }[]) => items.map((i) => i.issue.id as string);
   switch (order.kind) {
     case 'sprint':
       return ids(
-        (await listIssues(ctx, { sprints: [order.ref], states: ['all'], all: true })).items,
+        listIssuesIn(ctx, snapshot, { sprints: [order.ref], states: ['all'], all: true }).items,
       );
     case 'project':
       return ids(
-        (await listIssues(ctx, { projects: [order.ref], states: ['all'], all: true })).items,
+        listIssuesIn(ctx, snapshot, { projects: [order.ref], states: ['all'], all: true }).items,
       );
     case 'issue': {
       const children = new Map<string, string[]>();
@@ -137,7 +140,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
   const issues = new Map<string, Issue>();
   const orderIssues = new Map<number, string[]>();
   for (const order of orders) {
-    const ids = (await orderScope(backstube, order, all)).filter((id) => all.has(id));
+    const ids = orderScope(backstube, order, snapshot, all).filter((id) => all.has(id));
     orderIssues.set(order.id, ids);
     for (const id of ids) issues.set(id, all.get(id) as Issue);
   }

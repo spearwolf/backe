@@ -7,9 +7,17 @@ import { openStateDb } from '../loop/db/open.ts';
 import { kvSet } from '../loop/db/tables.ts';
 import { journalSkip } from '../loop/journal.ts';
 import { moveIssue } from '../services/issues.ts';
+import { openSnapshot, requireRoot } from '../services/read.ts';
+import { type BacklogSnapshot, loadSnapshot } from '../store/snapshot.ts';
 import type { LoopJournalJson, LoopJson, ServerEvent } from './api.ts';
 import { LIVE_TIMING, LiveBacklog } from './live.ts';
 import { LOOP_DEBOUNCE_MS, LoopWatch } from './live-loop.ts';
+
+// Durchreichender Spy: zeigt, ob die Watch das Backlog selbst lädt.
+vi.mock('../services/read.ts', async (original) => {
+  const mod = await original<typeof import('../services/read.ts')>();
+  return { ...mod, openSnapshot: vi.fn(mod.openSnapshot) };
+});
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 const TICK = '2026-11-28T10:00:00.000Z';
@@ -43,11 +51,15 @@ afterEach(async () => {
 });
 
 /** Startet die Watch und vergisst, was der Start selbst gemeldet hat. */
-async function start(ctx: () => Promise<ResolvedContext> = async () => owner): Promise<LoopWatch> {
+async function start(
+  ctx: () => Promise<ResolvedContext> = async () => owner,
+  snapshot?: () => BacklogSnapshot | undefined,
+): Promise<LoopWatch> {
   const w = await LoopWatch.start({
     homes: f.b.homes,
     backlog: owner.backlog.value,
     ctx,
+    ...(snapshot === undefined ? {} : { snapshot }),
     watch: fw.watch,
     emit: (e) => events.push(e),
     lock,
@@ -240,6 +252,30 @@ test('a failed read keeps the last state and is retried on the next tick', async
   expect(names()).toEqual(['loop_journal']);
 });
 
+test('with a snapshot source every read takes the backlog from it and loads nothing', async () => {
+  const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+  let held = await loadSnapshot(requireRoot(owner));
+  vi.mocked(openSnapshot).mockClear();
+  const w = await start(
+    async () => owner,
+    () => held,
+  );
+  // Der Stand der Arbeitskopie läuft dem gelieferten voraus; es gilt der gelieferte.
+  await moveIssue(owner, id, { to: 'on_hold' });
+  kvSet(f.db, 'last_tick', TICK);
+  await settle(w);
+  expect(loops().map((s) => s.attention)).toEqual([[]]);
+
+  held = await loadSnapshot(requireRoot(owner));
+  w.afterPatch();
+  await settle(w);
+  expect(loops().map((s) => s.attention)).toEqual([
+    [],
+    [{ issue: id, kind: 'on_hold', reason: 'On hold' }],
+  ]);
+  expect(vi.mocked(openSnapshot)).not.toHaveBeenCalled();
+});
+
 describe('inside LiveBacklog', () => {
   async function live(): Promise<LiveBacklog> {
     const l = await LiveBacklog.start(owner, {
@@ -270,6 +306,22 @@ describe('inside LiveBacklog', () => {
     await safetyNet(l);
     expect(c.names()).toEqual(['hello', 'sync', 'loop']);
     expect(collect(l).names()).toEqual(['hello', 'sync', 'loop']);
+  });
+
+  test('a commit in state.db reads the backlog from the watcher, not the working copy', async () => {
+    const l = await live();
+    const c = collect(l);
+    vi.mocked(openSnapshot).mockClear();
+
+    kvSet(f.db, 'last_tick', TICK);
+    fw.flush();
+    await l.idle();
+    await vi.advanceTimersByTimeAsync(LIVE_TIMING.loopMs);
+    await l.idle();
+
+    const last = c.events.filter((e) => e.event === 'loop').at(-1)?.data as LoopJson;
+    expect(last.instance.last_tick).toBe(TICK);
+    expect(vi.mocked(openSnapshot)).not.toHaveBeenCalled();
   });
 
   test('a backlog patch that changes attention is a loop event without a commit', async () => {

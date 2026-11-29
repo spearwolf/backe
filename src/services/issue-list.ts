@@ -6,7 +6,7 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { type SelectedIssue, selectIssues } from '../ops/issue-query.ts';
 import { checkPropFilter, parsePropFilter } from '../ops/props.ts';
-import type { Problem } from '../store/snapshot.ts';
+import type { BacklogSnapshot, Problem } from '../store/snapshot.ts';
 import { m } from './issue-list.messages.ts';
 import {
   effectiveFilter,
@@ -58,6 +58,12 @@ export async function listIssues(
   ctx: ResolvedContext,
   q: IssueListQuery,
 ): Promise<IssueListResult> {
+  checkListQuery(q);
+  const { snapshot } = await openSnapshot(ctx);
+  return listIssuesIn(ctx, snapshot, q);
+}
+
+function checkListQuery(q: IssueListQuery): void {
   if (q.parent !== undefined && q.topLevel === true) {
     throw new BackeError('usage', m.parentAndTopLevelExclusive);
   }
@@ -66,8 +72,19 @@ export async function listIssues(
       hint: m.limitExpects,
     });
   }
+}
+
+/**
+ * Wie `listIssues`, über einen schon geladenen Snapshot `s` statt der Arbeitskopie des Kontexts;
+ * den Kontext braucht es nur für Handles und Kontextfilter.
+ */
+export function listIssuesIn(
+  ctx: ResolvedContext,
+  s: BacklogSnapshot,
+  q: IssueListQuery,
+): IssueListResult {
+  checkListQuery(q);
   const states = q.states === undefined ? undefined : normalizeStates(q.states);
-  const { snapshot: s } = await openSnapshot(ctx);
 
   const assignee =
     q.assignee === undefined || q.assignee === 'none' ? q.assignee : resolveHandle(ctx, q.assignee);

@@ -360,6 +360,8 @@ export class LiveBacklog {
         homes,
         backlog,
         ctx: async () => this.#ctx,
+        // Der zuletzt ausgelieferte Stand; vor dem ersten Laden (ein früher Takt) noch keiner.
+        snapshot: () => this.#snapshot as BacklogSnapshot | undefined,
         ...(this.#watchFn === undefined ? {} : { watch: this.#watchFn }),
         emit: (event) => {
           if (!this.#stopped) this.#emit(event, this.#id());

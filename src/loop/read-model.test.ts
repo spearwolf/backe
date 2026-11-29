@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { createIssue, moveIssue } from '../services/issues.ts';
-import { requireRoot } from '../services/read.ts';
+import { createProject } from '../services/projects.ts';
+import { openSnapshot, requireRoot } from '../services/read.ts';
+import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
+import { loadSnapshot } from '../store/snapshot.ts';
 import {
   insertFailure,
   insertMergeJob,
@@ -23,6 +26,13 @@ import {
   readLoopState,
 } from './read-model.ts';
 import { BUILTIN_WORKFLOWS } from './workflows.ts';
+
+// Durchreichender Spy: Ob das Lesemodell das Backlog selbst lädt, zeigen seine Aufrufe, auch die
+// über `listIssues` in `orderScope`.
+vi.mock('../services/read.ts', async (original) => {
+  const mod = await original<typeof import('../services/read.ts')>();
+  return { ...mod, openSnapshot: vi.fn(mod.openSnapshot) };
+});
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 /** Die Instanz-Prüfung ohne Boot-Grenze: Die Testuhr liegt vor dem echten Boot. */
@@ -438,6 +448,50 @@ describe('readLoopState', () => {
     } finally {
       await engine.stop();
     }
+  });
+});
+
+describe('readLoopState with a given snapshot', () => {
+  test('yields the same JSON as without and never loads the backlog itself', async () => {
+    await createSprint(owner, { slug: 's1' });
+    await createProject(owner, { path: 'p1' });
+    const parent = await f.issue({ title: 'parent', state: 'todo' });
+    await createIssue(owner, { title: 'child', parent, state: 'todo' });
+    const sp = await f.issue({ title: 'sprint', state: 'todo', sprints: ['s1'] });
+    await f.issue({ title: 'project', state: 'todo', projects: ['p1'] });
+    await moveIssue(owner, sp, { to: 'done' });
+    await f.issue({ title: 'mine', state: 'review', assignee: 'bs-review' });
+    f.order('issue', parent);
+    f.order('sprint', 's1');
+    f.order('project', 'p1');
+    await syncAll();
+    const without = await read();
+    const snapshot = await loadSnapshot(requireRoot(owner));
+    vi.mocked(openSnapshot).mockClear();
+
+    const given = await readLoopState({ homes: f.b.homes, backlog, ctx: owner, lock, snapshot });
+
+    expect(given).toEqual(without);
+    expect(given?.orders.map((o) => o.issues.length)).toEqual([2, 1, 1]);
+    expect(vi.mocked(openSnapshot)).not.toHaveBeenCalled();
+  });
+
+  test('reads the backlog from the given snapshot, not from the working copy', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    await syncAll();
+    const before = await loadSnapshot(requireRoot(owner));
+    await moveIssue(owner, id, { to: 'on_hold' });
+
+    const state = await readLoopState({
+      homes: f.b.homes,
+      backlog,
+      ctx: owner,
+      lock,
+      snapshot: before,
+    });
+
+    expect(state?.attention).toEqual([]);
+    expect((await read())?.attention).toEqual([{ issue: id, kind: 'on_hold', reason: 'On hold' }]);
   });
 });
 

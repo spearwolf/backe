@@ -2,7 +2,7 @@
  * Loop-Zustand für den Event-Stream von `backe ui` (`ui.md` §2.4.1 Punkt 6, §2.4.3): ein flacher
  * Watch auf `<BACKE_HOME>/loop/<backlog>/`, eine gehaltene lesende Verbindung, die nur
  * `PRAGMA data_version` fragt, und das Lesemodell der Backstube (`backstube.md` §2.14), gelesen
- * erst, wenn sich etwas geändert hat. Wie in `live.ts` setzen Anlässe nur Flags und Timer; eine
+ * erst, wenn sich etwas geändert hat, über den Backlog-Snapshot, den der Server ohnehin hält. Wie in `live.ts` setzen Anlässe nur Flags und Timer; eine
  * einzige Schleife liest nacheinander. Kein Lesefehler verlässt die Watch: Der letzte Stand bleibt,
  * und der nächste Anlass liest erneut. SQL und Schema bleiben in `src/loop/` (ADR-003); geladen
  * wird es nur per `await import()`, damit `node:sqlite` aus `cli.js` draußen bleibt.
@@ -13,6 +13,7 @@ import type { Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import type { DataVersionProbe, JournalEvent, LoopPaths } from '../loop/index.ts';
 import { fsWatch, unnamedSelf, type WatchFn } from '../services/watch.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import type { LoopJson, ServerEvent } from './api.ts';
 
 /** Ruhe nach einer Änderung, bevor das Lesemodell neu gelesen wird (`ui.md` §2.4.1 Punkt 6). */
@@ -50,6 +51,12 @@ export type LoopWatchOptions = {
   backlog: string;
   /** Kontext, über dessen Arbeitskopie das Lesemodell das Backlog liest. */
   ctx: () => Promise<ResolvedContext>;
+  /**
+   * Der Backlog-Snapshot, den der `LiveBacklog` zuletzt ausgeliefert hat (`ui.md` §2.4.2); jedes
+   * Lesen nimmt das Backlog daraus, statt es über `ctx` neu zu laden. Fehlt die Quelle oder
+   * liefert sie nichts, lädt das Lesemodell selbst.
+   */
+  snapshot?: () => BacklogSnapshot | undefined;
   /** Test-Hook: Ersatz für `fs.watch`. */
   watch?: WatchFn;
   emit(event: ServerEvent): void;
@@ -233,7 +240,13 @@ export class LoopWatch {
     let entries: JournalEvent[];
     try {
       const ctx = await this.#opts.ctx();
-      state = await this.#loop.readLoopState({ ...this.#source(), ctx, ...this.#lock() });
+      const snapshot = this.#opts.snapshot?.();
+      state = await this.#loop.readLoopState({
+        ...this.#source(),
+        ctx,
+        ...(snapshot === undefined ? {} : { snapshot }),
+        ...this.#lock(),
+      });
       entries = this.#journalSince(this.#lastId);
     } catch {
       this.#failed = true;
