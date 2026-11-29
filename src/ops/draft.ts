@@ -4,8 +4,8 @@
  * Ein Draft wird nach jedem geworfenen Fehler verworfen; er kennt kein Zurückrollen.
  */
 
-import { applyEdits, modify } from 'jsonc-parser';
 import { compareCodeUnits } from '../core/compare.ts';
+import { applyConfigEdit } from '../core/config-edit.ts';
 import { BackeError } from '../core/errors.ts';
 import { CROCKFORD, defaultRandomBytes } from '../core/ids.ts';
 import {
@@ -310,10 +310,7 @@ export class Draft {
   declareProp(key: string, decl: PropDeclaration): void {
     const text = this.#configText;
     if (text === undefined) throw new BackeError('unexpected', m.configTextMissing(BACKLOG_CONFIG));
-    const edits = modify(text, ['props', key], decl, {
-      formattingOptions: { insertSpaces: true, tabSize: 2 },
-    });
-    this.#configText = applyEdits(text, edits);
+    this.#configText = applyConfigEdit(text, ['props', key], decl);
     this.#config = { ...this.#config, props: { ...this.#config.props, [key]: decl } };
     this.putFile(BACKLOG_CONFIG, this.#configText);
   }

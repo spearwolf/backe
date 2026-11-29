@@ -434,6 +434,39 @@ describe('props.declare', () => {
     expect(r.recorded).toEqual(declare({ 'backstube.skip': SKIP }));
   });
 
+  /** Text, den `after` gegenüber `before` an genau einer Stelle einfügt; sonst `undefined`. */
+  const insertionOf = (before: string, after: string): string | undefined => {
+    let head = 0;
+    while (head < before.length && before[head] === after[head]) head++;
+    const inserted = after.slice(head, head + after.length - before.length);
+    return before.slice(0, head) + inserted + before.slice(head) === after ? inserted : undefined;
+  };
+
+  test.each([
+    ['a one-line array neighbour', TEXT.replace('["spw"]', '["spw", "bob"]')],
+    [
+      'a one-line declaration in props',
+      TEXT.replace(
+        '"admins": ["spw"]',
+        '"admins": ["spw"],\n  "props": { "note": { "type": "string", "description": "n" } }',
+      ),
+    ],
+    ['a tab-indented file', TEXT.replace(/^ {2}/gm, '\t')],
+  ])('props.declare keeps %s byte-identical outside the new key', (_, text) => {
+    const r = applyOperation(
+      { ...snap(), configText: text },
+      declare({ 'backstube.skip': SKIP }),
+      ctx(),
+    );
+    const after = configFile(r);
+    const inserted = insertionOf(text, after);
+    expect(inserted).toContain('"backstube.skip"');
+    expect(inserted).not.toMatch(text.includes('\t') ? /\n +/ : /\t/);
+    expect(BacklogConfigSchema.parse(readJsonc(after, BACKLOG_CONFIG)).props).toMatchObject({
+      'backstube.skip': SKIP,
+    });
+  });
+
   test('props.declare records only the keys it adds', () => {
     const s = declared({ 'backstube.skip': SKIP });
     const r = applyOperation(
