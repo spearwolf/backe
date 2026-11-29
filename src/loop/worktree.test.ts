@@ -173,22 +173,26 @@ test('removeWorktree entfernt einen gesperrten Worktree', async () => {
   expect((await g(clone, 'branch', '--list', 'backstube/locked')).stdout).toBe('');
 });
 
-test('removeWorktree: ein echt scheiternder remove kommt als unexpected an', async () => {
-  const { tmp, clone } = await newClone();
-  const path = join(tmp, 'wt', 'stuck');
-  await ensureWorktree({ clone, path, branch: 'backstube/stuck', base: MAIN });
-  const sub = join(path, 'sub');
-  await mkdir(sub);
-  await writeFile(join(sub, 'f'), 'x');
-  await chmod(sub, 0o500);
-  try {
-    const err = await removeWorktree({ clone, path }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(BackeError);
-    expect((err as BackeError).code).toBe('unexpected');
-  } finally {
-    await chmod(sub, 0o700);
-  }
-});
+// Als root ignoriert das Dateisystem den entzogenen Schreibzugriff, der remove gelingt dann.
+test.skipIf(process.getuid?.() === 0)(
+  'removeWorktree: ein echt scheiternder remove kommt als unexpected an',
+  async () => {
+    const { tmp, clone } = await newClone();
+    const path = join(tmp, 'wt', 'stuck');
+    await ensureWorktree({ clone, path, branch: 'backstube/stuck', base: MAIN });
+    const sub = join(path, 'sub');
+    await mkdir(sub);
+    await writeFile(join(sub, 'f'), 'x');
+    await chmod(sub, 0o500);
+    try {
+      const err = await removeWorktree({ clone, path }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BackeError);
+      expect((err as BackeError).code).toBe('unexpected');
+    } finally {
+      await chmod(sub, 0o700);
+    }
+  },
+);
 
 test('resolveBase holt auch ohne konfigurierte Fetch-Refspec den frischen Stand', async () => {
   const { tmp, clone, remote } = await withRemote();
