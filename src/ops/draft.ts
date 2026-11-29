@@ -8,6 +8,7 @@ import { compareCodeUnits } from '../core/compare.ts';
 import { applyConfigEdit } from '../core/config-edit.ts';
 import { BackeError } from '../core/errors.ts';
 import { CROCKFORD, defaultRandomBytes } from '../core/ids.ts';
+import { sameValue } from '../core/same-value.ts';
 import {
   type EntityKind,
   type Issue,
@@ -37,7 +38,7 @@ import {
 import type { BacklogSnapshot, Problem, StoredEntity } from '../store/snapshot.ts';
 import type { ApplyContext } from './apply.ts';
 import { m } from './draft.messages.ts';
-import { checkIssueInvariants, sameValue, violation } from './invariants.ts';
+import { checkIssueInvariants, violation } from './invariants.ts';
 import { LayeredMap } from './layered-map.ts';
 import type { Notice } from './notice.ts';
 

@@ -5,13 +5,14 @@
  */
 
 import { isProjectPath, parseRepoRef, projectAncestors } from '../core/names.ts';
+import { sameValue } from '../core/same-value.ts';
 import type { Issue, Project, User } from '../core/schemas.ts';
 import { isSettled } from '../core/state.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
 import { canonicalBody } from '../store/frontmatter.ts';
 import type { Draft, NamedKind } from './draft.ts';
 import { m } from './entity-ops.messages.ts';
-import { sameValue, violation } from './invariants.ts';
+import { violation } from './invariants.ts';
 import { canonicalOf, settle } from './issue-ops.ts';
 import { bodyHash, type OpOf } from './operation.ts';
 import { checkUserChange } from './policy.ts';

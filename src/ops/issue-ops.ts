@@ -6,12 +6,13 @@
 import { BackeError } from '../core/errors.ts';
 import { defaultRandomBytes, generateIssueId } from '../core/ids.ts';
 import { parseRepoRef } from '../core/names.ts';
+import { sameValue } from '../core/same-value.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
 import { canonicalBody } from '../store/frontmatter.ts';
 import type { Draft } from './draft.ts';
 import { editList } from './edit-list.ts';
-import { sameValue, violation } from './invariants.ts';
+import { violation } from './invariants.ts';
 import { m } from './issue-ops.messages.ts';
 import { bodyHash, type OpOf } from './operation.ts';
 import { type RankPosition, rankPlacement } from './rank.ts';

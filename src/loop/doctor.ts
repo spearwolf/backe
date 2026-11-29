@@ -3,10 +3,10 @@
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import { type Env, expandPath, findOnPath, type Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
+import { sameValue } from '../core/same-value.ts';
 import type { DoctorCheck } from '../services/doctor.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
@@ -97,7 +97,7 @@ async function checkProps(ctx: ResolvedContext): Promise<DoctorCheck> {
   const differ: string[] = [];
   for (const [key, decl] of Object.entries(BACKSTUBE_PROPS)) {
     if (!Object.hasOwn(declared, key)) missing.push(key);
-    else if (!isDeepStrictEqual(declared[key], decl)) differ.push(key);
+    else if (!sameValue(declared[key], decl)) differ.push(key);
   }
   if (missing.length === 0 && differ.length === 0) {
     return check('loop.props', 'ok', m.propsOk(Object.keys(BACKSTUBE_PROPS).length));

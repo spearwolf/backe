@@ -4,10 +4,11 @@
  * Entfernen bleiben Hand-Edits.
  */
 
+import { sameValue } from '../core/same-value.ts';
 import type { PropDeclaration } from '../core/schemas.ts';
 import { isAdmin } from './admin.ts';
 import type { Draft } from './draft.ts';
-import { sameValue, violation } from './invariants.ts';
+import { violation } from './invariants.ts';
 import type { OpOf } from './operation.ts';
 import { m } from './props-declare.messages.ts';
 

@@ -5,11 +5,11 @@
  * Was sich nicht erkennen lässt, fragt die injizierte `SetupAsk`; ob ein Terminal da ist,
  * entscheidet der Aufrufer. Skills und Remote Control kommen mit den Modulen, die sie bauen.
  */
-import { isDeepStrictEqual } from 'node:util';
 import { type Env, findOnPath, type Homes } from '../context/paths.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
+import { sameValue } from '../core/same-value.ts';
 import type { PropDeclaration } from '../core/schemas.ts';
 import { createAgent } from '../services/agent.ts';
 import { syncStatus } from '../services/background.ts';
@@ -138,7 +138,7 @@ async function setupProps(ctx: ResolvedContext, human: string, emit: Emit): Prom
   const differ: string[] = [];
   for (const [key, decl] of Object.entries(BACKSTUBE_PROPS)) {
     if (!Object.hasOwn(declared, key)) missing[key] = decl;
-    else if (!isDeepStrictEqual(declared[key], decl)) differ.push(key);
+    else if (!sameValue(declared[key], decl)) differ.push(key);
   }
   const count = Object.keys(missing).length;
   if (differ.length > 0) emit('props', 'warn', m.propsDiffer(differ.join(', ')));
