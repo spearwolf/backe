@@ -13,7 +13,6 @@ import {
   kvGet,
   kvSet,
   listFailures,
-  listMergeJobs,
   selectStepEvents,
   updateMergeJob,
 } from '../db/tables.ts';
@@ -518,25 +517,5 @@ describe('runMergeJob', () => {
     expect((await f.read(f.id)).state).toBe('on_hold');
     const comments = await listIssueComments(await f.as('backstube'), f.id);
     expect(comments.at(-1)?.body).toContain('has no verify commands');
-  });
-
-  test('a revert job is held without touching git (revert follows in backstube.md §2.6.5)', async () => {
-    const f = await mergeFixture();
-    const before = await tipOf(f);
-    const job = insertMergeJob(f.db, {
-      issue_id: f.id,
-      kind: 'revert',
-      repo: 'webapp',
-      target: 'default',
-      branch: before,
-    });
-
-    expect(await runMergeJob(job, f.jobDeps() as Parameters<typeof runMergeJob>[1])).toEqual({
-      status: 'held',
-    });
-
-    expect(await tipOf(f)).toBe(before);
-    expect(listMergeJobs(f.db).find((j) => j.id === job.id)?.status).toBe('pending');
-    expect((await f.read(f.id)).state).toBe('review');
   });
 });

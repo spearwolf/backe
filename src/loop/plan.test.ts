@@ -1052,6 +1052,11 @@ describe('3.3 merge queues', () => {
   ) => held(id, { phase: 'merge', repo, ...bs }, { state: 'review', ...over });
   const job = (id: number, of: string, repo: string, status: MergeJobRow['status'] = 'pending') =>
     mergeJob(id, of, status, { repo });
+  const revertJob = (id: number, of: string, repo: string): MergeJobRow => ({
+    ...job(id, of, repo),
+    kind: 'revert',
+    branch: 'a'.repeat(40),
+  });
   const QUEUE_KINDS: readonly Action['kind'][] = [
     'start_job',
     'gate_job',
@@ -1254,11 +1259,72 @@ describe('3.3 merge queues', () => {
       },
     ],
     [
-      'a revert job is skipped until revert jobs exist (backstube.md §2.6.5)',
+      'a revert job of a done issue starts, without asking even under backstube.merge manual (backstube.md §2.6.5)',
       {
-        issues: [merging(A, 'webapp'), merging(B, 'webapp')],
-        jobs: [{ ...job(1, A, 'webapp'), kind: 'revert' }, job(2, B, 'webapp')],
+        issues: [merging(A, 'webapp', { merge: 'manual' }, { state: 'done' })],
+        jobs: [revertJob(1, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'a revert job of an issue its own reopen batch put on hold starts (recovery after a crash)',
+      {
+        issues: [merging(A, 'webapp', {}, { state: 'on_hold' })],
+        jobs: [revertJob(1, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    ...(['cancelled', 'rejected'] as const).map((state): [string, Case] => [
+      `a revert job of an issue on ${state} is skipped`,
+      {
+        issues: [merging(A, 'webapp', {}, { state }), merging(B, 'webapp')],
+        jobs: [revertJob(1, A, 'webapp'), job(2, B, 'webapp')],
         expected: [{ rule: '3.3', kind: 'start_job', job: 2, issue: B }],
+      },
+    ]),
+    [
+      'a revert job with backstube.skip or gone is skipped',
+      {
+        issues: [merging(A, 'webapp', { skip: true }, { state: 'done' }), merging(B, 'webapp')],
+        jobs: [revertJob(1, A, 'webapp'), revertJob(2, C, 'webapp'), job(3, B, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 3, issue: B }],
+      },
+    ],
+    [
+      'a running revert job of a done or reopened (on_hold) issue is not aborted',
+      {
+        issues: [
+          merging(A, 'webapp', {}, { state: 'done' }),
+          merging(B, 'api', {}, { state: 'on_hold' }),
+        ],
+        jobs: [
+          { ...revertJob(1, A, 'webapp'), status: 'running' },
+          { ...revertJob(2, B, 'api'), status: 'running' },
+        ],
+        active: [1, 2],
+        concurrency: 2,
+        expected: [],
+      },
+    ],
+    [
+      'a running revert job of a cancelled, skipped or gone issue: abort_job',
+      {
+        issues: [
+          merging(A, 'webapp', {}, { state: 'cancelled' }),
+          merging(B, 'api', { skip: true }, { state: 'done' }),
+        ],
+        jobs: [
+          { ...revertJob(1, A, 'webapp'), status: 'running' },
+          { ...revertJob(2, B, 'api'), status: 'running' },
+          { ...revertJob(3, C, 'lib'), status: 'running' },
+        ],
+        active: [1, 2, 3],
+        concurrency: 3,
+        expected: [
+          { rule: '2.1', kind: 'abort_job', job: 1, issue: A },
+          { rule: '2.1', kind: 'abort_job', job: 2, issue: B },
+          { rule: '2.1', kind: 'abort_job', job: 3, issue: C },
+        ],
       },
     ],
     [

@@ -53,6 +53,13 @@ export const m = catalog({
     logDescription: 'Show the journal of an issue, newest first',
     pauseDescription: 'Stop the Backstube from starting new work (emergency brake)',
     resumeDescription: 'Lift the pause of the Backstube',
+    revertDescription: 'Undo the merge of an issue through the merge queue and reopen it (on hold)',
+    cascadeOption: 'Also revert the done issues that depend on it, newest merge first',
+    revertQueued: (issue: string, job: number) => `Revert queued: ${issue} (job ${job})`,
+    revertDependents: (issue: string, dependents: string) =>
+      `Done issues depend on ${issue}: ${dependents}; nothing was queued`,
+    revertCascadeHint: (issue: string) =>
+      `Revert them too with \`backe loop revert ${issue} --cascade\``,
     repoOption: 'Only this repo',
     notPaused: 'not paused',
     limitOption: 'Number of entries (default 50)',
@@ -145,6 +152,15 @@ export const m = catalog({
     logDescription: 'Das Journal eines Issues zeigen, neueste zuerst',
     pauseDescription: 'Die Backstube keine neue Arbeit mehr beginnen lassen (Notbremse)',
     resumeDescription: 'Die Pause der Backstube aufheben',
+    revertDescription:
+      'Den Merge eines Issues über die Merge-Queue rückgängig machen und es wieder öffnen (on_hold)',
+    cascadeOption:
+      'Auch die erledigten Issues rückgängig machen, die davon abhängen, jüngster Merge zuerst',
+    revertQueued: (issue: string, job: number) => `Revert eingestellt: ${issue} (Job ${job})`,
+    revertDependents: (issue: string, dependents: string) =>
+      `Erledigte Issues hängen an ${issue}: ${dependents}; nichts eingestellt`,
+    revertCascadeHint: (issue: string) =>
+      `Mit \`backe loop revert ${issue} --cascade\` auch sie rückgängig machen`,
     repoOption: 'Nur dieses Repo',
     notPaused: 'nicht pausiert',
     limitOption: 'Anzahl der Einträge (Default 50)',

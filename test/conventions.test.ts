@@ -24,6 +24,8 @@ const STRAIGHT_QUOTED_VALUE = /"\$\{[^}]+\}"/;
 const ALLOWED: Record<string, string> = {
   'store/frontmatter.messages.ts':
     'der Hinweis zeigt buchstäblich, wie ein Zahlenwert in YAML mit Anführungszeichen zu schreiben ist',
+  'loop/merge/git.ts':
+    'die Commit-Message eines Revert-Jobs folgt der Form von git revert: Revert "<Titel>" (backstube.md §2.6.5)',
 };
 
 async function sources(dir: string): Promise<string[]> {

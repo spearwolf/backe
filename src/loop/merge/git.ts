@@ -140,8 +140,17 @@ export async function applyIssue(i: {
 }
 
 /**
+ * Commit-Message eines Revert-Jobs (backstube.md §2.6.5, »Rückgängig«): die Form von `git revert`
+ * mit geraden Anführungszeichen, dazu der Trailer `Backe-Revert`; locale-unabhängig.
+ */
+export function revertMessage(m: { title: string; sha: string; issue: string }): string {
+  return `Revert "${m.title}"\n\nThis reverts commit ${m.sha}.\n\nBacke-Revert: ${m.issue}\n`;
+}
+
+/**
  * Macht `sha` im Merge-Worktree rückgängig (backstube.md §2.6.5, »Rückgängig«): `revert
- * --no-commit` und ein Commit mit `message`. Konflikt: Worktree danach sauber.
+ * --no-commit` und ein Commit mit `message`. Konflikt: Worktree danach sauber. Fehlen die
+ * Änderungen von `sha` in der Spitze schon, ist das Ergebnis `empty`, ohne leeren Commit.
  */
 export async function applyRevert(i: {
   worktree: string;
@@ -155,7 +164,12 @@ export async function applyRevert(i: {
     cwd: worktree,
     okExitCodes: [1],
   });
-  if (r.exitCode === 0) return commitStaged(worktree, i.message, author);
+  if (r.exitCode === 0) {
+    if (!(await nothingStaged(worktree))) return commitStaged(worktree, i.message, author);
+    await git(['revert', '--quit'], { cwd: worktree, okExitCodes: [0, 128] });
+    await resetClean(worktree, base);
+    return { ok: false, empty: true };
+  }
   const conflicts = await conflictsOf(worktree, 'git revert');
   await git(['revert', '--abort'], { cwd: worktree, okExitCodes: [0, 128] });
   await resetClean(worktree, base);

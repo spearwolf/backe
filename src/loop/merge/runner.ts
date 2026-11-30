@@ -6,12 +6,18 @@
  *
  * Wiederaufnahme: Jeder Versuch beginnt mit Fetch und hartem Reset und veröffentlicht nur per CAS.
  * Hat ein früherer Versuch schon veröffentlicht, findet Schritt 1 den Commit über den Trailer
- * `Backe-Issue` und schreibt nur noch den Abschluss.
+ * `Backe-Issue` (bei einem Revert-Job `Backe-Revert`) und schreibt nur noch den Abschluss.
+ *
+ * Revert-Jobs (`backstube.md §2.6.5`, »Rückgängig«): `branch` trägt den Squash-Commit des Issues.
+ * Schritt 2 ist `git revert`, Schritt 3 entfällt, Schritt 6 ist der Reopen-Batch. Was einen
+ * Issue-Job nach `integrate` oder auf `on_hold` schickte, beendet einen Revert-Job mit einem
+ * Kommentar am Issue, das `done` bleibt: Sein Code steht weiter im Ziel, und es gibt keinen
+ * Issue-Code, den eine Session anpassen könnte. Keine Zeile in `failures`, kein `integrate`.
  */
 import { Buffer } from 'node:buffer';
 import type { Issue } from '../../core/schemas.ts';
 import { git } from '../../git/exec.ts';
-import type { OpOf } from '../../ops/operation.ts';
+import type { Operation, OpOf } from '../../ops/operation.ts';
 import { addAttachment } from '../../services/attachments.ts';
 import { authorOf } from '../../services/env.ts';
 import { openSnapshot } from '../../services/read.ts';
@@ -25,6 +31,13 @@ import {
   mergeEmptyBranchText,
   mergeHeldText,
   mergePushRejectedText,
+  revertCheckedOutReason,
+  revertConflictReason,
+  revertEmptyReason,
+  revertedComment,
+  revertFailedText,
+  revertPushRejectedReason,
+  revertVerifyReason,
 } from '../backlog-texts.ts';
 import {
   checkExpect,
@@ -55,12 +68,15 @@ import { branchExists, resolveBase } from '../worktree.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
 import { approvalOf, gatedPaths, MERGE_GATE_PREFIX } from './gates.ts';
 import {
+  type Applied,
   applyIssue,
+  applyRevert,
   type Base,
   changedPaths,
   findTrailer,
   type GitAuthor,
   publish,
+  revertMessage,
   targetCheckedOut,
 } from './git.ts';
 import { mergeEnv, runVerify, type Timers, type VerifyResult } from './verify.ts';
@@ -105,13 +121,16 @@ type Run = {
 /**
  * Führt einen Merge-Job aus. Abbruch per `signal`, Pause vor dem Veröffentlichen und ein
  * Hindernis vor dem ersten Schritt lassen ihn auf `pending`; ein abgelehnter CAS beginnt im selben
- * Aufruf neu bei Schritt 1, bis `limits.push_retries` erreicht ist. Revert-Jobs folgen mit
- * `backstube.md §2.6.5` (»Rückgängig«); bis dahin hält der Runner sie an, ohne Git anzufassen.
+ * Aufruf neu bei Schritt 1, bis `limits.push_retries` erreicht ist. Ein Hindernis eines
+ * Revert-Jobs beendet ihn dagegen (`revertFailed`), denn sein Issue bleibt `done` und hielte die
+ * Queue nicht an.
  */
 export async function runMergeJob(job: MergeJobRow, deps: JobDeps): Promise<JobOutcome> {
-  if (job.kind === 'revert') return { status: 'held' };
   const r = await setup(job, deps);
-  if ('hold' in r) return held(job, deps, holdText(r.hold));
+  if ('hold' in r) {
+    if (job.kind === 'revert') return revertFailed(job, deps, holdText(r.hold), 'conflict');
+    return held(job, deps, holdText(r.hold));
+  }
   for (;;) {
     const out = await attempt(r);
     if (out !== 'retry') return out;
@@ -279,15 +298,19 @@ type Based =
 
 async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   const { deps } = r;
+  const revert = r.job.kind === 'revert';
   if (deps.signal.aborted) return pend(r);
 
   // 1 · Basis festhalten
   step(r, 'base', { started_at: deps.now().toISOString(), verify_started_at: null });
   const based = await journal(r, 'git.fetch', async (): Promise<Based> => {
     const base = await resolveBase(r.clone, { canonical: r.canonical, defaultRef: r.target });
-    const since = await publishedSince(r, base.ref);
+    // Ein Revert kann erst nach dem Squash-Commit, den er rückgängig macht, im Ziel stehen; ein
+    // älterer Revert desselben Issues (vor einem erneuten Merge) liegt davor.
+    const since = revert ? (r.lastBase ?? r.job.branch) : await publishedSince(r, base.ref);
     if (since !== undefined) {
-      const sha = await findTrailer(r.clone, base.ref, 'Backe-Issue', r.id, since);
+      const trailer = revert ? 'Backe-Revert' : 'Backe-Issue';
+      const sha = await findTrailer(r.clone, base.ref, trailer, r.id, since);
       if (sha !== undefined) return { published: sha };
     }
     if (base.remote === undefined) {
@@ -308,8 +331,10 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     return { base, baseSha, recreated };
   });
   if ('published' in based) return finish(r, based.published, undefined);
-  if ('checkedOut' in based)
+  if ('checkedOut' in based) {
+    if (revert) return stopRevert(r, revertCheckedOutReason(r.target, based.checkedOut));
     return held(r.job, deps, mergeCheckedOutText(r.target, based.checkedOut));
+  }
   const { base, baseSha } = based;
   r.lastBase = baseSha;
   patch(r.job, deps, { base_sha: baseSha, new_sha: null });
@@ -317,29 +342,13 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   // 2 · Anwenden
   if (deps.signal.aborted) return pend(r);
   step(r, 'apply');
-  const applied = await journal(r, 'git.merge', async () => {
-    const fork = (
-      await git(['merge-base', baseSha, r.job.branch], { cwd: r.worktree, okExitCodes: [1] })
-    ).stdout.trim();
-    // Ohne eigene Änderungen gibt es nichts zu mergen; unter `rebase` bekäme sonst die Spitze
-    // des Ziel-Branches den Trailer.
-    if (fork !== '' && (await changedPaths(r.worktree, fork, r.job.branch)).length === 0) {
-      return { empty: true as const };
-    }
-    const out = await applyIssue({
-      worktree: r.worktree,
-      branch: r.job.branch,
-      issue: r.id,
-      strategy: deps.cfg.merge.strategy,
-      message: `${r.title}\n\nBacke-Issue: ${r.id}\n`,
-      author: r.author,
-    });
-    // Schon im Ziel enthalten (Cherry-Pick, Merge vor einem Verlust der Datenbank): nichts.
-    if (out.ok && !(await advances(r, baseSha, out.sha))) return { empty: true as const };
-    return out;
-  });
-  if ('empty' in applied) return held(r.job, deps, mergeEmptyBranchText(r.job.branch, r.target));
+  const applied = revert ? await revertApply(r) : await issueApply(r, baseSha);
+  if ('empty' in applied) {
+    if (revert) return stopRevert(r, revertEmptyReason());
+    return held(r.job, deps, mergeEmptyBranchText(r.job.branch, r.target));
+  }
   if (!applied.ok) {
+    if (revert) return stopRevert(r, revertConflictReason(applied.conflicts));
     await recordFailure(r, 'conflict', conflictFingerprint(applied.conflicts));
     end(r, 'conflict');
     return { status: 'conflict' };
@@ -420,8 +429,10 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     { base_sha: baseSha, new_sha: newSha },
   );
   if (cas instanceof Skipped) return pend(r);
-  if (typeof cas === 'object')
+  if (typeof cas === 'object') {
+    if (revert) return stopRevert(r, revertCheckedOutReason(r.target, cas.checkedOut));
     return held(r.job, deps, mergeCheckedOutText(r.target, cas.checkedOut));
+  }
   if (cas === 'published') {
     await point(r, 'published');
     return finish(r, newSha, r.verify.length);
@@ -429,7 +440,87 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   r.pushAttempts += 1;
   patch(r.job, deps, { push_attempts: r.pushAttempts });
   if (r.pushAttempts < deps.cfg.limits.push_retries) return 'retry';
+  if (revert) return stopRevert(r, revertPushRejectedReason(r.pushAttempts), 'push_rejected');
   return held(r.job, deps, mergePushRejectedText(r.target, r.pushAttempts), 'push_rejected');
+}
+
+/** Schritt 2 eines Issue-Jobs: Squash, Rebase oder Merge nach `merge.strategy`, mit Trailer. */
+function issueApply(r: Run, baseSha: string): Promise<Applied | { empty: true }> {
+  return journal(r, 'git.merge', async () => {
+    const fork = (
+      await git(['merge-base', baseSha, r.job.branch], { cwd: r.worktree, okExitCodes: [1] })
+    ).stdout.trim();
+    // Ohne eigene Änderungen gibt es nichts zu mergen; unter `rebase` bekäme sonst die Spitze
+    // des Ziel-Branches den Trailer.
+    if (fork !== '' && (await changedPaths(r.worktree, fork, r.job.branch)).length === 0) {
+      return { empty: true as const };
+    }
+    const out = await applyIssue({
+      worktree: r.worktree,
+      branch: r.job.branch,
+      issue: r.id,
+      strategy: r.deps.cfg.merge.strategy,
+      message: `${r.title}\n\nBacke-Issue: ${r.id}\n`,
+      author: r.author,
+    });
+    // Schon im Ziel enthalten (Cherry-Pick, Merge vor einem Verlust der Datenbank): nichts.
+    if (out.ok && !(await advances(r, baseSha, out.sha))) return { empty: true as const };
+    return out;
+  });
+}
+
+/** Schritt 2 eines Revert-Jobs: `git revert --no-commit <squash>` und der Commit mit Trailer. */
+function revertApply(r: Run): Promise<Applied> {
+  return journal(r, 'git.revert', () =>
+    applyRevert({
+      worktree: r.worktree,
+      sha: r.job.branch,
+      message: revertMessage({ title: r.title, sha: r.job.branch, issue: r.id }),
+      author: r.author,
+    }),
+  );
+}
+
+/** Ein Revert-Job, der nicht veröffentlicht: `revertFailed` mit dem Ziel des Laufs. */
+function stopRevert(
+  r: Run,
+  reason: string,
+  status: 'conflict' | 'verify_failed' | 'push_rejected' = 'conflict',
+): Promise<JobOutcome> {
+  return revertFailed(r.job, r.deps, reason, status, r.target);
+}
+
+/**
+ * Ein Revert-Job endet ohne Veröffentlichen (`backstube.md §2.6.5`, »Rückgängig«): Kommentar mit
+ * dem Grund am Issue, das `done` bleibt, und der Job auf `status`. Konflikt und ein Hindernis
+ * enden auf `conflict`, rotes Verify auf `verify_failed`, abgelehnte Veröffentlichungen auf
+ * `push_rejected`. Ein erneutes `backe loop revert` stellt einen neuen Job ein.
+ */
+async function revertFailed(
+  job: MergeJobRow,
+  deps: JobDeps,
+  reason: string,
+  status: 'conflict' | 'verify_failed' | 'push_rejected',
+  target?: string,
+): Promise<JobOutcome> {
+  const body = revertFailedText({ sha: job.branch, reason, ...(target ? { target } : {}) });
+  await journaled(
+    deps.db,
+    {
+      tick: deps.tick,
+      issue_id: job.issue_id,
+      action: 'backe.batch',
+      rule: '3.3',
+      payload: { job: job.id, reason },
+    },
+    () =>
+      writeIssue(deps, { issue: job.issue_id }, () => [
+        { op: 'comment.add', id: job.issue_id, body },
+      ]),
+    { now: deps.now },
+  );
+  settle(job, deps, status);
+  return { status };
 }
 
 async function issueOrUndefined(deps: JobDeps, id: string): Promise<Issue | undefined> {
@@ -492,6 +583,10 @@ async function verifyFailed(r: Run, v: Extract<VerifyResult, { ok: false }>): Pr
     { attachment: name },
   );
   patch(r.job, deps, { log_ref: name });
+  if (r.job.kind === 'revert') {
+    await stopRevert(r, revertVerifyReason(name), 'verify_failed');
+    return;
+  }
   await recordFailure(r, 'verify_failed', verifyFingerprint(v.failed, r.worktree));
   end(r, 'verify_failed');
 }
@@ -500,34 +595,26 @@ async function verifyFailed(r: Run, v: Extract<VerifyResult, { ok: false }>): Pr
  * 6 · Abschluss: ein Batch als `backstube` (Link `<repo>@<sha>`, Kommentar, `done`, ohne
  * `backstube.status`), danach Worktree und Branch des Issues abräumen; die gelöschten Branches
  * hält das Journal fest wie beim Reaper. Steht das Issue schon auf `done` (ein Abbruch nach dem
- * Batch), schreibt der Batch nichts mehr. `failures` des Issues bleiben.
+ * Batch), schreibt der Batch nichts mehr. `failures` des Issues bleiben. Bei einem Revert-Job ist
+ * der Batch der Reopen-Batch (`reopenOps`); das Abräumen löscht dann einen noch stehenden Branch
+ * `backstube/<id>`, damit ein späterer Build von einem frischen Branch ausgeht und die
+ * Wiederaufnahme nicht den alten Commit findet.
  */
 async function finish(r: Run, sha: string, verify: number | undefined): Promise<JobOutcome> {
   const { deps } = r;
   step(r, 'finish', { new_sha: sha });
+  const verified = verify === undefined ? {} : { verify };
+  const revert = r.job.kind === 'revert';
   await journal(
     r,
     'backe.batch',
     async () => {
       await writeIssue(deps, { issue: r.id }, (issue) =>
-        issue.state === 'done'
-          ? []
-          : [
-              { op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha },
-              {
-                op: 'comment.add',
-                id: r.id,
-                body: mergedComment({
-                  sha,
-                  target: r.target,
-                  ...(verify === undefined ? {} : { verify }),
-                }),
-              },
-              ...editProps(issue, { 'backstube.status': null }),
-              { op: 'issue.move', id: r.id, from: issue.state, to: 'done' },
-            ],
+        revert
+          ? reopenOps(issue, revertedComment({ sha, target: r.target, ...verified }))
+          : mergedOps(r, issue, sha, mergedComment({ sha, target: r.target, ...verified })),
       );
-      return { merged: sha };
+      return revert ? { reverted: sha } : { merged: sha };
     },
     { new_sha: sha },
   );
@@ -536,6 +623,39 @@ async function finish(r: Run, sha: string, verify: number | undefined): Promise<
   });
   end(r, 'merged', { new_sha: sha });
   return { status: 'merged', newSha: sha };
+}
+
+/** Der Abschluss-Batch eines Issue-Jobs; steht das Issue schon auf `done`, nichts. */
+function mergedOps(r: Run, issue: Issue, sha: string, comment: string): Operation[] {
+  if (issue.state === 'done') return [];
+  return [
+    { op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha },
+    { op: 'comment.add', id: r.id, body: comment },
+    ...editProps(issue, { 'backstube.status': null }),
+    { op: 'issue.move', id: r.id, from: issue.state, to: 'done' },
+  ];
+}
+
+/**
+ * Der Reopen-Batch (`backstube.md §2.6.5`, »Rückgängig«): `issue.reopen` nach `backlog`, gleich
+ * weiter nach `on_hold` mit `comment`, `backstube.phase` und `backstube.status` entfernt,
+ * `backstube.round` und `backstube.attempts` auf 0. Ein wieder geöffnetes Issue stünde sonst
+ * bereit, und der nächste Tick nähme es sofort wieder auf. Steht das Issue nicht mehr auf `done`
+ * (ein Abbruch nach dem Batch, oder der Mensch hat es selbst geöffnet), schreibt er nichts.
+ */
+function reopenOps(issue: Issue, comment: string): Operation[] {
+  if (issue.state !== 'done') return [];
+  return [
+    { op: 'issue.reopen', id: issue.id, from: 'done' },
+    { op: 'issue.move', id: issue.id, from: 'backlog', to: 'on_hold' },
+    { op: 'comment.add', id: issue.id, body: comment },
+    ...editProps(issue, {
+      'backstube.phase': null,
+      'backstube.status': null,
+      'backstube.round': 0,
+      'backstube.attempts': 0,
+    }),
+  ];
 }
 
 // --- Freigabe ------------------------------------------------------------------------------------

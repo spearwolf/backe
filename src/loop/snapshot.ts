@@ -19,6 +19,7 @@ import {
   listOrders,
   listRuns,
   type MergeJobRow,
+  OPEN_JOB,
   type OrderRow,
   type RunRow,
 } from './db/tables.ts';
@@ -186,6 +187,14 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     if (issue.assignee !== undefined && roles.has(issue.assignee)) issues.set(id, issue);
   }
 
+  // Ein Revert-Job (`backstube.md §2.6.5`, »Rückgängig«) gilt einem erledigten Issue, das weder in
+  // einem Auftrag noch bei einer Rolle stehen muss; ohne es übergingen Queue und Regel 2.1 den Job.
+  const mergeJobs = listMergeJobs(db);
+  for (const j of mergeJobs) {
+    const issue = all.get(j.issue_id);
+    if (j.kind === 'revert' && OPEN_JOB.includes(j.status) && issue) issues.set(j.issue_id, issue);
+  }
+
   const unblockable = new Set(
     (await listIssues(backstube, { mode: 'unblockable', all: true })).items
       .map((i) => i.issue.id as string)
@@ -229,7 +238,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     blockers,
     runs,
     live: await liveRuns(deps, runs),
-    mergeJobs: listMergeJobs(db),
+    mergeJobs,
     activeJobs,
     failures: [...issues.keys()].flatMap((id) => listFailures(db, id)),
     escalatedFailures: escalatedFailures(db),

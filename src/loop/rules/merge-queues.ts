@@ -14,13 +14,19 @@ function occupies(s: LoopSnapshot, j: MergeJobRow): boolean {
   return j.status === 'running' || s.activeJobs.has(j.id);
 }
 
+/**
+ * Ein Revert-Job (`backstube.md §2.6.5`, »Rückgängig«) gilt einem erledigten Issue; er wartet nur,
+ * wenn es abgebrochen oder abgelehnt ist (`cancelled`/`rejected`, erreichbar nur über ein Reopen
+ * des Menschen). `on_hold` hält ihn nicht an: Dorthin setzt ihn sein eigener Reopen-Batch, und ein
+ * danach abgebrochener Job muss in der Wiederaufnahme noch abschließen.
+ */
+const REVERT_HALTED = ['cancelled', 'rejected'];
+
 /** Darf die Queue diesen Job starten oder für ihn fragen? Sonst wird er übergangen. */
 function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
-  // Revert-Jobs entstehen erst mit `backe loop revert` (`backstube.md §2.6.5`, »Rückgängig«); bis
-  // dahin hielte der Runner jeden an, und die Queue startete ihn Tick für Tick neu.
-  if (j.kind === 'revert') return false;
   const issue = s.issues.get(j.issue_id);
-  return issue !== undefined && !HALTED.includes(issue.state) && !backstubeView(issue).skip;
+  if (issue === undefined || backstubeView(issue).skip) return false;
+  return !(j.kind === 'revert' ? REVERT_HALTED : HALTED).includes(issue.state);
 }
 
 /**
@@ -34,7 +40,9 @@ function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
  *   die Queue nicht auf.
  * - Der älteste `pending` Job, dessen Issue weder blockiert, angehalten, abgebrochen, abgelehnt,
  *   per `backstube.skip` ausgenommen noch weg ist, ist der Kopf; die übrigen überspringt die Queue.
+ *   Für Revert-Jobs zählen nur abgebrochen, abgelehnt, `skip` und weg (`REVERT_HALTED`).
  *   Bei `backstube.merge: manual` ohne Freigabe für genau diesen Job folgt die Frage (`gate_job`),
+ *   außer bei einem Revert-Job,
  *   sonst der Start, solange laufende Jobs aller Queues plus Starts dieses Ticks unter
  *   `limits.verify_concurrency` bleiben. Plant eine frühere Regel schon etwas für sein Issue,
  *   wartet die Queue bis zum nächsten Tick, statt ihn zu überholen; ebenso, wenn dieser Tick einen
@@ -79,7 +87,11 @@ export const mergeQueues: Rule = (s, p) => {
     // (`ungate_job` lässt gleich weiterticken), ein jüngerer überholt ihn nicht.
     if (ungated !== undefined && ungated < head.id) continue;
     const base = { rule: '3.3', job: head.id, issue: head.issue_id } as const;
-    const manual = backstubeView(s.issues.get(head.issue_id) as Issue).merge === 'manual';
+    // Ein Revert-Job fragt nie: `backe loop revert` ist schon die Entscheidung des Menschen, und
+    // ein erledigtes Issue kann nicht nach `blocked` (§2.6.5).
+    const manual =
+      head.kind !== 'revert' &&
+      backstubeView(s.issues.get(head.issue_id) as Issue).merge === 'manual';
     if (manual && approvalOf(s.gates.get(head.id)) !== 'approved') {
       // Die Frage belegt den Semaphor nicht.
       out.push({ ...base, kind: 'gate_job', paths: [] });

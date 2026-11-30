@@ -6,6 +6,13 @@ import { backstubeView } from '../workflows.ts';
 
 const STOPPED = ['on_hold', 'cancelled', 'rejected'];
 
+/**
+ * States, in denen ein laufender Revert-Job abbricht. Sein Issue ist `done`, solange er läuft, und
+ * verlässt das nur per Reopen; `on_hold` setzt erst sein eigener Reopen-Batch (`backstube.md
+ * §2.6.5`, »Rückgängig«), danach darf er nicht abbrechen.
+ */
+const REVERT_STOPPED = ['cancelled', 'rejected'];
+
 /** Phasen-Status, deren tote Runs Regel 2.2 mit diesem Status schließt (samt Fehlversuch). */
 const SETTLED = ['done', 'failed', 'waiting'];
 
@@ -37,14 +44,17 @@ function overruled(issue: Issue, run: RunRow, cfg: LoopConfig): boolean {
  *
  * Ein laufender Merge-Job eines solchen Issues (angehalten, abgebrochen, abgelehnt, `skip` oder
  * weg) wird vor dem Veröffentlichen abgebrochen (`abort_job`); der Runner stellt ihn selbst
- * zurück auf `pending`. Ein Job ohne lebenden Strang ist Sache von Regel 2.9.
+ * zurück auf `pending`. Ein Revert-Job bricht nur bei abgebrochen, abgelehnt, `skip` oder weg ab:
+ * `done` ist sein Normalfall, `on_hold` sein eigener Reopen-Batch (`REVERT_STOPPED`). Ein Job ohne
+ * lebenden Strang ist Sache von Regel 2.9.
  */
 export const humanFirst: Rule = (s, p) => {
   const out: Action[] = [];
   for (const j of s.mergeJobs) {
     if (j.status !== 'running' || !s.activeJobs.has(j.id) || p.touched.has(j.issue_id)) continue;
     const issue = s.issues.get(j.issue_id);
-    if (issue !== undefined && !STOPPED.includes(issue.state) && !backstubeView(issue).skip) {
+    const stopped = j.kind === 'revert' ? REVERT_STOPPED : STOPPED;
+    if (issue !== undefined && !stopped.includes(issue.state) && !backstubeView(issue).skip) {
       continue;
     }
     out.push({ rule: '2.1', kind: 'abort_job', job: j.id, issue: j.issue_id });

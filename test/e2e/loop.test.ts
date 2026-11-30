@@ -1,5 +1,5 @@
 /**
- * `backe loop plan|tick|status|log` als echter Prozess gegen `dist/cli.js` (backstube.md §2.13).
+ * `backe loop plan|tick|status|log|revert` als echter Prozess gegen `dist/cli.js` (backstube.md §2.13).
  * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
  * auf der Platte: Der Prozess hat kein Terminal, und die Einrichtung läuft nur mit einem.
  * Deshalb läuft `start` mit Einrichtung im Testprozess, mit Fake-`SetupAsk` und Fake-Runtime;
@@ -7,6 +7,7 @@
  * Modul 3, backstube.md §6) lässt die Engine im Testprozess laufen, mit dem Fake-ACP-Agent als
  * echtem Prozess und `backe mcp` aus `dist/cli.js`.
  */
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -316,6 +317,31 @@ test('pause without config is not_found', async () => {
   const r = await cli(['loop', 'pause', '--format', 'json'], s);
   expect(r.code).toBe(3);
   expect(JSON.parse(r.stderr).error.code).toBe('not_found');
+});
+
+test('revert refuses an issue that is not done, and names done dependents without --cascade', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const open = await cli(['new', '-t', 'Open', '--state', 'todo'], s);
+  const a = await cli(['new', '-t', 'A', '--state', 'done'], s);
+  const id = a.stdout.trim();
+  const b = await cli(['new', '-t', 'B', '--state', 'done', '--dep', id], s);
+  expect((await cli(['sync'], s)).code).toBe(0);
+
+  const notDone = await cli(['loop', 'revert', open.stdout.trim(), '--format', 'json'], s);
+  expect(notDone.code).toBe(2);
+  expect(JSON.parse(notDone.stderr).error.code).toBe('validation');
+
+  const dependents = await cli(['loop', 'revert', id, '--format', 'json'], s);
+  expect(dependents.code).toBe(2);
+  expect(JSON.parse(dependents.stderr).error).toMatchObject({
+    code: 'validation',
+    details: { dependents: [b.stdout.trim()] },
+  });
+  const de = await cli(['loop', 'revert', id], { ...s, env: { ...s.env, BACKE_LANG: 'de' } });
+  expect(de.stderr).toContain(`Erledigte Issues hängen an ${id}: ${b.stdout.trim()}`);
+  expect(de.stderr).toContain(`backe loop revert ${id} --cascade`);
+  expect(existsSync(s.paths.stateDb)).toBe(false);
 });
 
 /** Ein Sprint `s1` mit einem Issue, ohne Auftrag; die Rollen sehen es nach dem Sync. */

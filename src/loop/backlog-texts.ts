@@ -158,3 +158,45 @@ export function mergedComment(m: { sha: string; target: string; verify?: number 
       : `verify passed (${m.verify} ${m.verify === 1 ? 'command' : 'commands'})`;
   return `Merged into ${m.target} as ${m.sha}; ${verify}.`;
 }
+
+/**
+ * Kommentar des Reopen-Batches nach einem veröffentlichten Revert. `verify` fehlt, wenn die
+ * Wiederaufnahme den Revert schon veröffentlicht fand.
+ */
+export function revertedComment(m: { sha: string; target: string; verify?: number }): string {
+  const verify =
+    m.verify === undefined
+      ? 'found after a restart; it was published only after a green verify'
+      : `verify passed (${m.verify} ${m.verify === 1 ? 'command' : 'commands'})`;
+  return `Reverted on ${m.target} as ${m.sha} (backe loop revert); ${verify}. The issue is reopened and on hold; resume it with backe issue resume.`;
+}
+
+/**
+ * Kommentar, wenn ein Revert-Job nicht veröffentlicht: Das Issue bleibt `done`, denn sein Code
+ * steht weiter im Ziel (`backstube.md §2.6.5`, »Rückgängig«).
+ */
+export function revertFailedText(m: { sha: string; target?: string; reason: string }): string {
+  const on = m.target === undefined ? '' : ` on ${m.target}`;
+  return `Reverting ${m.sha}${on} failed: ${m.reason}. Nothing was reverted; the issue stays done. Run backe loop revert again once the cause is fixed.`;
+}
+
+/** Gründe für `revertFailedText`. */
+export function revertConflictReason(files: string[]): string {
+  return `conflict in ${files.join(', ')}`;
+}
+
+export function revertVerifyReason(log: string): string {
+  return `verify failed (log attached as ${log})`;
+}
+
+export function revertEmptyReason(): string {
+  return 'the target no longer contains its changes';
+}
+
+export function revertCheckedOutReason(target: string, path: string): string {
+  return `the repository has no remote and the target ${target} is checked out in ${path}`;
+}
+
+export function revertPushRejectedReason(attempts: number): string {
+  return `publishing was rejected ${attempts} times in a row (limits.push_retries)`;
+}

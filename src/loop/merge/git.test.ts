@@ -375,6 +375,27 @@ test('applyRevert: Konflikt hinterlässt den Worktree sauber', async () => {
   expect(await revParse(r.merge, 'HEAD')).toBe(head);
 });
 
+test('applyRevert: schon rückgängig gemacht ist empty, ohne Commit, Worktree sauber', async () => {
+  const r = await setup();
+  await issueBranch(r, 'backstube/bk-1', [['b']]);
+  const applied = await applyIssue({
+    worktree: r.merge,
+    branch: 'backstube/bk-1',
+    issue: 'bk-1',
+    strategy: 'squash',
+    message: MSG,
+    author: BS,
+  });
+  const squash = (applied as { sha: string }).sha;
+  await r.g(r.merge, 'rm', '-q', 'b');
+  await r.g(r.merge, '-c', 'user.name=Human', '-c', 'user.email=h@x', 'commit', '-q', '-m', 'rm b');
+  const head = await revParse(r.merge, 'HEAD');
+  const out = await applyRevert({ worktree: r.merge, sha: squash, message: 'x', author: BS });
+  expect(out).toEqual({ ok: false, empty: true });
+  expect(await status(r)).toBe('');
+  expect(await revParse(r.merge, 'HEAD')).toBe(head);
+});
+
 test('rebase: die Spitze trägt den Trailer, Autor bleibt, findTrailer und issuesSince finden sie', async () => {
   const r = await setup();
   await issueBranch(r, 'backstube/bk-1', [['b'], ['c']]);

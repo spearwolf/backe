@@ -27,6 +27,7 @@ export {
   readLoopInstance,
   readLoopState,
 } from './read-model.ts';
+export { type RevertInput, type RevertResult, requestRevert } from './revert.ts';
 export { tickOnce } from './run-loop.ts';
 export { engineRuntimes } from './runtimes.ts';
 export { runSetup, type SetupAsk, type SetupStep } from './setup.ts';
