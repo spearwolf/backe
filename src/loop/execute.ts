@@ -7,20 +7,17 @@
  * bucht. Bricht es dazwischen ab, bucht der nächste Tick ihn nicht doppelt (Regel 2.3 sieht keinen
  * laufenden Run mehr, Regel 2.2 keinen offenen).
  */
-import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
-import type { Issue, PropValue } from '../core/schemas.ts';
-import type { Operation, OpOf } from '../ops/operation.ts';
+import type { Issue } from '../core/schemas.ts';
+import type { OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
 import { listIssues } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
-import { executeWrite } from '../services/write.ts';
-import type { BacklogSnapshot } from '../store/snapshot.ts';
-import type { Action, Expect } from './actions.ts';
+import type { Action } from './actions.ts';
 import {
   escalationBody,
   escalationComment,
@@ -28,6 +25,15 @@ import {
   holdText,
   mergeWithoutRepoText,
 } from './backlog-texts.ts';
+import {
+  checkExpect,
+  editProps,
+  hold,
+  readIssue,
+  type Target,
+  writeIssue,
+  writeProps,
+} from './backlog-writes.ts';
 import type { WorkflowDef } from './config.ts';
 import {
   getRun,
@@ -84,9 +90,6 @@ export type EngineDeps = SnapshotDeps & {
   /** Wie die Sessions `backe mcp` starten (`backstube.md §2.11.3`). */
   backe: BackeLaunch;
 };
-
-type Props = Record<string, PropValue | null>;
-type Derive = (s: BacklogSnapshot) => Operation[];
 
 /**
  * Führt eine Aktion aus, mit `started` davor und `succeeded`, `skipped` oder `failed` danach. Ein
@@ -177,80 +180,6 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
 }
 
 // --- Backlog ----------------------------------------------------------------------------------
-
-function issueIn(s: BacklogSnapshot, id: string): Issue {
-  const stored = s.issues.get(id);
-  if (stored === undefined) throw new BackeError('not_found', m.issueNotFound(id));
-  return stored.data;
-}
-
-async function readIssue(deps: EngineDeps, id: string): Promise<Issue> {
-  const { snapshot } = await openSnapshot(await deps.as('backstube'));
-  return issueIn(snapshot, id);
-}
-
-/** `issue.edit` mit Vorbedingungen aus dem frischen Stand; ohne wirksame Änderung keine Operation. */
-function editProps(issue: Issue, props: Props): OpOf<'issue.edit'>[] {
-  const changes: NonNullable<OpOf<'issue.edit'>['props']> = {};
-  for (const [key, to] of Object.entries(props)) {
-    const own = issue.props !== undefined && Object.hasOwn(issue.props, key);
-    const from = (own ? issue.props?.[key] : null) ?? null;
-    if (!isDeepStrictEqual(from, to)) changes[key] = { from, to };
-  }
-  return Object.keys(changes).length === 0
-    ? []
-    : [{ op: 'issue.edit', id: issue.id, props: changes }];
-}
-
-/** Ein Batch als `backstube`, abgeleitet unter dem Write-Lock; liefert die aufgelösten Platzhalter. */
-async function writeBackstube(deps: EngineDeps, derive: Derive): Promise<Record<string, string>> {
-  const r = await executeWrite(await deps.as('backstube'), { kind: 'derive', derive });
-  return r.refs;
-}
-
-/** Das Ziel eines Writes: das Issue und der Stand, gegen den die Aktion geplant wurde. */
-type Target = { issue: string; expect?: Expect };
-
-/** Steht das Issue nicht mehr so da, wie die Aktion es vorfand, ist sie überholt: `conflict`. */
-function checkExpect(issue: Issue, expect: Expect | undefined): void {
-  if (expect === undefined) return;
-  const view = backstubeView(issue);
-  const now: Expect = {
-    state: issue.state,
-    ...(view.status === undefined ? {} : { status: view.status }),
-    attempts: view.attempts,
-    round: view.round,
-  };
-  if (!isDeepStrictEqual(now, expect)) {
-    throw new BackeError('conflict', m.changedSincePlan(issue.id), { details: { expect, now } });
-  }
-}
-
-/** Ein Batch als `backstube` für ein Issue, nur solange es dasteht wie geplant. */
-function writeIssue(
-  deps: EngineDeps,
-  t: Target,
-  build: (issue: Issue) => Operation[],
-): Promise<Record<string, string>> {
-  return writeBackstube(deps, (s) => {
-    const issue = issueIn(s, t.issue);
-    checkExpect(issue, t.expect);
-    return build(issue);
-  });
-}
-
-async function writeProps(deps: EngineDeps, t: Target, props: Props): Promise<undefined> {
-  await writeIssue(deps, t, (issue) => editProps(issue, props));
-  return undefined;
-}
-
-async function hold(deps: EngineDeps, t: Target, reason: string): Promise<{ held: string }> {
-  await writeIssue(deps, t, (issue) => [
-    { op: 'issue.move', id: t.issue, from: issue.state, to: 'on_hold' },
-    { op: 'comment.add', id: t.issue, body: reason },
-  ]);
-  return { held: reason };
-}
 
 /** Eskalation nach `backstube.md §2.7.4`: Kommentar, Entscheidung an den Menschen, `blocked`. */
 async function escalate(
