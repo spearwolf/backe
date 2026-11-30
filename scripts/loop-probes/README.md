@@ -16,4 +16,17 @@ node scripts/loop-probes/acp-claude.ts default \
 
 # (b) Vertrauen und Projekt-MCP-Server in einem frischen Worktree
 node scripts/loop-probes/trust.ts [modeId]
+
+# (c) Remote Control aus einem Skript: interaktive Session in tmux `bs-ask-probe`
+node scripts/loop-probes/remote-control.ts
+node scripts/loop-probes/remote-control.ts --kill
 ```
+
+(c) braucht `tmux` und den Menschen mit der Claude-App am Handy. Das Skript startet eine echte
+Remote-Control-Session (Temp-Repo mit frischem Worktree, Settings-Allowlist, Echo-MCP-Server),
+wartet bis zu 120 s auf Echo-Aufruf und URL im Pane und liest daraus die Prüfungen 1 bis 4
+(Vertrauens- oder MCP-Abfrage, Prompt ohne Tastendruck, URL samt `--session-id`, Allowlist). Prüfung 5
+(Session in der App, Benachrichtigung) ist die Zeile `manuell`: Das Skript fragt nicht, es lässt
+die tmux-Session stehen. Die letzten 60 Zeilen des Panes liegen als `pane.txt` im Temp-Verzeichnis,
+der Pfad steht in der Ausgabe. `--kill` beendet `bs-ask-probe` und löscht das Temp-Verzeichnis. Läuft
+`bs-ask-probe` schon, bricht das Skript ab, ohne sie anzufassen.
