@@ -5,7 +5,7 @@
  */
 import { spawn } from 'node:child_process';
 import type { Env } from '../../core/env.ts';
-import { GRACE_MS, signal } from '../runtime/acp.ts';
+import { agentEnv, GRACE_MS, signal } from '../runtime/acp.ts';
 
 export type VerifyResult =
   | { ok: true; log: string }
@@ -19,22 +19,24 @@ export type VerifyResult =
 type Timers = { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
 
 /**
- * Env eines Merge-Jobs (`backstube.md §2.12`): die Basis ohne jede geerbte `BACKE_*`-Variable, dazu
- * die Variablen des Jobs. Kein `BACKE_LOOP_SLOT` und kein `BACKE_USER`: Der Merge-Worktree gehört
- * keinem Slot.
+ * Env eines Merge-Jobs (`backstube.md §2.12`): die Basis ohne jede geerbte `BACKE_*`-Variable
+ * (`agentEnv`), dazu die Variablen des Jobs. `backeHome` ist das absolute `BACKE_HOME`, falls die
+ * Engine eines gesetzt bekam, wie bei `sessionEnv`. Kein `BACKE_LOOP_SLOT` und kein `BACKE_USER`:
+ * Der Merge-Worktree gehört keinem Slot.
  */
-export function mergeEnv(i: { issue: string; portBase: number; base: Env }): Env {
-  const env: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(i.base)) {
-    if (!key.startsWith('BACKE_')) env[key] = value;
-  }
-  return {
-    ...env,
+export function mergeEnv(i: {
+  issue: string;
+  portBase: number;
+  base: Env;
+  backeHome?: string;
+}): Env {
+  return agentEnv(i.base, {
+    ...(i.backeHome === undefined ? {} : { BACKE_HOME: i.backeHome }),
     BACKE_LOOP: '1',
     BACKE_LOOP_ISSUE: i.issue,
     BACKE_LOOP_PHASE: 'merge',
     BACKE_LOOP_PORT_BASE: String(i.portBase),
-  };
+  });
 }
 
 /** `verify timed out after <n> min`; stabil, weil der Fingerprint die letzte Zeile liest. */

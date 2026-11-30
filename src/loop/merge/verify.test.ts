@@ -1,13 +1,11 @@
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { lifeline } from '../../../test/helpers/process.ts';
 import { mergeEnv, runVerify } from './verify.ts';
 
-const execFileAsync = promisify(execFile);
 const ENV = { PATH: process.env.PATH ?? '' };
 
 let dir: string;
@@ -29,29 +27,16 @@ const base = (commands: string[], signal = new AbortController().signal) => ({
   graceMs: 30_000,
 });
 
-/** Lebt der Prozess noch? Ein Zombie zählt als tot (Linux: `/proc/<pid>/stat`). */
-async function alive(pid: number): Promise<boolean> {
-  try {
-    const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
-    return !/^\d+ \(.*\) Z /.test(stat);
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Startet `body` als Kommando, das seine Hintergrund-PID in `pid` schreibt und über eine FIFO
- * meldet, dass es steht; so braucht der Test weder Polling noch Fristen.
+ * Startet `body` als Kommando, dessen Hintergrundprozess `sleep` über eine Lifeline meldet, dass er
+ * steht (PID-Zeile) und dass er beendet ist (`gone`); so braucht der Test weder Polling noch Fristen
+ * und kein `/proc`.
  */
 async function startedGroup<T>(body: string, run: (cmd: string) => Promise<T>) {
-  const fifo = join(dir, 'ready');
-  await execFileAsync('mkfifo', [fifo]);
-  const result = run(`${body} echo $! > pid; echo > ready; wait`);
-  await readFile(fifo);
-  return {
-    result,
-    pid: async () => Number((await readFile(join(dir, 'pid'), 'utf8')).trim()),
-  };
+  const line = lifeline(dir);
+  const result = run(`${body} sh -c 'echo $$; exec sleep 3600' > ${line.path} & wait`);
+  const pid = await line.pid;
+  return { result, pid, gone: line.gone };
 }
 
 describe('runVerify', () => {
@@ -94,7 +79,7 @@ describe('runVerify', () => {
   });
 
   it('beendet beim Timeout die ganze Prozessgruppe und hängt die Zeile an', async () => {
-    const { result, pid } = await startedGroup('sleep 3600 &', (cmd) =>
+    const { result, gone } = await startedGroup('', (cmd) =>
       runVerify({ ...base(['true', cmd]), timeoutMs: 1_800_000 }),
     );
     vi.advanceTimersByTime(1_800_000);
@@ -105,29 +90,27 @@ describe('runVerify', () => {
     expect(r.failed[0]?.index).toBe(1);
     expect(r.failed[0]?.output.endsWith('verify timed out after 30 min\n')).toBe(true);
     expect(r.log.endsWith('verify timed out after 30 min\n')).toBe(true);
-    expect(await alive(await pid())).toBe(false);
+    await gone;
   });
 
   it('schickt nach der Frist SIGKILL, wenn SIGTERM ignoriert wird', async () => {
-    const { result, pid } = await startedGroup("trap '' TERM; sleep 3600 &", (cmd) =>
+    const { result, pid, gone } = await startedGroup("trap '' TERM;", (cmd) =>
       runVerify({ ...base([cmd]), timeoutMs: 60_000, graceMs: 5_000 }),
     );
     vi.advanceTimersByTime(60_000);
-    expect(await alive(await pid())).toBe(true);
+    expect(() => process.kill(pid, 0)).not.toThrow();
     vi.advanceTimersByTime(5_000);
     expect(await result).toMatchObject({ ok: false, reason: 'timeout' });
-    expect(await alive(await pid())).toBe(false);
+    await gone;
   });
 
   it('beendet bei abort die Gruppe und meldet aborted ohne Fehlerausgabe', async () => {
     const ac = new AbortController();
-    const { result, pid } = await startedGroup('sleep 3600 &', (cmd) =>
-      runVerify(base([cmd], ac.signal)),
-    );
+    const { result, gone } = await startedGroup('', (cmd) => runVerify(base([cmd], ac.signal)));
     ac.abort();
     const r = await result;
     expect(r).toMatchObject({ ok: false, reason: 'aborted', failed: [] });
-    expect(await alive(await pid())).toBe(false);
+    await gone;
   });
 
   it('startet nichts, wenn das Signal schon abgebrochen ist', async () => {
@@ -137,7 +120,7 @@ describe('runVerify', () => {
   });
 
   it('rendert ein Timeout mit Nachkommastellen ohne unnötige Nullen', async () => {
-    const { result } = await startedGroup('sleep 3600 &', (cmd) =>
+    const { result } = await startedGroup('', (cmd) =>
       runVerify({ ...base([cmd]), timeoutMs: 90_000 }),
     );
     vi.advanceTimersByTime(90_000);
@@ -147,6 +130,12 @@ describe('runVerify', () => {
 });
 
 describe('mergeEnv', () => {
+  it('setzt ein übergebenes BACKE_HOME und streicht ein geerbtes, wenn keines übergeben wird', () => {
+    const input = { issue: 'bck-1', portBase: 1, base: { BACKE_HOME: 'rel/home' } };
+    expect(mergeEnv({ ...input, backeHome: '/abs/home' }).BACKE_HOME).toBe('/abs/home');
+    expect('BACKE_HOME' in mergeEnv(input)).toBe(false);
+  });
+
   it('streicht geerbte BACKE_*-Variablen und setzt die Variablen des Jobs', () => {
     const env = mergeEnv({
       issue: 'bck-1',
