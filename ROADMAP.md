@@ -24,6 +24,7 @@ Stand: Module 1–3 (Engine, Aufträge und Einrichtung, Worker) sind gebaut, daz
 | Vorgabe für `gates.paths`                    | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
 | Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                      |
 | Modell je Phase                              | BS §4.1       | nach Messung im Betrieb           |
+| Bremse bei systemischen Harness-Fehlern      | BS §4.1       | Vorschlag                         |
 | `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |
 | Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf       |
 
