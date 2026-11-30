@@ -12,7 +12,7 @@ sonst.
 
 Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
 
-Stand: Module 1–4 (Engine, Aufträge und Einrichtung, Worker, Merge) sind gebaut, dazu der Tab Loop in `backe ui`; als Nächstes kommt Modul 5 (Rückfragen) nach BS §6.
+Stand: Module 1–5 (Engine, Aufträge und Einrichtung, Worker, Merge, Rückfragen) sind gebaut, dazu der Tab Loop in `backe ui`; als Nächstes kommt Modul 6 (Superpowers) nach BS §6.
 
 ## Offene Entscheidungen
 
