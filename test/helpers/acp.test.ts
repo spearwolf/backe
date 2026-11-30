@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RpcPeer } from '../../src/loop/runtime/jsonrpc.ts';
@@ -311,4 +311,123 @@ test('ein Fehler im Turn steht im Record und auf stderr-Pfad, die Anfrage scheit
   const err = (await readRecord(record)).find((r) => r.method === 'error');
   expect(JSON.stringify(err?.params)).toContain('fehlt');
   expect(stderr()).toContain('MCP-Server fehlt');
+});
+
+/** Ein Git-Repo mit einem Commit (`f.txt`); `git` läuft mit fester Test-Identität. */
+async function repoWithCommit(): Promise<{ dir: string; g: (...args: string[]) => string }> {
+  const dir = await tempDir();
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'T',
+    GIT_AUTHOR_EMAIL: 't@example.invalid',
+    GIT_COMMITTER_NAME: 'T',
+    GIT_COMMITTER_EMAIL: 't@example.invalid',
+  };
+  const g = (...args: string[]) =>
+    execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' }).trim();
+  g('init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'f.txt'), 'base\n');
+  g('add', 'f.txt');
+  g('commit', '-q', '-m', 'init');
+  return { dir, g };
+}
+
+/** Ein Turn gegen einen frischen Fake mit `cwd`; liefert den Record nach dem Ende. */
+async function turnIn(cwd: string, script: FakeScript, text = 'go') {
+  const { peer, child, exited, record } = await start(script);
+  await init(peer);
+  const { sessionId } = await newSession(peer, { cwd });
+  const answer = await peer.request('session/prompt', {
+    sessionId,
+    prompt: [{ type: 'text', text }],
+  });
+  child.stdin.end();
+  await exited;
+  return { answer, rec: await readRecord(record) };
+}
+
+test('git: schreibt die Dateien im cwd, committet mit fester Identität und protokolliert die Spitzen', async () => {
+  const { dir, g } = await repoWithCommit();
+  const head = g('rev-parse', 'HEAD');
+  writeFileSync(join(dir, 'untracked.txt'), 'bleibt\n');
+  const { answer, rec } = await turnIn(dir, {
+    turns: [{ git: { files: { 'f.txt': 'neu\n', 'sub/g.txt': 'g\n' }, message: 'Change' } }],
+  });
+  expect(answer).toEqual({ stopReason: 'end_turn' });
+  const commit = g('rev-parse', 'HEAD');
+  expect(g('log', '-1', '--format=%s|%an|%ae|%cn', commit)).toBe(
+    'Change|fake-acp-agent|fake@example.invalid|fake-acp-agent',
+  );
+  expect(g('show', '--name-only', '--format=', commit).split('\n').sort()).toEqual([
+    'f.txt',
+    'sub/g.txt',
+  ]);
+  // Nur die genannten Dateien gehen in den Commit.
+  expect(g('status', '--short')).toBe('?? untracked.txt');
+  expect(rec.find((r) => r.method === 'git')?.params).toEqual({ cwd: dir, head, commit });
+});
+
+test('git: mit offenem Merge schließt der Commit ihn ab, abortMerge bricht ihn vorher ab', async () => {
+  for (const abortMerge of [false, true]) {
+    const { dir, g } = await repoWithCommit();
+    g('checkout', '-q', '-b', 'side');
+    writeFileSync(join(dir, 'f.txt'), 'side\n');
+    g('commit', '-q', '-am', 'side');
+    g('checkout', '-q', 'main');
+    writeFileSync(join(dir, 'f.txt'), 'main\n');
+    g('commit', '-q', '-am', 'main');
+    const side = g('rev-parse', 'side');
+    const main = g('rev-parse', 'main');
+    expect(() => g('merge', '-q', 'side')).toThrow();
+    await turnIn(dir, {
+      turns: [{ git: { files: { 'f.txt': 'beide\n' }, message: 'Resolve', abortMerge } }],
+    });
+    const parents = g('log', '-1', '--format=%P').split(' ');
+    expect(parents).toEqual(abortMerge ? [main] : [main, side]);
+    expect(g('show', 'HEAD:f.txt')).toBe('beide');
+  }
+});
+
+test('prompts: Schlüssel aus Issue und Phase im Prompt, je Wiederholung der nächste Eintrag, sonst turns', async () => {
+  const dir = await tempDir();
+  const script: FakeScript = {
+    turns: [{ stopReason: 'cancelled' }],
+    prompts: {
+      'bck-a build': [[{ updates: 1 }]],
+      'bck-a review': [[{ updates: 2 }], [{ updates: 3 }]],
+    },
+  };
+  const text = (issue: string, phase: string) =>
+    `Backstube worker. Issue \`${issue}\`, workflow \`direct\`, mode \`worktree\`, phase \`${phase}\`, next phase none.`;
+  const counts: unknown[] = [];
+  for (const [issue, phase] of [
+    ['bck-a', 'review'],
+    ['bck-a', 'build'],
+    ['bck-b', 'build'],
+    ['bck-a', 'review'],
+    ['bck-a', 'review'],
+  ] as const) {
+    const { peer, child, exited } = await start(script, dir);
+    await init(peer);
+    const { sessionId } = await newSession(peer);
+    let n = 0;
+    peer.onNotification('session/update', () => {
+      n += 1;
+    });
+    const answer = await peer.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: text(issue, phase) }],
+    });
+    counts.push([n, answer]);
+    child.stdin.end();
+    await exited;
+  }
+  const end = { stopReason: 'end_turn' };
+  expect(counts).toEqual([
+    [2, end],
+    [1, end],
+    [0, { stopReason: 'cancelled' }],
+    [3, end],
+    [0, { stopReason: 'cancelled' }],
+  ]);
 });
