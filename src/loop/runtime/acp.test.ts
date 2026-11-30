@@ -96,6 +96,7 @@ async function setup(
   const deps: AcpDeps = {
     harness: () => ({ command, ...opts.harness }),
     phaseStatus: opts.phaseStatus ?? (async () => 'done'),
+    env: process.env,
     report: (e) => events.push(e),
     logs,
     ...opts.deps,
@@ -129,7 +130,7 @@ async function setup(
 const requests = async (record: string, method: string) =>
   (await readRecord(record)).filter((r) => r.method === method && r.result === undefined);
 
-test('spawn startet eine eigene Gruppe und schickt initialize, session/new, set_mode und den Start-Prompt', async () => {
+test('spawn starts its own group and sends initialize, session/new, set_mode and the start prompt', async () => {
   const asked = gate<void>();
   const status = gate<PhaseStatus>();
   const meta = { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } };
@@ -214,7 +215,7 @@ test('spawn startet eine eigene Gruppe und schickt initialize, session/new, set_
 
 test.each([
   {
-    name: 'Modus nicht im Angebot, Capability fehlt',
+    name: 'mode not offered, capability missing',
     mode: 'plan',
     capability: false,
     addDirs: ['/extra'],
@@ -224,20 +225,20 @@ test.each([
     },
   },
   {
-    name: 'Modus schon aktiv',
+    name: 'mode already active',
     mode: 'auto',
     capability: true,
     addDirs: [],
     payload: { mode: { id: 'auto', state: 'active' }, additional_directories: 'none' },
   },
   {
-    name: 'kein Modus konfiguriert',
+    name: 'no mode configured',
     mode: undefined,
     capability: false,
     addDirs: [],
     payload: { additional_directories: 'none' },
   },
-])('session-Ereignis: $name', async ({ mode, capability, addDirs, payload }) => {
+])('session event: $name', async ({ mode, capability, addDirs, payload }) => {
   const s = await setup(
     { turns: [{}], capabilities: { additionalDirectories: capability } },
     { harness: mode === undefined ? {} : { mode } },
@@ -259,7 +260,7 @@ test.each([
   ]);
 });
 
-test('bleibt die Phase running, kommt genau ein Folge-Prompt und danach turn_end failed', async () => {
+test('a phase still running gets exactly one follow-up prompt, then turn_end failed', async () => {
   const phaseStatus = vi.fn(async (): Promise<PhaseStatus> => 'running');
   const s = await setup({ turns: [{}, {}, {}] }, { phaseStatus });
   const handle = await s.spawn();
@@ -280,7 +281,7 @@ test('bleibt die Phase running, kommt genau ein Folge-Prompt und danach turn_end
   ]);
 });
 
-test('schließt der Worker nach dem Folge-Prompt ab, gibt es kein turn_end', async () => {
+test('a worker that finishes after the follow-up prompt gets no turn_end', async () => {
   const answers: PhaseStatus[] = ['running', 'done'];
   const s = await setup({ turns: [{}, {}] }, { phaseStatus: async () => answers.shift() });
   const handle = await s.spawn();
@@ -290,7 +291,7 @@ test('schließt der Worker nach dem Folge-Prompt ab, gibt es kein turn_end', asy
 });
 
 test.each<PhaseStatus | undefined>(['waiting', 'failed', 'stalled', undefined])(
-  'phaseStatus %s beendet die Session ohne Folge-Prompt',
+  'phaseStatus %s ends the session without a follow-up prompt',
   async (status) => {
     const s = await setup({ turns: [{}, {}] }, { phaseStatus: async () => status });
     const handle = await s.spawn();
@@ -300,7 +301,36 @@ test.each<PhaseStatus | undefined>(['waiting', 'failed', 'stalled', undefined])(
   },
 );
 
-test('Permission-Anfragen entscheidet die Allowlist, eine Ablehnung wird gemeldet', async () => {
+test.each([
+  ['after the start prompt', [] as PhaseStatus[], 1],
+  ['after the follow-up prompt', ['running'] as PhaseStatus[], 2],
+])(
+  'an unreadable phase status %s ends the session with turn_end status_unreadable',
+  async (_n, before, prompts) => {
+    const answers = [...before];
+    const s = await setup(
+      { turns: [{}, {}] },
+      {
+        phaseStatus: async () => {
+          const next = answers.shift();
+          if (next === undefined) throw new Error('slot copy unreadable');
+          return next;
+        },
+      },
+    );
+    const handle = await s.spawn();
+    await s.exits.exited(handle);
+    expect(await requests(s.record, 'session/prompt')).toHaveLength(prompts);
+    expect(s.events.at(-1)).toEqual({
+      run: 'run-1',
+      kind: 'turn_end',
+      status: 'failed',
+      payload: { reason: 'status_unreadable', message: 'slot copy unreadable' },
+    });
+  },
+);
+
+test('the allowlist decides permission requests, a rejection is reported', async () => {
   const s = await setup({
     turns: [
       {
@@ -333,7 +363,7 @@ test('Permission-Anfragen entscheidet die Allowlist, eine Ablehnung wird gemelde
   ]);
 });
 
-test('ein werfendes report hält die Session nicht auf', async () => {
+test('a throwing report does not stop the session', async () => {
   const s = await setup(
     { turns: [{ permissions: [{ kind: 'delete', locations: ['/etc/passwd'] }] }] },
     {
@@ -352,31 +382,7 @@ test('ein werfendes report hält die Session nicht auf', async () => {
   expect(answers).toEqual([{ outcome: { outcome: 'selected', optionId: 'reject' } }]);
 });
 
-test('session/update setzt activity auf now()', async () => {
-  let clock = new Date('2026-11-29T10:00:00Z');
-  const asked = gate<void>();
-  const status = gate<PhaseStatus>();
-  const s = await setup(
-    { turns: [{ updates: 2 }] },
-    {
-      deps: { now: () => clock },
-      phaseStatus: async () => {
-        asked.resolve();
-        return status.promise;
-      },
-    },
-  );
-  const handle = await s.spawn();
-  expect(s.rt.activity(handle)).toBeUndefined();
-  clock = new Date('2026-11-29T10:05:00Z');
-  await asked.promise;
-  expect(s.rt.activity(handle)).toEqual(new Date('2026-11-29T10:05:00Z'));
-  expect(s.rt.activity('acp:12345:1')).toBeUndefined();
-  status.resolve('done');
-  await s.exits.exited(handle);
-});
-
-test('stirbt der Agent mitten im Turn, meldet onExit ihn und die Gruppe samt Kind endet', async () => {
+test('an agent dying mid-turn is reported by onExit, and its group with the child ends', async () => {
   const dir = await tempDir();
   const child = lifeline(dir, 'child');
   const s = await setup({
@@ -396,7 +402,7 @@ test('stirbt der Agent mitten im Turn, meldet onExit ihn und die Gruppe samt Kin
   });
 });
 
-test('endet der Agent nach dem Turn von selbst, geht seine Gruppe samt Kind mit', async () => {
+test('an agent ending by itself after the turn takes its group and child along', async () => {
   const dir = await tempDir();
   const child = lifeline(dir, 'child');
   const status = gate<PhaseStatus>();
@@ -414,7 +420,7 @@ test('endet der Agent nach dem Turn von selbst, geht seine Gruppe samt Kind mit'
   status.resolve('done');
 });
 
-test('erbt ein Kind stdout, endet die Session trotzdem: Gruppe beendet, turn_end failed', async () => {
+test('a child inheriting stdout does not keep the session: group ended, turn_end failed', async () => {
   const dir = await tempDir();
   const child = lifeline(dir, 'child');
   const ended = gate<void>();
@@ -443,7 +449,7 @@ test('erbt ein Kind stdout, endet die Session trotzdem: Gruppe beendet, turn_end
   expect(await s.rt.list()).toEqual([]);
 });
 
-test('hält ein Nachfahre außerhalb der Gruppe stdout offen, schließt die Runtime die Leitung nach der Frist', async () => {
+test('a descendant outside the group holding stdout open gets the pipe closed after the grace period', async () => {
   const ended = gate<void>();
   const events: RuntimeEvent[] = [];
   const s = await setup(
@@ -471,7 +477,7 @@ test('hält ein Nachfahre außerhalb der Gruppe stdout offen, schließt die Runt
   expect(events.at(-1)).toMatchObject({ kind: 'turn_end', payload: { reason: 'error' } });
 });
 
-test('eine einmal leere Gruppe wird nie wieder geprüft oder signalisiert', async () => {
+test('a group once empty is never checked or signalled again', async () => {
   const status = gate<PhaseStatus>();
   const ps = vi.fn(async () => '');
   const s = await setup(
@@ -489,7 +495,7 @@ test('eine einmal leere Gruppe wird nie wieder geprüft oder signalisiert', asyn
   status.resolve('done');
 });
 
-test('nach Prozessende und Ende von drive gilt der Handle als fremd', async () => {
+test('after the process and drive have ended the handle counts as foreign', async () => {
   let listing = '';
   const s = await setup({ turns: [{}] }, { deps: { ps: async () => listing } });
   const handle = await s.spawn();
@@ -498,11 +504,10 @@ test('nach Prozessende und Ende von drive gilt der Handle als fremd', async () =
   // Zeigte ps die Gruppe noch, hielte der fremde Pfad sie für lebend: Der eigene Eintrag ist weg.
   listing = `${pgidOf(handle)} ${pgidOf(handle)} 00:00\n`;
   expect(await s.rt.alive(handle)).toBe(true);
-  expect(s.rt.activity(handle)).toBeUndefined();
   expect(s.exits.count(handle)).toBe(1);
 });
 
-test('ein werfender onExit-Listener hält die übrigen nicht auf', async () => {
+test('a throwing onExit listener does not stop the others', async () => {
   const s = await setup({ turns: [{}] });
   s.rt.onExit(() => {
     throw new Error('listener kaputt');
@@ -514,7 +519,7 @@ test('ein werfender onExit-Listener hält die übrigen nicht auf', async () => {
   expect(seen).toEqual([handle]);
 });
 
-test('kill mit ignoriertem SIGTERM schickt nach graceMs SIGKILL an die Gruppe', async () => {
+test('kill with an ignored SIGTERM sends SIGKILL to the group after graceMs', async () => {
   const asked = gate<void>();
   const s = await setup(
     { turns: [{ ignoreSigterm: true }] },
@@ -544,7 +549,7 @@ test('kill mit ignoriertem SIGTERM schickt nach graceMs SIGKILL an die Gruppe', 
   expect(await s.rt.alive(handle)).toBe(false);
 });
 
-test('Standardfrist ist 30 s', async () => {
+test('the default grace period is 30 s', async () => {
   const asked = gate<void>();
   const s = await setup(
     { turns: [{ ignoreSigterm: true }] },
@@ -568,7 +573,62 @@ test('Standardfrist ist 30 s', async () => {
   expect(kill.mock.calls.map((c) => c[1])).toEqual(['SIGTERM', 'SIGTERM', 'SIGKILL']);
 });
 
-test('fremder Handle nach Neustart: lebt das Kind des toten Agenten noch, ist er lebendig und kill beendet die Gruppe', async () => {
+test('drain waits for the grace period of a group ignoring SIGTERM until its SIGKILL', async () => {
+  const asked = gate<void>();
+  const s = await setup(
+    { turns: [{ ignoreSigterm: true }] },
+    {
+      phaseStatus: () => {
+        asked.resolve();
+        return new Promise(() => undefined);
+      },
+      deps: { graceMs: 30_000 },
+    },
+  );
+  const handle = await s.spawn();
+  await asked.promise;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const kill = vi.spyOn(process, 'kill');
+  await s.rt.kill(handle);
+  let drained = false;
+  const drain = s.rt.drain().then(() => {
+    drained = true;
+  });
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(drained).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  await drain;
+  expect(kill.mock.calls.map((c) => c[1])).toEqual(['SIGTERM', 'SIGKILL']);
+  await s.exits.exited(handle);
+});
+
+test('drain ends with a group that ends on SIGTERM, without waiting out the grace period', async () => {
+  const asked = gate<void>();
+  const s = await setup(
+    { turns: [{}] },
+    {
+      phaseStatus: () => {
+        asked.resolve();
+        return new Promise(() => undefined);
+      },
+      // Eine Frist, die der Test nie erreicht: `drain` muss mit dem Ende der Gruppe enden.
+      deps: { graceMs: 3_600_000 },
+    },
+  );
+  const handle = await s.spawn();
+  await asked.promise;
+  await s.rt.kill(handle);
+  await s.exits.exited(handle);
+  await s.rt.drain();
+  expect(await s.rt.alive(handle)).toBe(false);
+});
+
+test('drain without a running grace period returns at once', async () => {
+  const s = await setup({ turns: [] });
+  await s.rt.drain();
+});
+
+test("a foreign handle after a restart is alive while the dead agent's child lives, and kill ends the group", async () => {
   const dir = await tempDir();
   const child = lifeline(dir, 'child');
   // Die Gruppe einer früheren Instanz: Ihr Leiter ist tot, sein Kind lebt, keine Runtime kennt sie.
@@ -586,12 +646,11 @@ test('fremder Handle nach Neustart: lebt das Kind des toten Agenten noch, ist er
   const s = await setup({ turns: [] });
   expect(await s.rt.list()).toEqual([]);
   expect(await s.rt.alive(handle)).toBe(true);
-  expect(s.rt.activity(handle)).toBeUndefined();
   await s.rt.kill(handle);
   await child.gone;
 });
 
-test('fremder Handle mit lebendem Agenten: kill beendet ihn', async () => {
+test('a foreign handle with a live agent: kill ends it', async () => {
   const status = gate<PhaseStatus>();
   const asked = gate<void>();
   const s = await setup(
@@ -612,7 +671,7 @@ test('fremder Handle mit lebendem Agenten: kill beendet ihn', async () => {
   status.resolve('done');
 });
 
-test('fremder Handle von vor dem Boot gilt als tot und wird nie signalisiert', async () => {
+test('a foreign handle from before the boot counts as dead and is never signalled', async () => {
   const status = gate<PhaseStatus>();
   const asked = gate<void>();
   const s = await setup(
@@ -657,7 +716,7 @@ test.each([
   expect(parseEtime(text)).toBe(ms);
 });
 
-test('fremder Handle: die Gruppe muss noch die des Handles sein (PID-Wiederverwendung)', async () => {
+test("a foreign handle: the group must still be the handle's (PID reuse)", async () => {
   const s = await setup({ turns: [] });
   const now = Date.parse('2026-06-01T10:00:00.000Z');
   const hourAgo = now - 3_600_000;
@@ -679,7 +738,7 @@ test('fremder Handle: die Gruppe muss noch die des Handles sein (PID-Wiederverwe
   expect(await rt('4242 1 01:00:00\n4711 4242 00:30\n').alive(handle)).toBe(false);
 });
 
-test('scheitert ps, signalisiert kill auf einen fremden Handle nichts', async () => {
+test('when ps fails, kill on a foreign handle signals nothing', async () => {
   const s = await setup({ turns: [] });
   const other = new AcpRuntime({
     ...s.deps,
@@ -693,7 +752,7 @@ test('scheitert ps, signalisiert kill auf einen fremden Handle nichts', async ()
   expect(kill).not.toHaveBeenCalled();
 });
 
-test('list nennt genau die eigenen, lebenden Handles', async () => {
+test('list names exactly the own live handles', async () => {
   const status = gate<PhaseStatus>();
   const s = await setup(
     { turns: [{}] },
@@ -711,7 +770,7 @@ test('list nennt genau die eigenen, lebenden Handles', async () => {
   expect(await s.rt.list()).toEqual([]);
 });
 
-test('stderr des Agenten landet in <logs>/<run>.log, ein Protokollfehler endet mit turn_end failed', async () => {
+test("the agent's stderr lands in <logs>/<run>.log, a protocol error ends with turn_end failed", async () => {
   const s = await setup({ turns: [{ mcp: [{ server: 'fehlt', tool: 't', args: {} }] }] });
   const handle = await s.spawn({ run: 'run-log' });
   await s.exits.exited(handle);
@@ -722,7 +781,7 @@ test('stderr des Agenten landet in <logs>/<run>.log, ein Protokollfehler endet m
   ]);
 });
 
-test('Env aus der Spec erreicht den Agenten', async () => {
+test('the env of the spec reaches the agent', async () => {
   const s = await setup({ turns: [{}] });
   const out = join(s.dir, 'env.txt');
   const script = `require('node:fs').writeFileSync(${JSON.stringify(out)}, process.env.BACKE_SLOT ?? '')`;
@@ -737,15 +796,15 @@ test('Env aus der Spec erreicht den Agenten', async () => {
   expect(await readFile(out, 'utf8')).toBe('bs-w1');
 });
 
-test('geerbte BACKE_*-Variablen erreichen den Agenten nicht, die der Spec schon', async () => {
-  vi.stubEnv('BACKE_PROJECT', 'x');
-  vi.stubEnv('BACKE_HOME', 'relative/home');
+test('the agent inherits the env of the deps, not of this process, without BACKE_*', async () => {
+  vi.stubEnv('BACKE_STRAY', 'process');
   try {
     const s = await setup({ turns: [{}] });
     const out = join(s.dir, 'env.json');
-    const script = `const e = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('BACKE_'))); require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(e))`;
+    const script = `const e = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('BACKE_') || k === 'ONLY_DEPS')); require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(e))`;
     const rt = new AcpRuntime({
       ...s.deps,
+      env: { ONLY_DEPS: 'yes', BACKE_PROJECT: 'x', BACKE_HOME: 'relative/home' },
       harness: () => ({ command: [process.execPath, '-e', script] }),
     });
     const exits = watchExits(rt);
@@ -755,6 +814,7 @@ test('geerbte BACKE_*-Variablen erreichen den Agenten nicht, die der Spec schon'
     groups.push(pgidOf(handle));
     await exits.exited(handle);
     expect(JSON.parse(await readFile(out, 'utf8'))).toEqual({
+      ONLY_DEPS: 'yes',
       BACKE_USER: 'bs-w1',
       BACKE_HOME: '/abs/home',
     });
@@ -763,7 +823,7 @@ test('geerbte BACKE_*-Variablen erreichen den Agenten nicht, die der Spec schon'
   }
 });
 
-test('agentEnv behält die übrige Env des Hosts', () => {
+test('agentEnv keeps the rest of the host env', () => {
   expect(agentEnv({ PATH: '/bin', BACKE_LANG: 'de', HOME: '/h' }, { BACKE_USER: 'u' })).toEqual({
     PATH: '/bin',
     HOME: '/h',
@@ -771,7 +831,7 @@ test('agentEnv behält die übrige Env des Hosts', () => {
   });
 });
 
-test('ein nicht startbares Kommando lässt spawn scheitern', async () => {
+test('a command that cannot start makes spawn fail', async () => {
   const s = await setup({ turns: [] });
   const missing = join(s.dir, 'no-such-agent');
   const rt = new AcpRuntime({ ...s.deps, harness: () => ({ command: [missing] }) });
@@ -781,7 +841,7 @@ test('ein nicht startbares Kommando lässt spawn scheitern', async () => {
   expect(await rt.list()).toEqual([]);
 });
 
-test('unbrauchbare Handles: tot, kill tut nichts, kein Link', async () => {
+test('unusable handles: dead, kill does nothing, no link', async () => {
   const s = await setup({ turns: [] });
   const kill = vi.spyOn(process, 'kill');
   for (const handle of ['x', 'acp:1:5', 'acp:0:5', 'acp:abc:5']) {
@@ -792,7 +852,7 @@ test('unbrauchbare Handles: tot, kill tut nichts, kein Link', async () => {
   expect(s.rt.link('acp:4242:1')).toBeUndefined();
 });
 
-test('onExit meldet sich mit dem Rückgabewert wieder ab', async () => {
+test('onExit unsubscribes with its return value', async () => {
   const s = await setup({ turns: [{}] });
   const seen: string[] = [];
   const off = s.rt.onExit((h) => seen.push(h));

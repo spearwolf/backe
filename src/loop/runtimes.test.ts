@@ -85,15 +85,21 @@ test('phaseStatus reads backstube.status fresh from the working copy of the slot
   const { f, input: i } = await input();
   const id = await f.issue({ title: 'Bake', state: 'todo' });
   const deps = acpDeps(i);
-  expect(await deps.phaseStatus(spec(id))).toBeUndefined();
   const ctx = await f.as('bs-w1');
   await syncNow(ctx, { sleep: async () => {}, spawn: () => {} });
+  expect(await deps.phaseStatus(spec(id))).toBeUndefined();
   await editIssue(ctx, id, { props: ['backstube.status=done'] });
   expect(await deps.phaseStatus(spec(id))).toBe('done');
 });
 
-test('phaseStatus is undefined when the issue cannot be read', async () => {
+test('phaseStatus rejects when the issue cannot be read, so the runtime can report it', async () => {
   const { input: i } = await input();
-  expect(await acpDeps(i).phaseStatus(spec('missing-id'))).toBeUndefined();
-  expect(await acpDeps(i).phaseStatus(spec('x', 'no-such-role'))).toBeUndefined();
+  const missing = await catchErrAsync(() => acpDeps(i).phaseStatus(spec('missing-id')));
+  expect((missing as BackeError).code).toBe('not_found');
+  await expect(acpDeps(i).phaseStatus(spec('x', 'no-such-role'))).rejects.toThrow();
+});
+
+test('the agent env is the env of the engine', async () => {
+  const { input: i } = await input();
+  expect(acpDeps(i).env).toBe(i.env);
 });

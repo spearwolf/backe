@@ -421,9 +421,9 @@ function readFailures(deps: EngineDeps, key: string): PrepareFailures | undefine
 /**
  * `workdirs.prepare` mit Zähler (`backstube.md §2.5.3`, Punkt 2): Ein Wurf (etwa ein gescheiterter
  * Fetch) überspringt den Start in diesem Tick; Zahl, erster und letzter Fehlschlag stehen in `kv`.
- * Liegen zwischen zwei Fehlschlägen mehr als `10 × limits.tick_s`, beginnt eine neue Serie. Der Hold `prepare_failed` mit der letzten Meldung folgt erst, wenn es mindestens
- * `limits.attempts` Fehlschläge in Folge sind und der erste mindestens `10 × limits.tick_s`
- * zurückliegt: Nach einer Änderung im Backlog folgen Ticks unmittelbar aufeinander (`run-loop.ts`),
+ * Liegen zwischen zwei Fehlschlägen mehr als `10 × limits.tick_s`, beginnt eine neue Serie. Der
+ * Hold `prepare_failed` mit der letzten Meldung folgt erst, wenn es mindestens `limits.attempts`
+ * Fehlschläge in Folge sind und der erste mindestens `10 × limits.tick_s` zurückliegt: Nach einer Änderung im Backlog folgen Ticks unmittelbar aufeinander (`run-loop.ts`),
  * und eine kurze Netzstörung soll nichts anhalten. Jedes andere Ergebnis setzt den Zähler zurück.
  * `kv` statt Journal: Dort hieße ein `failed` des Starts nicht sicher, dass `prepare` scheiterte
  * (auch Push und Claim scheitern dort), und das Journal wird gekürzt.
@@ -481,7 +481,8 @@ async function prepareCounted(
  * Scheitert der Backlog-Write, schließt der Run als `failed`; scheitert der Push oder danach der
  * Sync des Slots, bleibt er ohne Handle für Regel 2.8; scheitert `spawn`, schließt er als
  * `failed`, und der Fehlversuch wird gebucht. Ein ersetzter Run schließt erst nach dem neuen
- * `insertRun`: Bräche es dazwischen ab, sähe Regel 2.3 `running` ohne laufenden Run und buchte einen Fehlversuch, den es nicht gab.
+ * `insertRun`: Bräche es dazwischen ab, sähe Regel 2.3 `running` ohne laufenden Run und buchte
+ * einen Fehlversuch, den es nicht gab.
  */
 async function startPhase(
   s: Start,

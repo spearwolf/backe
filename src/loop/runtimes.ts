@@ -31,15 +31,13 @@ export function acpDeps(input: LoopRuntimesInput): AcpDeps {
       return { command: h.command, mode: h.mode, sessionMeta: h.session_meta };
     },
     async phaseStatus(spec: SpawnSpec): Promise<PhaseStatus | undefined> {
-      try {
-        // Frisch gelesen: Der Worker hat den Status gerade erst in seine Arbeitskopie geschrieben.
-        const { snapshot } = await openSnapshot(await as(spec.slot));
-        const issue = snapshot.issues.get(spec.issue)?.data;
-        return issue === undefined ? undefined : backstubeView(issue).status;
-      } catch {
-        return undefined;
-      }
+      // Frisch gelesen: Der Worker hat den Status gerade erst in seine Arbeitskopie geschrieben.
+      const { snapshot } = await openSnapshot(await as(spec.slot));
+      const issue = snapshot.issues.get(spec.issue)?.data;
+      if (issue === undefined) throw new BackeError('not_found', m.issueUnreadable(spec.issue));
+      return backstubeView(issue).status;
     },
+    env: input.env,
     report: input.report,
     logs: loopPaths(input.homes, input.backlog).logs,
   };

@@ -424,6 +424,9 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
         // Ein laufender Tick endet noch auf offener Datenbank; seinen Fehler hat sein Aufrufer.
         await Promise.allSettled([...inflight]);
         failure = await killSessions(deps);
+        // Bis eine Gruppe, die `SIGTERM` ignoriert, nach der Frist `SIGKILL` bekommen hat: Sonst
+        // endete der Prozess (`backe loop tick`) vorher, und sie liefe weiter.
+        await Promise.allSettled(Object.values(deps.runtimes).map((r) => r?.drain?.()));
       } finally {
         closed = true;
         releaseAndClose(db);

@@ -16,8 +16,8 @@ export class FakeRuntime implements HarnessRuntime {
   readonly killed: string[] = [];
   /** Fehler aus `finish`-Writes; der Handle ist dann trotzdem tot. */
   readonly errors: unknown[] = [];
-  /** Letztes Lebenszeichen je Handle für `activity`; ein Test setzt es von Hand. */
-  readonly activities = new Map<string, Date>();
+  /** Was `kill` und `drain` sahen, in Reihenfolge: `kill:<handle>` bzw. `drain`. */
+  readonly calls: string[] = [];
   private readonly live = new Set<string>();
   private readonly listeners = new Set<(handle: string) => void>();
   private readonly crashed: string[] = [];
@@ -85,11 +85,12 @@ export class FakeRuntime implements HarnessRuntime {
   async kill(handle: string): Promise<void> {
     if (!this.live.has(handle)) return;
     this.killed.push(handle);
+    this.calls.push(`kill:${handle}`);
     this.exit(handle);
   }
 
-  activity(handle: string): Date | undefined {
-    return this.activities.get(handle);
+  async drain(): Promise<void> {
+    this.calls.push('drain');
   }
 
   link(_handle: string): string | undefined {

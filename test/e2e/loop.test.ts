@@ -42,7 +42,7 @@ import { tempDir } from '../helpers/backlog.ts';
 import { bareRemote, type TestBacklog, testBacklog } from '../helpers/git.ts';
 import { FakeRuntime } from '../helpers/loop-runtime.ts';
 import { fakeWatcher } from '../helpers/watch.ts';
-import { CLI, cli, normalize, transcript } from './cli.ts';
+import { CLI, childEnv, cli, normalize, transcript } from './cli.ts';
 
 const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
 
@@ -735,7 +735,9 @@ type Worker = {
 async function worker(s: Setup): Promise<Worker> {
   const input: Omit<EngineInput, 'runtimes'> = {
     homes: s.b.homes,
-    env: s.env,
+    // Die Env eines CLI-Prozesses: Der Agent erbt sie ohne `BACKE_*`, sein `HOME` bleibt im
+    // Testverzeichnis.
+    env: childEnv(s.env),
     backlog: 'acme',
     lock: { bootTime: 0 },
     sync: { sleep: async () => {}, spawn: () => {} },
@@ -832,9 +834,6 @@ test('a direct issue runs with the acp fake through build and review until its m
   let review: RunRow & { handle: string };
   let job: ReturnType<typeof listMergeJobs>[number];
   try {
-    // Der Agent erbt die Env dieses Prozesses (ohne `BACKE_*`); sein `HOME` bleibt im
-    // Testverzeichnis.
-    vi.stubEnv('HOME', s.env.HOME);
     const w = await worker(s);
     engine = w.engine;
     build = await w.tickUntil(runningRun(w, 'build'));
@@ -844,7 +843,6 @@ test('a direct issue runs with the acp fake through build and review until its m
     job = await w.tickUntil(() => listMergeJobs(w.engine.deps.db, { issues: [id] })[0]);
   } finally {
     await engine?.stop();
-    vi.unstubAllEnvs();
   }
 
   const worktree = join(s.paths.worktrees, 'app', id);
@@ -965,7 +963,6 @@ test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the
   let first: RunRow & { handle: string };
   let again: RunRow & { handle: string };
   try {
-    vi.stubEnv('HOME', s.env.HOME);
     const w = await worker(s);
     engine = w.engine;
     first = await w.tickUntil(runningRun(w, 'build'));
@@ -981,7 +978,6 @@ test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the
     );
   } finally {
     await engine?.stop();
-    vi.unstubAllEnvs();
   }
 
   const worktree = join(s.paths.worktrees, 'app', id);

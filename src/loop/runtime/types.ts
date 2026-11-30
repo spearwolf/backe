@@ -41,8 +41,11 @@ export interface HarnessRuntime {
   list(): Promise<string[]>;
   /** Meldet das Ende einer Session; der Rückgabewert meldet den Listener wieder ab. */
   onExit(listener: (handle: string) => void): () => void;
-  /** Zeitpunkt des letzten Lebenszeichens der Session, falls die Runtime eines kennt. */
-  activity?(handle: string): Date | undefined;
+  /**
+   * Wartet ab, bis jede beendete Session ihre Gruppe ganz verloren hat, längstens die Frist bis
+   * zum `SIGKILL`; `stop` der Engine ruft es nach dem Beenden der Sessions.
+   */
+  drain?(): Promise<void>;
 }
 
 export type Runtimes = Partial<Record<'acp' | 'remote-control', HarnessRuntime>>;

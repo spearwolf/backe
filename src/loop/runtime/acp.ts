@@ -45,8 +45,13 @@ export type AcpHarness = { command: string[]; mode?: string; sessionMeta?: unkno
 
 export type AcpDeps = {
   harness(name: string): AcpHarness;
-  /** `backstube.status` des Issues nach einem Turn; `undefined`, wenn nicht lesbar. */
+  /**
+   * `backstube.status` des Issues nach einem Turn, `undefined` ohne Status. Lehnt ab, wenn sich
+   * das Issue nicht lesen lässt; die Runtime meldet dann `turn_end` mit `status_unreadable`.
+   */
   phaseStatus(spec: SpawnSpec): Promise<PhaseStatus | undefined>;
+  /** Env der Engine, die der Agent-Prozess ohne `BACKE_*` erbt (`agentEnv`). */
+  env: Readonly<Record<string, string | undefined>>;
   report(e: RuntimeEvent): void;
   /** Verzeichnis für `<run>.log` mit dem stderr des Agents. */
   logs: string;
@@ -70,8 +75,10 @@ type Session = {
   gone: boolean;
   /** `drive` ist durch, samt `end`. */
   finished: boolean;
-  activity?: Date;
 };
+
+/** Eine laufende Frist zwischen `SIGTERM` und `SIGKILL`; `finish` beendet sie vorzeitig. */
+type Grace = { ended: Promise<void>; finish: () => void };
 
 type Option = { optionId: string; kind: string };
 
@@ -168,7 +175,7 @@ export class AcpRuntime implements HarnessRuntime {
   private readonly sessions = new Map<string, Session>();
   private readonly listeners = new Set<(handle: string) => void>();
   /** Gruppen, deren `SIGKILL`-Frist läuft. */
-  private readonly grace = new Set<number>();
+  private readonly grace = new Map<number, Grace>();
 
   constructor(deps: AcpDeps) {
     this.deps = deps;
@@ -192,7 +199,7 @@ export class AcpRuntime implements HarnessRuntime {
       // sind Pipes, stderr ist für den Elternprozess `null`.
       child = spawn(bin, args, {
         cwd: spec.cwd,
-        env: agentEnv(process.env, spec.env),
+        env: agentEnv(this.deps.env, spec.env),
         detached: true,
         stdio: ['pipe', 'pipe', log],
       }) as ChildProcessByStdio<Writable, Readable, null>;
@@ -223,7 +230,8 @@ export class AcpRuntime implements HarnessRuntime {
       // Der Agent ist von selbst gestorben: Seine Gruppe geht mit. Sonst hielte ein Nachfahre, der
       // stdout geerbt hat, die Leitung offen, und `drive` sähe nie ihr Ende. stdout wird hier nicht
       // zerstört: `exit` kann vor den letzten Zeilen des Agents kommen, die gingen dann verloren.
-      if (!session.stopping) void this.stop(pid, () => this.groupThere(session));
+      if (!session.stopping) void this.stop(pid, () => this.groupThere(session), session);
+      else this.endGraceIfGone(session);
       this.release(session);
       for (const listener of [...this.listeners]) {
         try {
@@ -234,10 +242,8 @@ export class AcpRuntime implements HarnessRuntime {
       }
       this.prune(session);
     });
+    // `session/update` wertet die Runtime nicht aus: Lebenszeichen ist allein `alive` (§2.11.2).
     const peer = new RpcPeer(child.stdout, child.stdin);
-    peer.onNotification('session/update', () => {
-      session.activity = this.now();
-    });
     peer.onRequest('session/request_permission', async (params) =>
       this.permission(session, params),
     );
@@ -289,9 +295,13 @@ export class AcpRuntime implements HarnessRuntime {
     };
   }
 
-  /** Zeit des letzten `session/update`; der Inhalt wird nicht ausgewertet (§2.11.2). */
-  activity(handle: string): Date | undefined {
-    return this.sessions.get(handle)?.activity;
+  /**
+   * Wartet die laufenden Fristen zwischen `SIGTERM` und `SIGKILL` ab, höchstens `graceMs`: Danach
+   * ist jede beendete Gruppe leer oder hat `SIGKILL` bekommen. Endet eine eigene Gruppe vorher,
+   * endet ihre Frist mit ihr.
+   */
+  async drain(): Promise<void> {
+    await Promise.all([...this.grace.values()].map((g) => g.ended));
   }
 
   private now(): Date {
@@ -422,7 +432,7 @@ export class AcpRuntime implements HarnessRuntime {
     const prompt = (text: string) =>
       peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
     await prompt(spec.prompt);
-    if ((await this.deps.phaseStatus(spec)) !== 'running') return;
+    if ((await this.status(spec)) !== 'running') return;
     this.report({
       run: spec.run,
       kind: 'follow_up',
@@ -430,7 +440,7 @@ export class AcpRuntime implements HarnessRuntime {
       payload: { status: 'running' },
     });
     await prompt(FOLLOW_UP_PROMPT);
-    if ((await this.deps.phaseStatus(spec)) === 'running') {
+    if ((await this.status(spec)) === 'running') {
       this.report({
         run: spec.run,
         kind: 'turn_end',
@@ -441,35 +451,79 @@ export class AcpRuntime implements HarnessRuntime {
   }
 
   /**
+   * `backstube.status` nach einem Turn. Lässt sich das Issue nicht lesen, meldet es `turn_end`
+   * mit `status_unreadable` und liefert `unreadable`: Die Session endet dann wie nach einem
+   * Abschluss, Regel 2.2 bzw. 2.3 im nächsten Tick entscheiden über den Run.
+   */
+  private async status(spec: SpawnSpec): Promise<PhaseStatus | 'unreadable' | undefined> {
+    try {
+      return await this.deps.phaseStatus(spec);
+    } catch (error) {
+      this.report({
+        run: spec.run,
+        kind: 'turn_end',
+        status: 'failed',
+        payload: { reason: 'status_unreadable', message: errorText(error) },
+      });
+      return 'unreadable';
+    }
+  }
+
+  /**
    * Beendet eine eigene Session: stdin zu, dann die Gruppe. Ist der Agent schon tot, zählt nur,
    * ob seine Gruppe laut `ps` noch Mitglieder hat. Lehnt nie ab.
    */
   private async end(s: Session): Promise<void> {
     s.stopping = true;
     s.child.stdin.end();
-    await this.stop(s.pgid, () => this.groupThere(s));
+    await this.stop(s.pgid, () => this.groupThere(s), s);
+  }
+
+  /** Ist die Gruppe einer beendeten eigenen Session leer, endet ihre laufende Frist sofort. */
+  private endGraceIfGone(s: Session): void {
+    const pending = this.grace.get(s.pgid);
+    if (pending === undefined || !s.exited) return;
+    void this.groupThere(s).then(
+      (live) => {
+        if (!live) pending.finish();
+      },
+      () => undefined,
+    );
   }
 
   /**
    * `SIGTERM` an die Gruppe, nach der Frist `SIGKILL`, beides nur, solange `there` die Gruppe für
    * lebend hält; scheitert die Prüfung, wird nicht signalisiert. Der Timer hält den Prozess nicht
-   * am Leben: Endet die Backstube vorher, bleibt die Gruppe über den gespeicherten Handle
-   * erreichbar; `alive` und `kill` als fremder Handle beenden sie später (Reaper, Regel 2.8).
+   * am Leben; wer vor dem Ende die Frist abwarten will, ruft `drain` (so `stop` der Engine). Endet
+   * der Prozess trotzdem vorher, bleibt die Gruppe über den gespeicherten Handle erreichbar:
+   * `alive` und `kill` als fremder Handle beenden sie später (Reaper, Regel 2.8).
    */
-  private async stop(pgid: number, there: () => Promise<boolean>): Promise<void> {
+  private async stop(pgid: number, there: () => Promise<boolean>, own?: Session): Promise<void> {
     if (!(await there().catch(() => false))) return;
     signal(pgid, 'SIGTERM');
     if (this.grace.has(pgid)) return;
-    this.grace.add(pgid);
+    let done: () => void = () => {};
+    const ended = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const finish = () => {
+      clearTimeout(timer);
+      if (this.grace.get(pgid)?.ended === ended) this.grace.delete(pgid);
+      done();
+    };
     const timer = setTimeout(() => {
-      this.grace.delete(pgid);
-      void there().then(
-        (yes) => {
-          if (yes) signal(pgid, 'SIGKILL');
-        },
-        () => undefined,
-      );
+      void there()
+        .then(
+          (yes) => {
+            if (yes) signal(pgid, 'SIGKILL');
+          },
+          () => undefined,
+        )
+        .finally(finish);
     }, this.deps.graceMs ?? GRACE_MS);
     timer.unref();
+    this.grace.set(pgid, { ended, finish });
+    // Endete der Agent schon zwischen Prüfung und Signal, kommt kein `exit` mehr, das nachsieht.
+    if (own !== undefined) this.endGraceIfGone(own);
   }
 }

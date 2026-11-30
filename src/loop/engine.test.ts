@@ -172,6 +172,8 @@ describe('restart of the Backstube', () => {
     await stop(first);
 
     expect(f.runtime.killed).toEqual([run?.handle]);
+    // Erst beenden, dann die Frist bis zum SIGKILL abwarten, bevor die Instanz frei wird.
+    expect(f.runtime.calls).toEqual([`kill:${run?.handle}`, 'drain']);
     expect(listRuns(f.db)[0]?.status).toBe('running');
 
     advance(60_000);
@@ -619,16 +621,6 @@ describe('tick', () => {
     expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(now().toISOString());
     expect(kvGet(engine.deps.db, 'tick')).toBe('2');
     expect(kvGet(engine.deps.db, 'last_tick')).toBe(now().toISOString());
-  });
-
-  test('heartbeat_at is the tick time while the session lives, whatever its activity says', async () => {
-    await heldIssue();
-    const engine = await start();
-    await engine.tick();
-    f.runtime.activities.set(listRuns(engine.deps.db)[0]?.handle as string, new Date(0));
-    advance(5_000);
-    await engine.tick();
-    expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(now().toISOString());
   });
 
   test('a BackeError from the sync is journalled and the tick goes on with the local state', async () => {
