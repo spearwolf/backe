@@ -542,6 +542,8 @@ async function startPhase(
       prompt: startPrompt({
         issue: s.issue,
         workflow: s.plan.workflow,
+        // Ohne Haupt-Repo legt `prepare` ein Scratch-Verzeichnis an, auch bei `cwd: repo`.
+        mode: prepared.repo === undefined ? 'scratch' : workflow.cwd,
         phase,
         skills: s.plan.phase.skills,
         ...phaseTransitions(workflow, phase),

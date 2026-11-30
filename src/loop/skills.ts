@@ -4,9 +4,12 @@
  * wird, entscheiden Einrichtung und `doctor --fix` nach Bestätigung; dieses Modul fragt nicht.
  */
 import { mkdir, readdir, readFile } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { writeFileAtomic } from '../context/atomic-write.ts';
 import { packageRoot } from '../context/package-root.ts';
+import { expandPath } from '../context/paths.ts';
+import { BackeError } from '../core/errors.ts';
+import { m } from './skills.messages.ts';
 
 /** Skills, die jeder Harness der Backstube braucht; spätere Module ergänzen die Liste. */
 export const LOOP_SKILLS: readonly string[] = ['backstube-worker'];
@@ -15,6 +18,18 @@ export type SkillStatus = 'ok' | 'missing' | 'outdated';
 
 /** `skills/` des Pakets, in dem dieses Modul liegt. */
 export const packagedSkillsDir = (): string => join(packageRoot(import.meta.url), 'skills');
+
+/**
+ * `harnesses.<name>.skills_dir` als absoluter Pfad: `~/…` gegen `home`, ein absoluter Pfad, wie
+ * er ist. Ein relativer Pfad hätte keine sinnvolle Basis und ist `validation`, ebenso `~user`
+ * (`expandPath`). Symlinks im Pfad bleiben, wie sie liegen; geschrieben wird durch sie hindurch.
+ */
+export function skillsDirPath(raw: string, home: string): string {
+  if (!raw.startsWith('~') && !isAbsolute(raw)) {
+    throw new BackeError('validation', m.relativeDir(raw), { hint: m.relativeDirHint });
+  }
+  return expandPath(raw, { home, base: home });
+}
 
 const enoent = (error: unknown): boolean =>
   (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
@@ -38,6 +53,20 @@ export async function skillStatus(
   }
   const packaged = await readFile(join(from, name, 'SKILL.md'));
   return installed.equals(packaged) ? 'ok' : 'outdated';
+}
+
+/** Skills aus `LOOP_SKILLS`, die in `skillsDir` fehlen bzw. von der Paketfassung abweichen. */
+export async function staleSkills(
+  skillsDir: string,
+): Promise<{ missing: string[]; outdated: string[] }> {
+  const missing: string[] = [];
+  const outdated: string[] = [];
+  for (const name of LOOP_SKILLS) {
+    const status = await skillStatus(skillsDir, name);
+    if (status === 'missing') missing.push(name);
+    else if (status === 'outdated') outdated.push(name);
+  }
+  return { missing, outdated };
 }
 
 /**

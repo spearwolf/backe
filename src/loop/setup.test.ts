@@ -205,6 +205,8 @@ describe('skills', () => {
     await runSetup({ ctx, homes: b.homes, repos: [], ask });
 
     expect(confirm).toHaveBeenCalledOnce();
+    // Ein Hand-Edit ginge verloren: Die Frage sagt »ersetzen«, nicht »installieren«.
+    expect(confirm.mock.calls[0]?.[0]).toContain(`${name} in ${skillsDir()} ersetzen?`);
     expect(await skillStatus(skillsDir(), name)).toBe('ok');
   });
 

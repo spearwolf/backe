@@ -412,9 +412,13 @@ describe('loop.skills', () => {
     expect(c.hint).toContain('harnesses.claude-acp.skills_dir');
   });
 
-  test('a skills_dir with ~user fails', async () => {
-    await writeConfig(harness({ skills_dir: '~other/skills' }));
-    expect((await one('loop.skills.claude-acp')).status).toBe('fail');
+  test('a skills_dir with ~user or a relative one warns with the allowed forms', async () => {
+    for (const dir of ['~other/skills', 'skills']) {
+      await writeConfig(harness({ skills_dir: dir }));
+      const c = await one('loop.skills.claude-acp');
+      expect(c.status).toBe('warn');
+      expect(c.hint).toContain('~');
+    }
   });
 });
 
@@ -443,7 +447,7 @@ describe('--fix', () => {
     const checks = await fix(confirm);
 
     expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm.mock.calls[0]?.[0]).toContain(skillsDir());
+    expect(confirm.mock.calls[0]?.[0]).toContain(`nach ${skillsDir()} installieren?`);
     expect(byId(checks, 'loop.skills.claude-acp')).toEqual([
       expect.objectContaining({ status: 'ok' }),
     ]);
@@ -452,8 +456,11 @@ describe('--fix', () => {
 
   test('declined, the skills stay as they are and the check warns', async () => {
     await writeFile(join(skillsDir(), skill, 'SKILL.md'), 'old\n');
-    const checks = await fix(async () => false);
+    const confirm = vi.fn(async (_message: string) => false);
+    const checks = await fix(confirm);
 
+    // Eine abweichende Fassung kann ein Hand-Edit sein: eigene Frage zum Ersetzen.
+    expect(confirm.mock.calls[0]?.[0]).toContain(`${skill} in ${skillsDir()} ersetzen?`);
     expect(byId(checks, 'loop.skills.claude-acp')[0]?.status).toBe('warn');
     expect(await readFile(join(skillsDir(), skill, 'SKILL.md'), 'utf8')).toBe('old\n');
   });

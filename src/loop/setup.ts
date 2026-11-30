@@ -6,7 +6,7 @@
  * entscheidet der Aufrufer. Die Skills aus `backstube.md §2.14` installiert sie nach Bestätigung;
  * Remote Control kommt mit dem Modul, das es baut.
  */
-import { type Env, expandPath, findOnPath, type Homes } from '../context/paths.ts';
+import { type Env, findOnPath, type Homes } from '../context/paths.ts';
 import { type ResolvedContext, requireWriter, resolveContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { sameValue } from '../core/same-value.ts';
@@ -23,7 +23,7 @@ import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { detectRepo, type RepoDetection } from './repo-detect.ts';
 import { m } from './setup.messages.ts';
-import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
+import { installSkill, skillsDirPath, staleSkills } from './skills.ts';
 
 export type SetupAsk = {
   verify(repo: string, detected: RepoDetection): Promise<string[]>;
@@ -265,17 +265,31 @@ async function setupSkills(
     emit('skills', 'warn', m.skillsNoDir(harness));
     return;
   }
-  const dir = expandPath(skillsDir, { home: homes.home, base: homes.backeHome });
-  const stale: string[] = [];
-  for (const name of LOOP_SKILLS) {
-    if ((await skillStatus(dir, name)) !== 'ok') stale.push(name);
+  let dir: string;
+  try {
+    dir = skillsDirPath(skillsDir, homes.home);
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    emit(
+      'skills',
+      'warn',
+      error.hint === undefined ? error.message : `${error.message}; ${error.hint}`,
+    );
+    return;
   }
+  const { missing, outdated } = await staleSkills(dir);
+  const stale = [...missing, ...outdated];
   if (stale.length === 0) {
     emit('skills', 'skipped', m.skillsCurrent(dir));
     return;
   }
   const names = stale.join(', ');
-  if (!(await ask.confirm(m.skillsConfirm(names, dir)))) {
+  // Eine abweichende Fassung kann ein Hand-Edit sein: Die Frage sagt, dass sie ersetzt wird.
+  const question =
+    outdated.length === 0
+      ? m.skillsConfirm(names, dir)
+      : m.skillsReplace(outdated.join(', '), missing.join(', '), dir);
+  if (!(await ask.confirm(question))) {
     emit('skills', 'warn', m.skillsDeclined(names));
     return;
   }

@@ -33,6 +33,8 @@ export const m = catalog({
       `No skill directory known for ${harness}; set harnesses.${harness}.skills_dir in the config, then run backe loop doctor --fix`,
     skillsCurrent: (dir: string) => `The skills in ${dir} are up to date`,
     skillsConfirm: (names: string, dir: string) => `Install the skills ${names} into ${dir}?`,
+    skillsReplace: (outdated: string, missing: string, dir: string) =>
+      `Replace ${outdated} in ${dir}? It differs from the packaged version, a hand edit there is lost${missing === '' ? '' : `; also install ${missing}`}`,
     skillsDeclined: (names: string) =>
       `Not installed: ${names}; backe loop doctor --fix installs them later`,
     skillsInstalled: (names: string, dir: string) => `Installed ${names} into ${dir}`,
@@ -80,6 +82,8 @@ export const m = catalog({
       `Kein Skill-Verzeichnis für ${harness} bekannt; harnesses.${harness}.skills_dir in der Config setzen, danach backe loop doctor --fix ausführen`,
     skillsCurrent: (dir: string) => `Die Skills in ${dir} sind aktuell`,
     skillsConfirm: (names: string, dir: string) => `Die Skills ${names} nach ${dir} installieren?`,
+    skillsReplace: (outdated: string, missing: string, dir: string) =>
+      `${outdated} in ${dir} ersetzen? Die Fassung weicht vom Paket ab, ein Hand-Edit dort geht verloren${missing === '' ? '' : `; dazu ${missing} installieren`}`,
     skillsDeclined: (names: string) =>
       `Nicht installiert: ${names}; backe loop doctor --fix installiert sie später`,
     skillsInstalled: (names: string, dir: string) => `${names} nach ${dir} installiert`,

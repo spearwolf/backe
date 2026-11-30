@@ -2,8 +2,16 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { tempDir } from '../../test/helpers/backlog.ts';
+import { catchErr } from '../../test/helpers/catch.ts';
 import { toolsFor } from '../tools/catalog.ts';
-import { installSkill, LOOP_SKILLS, packagedSkillsDir, skillStatus } from './skills.ts';
+import {
+  installSkill,
+  LOOP_SKILLS,
+  packagedSkillsDir,
+  skillStatus,
+  skillsDirPath,
+  staleSkills,
+} from './skills.ts';
 
 const pkg = packagedSkillsDir();
 
@@ -83,5 +91,29 @@ describe('installSkill', () => {
       'refs/more.md',
     ]);
     expect(await skillStatus(dir, 'demo', from)).toBe('ok');
+  });
+});
+
+describe('skillsDirPath', () => {
+  test('~/ goes against home, an absolute path stays, relative and ~user are validation', () => {
+    expect(skillsDirPath('~/.claude/skills', '/home/u')).toBe('/home/u/.claude/skills');
+    expect(skillsDirPath('/opt/skills', '/home/u')).toBe('/opt/skills');
+    for (const raw of ['skills', './skills', '~other/skills']) {
+      const error = catchErr(() => skillsDirPath(raw, '/home/u'));
+      expect(error).toMatchObject({ code: 'validation' });
+      expect((error as { hint?: string }).hint).toBeDefined();
+    }
+  });
+});
+
+describe('staleSkills', () => {
+  test('splits missing and outdated skills', async () => {
+    const dir = join(await tempDir(), 'skills');
+    expect(await staleSkills(dir)).toEqual({ missing: [...LOOP_SKILLS], outdated: [] });
+    for (const name of LOOP_SKILLS) {
+      await mkdir(join(dir, name), { recursive: true });
+      await writeFile(join(dir, name, 'SKILL.md'), 'old\n');
+    }
+    expect(await staleSkills(dir)).toEqual({ missing: [], outdated: [...LOOP_SKILLS] });
   });
 });

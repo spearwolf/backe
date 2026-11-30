@@ -33,6 +33,8 @@ export function startPrompt(
   i: {
     issue: string;
     workflow: string;
+    /** `cwd` des Workflows: Im Modus `repo` verbietet der Vertrag Commits und Branch-Wechsel. */
+    mode: WorkflowDef['cwd'];
     phase: string;
     skills: string[];
   } & PhaseTransitions,
@@ -44,5 +46,5 @@ export function startPrompt(
     i.onChanges === undefined
       ? ''
       : `, on changes: phase ${code(i.onChanges)}, state ${code('in_progress')}`;
-  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}${changes}. Skills for this phase: ${skills}. Load the skill ${code('backstube-worker')}.`;
+  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}${changes}. Skills for this phase: ${skills}. Load the skill ${code('backstube-worker')}.`;
 }

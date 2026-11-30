@@ -22,7 +22,7 @@ import { m } from './doctor.messages.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { loopRoles } from './setup.ts';
-import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
+import { installSkill, LOOP_SKILLS, skillsDirPath, staleSkills } from './skills.ts';
 
 export type LoopDoctorInput = {
   ctx: ResolvedContext;
@@ -201,24 +201,25 @@ async function checkSkills(
     }
     let dir: string;
     try {
-      dir = expandPath(harness.skills_dir, { home: homes.home, base: homes.backeHome });
+      dir = skillsDirPath(harness.skills_dir, homes.home);
     } catch (error) {
-      out.push(check(id, 'fail', message(error), m.skillsNoDirHint(name)));
+      // Ein relativer Pfad oder `~user`: Der Hinweis nennt die zulässigen Formen.
+      const hint = error instanceof BackeError ? error.hint : undefined;
+      out.push(check(id, 'warn', message(error), hint ?? m.skillsNoDirHint(name)));
       continue;
     }
-    const missing: string[] = [];
-    const outdated: string[] = [];
-    for (const skill of LOOP_SKILLS) {
-      const status = await skillStatus(dir, skill);
-      if (status === 'missing') missing.push(skill);
-      else if (status === 'outdated') outdated.push(skill);
-    }
+    const { missing, outdated } = await staleSkills(dir);
     const stale = [...missing, ...outdated];
     if (stale.length === 0) {
       out.push(check(id, 'ok', m.skillsOk(LOOP_SKILLS.length, dir)));
       continue;
     }
-    if (confirm !== undefined && (await confirm(m.skillsConfirm(stale.join(', '), dir)))) {
+    // Eine abweichende Fassung kann ein Hand-Edit sein: Die Frage sagt, dass sie ersetzt wird.
+    const question =
+      outdated.length === 0
+        ? m.skillsConfirm(stale.join(', '), dir)
+        : m.skillsReplace(outdated.join(', '), missing.join(', '), dir);
+    if (confirm !== undefined && (await confirm(question))) {
       for (const skill of stale) await installSkill(dir, skill);
       out.push(check(id, 'ok', m.skillsInstalled(stale.join(', '), dir)));
       continue;

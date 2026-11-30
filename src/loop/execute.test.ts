@@ -273,7 +273,8 @@ describe('start_phase', () => {
     expect(spec).toMatchObject({ run: run?.id, issue: id, phase: 'run', harness: 'fake' });
     expect(spec?.prompt).toContain(`Issue \`${id}\``);
     // Die Übergänge kommen aus dem Workflow (`backstube.md §2.8`).
-    expect(spec?.prompt).toMatch(/phase `run`, next phase \S+, state after \S+\./);
+    // Ohne Repo läuft `task` im Scratch-Verzeichnis, und der Prompt sagt das.
+    expect(spec?.prompt).toMatch(/mode `scratch`, phase `run`, next phase \S+, state after \S+\./);
     const props = (await seen('backstube', id)).props;
     expect(props).toMatchObject({
       'backstube.status': 'running',
@@ -497,6 +498,8 @@ describe('start_phase', () => {
       const spec = f.runtime.spawned[0];
       expect(spec?.cwd).toBe(cwd);
       expect(spec?.addDirs).toEqual(['/extra']);
+      // Mit Haupt-Repo läuft `task` im Clone: Modus `repo` (`backstube.md §2.5.3`).
+      expect(spec?.prompt).toContain('workflow `task`, mode `repo`, phase `run`');
       expect(spec?.allow).toEqual(['read', 'execute:make *']);
       expect(spec?.env).toMatchObject({ BACKE_USER: 'bs-w1', BACKE_LOOP_PORT_BASE: '41000' });
       // Ohne `project_mcp` nur `backe mcp`; die Test-Env setzt `BACKE_HOME`.

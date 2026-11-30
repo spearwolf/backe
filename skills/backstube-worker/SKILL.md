@@ -6,8 +6,9 @@ description: The contract of a Backstube worker session. Use when the prompt sta
 # Backstube worker
 
 The Backstube (`backe loop`) started this session for one phase of one issue. The start prompt
-names the issue, the workflow, the phase, where the issue goes when the phase is done (next
-phase, state after, and for a review the way back on changes) and the skills for this phase. No human watches the
+names the issue, the workflow, the mode of the working directory (`worktree`, `repo` or
+`scratch`), the phase, where the issue goes when the phase is done (next phase, state after,
+and for a review the way back on changes) and the skills for this phase. No human watches the
 session: permission requests are answered by an allowlist, and the result has to land in the
 backlog.
 
@@ -38,14 +39,18 @@ the end of this phase.
 
 - Work only in the working directory the session started in, plus the extra directories it was
   given for reading.
-- In a worktree (workflows that change code), commit your work to the branch that is checked
-  out before you finish the phase; only commits reach the merge. Use `git commit -m "<message>"`
-  in plain quotes or `git commit -F <file>` with the file inside the worktree. No heredoc and no
-  `$(…)` in a command.
+- In mode `worktree`, commit your work to the branch that is checked out before you finish the
+  phase; only commits reach the merge. Stage explicit paths (`git add <path> …`), never
+  `git add -A` or `git add .`.
+- Commit with `git commit -m '<message>'` in single quotes; several lines are fine inside them.
+  Never put a message with backticks or `$` in double quotes: that counts as a substitution and
+  is rejected. A message that contains a single quote goes into a file inside the worktree and
+  is committed with `git commit -F <file>`; remove the file afterwards with `git clean -f <file>`.
+  The message file is never committed. No heredoc and no `$(…)` in any command.
 - Never `git push`, never switch or create branches, never use `git -C`, `--git-dir` or
   `--work-tree`, never touch the target branch.
-- When the session runs in the repo's own clone instead of a worktree (workflow `cwd: repo`),
-  make no commits at all.
+- In mode `repo` the session works in the human's own clone: no commits and no branch switches
+  at all. In mode `scratch` there is no repo to commit to.
 - Run shell commands one at a time where you can. A rejected permission is final for that
   command: do not retry it in another form. If it blocks the phase, end the phase as failed (5.)
   and name the command in the comment.
@@ -58,20 +63,21 @@ the end of this phase.
    - `comment.add` with the result of the phase: what you did, what you decided and why, what is
      left. Name the harness and the model you run as.
    - `issue.edit` with `props`: `backstube.phase` to the next phase and `backstube.status` from
-     `running` to `done`. Take the current values for `from` from `issue_get`.
+     `running` to `done`. Every `from` is the current value from `issue_get`, and `null` when
+     the property is not set: in the first phase of a workflow `backstube.phase` usually is not.
    - `issue.move` from the current state, if the phase ends with a state change and the issue is
      not in that state yet. In a strict backlog, move along the main line step by step, one
      `issue.move` per neighbouring state.
 
 Take the next phase and the state from the start prompt: `next phase none` means leave
 `backstube.phase` as it is, `state after unchanged` means no `issue.move`. The batch for phase
-`build` with next phase `review` and state after `review`:
+`build` as the first phase, with next phase `review` and state after `review`:
 
 ```json
 {"ops": [
   {"op": "comment.add", "id": "<issue>", "body": "<result> (Claude Code, <model>)"},
   {"op": "issue.edit", "id": "<issue>", "props": {
-    "backstube.phase": {"from": "build", "to": "review"},
+    "backstube.phase": {"from": null, "to": "review"},
     "backstube.status": {"from": "running", "to": "done"}}},
   {"op": "issue.move", "id": "<issue>", "from": "in_progress", "to": "review"}
 ]}
@@ -80,7 +86,9 @@ Take the next phase and the state from the start prompt: `next phase none` means
 **Review with changes:** when your verdict as reviewer is that the work needs changes, the
 batch uses the start prompt's `on changes` instead: `backstube.phase` to the phase named there,
 `backstube.status` from `running` to `done`, and `issue.move` to `in_progress`. Put the changes
-you ask for in the comment. Do not write `backstube.round`; the Backstube counts the rounds.
+you ask for in the comment. Do not write `backstube.round`; the Backstube counts the rounds. If
+the start prompt names no `on changes`, end the phase as failed (5.) with the requested changes
+in the comment.
 
 Use the full issue ID in a batch, never a short one. After the batch the session ends.
 
