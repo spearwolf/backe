@@ -16,7 +16,8 @@ export type VerifyResult =
       log: string;
     };
 
-type Timers = { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
+/** Zeitgeber für Timeout und Nachfrist; Tests geben eigene. */
+export type Timers = { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
 
 /**
  * Env eines Merge-Jobs (`backstube.md §2.12`): die Basis ohne jede geerbte `BACKE_*`-Variable

@@ -83,8 +83,8 @@ export function backeMcpServer(i: {
   };
 }
 
-/** Das absolute `BACKE_HOME` für die Session, falls die Env der Engine es setzt. */
-const ownHome = (env: Env, backeHome: string): string | undefined =>
+/** Das absolute `BACKE_HOME` für Session oder Merge-Job, falls die Env der Engine es setzt. */
+export const ownHome = (env: Env, backeHome: string): string | undefined =>
   envValue(env, 'BACKE_HOME') === undefined ? undefined : backeHome;
 
 /** Node-Flags, die ein Kindprozess nicht erben soll: Debugger und Watch-Modus. */

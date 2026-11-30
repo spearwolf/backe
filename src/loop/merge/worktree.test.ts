@@ -139,7 +139,6 @@ describe('prepareIfChanged', () => {
       repo: 'web',
       path: dir,
       prepare: 'prepare' in over ? over.prepare : prepare,
-      env: {},
       run: async (cmd) => {
         ran.push(cmd);
         return cmd === 'build' ? (over.code ?? 0) : 0;
@@ -175,7 +174,6 @@ describe('prepareIfChanged', () => {
       repo: 'web',
       path: dir,
       prepare,
-      env: {},
       run: async (cmd) => {
         ran.push(cmd);
         return 2;

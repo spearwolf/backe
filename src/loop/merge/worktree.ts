@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Env, Homes } from '../../context/paths.ts';
+import type { Homes } from '../../context/paths.ts';
 import { BackeError } from '../../core/errors.ts';
 import { git } from '../../git/exec.ts';
 import type { LoopConfig } from '../config.ts';
@@ -125,8 +125,7 @@ export async function prepareIfChanged(i: {
   repo: string;
   path: string;
   prepare: { run: string[]; when_changed: string[] } | undefined;
-  /** Env des Merge-Jobs; die Ausführung selbst liegt bei `run`, das sie schon eingebunden hat. */
-  env: Env;
+  /** Führt ein Kommando aus (mit der Env des Merge-Jobs) und liefert seinen Exit-Code. */
   run: (cmd: string) => Promise<number>;
 }): Promise<'skipped' | 'ran' | 'failed'> {
   if (i.prepare === undefined) return 'skipped';

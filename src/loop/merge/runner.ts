@@ -1,0 +1,505 @@
+/**
+ * Ein Merge-Job nach `backstube.md §2.6.3`: Basis festhalten, anwenden, Gates prüfen, Verify,
+ * Veröffentlichen per Compare-and-Swap, Abschluss als ein Batch. Jeder Schritt steht vorher als
+ * `step` in `merge_jobs` und als Eintrag im Journal (Regel 3.3). Der Runner setzt den Endstand des
+ * Jobs selbst und liefert ihn; `activeJobs` und das Starten gehören der Engine.
+ *
+ * Wiederaufnahme: Jeder Versuch beginnt mit Fetch und hartem Reset und veröffentlicht nur per CAS.
+ * Hat ein früherer Versuch schon veröffentlicht, findet Schritt 1 den Commit über den Trailer
+ * `Backe-Issue` und schreibt nur noch den Abschluss.
+ */
+import { Buffer } from 'node:buffer';
+import type { Issue } from '../../core/schemas.ts';
+import { git } from '../../git/exec.ts';
+import type { OpOf } from '../../ops/operation.ts';
+import { addAttachment } from '../../services/attachments.ts';
+import { authorOf } from '../../services/env.ts';
+import { openSnapshot } from '../../services/read.ts';
+import { locateRepo } from '../../services/repo-local.ts';
+import {
+  holdText,
+  mergeApprovalBody,
+  mergeApprovalTitle,
+  mergeCheckedOutText,
+  mergedComment,
+  mergeEmptyBranchText,
+  mergePushRejectedText,
+} from '../backlog-texts.ts';
+import { editProps, hold, issueIn, readIssue, writeIssue } from '../backlog-writes.ts';
+import {
+  insertFailure,
+  kvDelete,
+  kvGet,
+  kvSet,
+  type MergeJobPatch,
+  type MergeJobRow,
+  type MergeJobStatus,
+  updateMergeJob,
+} from '../db/tables.ts';
+import type { EngineDeps } from '../execute.ts';
+import { journaled, Skipped } from '../journal.ts';
+import { mergePortBase, ownHome } from '../session.ts';
+import { readPaused } from '../snapshot.ts';
+import { backstubeView, type HoldReason } from '../workflows.ts';
+import { resolveBase } from '../worktree.ts';
+import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
+import { approvalOf, gatedPaths, MERGE_GATE_PREFIX } from './gates.ts';
+import {
+  applyIssue,
+  type Base,
+  changedPaths,
+  findTrailer,
+  type GitAuthor,
+  publish,
+  targetCheckedOut,
+} from './git.ts';
+import { mergeEnv, runVerify, type Timers, type VerifyResult } from './verify.ts';
+import { mergeWorktreePath, prepareIfChanged, resetMergeWorktree } from './worktree.ts';
+
+/** Stellen, an denen ein Test eingreift (wie `CrashPoint`): nach Schritt 2, 4 und 5. */
+export type JobPoint = 'applied' | 'verified' | 'published';
+
+export type JobOutcome = {
+  status: 'merged' | 'conflict' | 'verify_failed' | 'push_rejected' | 'gated' | 'pending' | 'held';
+  newSha?: string;
+};
+
+export type JobDeps = EngineDeps & {
+  /** Bricht den Job ab: Er endet auf `pending` und veröffentlicht nichts mehr. */
+  signal: AbortSignal;
+  hooks?: EngineDeps['hooks'] & {
+    /** Testhaken; wirft er, bricht der Job an `p` ab wie bei einem Absturz. */
+    jobPoint?: (job: number, p: JobPoint) => void | Promise<void>;
+  };
+  /** Zeitgeber für Verify und `prepare`; Tests geben eigene. */
+  timers?: Timers;
+};
+
+type Step = 'base' | 'apply' | 'gate' | 'verify' | 'publish' | 'finish';
+
+/** Was ein Job über sein Repo weiß; fest für alle Versuche eines Aufrufs. */
+type Run = {
+  job: MergeJobRow;
+  deps: JobDeps;
+  id: string;
+  clone: string;
+  canonical: string;
+  target: string;
+  worktree: string;
+  verify: string[];
+  prepare: { run: string[]; when_changed: string[] } | undefined;
+  author: GitAuthor;
+  title: string;
+  /** `base_sha` des letzten Versuchs: Ab dort sucht die Wiederaufnahme den Trailer. */
+  lastBase: string | null;
+  pushAttempts: number;
+};
+
+/**
+ * Führt einen Merge-Job aus. Abbruch per `signal`, Pause vor dem Veröffentlichen und ein
+ * Hindernis vor dem ersten Schritt lassen ihn auf `pending`; ein abgelehnter CAS beginnt im selben
+ * Aufruf neu bei Schritt 1, bis `limits.push_retries` erreicht ist. Revert-Jobs folgen mit
+ * `backstube.md §2.6.5` (»Rückgängig«); bis dahin hält der Runner sie an, ohne Git anzufassen.
+ */
+export async function runMergeJob(job: MergeJobRow, deps: JobDeps): Promise<JobOutcome> {
+  if (job.kind === 'revert') return { status: 'held' };
+  const r = await setup(job, deps);
+  if ('hold' in r) return held(job, deps, holdText(r.hold));
+  for (;;) {
+    const out = await attempt(r);
+    if (out !== 'retry') return out;
+  }
+}
+
+/** Repo, Ziel, Merge-Worktree und Autor; fehlen `verify` oder `default_ref`, ein Hindernis. */
+async function setup(job: MergeJobRow, deps: JobDeps): Promise<Run | { hold: HoldReason }> {
+  const ctx = await deps.as('backstube');
+  const repo = await locateRepo(ctx, job.repo);
+  const settings = deps.cfg.repos[job.repo];
+  const verify = settings?.verify ?? [];
+  if (verify.length === 0) return { hold: { code: 'verify_missing', detail: { repo: job.repo } } };
+  if (repo.defaultRef === undefined) {
+    return { hold: { code: 'target_missing', detail: { repo: job.repo } } };
+  }
+  const { snapshot } = await openSnapshot(ctx);
+  const issue = issueIn(snapshot, job.issue_id);
+  const name = snapshot.users.get('backstube')?.data.name ?? 'backstube';
+  return {
+    job,
+    deps,
+    id: job.issue_id,
+    clone: repo.path,
+    canonical: repo.canonical,
+    target: repo.defaultRef,
+    worktree: mergeWorktreePath(deps.cfg, deps.paths, ctx.homes, job.repo),
+    verify,
+    prepare: settings?.prepare,
+    author: authorOf('backstube', name),
+    title: issue.title,
+    lastBase: job.base_sha,
+    pushAttempts: job.push_attempts,
+  };
+}
+
+// --- Bausteine ----------------------------------------------------------------------------------
+
+function patch(job: MergeJobRow, deps: JobDeps, p: MergeJobPatch): void {
+  updateMergeJob(deps.db, job.id, p, deps.now());
+}
+
+function step(r: Run, s: Step, p: MergeJobPatch = {}): void {
+  patch(r.job, r.deps, { status: 'running', step: s, ...p });
+}
+
+/** Ein Schritt im Journal: `started` davor, Ergebnis oder Fehler danach (Regel 3.3). */
+function journal<T>(r: Run, action: string, fn: () => Promise<T>, payload?: object): Promise<T> {
+  return journaled(
+    r.deps.db,
+    {
+      tick: r.deps.tick,
+      issue_id: r.id,
+      action,
+      rule: '3.3',
+      payload: { job: r.job.id, ...payload },
+    },
+    fn,
+    { now: r.deps.now },
+  );
+}
+
+/** Endstand des Jobs ohne laufenden Schritt. */
+function end(r: Run, status: MergeJobStatus, p: MergeJobPatch = {}): void {
+  patch(r.job, r.deps, { status, step: null, ...p });
+}
+
+/** Abgebrochen oder pausiert: zurück in die Queue, ohne Fehler und ohne Zeile in `failures`. */
+function pend(r: Run): JobOutcome {
+  end(r, 'pending');
+  return { status: 'pending' };
+}
+
+/**
+ * Hält das Issue mit `reason` an (`on_hold` und Kommentar). Der Job geht zurück auf `pending` (wie
+ * nach einer abgelehnten Freigabe, `backstube.md §2.6.5`) bzw. auf `status`: Die Queue startet ihn
+ * erst, wenn der Mensch das Issue fortsetzt.
+ */
+async function held(
+  job: MergeJobRow,
+  deps: JobDeps,
+  reason: string,
+  status: MergeJobStatus = 'pending',
+): Promise<JobOutcome> {
+  await journaled(
+    deps.db,
+    {
+      tick: deps.tick,
+      issue_id: job.issue_id,
+      action: 'backe.batch',
+      rule: '3.3',
+      payload: { job: job.id, reason },
+    },
+    () => hold(deps, { issue: job.issue_id }, reason),
+    { now: deps.now },
+  );
+  updateMergeJob(deps.db, job.id, { status, step: null }, deps.now());
+  return { status: 'held' };
+}
+
+async function point(r: Run, p: JobPoint): Promise<void> {
+  await r.deps.hooks?.jobPoint?.(r.job.id, p);
+}
+
+/** Zeile in `failures`: eine anstehende `integrate`-Runde (`backstube.md §2.7.1`). */
+async function recordFailure(
+  r: Run,
+  kind: 'conflict' | 'verify_failed',
+  fingerprint: string,
+): Promise<void> {
+  const round = backstubeView(await readIssue(r.deps, r.id)).round + 1;
+  insertFailure(
+    r.deps.db,
+    { issue_id: r.id, round, kind, fingerprint, merge_job_id: r.job.id },
+    r.deps.now(),
+  );
+}
+
+// --- Ein Versuch ---------------------------------------------------------------------------------
+
+type Based =
+  | { published: string }
+  | { checkedOut: string }
+  | { base: Base; baseSha: string; recreated: boolean };
+
+async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
+  const { deps } = r;
+  if (deps.signal.aborted) return pend(r);
+
+  // 1 · Basis festhalten
+  step(r, 'base', { started_at: deps.now().toISOString(), verify_started_at: null });
+  const based = await journal(r, 'git.fetch', async (): Promise<Based> => {
+    const base = await resolveBase(r.clone, { canonical: r.canonical, defaultRef: r.target });
+    // Nur ein Job, der schon eine Basis hatte, kann veröffentlicht haben; ohne sie fände die
+    // Suche einen älteren Commit desselben Issues (etwa vor einem Revert).
+    if (r.lastBase !== null) {
+      const sha = await findTrailer(r.clone, base.ref, 'Backe-Issue', r.id, r.lastBase);
+      if (sha !== undefined) return { published: sha };
+    }
+    if (base.remote === undefined) {
+      const at = await targetCheckedOut(r.clone, r.target);
+      if (at !== undefined) return { checkedOut: at };
+    }
+    const baseSha = (
+      await git(['rev-parse', `${base.ref}^{commit}`], { cwd: r.clone })
+    ).stdout.trim();
+    const { recreated } = await resetMergeWorktree({
+      clone: r.clone,
+      path: r.worktree,
+      baseSha,
+      keep: deps.cfg.repos[r.job.repo]?.keep ?? [],
+    });
+    // Ein neu angelegter Worktree hat keine Caches mehr: `prepare` läuft wieder.
+    if (recreated) kvDelete(deps.db, `prepare_hash:${r.job.repo}`);
+    return { base, baseSha, recreated };
+  });
+  if ('published' in based) return finish(r, based.published, undefined);
+  if ('checkedOut' in based)
+    return held(r.job, deps, mergeCheckedOutText(r.target, based.checkedOut));
+  const { base, baseSha } = based;
+  r.lastBase = baseSha;
+  patch(r.job, deps, { base_sha: baseSha, new_sha: null });
+
+  // 2 · Anwenden
+  if (deps.signal.aborted) return pend(r);
+  step(r, 'apply');
+  const applied = await journal(r, 'git.merge', async () => {
+    const fork = (
+      await git(['merge-base', baseSha, r.job.branch], { cwd: r.worktree, okExitCodes: [1] })
+    ).stdout.trim();
+    // Ohne eigene Änderungen gibt es nichts zu mergen; unter `rebase` bekäme sonst die Spitze
+    // des Ziel-Branches den Trailer.
+    if (fork !== '' && (await changedPaths(r.worktree, fork, r.job.branch)).length === 0) {
+      return { empty: true as const };
+    }
+    return applyIssue({
+      worktree: r.worktree,
+      branch: r.job.branch,
+      issue: r.id,
+      strategy: deps.cfg.merge.strategy,
+      message: `${r.title}\n\nBacke-Issue: ${r.id}\n`,
+      author: r.author,
+    });
+  });
+  if ('empty' in applied) return held(r.job, deps, mergeEmptyBranchText(r.job.branch, r.target));
+  if (!applied.ok) {
+    await recordFailure(r, 'conflict', conflictFingerprint(applied.conflicts));
+    end(r, 'conflict');
+    return { status: 'conflict' };
+  }
+  const newSha = applied.sha;
+  patch(r.job, deps, { new_sha: newSha });
+  await point(r, 'applied');
+
+  // 3 · Gates (nur Issue-Jobs)
+  if (deps.signal.aborted) return pend(r);
+  if (r.job.kind === 'issue') {
+    step(r, 'gate');
+    const gate = await journal(r, 'gate', async () => {
+      const paths = gatedPaths(
+        await changedPaths(r.worktree, baseSha, newSha),
+        deps.cfg.gates.paths,
+      );
+      if (paths.length === 0) return { paths };
+      const asked = kvGet(deps.db, `${MERGE_GATE_PREFIX}${r.job.id}`);
+      const decision = asked === undefined ? undefined : await issueOrUndefined(deps, asked);
+      if (approvalOf(decision) === 'approved') return { paths, approved: asked };
+      return { paths, decision: await askMergeApproval(deps, r.job, r.id, paths) };
+    });
+    if ('decision' in gate) return { status: 'gated' };
+  }
+
+  // 4 · Verify
+  if (deps.signal.aborted) return pend(r);
+  step(r, 'verify', { verify_started_at: deps.now().toISOString() });
+  let result: VerifyResult | undefined;
+  await journal(r, 'verify', async () => {
+    result = await verifyRun(r);
+    return result.ok
+      ? { ok: true }
+      : { ok: false, reason: result.reason, failed: result.failed.map((f) => f.index) };
+  });
+  const verified = result as VerifyResult;
+  if (!verified.ok) {
+    if (verified.reason === 'aborted') return pend(r);
+    await verifyFailed(r, verified);
+    return { status: 'verify_failed' };
+  }
+  await point(r, 'verified');
+
+  // 5 · Veröffentlichen per Compare-and-Swap
+  step(r, 'publish');
+  const cas = await journal(
+    r,
+    'publish',
+    async () => {
+      // Die Notbremse und ein Abbruch wirken bis unmittelbar vor dem Veröffentlichen.
+      const paused = readPaused(deps.db);
+      if (paused.all || paused.repos.includes(r.job.repo)) return new Skipped('paused');
+      if (deps.signal.aborted) return new Skipped('aborted');
+      return publish({ clone: r.clone, base, target: r.target, baseSha, newSha });
+    },
+    { base_sha: baseSha, new_sha: newSha },
+  );
+  if (cas instanceof Skipped) return pend(r);
+  if (cas === 'published') {
+    await point(r, 'published');
+    return finish(r, newSha, r.verify.length);
+  }
+  r.pushAttempts += 1;
+  patch(r.job, deps, { push_attempts: r.pushAttempts });
+  if (r.pushAttempts < deps.cfg.limits.push_retries) return 'retry';
+  return held(r.job, deps, mergePushRejectedText(r.target, r.pushAttempts), 'push_rejected');
+}
+
+async function issueOrUndefined(deps: JobDeps, id: string): Promise<Issue | undefined> {
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  return snapshot.issues.get(id)?.data;
+}
+
+/**
+ * `prepare` nach Bedarf, dann die Kommandos aus `verify`, beides über `runVerify` (eigene
+ * Prozessgruppe, Timeout `limits.verify_timeout_min` je Lauf, Env des Merge-Jobs, dasselbe
+ * Signal). Ein rotes oder abgebrochenes `prepare` ist das Ergebnis.
+ */
+async function verifyRun(r: Run): Promise<VerifyResult> {
+  const { deps } = r;
+  const home = ownHome(deps.backe.env, deps.backe.backeHome);
+  const env = mergeEnv({
+    issue: r.id,
+    portBase: mergePortBase(deps.cfg, r.job.repo),
+    base: deps.backe.env,
+    ...(home === undefined ? {} : { backeHome: home }),
+  });
+  const run = (commands: readonly string[]) =>
+    runVerify({
+      cwd: r.worktree,
+      commands,
+      env,
+      timeoutMs: deps.cfg.limits.verify_timeout_min * 60_000,
+      signal: deps.signal,
+      ...(deps.timers === undefined ? {} : { timers: deps.timers }),
+    });
+  let prepared: VerifyResult | undefined;
+  const state = await prepareIfChanged({
+    db: deps.db,
+    repo: r.job.repo,
+    path: r.worktree,
+    prepare: r.prepare,
+    run: async (cmd) => {
+      prepared = await run([cmd]);
+      return prepared.ok ? 0 : 1;
+    },
+  });
+  if (state === 'failed') return prepared as VerifyResult;
+  return run(r.verify);
+}
+
+/** Log als Anhang `verify-<job>.log` vor jeder Zeile, die darauf verweist; dann `failures`. */
+async function verifyFailed(r: Run, v: Extract<VerifyResult, { ok: false }>): Promise<void> {
+  const { deps } = r;
+  const name = `verify-${r.job.id}.log`;
+  await journal(
+    r,
+    'backe.batch',
+    async () => {
+      await addAttachment(await deps.as('backstube'), r.id, {
+        name,
+        source: { kind: 'file', fileName: name, content: Buffer.from(v.log, 'utf8') },
+      });
+      return { attachment: name };
+    },
+    { attachment: name },
+  );
+  patch(r.job, deps, { log_ref: name });
+  await recordFailure(r, 'verify_failed', verifyFingerprint(v.failed, r.worktree));
+  end(r, 'verify_failed');
+}
+
+/**
+ * 6 · Abschluss: ein Batch als `backstube` (Link `<repo>@<sha>`, Kommentar, `done`, ohne
+ * `backstube.status`), danach Worktree und Branch des Issues abräumen; die gelöschten Branches
+ * hält das Journal fest wie beim Reaper. Steht das Issue schon auf `done` (ein Abbruch nach dem
+ * Batch), schreibt der Batch nichts mehr. `failures` des Issues bleiben.
+ */
+async function finish(r: Run, sha: string, verify: number | undefined): Promise<JobOutcome> {
+  const { deps } = r;
+  step(r, 'finish', { new_sha: sha });
+  await journal(
+    r,
+    'backe.batch',
+    async () => {
+      await writeIssue(deps, { issue: r.id }, (issue) =>
+        issue.state === 'done'
+          ? []
+          : [
+              { op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha },
+              {
+                op: 'comment.add',
+                id: r.id,
+                body: mergedComment({
+                  sha,
+                  target: r.target,
+                  ...(verify === undefined ? {} : { verify }),
+                }),
+              },
+              ...editProps(issue, { 'backstube.status': null }),
+              { op: 'issue.move', id: r.id, from: issue.state, to: 'done' },
+            ],
+      );
+      return { merged: sha };
+    },
+    { new_sha: sha },
+  );
+  await journal(r, 'cleanup', async () => ({ branches: await deps.workdirs.cleanup(r.id) }), {
+    issue: r.id,
+  });
+  kvDelete(deps.db, `${MERGE_GATE_PREFIX}${r.job.id}`);
+  end(r, 'merged', { new_sha: sha });
+  return { status: 'merged', newSha: sha };
+}
+
+// --- Freigabe ------------------------------------------------------------------------------------
+
+/**
+ * Stellt die Frage »Mergen?« (`backstube.md §2.6.5`, Freigabe je Job) in einem Batch als
+ * `backstube`: `backstube.merge: manual`, die Entscheidung an den Menschen (`manual`, wenn keine
+ * Pfade das Gate auslösten) und `blocked` mit `blocked_by` darauf. Danach `merge_gate:<job>` und
+ * der Job auf `gated`. Liefert die ID der Entscheidung.
+ */
+export async function askMergeApproval(
+  deps: Pick<EngineDeps, 'as' | 'cfg' | 'db' | 'now'>,
+  job: MergeJobRow,
+  issue: string,
+  paths: string[],
+): Promise<string> {
+  const refs = await writeIssue(deps, { issue }, (current) => {
+    const decision: OpOf<'issue.create'> = {
+      op: 'issue.create',
+      ref: '$d1',
+      title: mergeApprovalTitle(issue),
+      body: mergeApprovalBody({ issue, paths, manual: paths.length === 0 }),
+      assignee: deps.cfg.human,
+      props: { kind: 'decision', 'backstube.asked_by': issue },
+    };
+    if ((current.projects ?? []).length > 0) decision.projects = current.projects;
+    if ((current.sprints ?? []).length > 0) decision.sprints = current.sprints;
+    return [
+      ...editProps(current, { 'backstube.merge': 'manual' }),
+      decision,
+      { op: 'issue.move', id: issue, from: current.state, to: 'blocked', blocked_by: ['$d1'] },
+    ];
+  });
+  const id = refs.$d1 as string;
+  kvSet(deps.db, `${MERGE_GATE_PREFIX}${job.id}`, id);
+  updateMergeJob(deps.db, job.id, { status: 'gated', step: null }, deps.now());
+  return id;
+}

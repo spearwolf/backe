@@ -99,3 +99,30 @@ export function mergeApprovalBody(a: MergeApprovalText): string {
 export function mergeHeldText(issue: string, decision: string): string {
   return `Merge of ${issue} not approved by decision ${decision}; the issue is on_hold and nothing was merged. Resuming it asks again.`;
 }
+
+/** Grund für `on_hold`: Der Issue-Branch bringt nichts mit, was der Ziel-Branch nicht hat. */
+export function mergeEmptyBranchText(branch: string, target: string): string {
+  return `The branch ${branch} has no changes against the target ${target}; nothing was merged.`;
+}
+
+/** Grund für `on_hold`: ohne Remote ist der Ziel-Branch im Clone ausgecheckt (`backstube.md §2.6.3`). */
+export function mergeCheckedOutText(target: string, path: string): string {
+  return `Auto-merge refused: the repository has no remote and the target ${target} is checked out in ${path}. Check out another branch there, then resume the issue.`;
+}
+
+/** Grund für `on_hold` nach `limits.push_retries` abgelehnten Veröffentlichungen (`backstube.md §2.6.3`). */
+export function mergePushRejectedText(target: string, attempts: number): string {
+  return `Publishing to ${target} was rejected ${attempts} times in a row (limits.push_retries); nothing was merged. Resume the issue to queue it again.`;
+}
+
+/**
+ * Kommentar zum Abschluss eines Merge-Jobs: Commit und Verify-Ergebnis. `verify` fehlt, wenn die
+ * Wiederaufnahme einen schon veröffentlichten Commit fand; veröffentlicht wird nur nach grünem Verify.
+ */
+export function mergedComment(m: { sha: string; target: string; verify?: number }): string {
+  const verify =
+    m.verify === undefined
+      ? 'found after a restart; it was published only after a green verify'
+      : `verify passed (${m.verify} ${m.verify === 1 ? 'command' : 'commands'})`;
+  return `Merged into ${m.target} as ${m.sha}; ${verify}.`;
+}
