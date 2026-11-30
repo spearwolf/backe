@@ -61,6 +61,11 @@ export type LoopSnapshot = {
    * Reviewer bei Review-Phasen), ohne Run die seines Assignees; nur für Rollen.
    */
   slotViews: Map<string, Issue>;
+  /**
+   * Issue-ID → sortierte IDs der offenen Entscheidungen, die die letzte Meldung `question`
+   * abgedeckt hat, aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12).
+   */
+  askSeen: Map<string, string[]>;
   paused: { all: boolean; repos: string[] };
 };
 
@@ -154,6 +159,28 @@ function escalatedFailures(db: DatabaseSync): Set<number> {
   return new Set(ids.filter((id) => Number.isInteger(id)));
 }
 
+/** `kv`-Präfix von `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12, §2.9.1). */
+export const ASK_SEEN_PREFIX = 'ask_seen:';
+
+/** Der Wert von `ask_seen:<issue>`: ein JSON-Array von IDs; ein kaputter Wert gilt als leer. */
+export function parseAskSeen(raw: string | undefined): string[] {
+  try {
+    const v: unknown = JSON.parse(raw ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function askSeen(db: DatabaseSync): Map<string, string[]> {
+  return new Map(
+    kvKeys(db, ASK_SEEN_PREFIX).map((k) => [
+      k.slice(ASK_SEEN_PREFIX.length),
+      parseAskSeen(kvGet(db, k)),
+    ]),
+  );
+}
+
 /** Job-ID → Entscheidung aus `kv` `merge_gate:<job>`, sofern die Entscheidung in `all` steht. */
 function mergeGates(db: DatabaseSync, all: Map<string, Issue>): Map<number, Issue> {
   const gates = new Map<number, Issue>();
@@ -243,6 +270,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     escalatedFailures: escalatedFailures(db),
     gates: mergeGates(db, all),
     slotViews,
+    askSeen: askSeen(db),
     paused: readPaused(db),
   };
 }

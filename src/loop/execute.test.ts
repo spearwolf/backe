@@ -1181,6 +1181,103 @@ describe('escalate', () => {
     });
   });
 
+  describe('announce_questions (backstube.md §2.9.3 Punkt 2.12)', () => {
+    const recording = () => {
+      const notices: Notice[] = [];
+      return { notices, notify: async (n: Notice) => void notices.push(n) };
+    };
+    const D1 = 'bck-00d1';
+    const D2 = 'bck-00d2';
+
+    test('announce_questions writes ask_seen and notifies question with the issue and its decisions', async () => {
+      const id = await heldIssue();
+      const r = recording();
+
+      const ok = await executeAction(
+        {
+          rule: '2.12',
+          kind: 'announce_questions',
+          issue: id,
+          decisions: [D1, D2],
+          notify: true,
+          order: 3,
+          expect: { state: 'in_progress', attempts: 0, round: 0 },
+        },
+        deps({ notify: r.notify }),
+      );
+
+      expect(ok).toBe(true);
+      expect(JSON.parse(kvGet(f.db, `ask_seen:${id}`) as string)).toEqual([D1, D2]);
+      expect(r.notices).toEqual([
+        {
+          event: 'question',
+          rule: '2.12',
+          issue: id,
+          order: 3,
+          text: expect.stringContaining(id),
+        },
+      ]);
+      expect(r.notices[0]?.text).toContain('held');
+      expect(r.notices[0]?.text).toContain(`${D1}, ${D2}`);
+      expect(statuses('announce_questions')).toEqual(['started', 'succeeded']);
+      expect(journal().find((e) => e.action === 'announce_questions')?.rule).toBe('2.12');
+    });
+
+    test('the notice names only the decisions the last announcement did not cover', async () => {
+      const id = await heldIssue();
+      kvSet(f.db, `ask_seen:${id}`, JSON.stringify([D1]));
+      const r = recording();
+
+      await executeAction(
+        { rule: '2.12', kind: 'announce_questions', issue: id, decisions: [D1, D2], notify: true },
+        deps({ notify: r.notify }),
+      );
+
+      expect(r.notices[0]?.text).toContain(D2);
+      expect(r.notices[0]?.text).not.toContain(D1);
+    });
+
+    test('announce_questions without notify writes ask_seen only', async () => {
+      const id = await heldIssue();
+      const r = recording();
+
+      await executeAction(
+        { rule: '2.12', kind: 'announce_questions', issue: id, decisions: [D1], notify: false },
+        deps({ notify: r.notify }),
+      );
+
+      expect(JSON.parse(kvGet(f.db, `ask_seen:${id}`) as string)).toEqual([D1]);
+      expect(r.notices).toEqual([]);
+    });
+
+    test('ask_seen is written even when notify fails', async () => {
+      const id = await heldIssue();
+      const d = deps({
+        notify: async () => {
+          throw new Error('boom');
+        },
+      });
+
+      const ok = await executeAction(
+        { rule: '2.12', kind: 'announce_questions', issue: id, decisions: [D1], notify: true },
+        d,
+      );
+
+      expect(ok).toBe(true);
+      expect(JSON.parse(kvGet(f.db, `ask_seen:${id}`) as string)).toEqual([D1]);
+    });
+
+    test('forget_questions deletes ask_seen', async () => {
+      const id = await heldIssue();
+      kvSet(f.db, `ask_seen:${id}`, JSON.stringify([D1]));
+
+      await executeAction({ rule: '2.12', kind: 'forget_questions', issue: id }, deps());
+
+      expect(kvGet(f.db, `ask_seen:${id}`)).toBeUndefined();
+      expect(statuses('forget_questions')).toEqual(['started', 'succeeded']);
+    });
+  });
+
   test('review_rounds names the round limit in the comment', async () => {
     const id = await heldIssue();
 

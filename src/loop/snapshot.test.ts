@@ -59,6 +59,26 @@ const run = (issue: string, handle: string | null, harness: string | null = 'fak
     heartbeat_at: '2026-01-01T00:00:00.000Z',
   });
 
+describe('buildSnapshot askSeen', () => {
+  test('askSeen reads ask_seen keys, a broken value is empty', async () => {
+    kvSet(f.db, 'ask_seen:bck-0000a', JSON.stringify(['bck-0000x', 'bck-0000y']));
+    kvSet(f.db, 'ask_seen:bck-0000b', 'not json');
+    kvSet(f.db, 'ask_seen:bck-0000c', '{"a":1}');
+    kvSet(f.db, 'ask_seen:bck-0000d', JSON.stringify(['bck-0000x', 7]));
+    kvSet(f.db, 'other:bck-0000e', '[]');
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...snap.askSeen]).toEqual([
+      ['bck-0000a', ['bck-0000x', 'bck-0000y']],
+      ['bck-0000b', []],
+      ['bck-0000c', []],
+      ['bck-0000d', ['bck-0000x']],
+    ]);
+  });
+});
+
 describe('buildSnapshot', () => {
   test('an issue order reaches open grandchildren below a done child', async () => {
     const top = await f.issue({ title: 'top' });

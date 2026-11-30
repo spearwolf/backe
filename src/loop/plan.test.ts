@@ -649,6 +649,163 @@ describe('2.7 timeout', () => {
   });
 });
 
+describe('2.12 question open (backstube.md §2.9.3, §2.10.1)', () => {
+  const D1 = 'bck-0000x';
+  const D2 = 'bck-0000y';
+  const blocked = (by: string[], over: Partial<Issue> = {}) =>
+    issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: by, ...over });
+  const asked = (id: string) => decision(id, A);
+  const escalation = (id: string) =>
+    issue(id, {
+      title: 'stuck',
+      assignee: 'spw',
+      creator: 'backstube',
+      state: 'todo',
+      props: { kind: 'decision' },
+    });
+  const twelve = (s: LoopSnapshot) => forIssue(plan(s), A).filter((a) => a.rule === '2.12');
+
+  test('blocked issue with open decisions not in askSeen is announced with notify', () => {
+    const s = snapshot({ issues: [blocked([D2, D1])], blockers: [asked(D1), asked(D2)] });
+    expect(forIssue(plan(s), A)).toEqual([
+      {
+        rule: '2.12',
+        kind: 'announce_questions',
+        issue: A,
+        decisions: [D1, D2],
+        notify: true,
+        order: 1,
+      },
+    ]);
+  });
+
+  test('nothing when askSeen already covers every open decision', () => {
+    const s = snapshot({
+      issues: [blocked([D1, D2])],
+      blockers: [asked(D1), asked(D2)],
+      askSeen: { [A]: [D1, D2] },
+    });
+    expect(twelve(s)).toEqual([]);
+  });
+
+  test('a new asked_by decision next to an announced bundle is announced again', () => {
+    const s = snapshot({
+      issues: [blocked([D1, D2])],
+      blockers: [asked(D1), asked(D2)],
+      askSeen: { [A]: [D1] },
+    });
+    expect(twelve(s)).toEqual([
+      {
+        rule: '2.12',
+        kind: 'announce_questions',
+        issue: A,
+        decisions: [D1, D2],
+        notify: true,
+        order: 1,
+      },
+    ]);
+  });
+
+  test('an escalation alone is recorded without notify', () => {
+    const s = snapshot({ issues: [blocked([D1])], blockers: [escalation(D1)] });
+    expect(twelve(s)).toEqual([
+      {
+        rule: '2.12',
+        kind: 'announce_questions',
+        issue: A,
+        decisions: [D1],
+        notify: false,
+        order: 1,
+      },
+    ]);
+  });
+
+  test('a new escalation next to an announced question does not notify', () => {
+    const s = snapshot({
+      issues: [blocked([D1, D2])],
+      blockers: [asked(D1), escalation(D2)],
+      askSeen: { [A]: [D1] },
+    });
+    expect(twelve(s)).toMatchObject([{ decisions: [D1, D2], notify: false, order: 1 }]);
+  });
+
+  test('one of two decisions answered: nothing', () => {
+    const s = snapshot({
+      issues: [blocked([D1, D2])],
+      blockers: [decision(D1, A, 'merge'), asked(D2)],
+      askSeen: { [A]: [D1, D2] },
+    });
+    expect(twelve(s)).toEqual([]);
+  });
+
+  test('decisions that are not open do not count', () => {
+    const other = issue('bck-0000z', { ...asked('bck-0000z'), assignee: 'alice' });
+    const task = issue('bck-0000w', { state: 'todo', assignee: 'spw' });
+    const s = snapshot({
+      issues: [blocked([D1, 'bck-0000z', 'bck-0000w', 'bck-0000v'])],
+      blockers: [decision(D1, A, 'cancelled'), other, task],
+    });
+    expect(twelve(s)).toEqual([]);
+  });
+
+  test('issue no longer blocked with an askSeen entry is forgotten', () => {
+    const s = snapshot({ issues: [held(A)], askSeen: { [A]: [D1] } });
+    expect(forIssue(plan(s), A)).toEqual([{ rule: '2.12', kind: 'forget_questions', issue: A }]);
+  });
+
+  test('a blocked issue without an askSeen entry and without decisions is not forgotten', () => {
+    expect(twelve(snapshot({ issues: [blocked([])] }))).toEqual([]);
+  });
+
+  test('issues outside orders and roles are ignored', () => {
+    const outside = blocked([D1], { assignee: 'spw' });
+    const s = snapshot({
+      issues: [outside, held(B)],
+      orderIssues: { 1: [] },
+      blockers: [asked(D1)],
+      askSeen: { [B]: [D1] },
+    });
+    expect(plan(s).filter((a) => a.rule === '2.12' && 'issue' in a && a.issue === A)).toEqual([]);
+    expect(forIssue(plan(s), B).filter((a) => a.rule === '2.12')).toMatchObject([
+      { kind: 'forget_questions' },
+    ]);
+  });
+
+  test('a slot issue outside any order is announced without an order', () => {
+    const s = snapshot({ issues: [blocked([D1])], orderIssues: { 1: [] }, blockers: [asked(D1)] });
+    expect(twelve(s)).toEqual([
+      { rule: '2.12', kind: 'announce_questions', issue: A, decisions: [D1], notify: true },
+    ]);
+  });
+
+  test('a skipped issue is ignored like in 2.5', () => {
+    const s = snapshot({
+      issues: [blocked([D1], { props: { 'backstube.skip': true } })],
+      blockers: [asked(D1)],
+    });
+    expect(twelve(s)).toEqual([]);
+  });
+
+  test('an issue another rule already acts on is left alone', () => {
+    const s = snapshot({
+      issues: [blocked([D1])],
+      unblockable: [A],
+      blockers: [decision(D1, A, 'merge')],
+      askSeen: { [A]: [D1] },
+    });
+    expect(kinds(forIssue(plan(s), A))).toEqual(['resume']);
+  });
+
+  test('under the emergency brake it still announces', () => {
+    const s = snapshot({
+      issues: [blocked([D1])],
+      blockers: [asked(D1)],
+      paused: { all: true },
+    });
+    expect(twelve(s)).toHaveLength(1);
+  });
+});
+
 describe('2.9 merge job abandoned', () => {
   test('a running job without an active strand → requeue', () => {
     const s = snapshot({

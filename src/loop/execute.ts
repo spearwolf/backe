@@ -84,7 +84,13 @@ import type { ReaperMemory } from './reaper.ts';
 import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { type BackeLaunch, sessionParts } from './session.ts';
-import { buildSnapshot, FAILURE_ESCALATED_PREFIX, type SnapshotDeps } from './snapshot.ts';
+import {
+  ASK_SEEN_PREFIX,
+  buildSnapshot,
+  FAILURE_ESCALATED_PREFIX,
+  parseAskSeen,
+  type SnapshotDeps,
+} from './snapshot.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -222,6 +228,11 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return undefined;
     case 'escalate':
       return escalate(a, deps);
+    case 'announce_questions':
+      return announceQuestions(a, deps);
+    case 'forget_questions':
+      kvDelete(deps.db, `${ASK_SEEN_PREFIX}${a.issue}`);
+      return undefined;
     case 'start_integrate':
       return startIntegrate(a, deps);
     case 'resume':
@@ -345,6 +356,30 @@ async function escalate(
     text: notifyText.escalated(a.issue, title, a.reason),
   }));
   return { decision: refs.$e1 };
+}
+
+/**
+ * Regel 2.12 (`backstube.md §2.9.3`): `ask_seen` fortschreiben, dann (bei `notify`) `question`
+ * melden, mit den Entscheidungen, die die letzte Meldung noch nicht abdeckte. `ask_seen` steht
+ * auch, wenn die Meldung scheitert: Sie wird nicht wiederholt (§2.3.4).
+ */
+async function announceQuestions(
+  a: Extract<Action, { kind: 'announce_questions' }>,
+  deps: EngineDeps,
+): Promise<undefined> {
+  const key = `${ASK_SEEN_PREFIX}${a.issue}`;
+  const earlier = parseAskSeen(kvGet(deps.db, key));
+  kvSet(deps.db, key, JSON.stringify(a.decisions));
+  if (!a.notify) return undefined;
+  const fresh = a.decisions.filter((id) => !earlier.includes(id));
+  await tell(deps, async () => ({
+    event: 'question',
+    rule: a.rule,
+    issue: a.issue,
+    ...(a.order === undefined ? {} : { order: a.order }),
+    text: notifyText.question(a.issue, (await readIssue(deps, a.issue)).title, fresh),
+  }));
+  return undefined;
 }
 
 /** Meldet dem Menschen; was auch schiefgeht, die Aktion bleibt, wie sie ist (§2.3.4). */
