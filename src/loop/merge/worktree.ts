@@ -98,10 +98,18 @@ export async function resetMergeWorktree(i: {
 
 const MISSING = '\0missing';
 
-/** Hash über Name und Inhalt der `when_changed`-Einträge in Reihenfolge; eine fehlende Datei zählt als eigener Marker. */
-async function inputHash(path: string, entries: readonly string[]): Promise<string> {
+/**
+ * Hash über die Kommandos aus `prepare.run` und über Name und Inhalt der `when_changed`-Einträge,
+ * beides in Reihenfolge: Ein geändertes Kommando läuft auch bei gleichen Eingaben. Eine fehlende
+ * Datei zählt als eigener Marker.
+ */
+async function inputHash(
+  path: string,
+  prepare: { run: readonly string[]; when_changed: readonly string[] },
+): Promise<string> {
   const h = createHash('sha256');
-  for (const entry of entries) {
+  h.update(`${JSON.stringify(prepare.run)}\0`);
+  for (const entry of prepare.when_changed) {
     h.update(`${entry}\0`);
     try {
       h.update(await readFile(join(path, entry)));
@@ -116,9 +124,9 @@ async function inputHash(path: string, entries: readonly string[]): Promise<stri
 
 /**
  * Führt `prepare.run` nacheinander über `run` (Exit-Code) aus, wenn es noch keinen Hash unter
- * `prepare_hash:<repo>` gibt oder der Hash der `when_changed`-Dateien abweicht. Das erste Kommando
- * mit Exit-Code ungleich 0 ergibt `failed` und lässt den alten Hash stehen, damit der nächste Job
- * es erneut versucht. Ohne `prepare` gilt `skipped`.
+ * `prepare_hash:<repo>` gibt oder der Hash über die Kommandos und die `when_changed`-Dateien
+ * abweicht. Das erste Kommando mit Exit-Code ungleich 0 ergibt `failed` und lässt den alten Hash
+ * stehen, damit der nächste Job es erneut versucht. Ohne `prepare` gilt `skipped`.
  */
 export async function prepareIfChanged(i: {
   db: DatabaseSync;
@@ -130,7 +138,7 @@ export async function prepareIfChanged(i: {
 }): Promise<'skipped' | 'ran' | 'failed'> {
   if (i.prepare === undefined) return 'skipped';
   const key = `prepare_hash:${i.repo}`;
-  const hash = await inputHash(i.path, i.prepare.when_changed);
+  const hash = await inputHash(i.path, i.prepare);
   if (kvGet(i.db, key) === hash) return 'skipped';
   for (const cmd of i.prepare.run) {
     if ((await i.run(cmd)) !== 0) return 'failed';

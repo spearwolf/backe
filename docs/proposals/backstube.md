@@ -553,7 +553,7 @@ git worktree add --detach <worktrees>/<repo>/_merge <basis>
 ```
 
 - **Caches bleiben:** Vor jedem Job setzt die Backstube den Merge-Worktree hart zurück (`git reset --hard <baseSha>`, dann `git clean -ffdx` mit je einem `-e <muster>` für jeden Eintrag aus `repos.<name>.keep`). Die Einträge gehen unverändert an Git und haben dessen Ignore-Semantik: `node_modules` schützt jedes Verzeichnis dieses Namens, auch `packages/web/node_modules`, `/node_modules` nur das an der Wurzel. `node_modules` und Build-Caches überleben so von Job zu Job.
-- **Vorbereitung nur bei Bedarf:** `repos.<name>.prepare.run` läuft, wenn sich eine Datei aus `when_changed` gegenüber dem Stand des letzten Laufs geändert hat, beim ersten Job und nach jedem Wegwerfen der Caches. Der Hash der Dateien steht in SQLite.
+- **Vorbereitung nur bei Bedarf:** `repos.<name>.prepare.run` läuft, wenn sich eine Datei aus `when_changed` oder die Kommandoliste `prepare.run` selbst gegenüber dem letzten Lauf geändert hat, beim ersten Job und nach jedem Wegwerfen der Caches. Der Hash über Kommandos und Dateien steht in SQLite.
 - **Isolation:** Der Merge-Worktree hat einen eigenen Port-Bereich (§2.12) und läuft nie gleichzeitig mit einem zweiten Job derselben Queue.
 - **Wegwerfbar:** `backe loop doctor --fix` und jeder Job, dessen Reset scheitert, entfernen den Merge-Worktree und legen ihn neu an.
 
@@ -796,7 +796,7 @@ CREATE TABLE orders (             -- Aufträge aus backe loop start (§2.3.1); R
 );
 ```
 
-`failures.feedback` ohne Wert (`NULL`) ist eine anstehende `integrate`-Runde (§2.7.1). Neben den im Kommentar genannten Einträgen hält `kv` die Schlüssel `prepare_hash:<repo>` (Hash der `when_changed`-Dateien, §2.6.2), `merge_gate:<job>` (Entscheidung der Freigabe, §2.6.5), `failure_escalated:<failure-id>` (eskalierte Zeile in `failures`, §2.7.4) und `integrate_head:<issue>` (Spitze des Issue-Branches vor dem Sync, §2.6.4).
+`failures.feedback` ohne Wert (`NULL`) ist eine anstehende `integrate`-Runde (§2.7.1). Neben den im Kommentar genannten Einträgen hält `kv` die Schlüssel `prepare_hash:<repo>` (Hash über `prepare.run` und die `when_changed`-Dateien, §2.6.2), `merge_gate:<job>` (Entscheidung der Freigabe, §2.6.5), `failure_escalated:<failure-id>` (eskalierte Zeile in `failures`, §2.7.4) und `integrate_head:<issue>` (Spitze des Issue-Branches vor dem Sync, §2.6.4).
 
 Zeitstempel sind ISO 8601 in UTC. Das Schema trägt eine Version in `kv`; Migrationen laufen beim Start in einer Transaktion. Jede Verbindung wartet bis zu 5 s auf die Schreibsperre, wie `backe` auf `config.lock` (BK §2.15.1).
 

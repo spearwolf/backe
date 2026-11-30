@@ -155,6 +155,18 @@ describe('prepareIfChanged', () => {
     expect(ran).toHaveLength(4);
   });
 
+  it('runs again once the commands change, with the inputs unchanged', async () => {
+    expect(await call()).toBe('ran');
+    const changed = { run: ['install --frozen-lockfile', 'build'], when_changed: ['lock'] };
+    expect(await call({ prepare: changed })).toBe('ran');
+    expect(ran).toEqual(['install', 'build', 'install --frozen-lockfile', 'build']);
+    expect(await call({ prepare: changed })).toBe('skipped');
+    // Dieselben Kommandos anders aufgeteilt sind andere Kommandos.
+    expect(
+      await call({ prepare: { run: ['install --frozen-lockfile build'], when_changed: ['lock'] } }),
+    ).toBe('ran');
+  });
+
   it('runs again once the hash is deleted (after a recreation)', async () => {
     await call();
     db.prepare("DELETE FROM kv WHERE key = 'prepare_hash:web'").run();
