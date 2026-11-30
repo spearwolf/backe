@@ -176,6 +176,8 @@ export type SnapInput = {
   mergeJobs?: MergeJobRow[];
   activeJobs?: number[];
   failures?: FailureRow[];
+  /** IDs eskalierter Zeilen in `failures` (`failure_escalated:<id>`, `backstube.md §2.7.4`). */
+  escalatedFailures?: number[];
   /** Job-ID → Entscheidung aus `merge_gate:<job>`. */
   gates?: Record<number, Issue>;
   slotViews?: Issue[];
@@ -205,6 +207,7 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     mergeJobs: i.mergeJobs ?? [],
     activeJobs: new Set(i.activeJobs ?? []),
     failures: i.failures ?? [],
+    escalatedFailures: new Set(i.escalatedFailures ?? []),
     gates: new Map(Object.entries(i.gates ?? {}).map(([k, v]) => [Number(k), v])),
     slotViews: new Map((i.slotViews ?? []).map((x) => [x.id as string, x])),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },

@@ -48,6 +48,8 @@ export type LoopSnapshot = {
    */
   activeJobs: Set<number>;
   failures: FailureRow[];
+  /** IDs eskalierter Zeilen in `failures` aus `kv` `failure_escalated:<id>` (`backstube.md §2.7.4`). */
+  escalatedFailures: Set<number>;
   /**
    * Job-ID → Entscheidung »Mergen?« aus `merge_gate:<job>` (`backstube.md §2.6.5`), gelesen aus
    * der Arbeitskopie von `backstube`; fehlt die Entscheidung dort, fehlt der Eintrag.
@@ -141,6 +143,16 @@ async function liveRuns(deps: SnapshotDeps, runs: RunRow[]): Promise<Set<string>
   return live;
 }
 
+/** `kv`-Präfix der eskalierten Zeilen in `failures` (`backstube.md §2.7.4`, §2.9.1). */
+export const FAILURE_ESCALATED_PREFIX = 'failure_escalated:';
+
+function escalatedFailures(db: DatabaseSync): Set<number> {
+  const ids = kvKeys(db, FAILURE_ESCALATED_PREFIX).map((k) =>
+    Number(k.slice(FAILURE_ESCALATED_PREFIX.length)),
+  );
+  return new Set(ids.filter((id) => Number.isInteger(id)));
+}
+
 /** Job-ID → Entscheidung aus `kv` `merge_gate:<job>`, sofern die Entscheidung in `all` steht. */
 function mergeGates(db: DatabaseSync, all: Map<string, Issue>): Map<number, Issue> {
   const gates = new Map<number, Issue>();
@@ -220,6 +232,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     mergeJobs: listMergeJobs(db),
     activeJobs,
     failures: [...issues.keys()].flatMap((id) => listFailures(db, id)),
+    escalatedFailures: escalatedFailures(db),
     gates: mergeGates(db, all),
     slotViews,
     paused: readPaused(db),

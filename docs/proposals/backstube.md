@@ -618,7 +618,7 @@ Ein Fehler aus der Merge-Queue geht nicht als ungekürztes Log zurück an einen 
 
 #### 2.7.1 Feedback-Objekt
 
-Die Backstube hängt vor jeder `integrate`-Runde `integrate-<round>.json` per `backe attach add` an das Issue. Damit steht das Feedback im Backlog, nicht nur in der Session:
+Die Backstube hängt vor jeder `integrate`-Runde `integrate-<round>.json` per `backe attach add` an das Issue. Damit steht das Feedback im Backlog, nicht nur in der Session. Trägt nach einem Fortsetzen mit `backstube.round: 0` (§2.7.4) schon eine frühere Zeile in `failures` diesen Namen, heißt der Anhang `integrate-<round>-<failure-id>.json`; `base` ist der gekürzte `base_sha` (7 Zeichen):
 
 ```jsonc
 {

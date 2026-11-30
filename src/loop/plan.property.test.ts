@@ -2,6 +2,7 @@ import fc from 'fast-check';
 import {
   arbPlanCase,
   decision,
+  failure,
   held,
   mergeJob,
   planConfig,
@@ -25,10 +26,13 @@ import { resolveStart, resolveWorkflows } from './workflows.ts';
  * gelingt.
  */
 
-type Start = Extract<Action, { kind: 'start_phase' | 'restart' }>;
+type Start = Extract<Action, { kind: 'start_phase' | 'restart' | 'start_integrate' }>;
 
 const starts = (actions: Action[]): Start[] =>
-  actions.filter((a): a is Start => a.kind === 'start_phase' || a.kind === 'restart');
+  actions.filter(
+    (a): a is Start =>
+      a.kind === 'start_phase' || a.kind === 'restart' || a.kind === 'start_integrate',
+  );
 
 const sessions = (s: LoopSnapshot) => s.runs.filter((r) => s.live.has(r.id));
 
@@ -46,7 +50,13 @@ function occupancy(s: LoopSnapshot, actions: Action[]): Map<string, number> {
 const isDispatch = (a: Action) => a.rule.startsWith('3.');
 
 /** Neue Arbeit, gleich aus welcher Regel: ein Start, ein Neustart, ein Claim, ein Merge-Job. */
-const NEW_WORK: readonly Action['kind'][] = ['start_phase', 'restart', 'claim', 'enqueue_merge'];
+const NEW_WORK: readonly Action['kind'][] = [
+  'start_phase',
+  'restart',
+  'start_integrate',
+  'claim',
+  'enqueue_merge',
+];
 const isHalted = (a: Action) => isDispatch(a) || NEW_WORK.includes(a.kind);
 
 /**
@@ -405,5 +415,64 @@ describe('merge queue properties (backstube.md §2.9.3 Punkt 3.3, §2.12)', () =
     // Gegen eine leere Aussage: Mehrere Starts in einem Tick müssen oft vorkommen (beobachtet
     // 175–195 von 2000 Fällen; die Grenze liegt weit darunter, damit kein Seed sie reißt).
     expect(multi).toBeGreaterThan(100);
+  });
+});
+
+describe('circuit breaker property (backstube.md §2.7.4)', () => {
+  /**
+   * Ein Issue durchläuft Runde um Runde: Jeder Job scheitert mit dem nächsten Fingerprint aus
+   * `fingerprints`, der Planer entscheidet über die anstehende Zeile. Ein `start_integrate` bucht
+   * die Runde (`feedback`, `round + 1`), eine Eskalation beendet den Lauf, denn danach ist das
+   * Issue `blocked`. Nach einer Wiederholung oder Oszillation darf nie ein `start_integrate`
+   * folgen, und jede gestartete Runde trägt einen Fingerprint, den es vorher nicht gab.
+   */
+  test('no further start_integrate after a detected repetition or oscillation', () => {
+    let oscillations = 0;
+    fc.assert(
+      fc.property(
+        fc.array(fc.constantFrom('A', 'B', 'C', 'D'), { minLength: 1, maxLength: 8 }),
+        fc.integer({ min: 1, max: 6 }),
+        (fingerprints, limit) => {
+          const cfg = planConfig({ limits: { integrate_rounds: limit } });
+          const id = 'bck-0000a';
+          const rows: ReturnType<typeof failure>[] = [];
+          let round = 0;
+          for (const [n, fp] of fingerprints.entries()) {
+            const job = n + 1;
+            const pending = failure(job, id, job, { round: round + 1, fingerprint: fp });
+            const s = snapshot({
+              issues: [held(id, { status: 'done', phase: 'merge', round }, { state: 'review' })],
+              mergeJobs: [...rows, pending].map((r) =>
+                mergeJob(r.merge_job_id as number, id, 'conflict'),
+              ),
+              failures: [...rows, pending],
+            });
+            const actions = planTick(s, planCtx(cfg)).filter((a) => 'issue' in a && a.issue === id);
+            const seen = rows.map((r) => r.fingerprint);
+            const verdict =
+              seen.at(-1) === fp ? 'repeated' : seen.includes(fp) ? 'oscillation' : undefined;
+            if (verdict === 'oscillation') oscillations += 1;
+            if (verdict !== undefined) {
+              expect(actions.map((a) => a.kind)).toEqual(['escalate']);
+              expect(actions[0]).toMatchObject({ reason: verdict, fingerprint: fp });
+              return;
+            }
+            const started = actions.filter((a) => a.kind === 'start_integrate');
+            if (started.length === 0) {
+              expect(actions).toMatchObject([{ kind: 'escalate', reason: 'integrate_rounds' }]);
+              expect(round).toBeGreaterThanOrEqual(limit);
+              return;
+            }
+            expect(seen).not.toContain(fp);
+            expect(round).toBeLessThan(limit);
+            rows.push({ ...pending, feedback: `integrate-${round + 1}.json` });
+            round += 1;
+          }
+        },
+      ),
+      { numRuns: 500 },
+    );
+    // Gegen eine leere Aussage: Oszillationen müssen oft vorkommen.
+    expect(oscillations).toBeGreaterThan(20);
   });
 });

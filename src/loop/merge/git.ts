@@ -286,3 +286,16 @@ export async function mergeTargetInto(i: {
   if (r.exitCode === 0) return { ok: true };
   return { ok: false, conflicts: await conflictsOf(i.worktree, 'git merge') };
 }
+
+/**
+ * Konfliktdateien eines Merges, den ein früherer Versuch im Worktree begonnen hat (`MERGE_HEAD`
+ * steht); ohne laufenden Merge `undefined`. So setzt eine abgebrochene `integrate`-Vorbereitung
+ * auf ihren Konfliktmarkern auf, statt an `git merge` zu scheitern.
+ */
+export async function pendingMerge(worktree: string): Promise<string[] | undefined> {
+  const r = await git(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
+    cwd: worktree,
+    okExitCodes: [1],
+  });
+  return r.exitCode === 0 ? conflictedPaths(worktree) : undefined;
+}

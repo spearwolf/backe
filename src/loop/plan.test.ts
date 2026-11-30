@@ -1331,16 +1331,16 @@ describe('3.1 merge phase after a job ended', () => {
   const i = held(A, { status: 'done', phase: 'merge' }, { state: 'review' });
   test.each([
     [
-      'conflict of the youngest job without feedback: no new job',
+      'conflict of the youngest job without feedback: integrate, no new job',
       'conflict',
       [failure(1, A, 1)],
-      [],
+      ['start_integrate'],
     ],
     [
-      'verify_failed of the youngest job without feedback: no new job',
+      'verify_failed of the youngest job without feedback: integrate, no new job',
       'verify_failed',
       [failure(1, A, 1, { kind: 'verify_failed' })],
-      [],
+      ['start_integrate'],
     ],
     [
       'feedback already set (integrate ran): a new job',
@@ -1367,6 +1367,158 @@ describe('3.1 merge phase after a job ended', () => {
     const s = snapshot({ issues: [i], mergeJobs: [mergeJob(1, A, 'merged')], activeJobs: [1] });
     expect(forIssue(plan(s), A)).toEqual([]);
   });
+});
+
+describe('2.4 and 3.1 circuit breaker (backstube.md §2.7.4)', () => {
+  /** Issue nach einem gescheiterten Job: Phase `merge`, `done`, State `review`. */
+  const failed = (round: number) =>
+    held(A, { status: 'done', phase: 'merge', round }, { state: 'review' });
+
+  /**
+   * Frühere Runden `history` (je mit `feedback`, Job `n`), dann die anstehende Zeile `next` des
+   * jüngsten Jobs mit `round = backstube.round + 1`.
+   */
+  function breaker(history: string[], next: string, round: number, escalated = false) {
+    const rows = history.map((fp, n) =>
+      failure(n + 1, A, n + 1, {
+        round: n + 1,
+        fingerprint: fp,
+        feedback: `integrate-${n + 1}.json`,
+      }),
+    );
+    const job = history.length + 1;
+    const pending = failure(job, A, job, { round: round + 1, fingerprint: next });
+    return snapshot({
+      issues: [failed(round)],
+      mergeJobs: rows
+        .map((_, n) => mergeJob(n + 1, A, 'conflict'))
+        .concat(mergeJob(job, A, 'conflict')),
+      failures: [...rows, pending],
+      ...(escalated ? { escalatedFailures: [job] } : {}),
+    });
+  }
+
+  const integrate = (failureId: number): Partial<Action> => ({
+    rule: '3.1',
+    kind: 'start_integrate',
+    issue: A,
+    slot: 'bs-w1',
+    failure: failureId,
+  });
+  const escalate = (reason: string, count: number, fingerprint: string): Partial<Action> =>
+    ({
+      rule: '2.4',
+      kind: 'escalate',
+      issue: A,
+      reason,
+      count,
+      fingerprint,
+    }) as Partial<Action>;
+
+  test.each([
+    ['round 1, conflict A → integrate', [], 'A', 0, [integrate(1)]],
+    ['history [A] + A → repeated', ['A'], 'A', 1, [escalate('repeated', 2, 'A')]],
+    ['history [A, B] + A → oscillation', ['A', 'B'], 'A', 2, [escalate('oscillation', 3, 'A')]],
+    ['history [A, B] + B → repeated', ['A', 'B'], 'B', 2, [escalate('repeated', 3, 'B')]],
+    ['round 2 of 3 + new C → integrate', ['A', 'B'], 'C', 2, [integrate(3)]],
+    [
+      'round 3 with integrate_rounds 3 + new C → integrate_rounds',
+      ['A', 'B', 'D'],
+      'C',
+      3,
+      [escalate('integrate_rounds', 4, 'C')],
+    ],
+  ] as const)('%s', (_name, history, next, round, expected) => {
+    expect(forIssue(plan(breaker([...history], next, round)), A)).toMatchObject(expected);
+  });
+
+  test('the integrate round carries the plan of phase integrate in the slot of the assignee', () => {
+    const [a] = forIssue(plan(breaker([], 'A', 0)), A);
+    expect(a).toMatchObject({
+      kind: 'start_integrate',
+      plan: { workflow: 'direct', phase: { name: 'integrate', role: 'slot' }, harness: 'fake' },
+    });
+  });
+
+  test('an escalated row is not escalated again; after the answer integrate starts for it', () => {
+    expect(forIssue(plan(breaker(['A'], 'A', 0, true)), A)).toMatchObject([integrate(2)]);
+    expect(forIssue(plan(breaker(['A', 'B', 'D'], 'C', 0, true)), A)).toMatchObject([integrate(4)]);
+  });
+
+  test('a later new failure is still compared against the full history', () => {
+    // Runde 2 war eskaliert (Wiederholung von A), der Mensch hat fortgesetzt, `round` steht auf 1.
+    const s = breaker(['A', 'A'], 'A', 1);
+    expect(forIssue(plan(s), A)).toMatchObject([escalate('repeated', 2, 'A')]);
+  });
+
+  test('integrate waits for a busy slot and for the pause', () => {
+    const busy = breaker([], 'A', 0);
+    const other = held(B, { status: 'running', phase: 'build' });
+    const withSession = {
+      ...busy,
+      issues: new Map([...busy.issues, [B, other]]),
+      runs: [run(B)],
+      live: new Set([run(B).id]),
+    };
+    expect(forIssue(plan(withSession), A)).toEqual([]);
+    expect(forIssue(plan({ ...busy, paused: { all: true, repos: [] } }), A)).toEqual([]);
+  });
+
+  test('an unknown harness holds the issue instead of the integrate round', () => {
+    const s = breaker([], 'A', 0);
+    const ghost = held(
+      A,
+      { status: 'done', phase: 'merge', harness: 'ghost' },
+      { state: 'review' },
+    );
+    const actions = forIssue(plan({ ...s, issues: new Map([[A, ghost]]) }), A);
+    expect(actions).toMatchObject([{ rule: '3.1', kind: 'hold' }]);
+  });
+
+  test('a failed integrate session with budget left restarts phase integrate', () => {
+    const i = held(A, { status: 'failed', phase: 'integrate', attempts: 1, round: 1 });
+    const s = snapshot({
+      issues: [i],
+      runs: [run(A, { phase: 'integrate', status: 'failed' })],
+      mergeJobs: [mergeJob(1, A, 'conflict')],
+      failures: [failure(1, A, 1, { feedback: 'integrate-1.json' })],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        plan: { phase: { name: 'integrate' } },
+        resetAttempts: false,
+      },
+    ]);
+  });
+
+  test.each([
+    ['repeated', ['A'], 'A', 1],
+    ['integrate_rounds', ['A', 'B', 'D'], 'C', 3],
+  ] as const)(
+    '2.5 after an answered escalation for %s resets the round',
+    (_r, history, next, round) => {
+      const s = breaker([...history], next, round, true);
+      const blocked = issue(A, {
+        state: 'blocked',
+        assignee: 'bs-w1',
+        blocked_by: ['bck-0000x'],
+        bs: { status: 'done', phase: 'merge', round },
+      });
+      const answered = {
+        ...s,
+        issues: new Map([[A, blocked]]),
+        unblockable: new Set([A]),
+        blockers: new Map([
+          ['bck-0000x', issue('bck-0000x', { state: 'done', creator: 'backstube' })],
+        ]),
+      };
+      expect(forIssue(plan(answered), A)).toEqual([
+        { rule: '2.5', kind: 'resume', issue: A, resetAttempts: true, resetRound: true },
+      ]);
+    },
+  );
 });
 
 describe('expect', () => {

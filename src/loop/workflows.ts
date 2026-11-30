@@ -33,6 +33,24 @@ export const BUILTIN_WORKFLOWS: Record<'direct' | 'task', WorkflowDef> = {
 
 const RESERVED_PHASES = ['integrate', 'close'];
 
+/**
+ * Die implizite Phase `integrate` (`backstube.md §2.6.4`): eine Session im Slot, der das Issue
+ * hält, nach einem Merge-Job mit `conflict` oder `verify_failed`. Sie gehört zu jedem Workflow mit
+ * Phase `merge`; Workflows der Host-Config dürfen sie nicht selbst definieren.
+ */
+export const INTEGRATE_PHASE: PhaseDef = { name: 'integrate', role: 'slot', skills: [] };
+
+/**
+ * Wohin `integrate` führt: zur Phase mit `role: reviewer` vor `merge`, ohne eine solche direkt zu
+ * `merge`. Ohne Phase `merge` gibt es keine `integrate`-Runde (`undefined`).
+ */
+export function integrateTarget(wf: WorkflowDef): PhaseDef | undefined {
+  const merge = wf.phases.findIndex((p) => p.name === 'merge');
+  if (merge < 0) return undefined;
+  const before = wf.phases.slice(0, merge);
+  return before.findLast((p) => p.role === 'reviewer') ?? wf.phases[merge];
+}
+
 function validate(name: string, wf: WorkflowDef): void {
   const seen = new Set<string>();
   for (const { name: phase } of wf.phases) {
@@ -94,8 +112,9 @@ export function pickWorkflow(
 }
 
 /**
- * Löst Workflow, Phase und Harness eines Issues auf (`backstube.md §2.3.5`). `integrate` und
- * `close` sind in diesem Modul keine auflösbaren Phasen und gelten als unbekannt.
+ * Löst Workflow, Phase und Harness eines Issues auf (`backstube.md §2.3.5`). `integrate` ist in
+ * jedem Workflow mit Phase `merge` auflösbar (`INTEGRATE_PHASE`); `close` ist in diesem Modul
+ * keine auflösbare Phase und gilt als unbekannt.
  */
 export function resolveStart(
   issue: Issue,
@@ -114,8 +133,12 @@ export function resolveStart(
       },
     };
   }
-  const phase =
-    view.phase === undefined ? wf.phases[0] : wf.phases.find((p) => p.name === view.phase);
+  const integrate = view.phase === INTEGRATE_PHASE.name && integrateTarget(wf) !== undefined;
+  const phase = integrate
+    ? INTEGRATE_PHASE
+    : view.phase === undefined
+      ? wf.phases[0]
+      : wf.phases.find((p) => p.name === view.phase);
   if (!phase) {
     return { hold: { code: 'unknown_phase', detail: { phase: view.phase ?? '', workflow } } };
   }

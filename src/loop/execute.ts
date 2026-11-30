@@ -16,13 +16,15 @@ import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../ser
 import { listIssues } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
+import { locateRepo } from '../services/repo-local.ts';
 import { syncNow } from '../services/sync.ts';
-import type { Action } from './actions.ts';
+import type { Action, Expect } from './actions.ts';
 import {
   escalationBody,
   escalationComment,
   escalationTitle,
   holdText,
+  integrateWithoutWorktreeText,
   mergeWithoutRepoText,
 } from './backlog-texts.ts';
 import {
@@ -43,6 +45,7 @@ import {
   kvDeletePrefix,
   kvGet,
   kvSet,
+  listFailures,
   listMergeJobs,
   listOrders,
   listRuns,
@@ -50,11 +53,19 @@ import {
   type MergeJobStatus,
   type OrderRow,
   type RunStatus,
+  setFailureFeedback,
   updateMergeJob,
   updateRun,
 } from './db/tables.ts';
 import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, journalFailed, Skipped } from './journal.ts';
+import {
+  attached,
+  feedbackName,
+  integrateHeadKey,
+  SHORT_SHA,
+  syncIntegrate,
+} from './merge/integrate.ts';
 import { askMergeApproval, dropApproval, type JobPoint, runMergeJob } from './merge/runner.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
@@ -62,11 +73,12 @@ import type { ReaperMemory } from './reaper.ts';
 import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { type BackeLaunch, sessionParts } from './session.ts';
-import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
+import { buildSnapshot, FAILURE_ESCALATED_PREFIX, type SnapshotDeps } from './snapshot.ts';
 import type { Prepared, Workdirs } from './workdirs.ts';
 import {
   backstubeView,
   type Hold,
+  INTEGRATE_PHASE,
   mainRepoRef,
   resolveStart,
   type StartPlan,
@@ -185,6 +197,8 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return undefined;
     case 'escalate':
       return escalate(a, deps);
+    case 'start_integrate':
+      return startIntegrate(a, deps);
     case 'resume':
       return resume(a, deps);
     case 'requeue_job':
@@ -230,19 +244,46 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
 
 // --- Backlog ----------------------------------------------------------------------------------
 
-/** Eskalation nach `backstube.md §2.7.4`: Kommentar, Entscheidung an den Menschen, `blocked`. */
+/** Grenze des Grundes einer Eskalation, für den Kommentar. */
+function limitOf(deps: EngineDeps, reason: Extract<Action, { kind: 'escalate' }>['reason']) {
+  const { limits } = deps.cfg;
+  if (reason === 'attempts') return limits.attempts;
+  return reason === 'review_rounds' ? limits.review_rounds : limits.integrate_rounds;
+}
+
+/**
+ * Anhänge, auf die der Kommentar einer Eskalation an Zeile `failure` verweist: die
+ * Feedback-Objekte früherer Runden und die Verify-Ausgabe des gescheiterten Jobs.
+ */
+function failureAttachments(deps: EngineDeps, issue: string, failure: number): string[] {
+  const names = listFailures(deps.db, issue)
+    .sort((x, y) => x.id - y.id)
+    .flatMap((f) => (f.feedback === null ? [] : [f.feedback]));
+  const row = listFailures(deps.db, issue).find((f) => f.id === failure);
+  const log = listMergeJobs(deps.db).find((j) => j.id === row?.merge_job_id)?.log_ref;
+  return [...new Set([...names, ...(log === null || log === undefined ? [] : [log])])];
+}
+
+/**
+ * Eskalation nach `backstube.md §2.7.4`: Kommentar, Entscheidung an den Menschen, `blocked`. Bei
+ * einer Zeile in `failures` (`integrate_rounds`, `repeated`, `oscillation`) nennt der Kommentar
+ * Runde, Fingerprint und Anhänge, und nach dem Batch steht `failure_escalated:<id>` in `kv`:
+ * Regel 2.4 eskaliert die Zeile nicht noch einmal, Regel 3.1 startet nach der Antwort ihre Runde.
+ */
 async function escalate(
   a: Extract<Action, { kind: 'escalate' }>,
   deps: EngineDeps,
 ): Promise<{ decision: string | undefined }> {
-  const { limits, human } = deps.cfg;
-  const limit = a.reason === 'attempts' ? limits.attempts : limits.review_rounds;
+  const { human } = deps.cfg;
+  const limit = limitOf(deps, a.reason);
+  const attachments =
+    a.failure === undefined ? undefined : failureAttachments(deps, a.issue, a.failure);
   const refs = await writeIssue(deps, a, (issue) => {
     const decision: OpOf<'issue.create'> = {
       op: 'issue.create',
       ref: '$e1',
       title: escalationTitle(a.issue),
-      body: escalationBody(a.issue),
+      body: escalationBody(a.issue, a.reason),
       assignee: human,
       props: { kind: 'decision' },
     };
@@ -252,13 +293,97 @@ async function escalate(
       {
         op: 'comment.add',
         id: a.issue,
-        body: escalationComment({ issue: a.issue, reason: a.reason, count: a.count, limit }),
+        body: escalationComment({
+          issue: a.issue,
+          reason: a.reason,
+          count: a.count,
+          limit,
+          ...(a.fingerprint === undefined ? {} : { fingerprint: a.fingerprint }),
+          ...(attachments === undefined ? {} : { attachments }),
+        }),
       },
       decision,
       { op: 'issue.move', id: a.issue, from: issue.state, to: 'blocked', blocked_by: ['$e1'] },
     ];
   });
+  // Nach dem Batch: Scheitert er, gilt die Zeile nicht als eskaliert.
+  if (a.failure !== undefined) {
+    kvSet(deps.db, `${FAILURE_ESCALATED_PREFIX}${a.failure}`, refs.$e1 ?? '');
+  }
   return { decision: refs.$e1 };
+}
+
+// --- integrate --------------------------------------------------------------------------------
+
+/**
+ * Regel 3.1: die `integrate`-Runde für die anstehende Zeile `a.failure` (`backstube.md §2.6.4`,
+ * §2.7.1). Reihenfolge: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Sync und Anhang
+ * (`syncIntegrate`), dann ein Batch als `backstube` (`backstube.phase: integrate`,
+ * `backstube.round + 1`, `backstube.attempts: 0`, State `in_progress`), dann `failures.feedback`
+ * und der Start der Session wie bei jeder Phase.
+ *
+ * `failures.feedback` folgt dem Batch: Bräche es dazwischen ab, stünde die Zeile ohne `feedback`
+ * und das Issue schon in Phase `integrate`; Regel 3.1 plant die Runde dann erneut, und dieser Lauf
+ * findet ihren Anhang und setzt nur noch `feedback` und startet, ohne erneut zu mergen oder
+ * `round` ein zweites Mal zu erhöhen. Umgekehrt bliebe das Issue in Phase `merge` ohne anstehende
+ * Zeile, und Regel 3.1 stellte einen neuen Merge-Job ein, der als Wiederholung eskalierte.
+ */
+async function startIntegrate(
+  a: Extract<Action, { kind: 'start_integrate' }>,
+  deps: EngineDeps,
+): Promise<{ run: string; handle: string; feedback: string } | { held: string } | Skipped> {
+  const issue = await readIssue(deps, a.issue);
+  checkExpect(issue, a.expect);
+  const rows = listFailures(deps.db, a.issue);
+  const failure = rows.find((f) => f.id === a.failure);
+  if (failure === undefined || failure.feedback !== null) return new Skipped('failure_changed');
+  const start: Start = { ...a, resetAttempts: false, bumpRound: false };
+  const view = backstubeView(issue);
+
+  // Wiederaufnahme nach einem Abbruch zwischen Batch und `failures.feedback`.
+  const resumed = feedbackName(rows, failure, view.round);
+  if (view.phase === INTEGRATE_PHASE.name && attached(issue, resumed)) {
+    setFailureFeedback(deps.db, failure.id, resumed);
+    const r = await startPhase(start, a, deps);
+    return 'held' in r ? r : { ...r, feedback: resumed };
+  }
+
+  const workflow = deps.workflows.get(a.plan.workflow) as WorkflowDef;
+  const prepared = await prepareCounted(deps, start, issue, workflow);
+  if ('hold' in prepared) return hold(deps, a, holdText(prepared.hold));
+  const ctx = await deps.as('backstube');
+  const repo = prepared.repo === undefined ? undefined : await locateRepo(ctx, prepared.repo);
+  if (workflow.cwd !== 'worktree' || repo?.defaultRef === undefined) {
+    return hold(deps, a, integrateWithoutWorktreeText(a.plan.workflow));
+  }
+  const round = view.round + 1;
+  const name = feedbackName(rows, failure, round);
+  await syncIntegrate({ deps, issue, cwd: prepared.cwd, repo, failure, round, name });
+
+  let after: Expect | undefined;
+  await writeIssue(deps, a, (current) => {
+    const now = backstubeView(current);
+    after = {
+      state: 'in_progress',
+      ...(now.status === undefined ? {} : { status: now.status }),
+      attempts: 0,
+      round: now.round + 1,
+    };
+    return [
+      ...editProps(current, {
+        'backstube.phase': INTEGRATE_PHASE.name,
+        'backstube.round': now.round + 1,
+        'backstube.attempts': 0,
+      }),
+      ...(current.state === 'in_progress'
+        ? []
+        : [{ op: 'issue.move', id: a.issue, from: current.state, to: 'in_progress' } as const]),
+    ];
+  });
+  setFailureFeedback(deps.db, failure.id, name);
+  const expect = after === undefined ? {} : { expect: after };
+  const r = await startPhase({ ...start, ...expect, prepared }, a, deps);
+  return 'held' in r ? r : { ...r, feedback: name };
 }
 
 /** Fortsetzen (Regel 2.5); nach einer beantworteten Eskalation mit den Zählern im selben Batch. */
@@ -426,6 +551,8 @@ type Start = Target & {
   bumpRound: boolean;
   /** Bei `restart` der Run der früheren Instanz; er wird `killed`, sobald der neue Run steht. */
   replaces?: string;
+  /** Schon vorbereitetes Arbeitsverzeichnis (`start_integrate`); sonst bereitet der Start es vor. */
+  prepared?: Prepared;
 };
 
 /**
@@ -554,7 +681,7 @@ async function startPhase(
   // Überholt, bevor etwas entsteht: keine Run-Zeile, der ersetzte Run bleibt, wie er ist.
   checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
-  const prepared = await prepareCounted(deps, s, issue, workflow);
+  const prepared = s.prepared ?? (await prepareCounted(deps, s, issue, workflow));
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));
     if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
@@ -621,6 +748,7 @@ async function startPhase(
         phase,
         skills: s.plan.phase.skills,
         ...phaseTransitions(workflow, phase),
+        ...afterIntegrate(deps, s, run.id),
       }),
       cwd: prepared.cwd,
       mode,
@@ -641,6 +769,31 @@ async function startPhase(
   }
   updateRun(deps.db, run.id, { handle });
   return { run: run.id, handle };
+}
+
+/**
+ * Folgt ein Review auf eine `integrate`-Runde, nennt sein Start-Prompt das Feedback-Objekt der
+ * Runde und die Spitze des Issue-Branches vor dem Sync (`backstube.md §2.8`, §2.6.4 Punkt 4). Ob
+ * es folgt, entscheidet der jüngste frühere Run einer anderen Phase (ohne Rückfrage-Sessions): So
+ * bekommt auch ein Neustart desselben Reviews die Angaben, ein Review nach einem neuen Build nicht.
+ */
+function afterIntegrate(
+  deps: EngineDeps,
+  s: Start,
+  run: string,
+): { afterIntegrate?: { feedback: string; since: string } } {
+  if (s.plan.phase.role !== 'reviewer') return {};
+  const before = listRuns(deps.db, { issues: [s.issue] }).filter(
+    (r) => r.id !== run && r.phase !== s.plan.phase.name && r.phase !== 'ask',
+  );
+  if (before.at(-1)?.phase !== INTEGRATE_PHASE.name) return {};
+  const feedback = listFailures(deps.db, s.issue)
+    .filter((f) => f.feedback !== null)
+    .sort((x, y) => x.id - y.id)
+    .at(-1)?.feedback;
+  const head = kvGet(deps.db, integrateHeadKey(s.issue));
+  if (feedback === undefined || feedback === null || head === undefined) return {};
+  return { afterIntegrate: { feedback, since: head.slice(0, SHORT_SHA) } };
 }
 
 // --- Claim ------------------------------------------------------------------------------------

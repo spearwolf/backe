@@ -1,3 +1,4 @@
+import type { EscalationReason } from './actions.ts';
 import type { HoldReason } from './workflows.ts';
 
 /** Feste englische Texte für das Backlog; bewusst nicht im i18n-Katalog (locale-unabhängig). */
@@ -33,10 +34,18 @@ export function holdText(r: HoldReason): string {
 
 export type EscalationText = {
   issue: string;
-  reason: 'attempts' | 'review_rounds';
+  reason: EscalationReason;
   count: number;
   limit: number;
+  /** Fingerprint der eskalierten Zeile in `failures` (`integrate_rounds`, `repeated`, `oscillation`). */
+  fingerprint?: string;
+  /** Feedback-Objekte und Verify-Ausgabe am Issue, auf die der Kommentar verweist. */
+  attachments?: readonly string[];
 };
+
+/** Eskaliert die Backstube wegen einer Zeile in `failures` (`backstube.md §2.7.4`)? */
+const failureReason = (r: EscalationReason): boolean =>
+  r === 'integrate_rounds' || r === 'repeated' || r === 'oscillation';
 
 /** Titel der Entscheidung, mit der die Backstube eskaliert (`backstube.md §2.7.4`). */
 export function escalationTitle(issue: string): string {
@@ -44,15 +53,38 @@ export function escalationTitle(issue: string): string {
 }
 
 /** Body der Entscheidung: was die Antwort bewirkt (`backstube.md §2.7.4`, Fortsetzen). */
-export function escalationBody(issue: string): string {
-  return `The Backstube stopped working on ${issue} and needs a decision. Mark this decision done to let it continue with reset counters; move ${issue} to cancelled or on_hold to stop.`;
+export function escalationBody(issue: string, reason?: EscalationReason): string {
+  const integrate =
+    reason !== undefined && failureReason(reason)
+      ? ' Continuing starts the integrate round for the failure that was escalated.'
+      : '';
+  return `The Backstube stopped working on ${issue} and needs a decision. Mark this decision done to let it continue with reset counters; move ${issue} to cancelled or on_hold to stop.${integrate}`;
 }
 
-/** Kommentar am Arbeits-Issue: Grund und Zähler der Eskalation. */
+/** Kommentar am Arbeits-Issue: Grund, Zähler bzw. Runde, Fingerprint und Anhänge der Eskalation. */
 export function escalationComment(e: EscalationText): string {
-  return e.reason === 'attempts'
-    ? `Escalated: the phase of ${e.issue} failed ${e.count} times (limit: ${e.limit} attempts).`
-    : `Escalated: review round ${e.count} of ${e.issue} would reach the limit of ${e.limit} review rounds.`;
+  if (e.reason === 'attempts') {
+    return `Escalated: the phase of ${e.issue} failed ${e.count} times (limit: ${e.limit} attempts).`;
+  }
+  if (e.reason === 'review_rounds') {
+    return `Escalated: review round ${e.count} of ${e.issue} would reach the limit of ${e.limit} review rounds.`;
+  }
+  const what =
+    e.reason === 'repeated'
+      ? 'failed with the same error as the round before'
+      : e.reason === 'oscillation'
+        ? 'failed with an error of an earlier round, not of the round before'
+        : `failed, and another round would exceed the limit of ${e.limit} integrate rounds`;
+  const refs =
+    e.attachments === undefined || e.attachments.length === 0
+      ? ''
+      : ` Attachments: ${e.attachments.join(', ')}.`;
+  return `Escalated (${e.reason}): round ${e.count} of ${e.issue} ${what}; last fingerprint ${e.fingerprint ?? 'unknown'}.${refs}`;
+}
+
+/** Grund für `on_hold`: `integrate` braucht einen Worktree des Haupt-Repos (`backstube.md §2.6.4`). */
+export function integrateWithoutWorktreeText(workflow: string): string {
+  return `Phase 'integrate' needs a worktree of the issue's repository; workflow '${workflow}' has none`;
 }
 
 /** Grund für `on_hold`, wenn die Merge-Phase kein Repo findet. */

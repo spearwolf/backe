@@ -57,6 +57,7 @@ function afterBooking(e: Expect, a: Action): Expect {
     case 'drop_job':
     case 'abort_job':
     case 'start_phase':
+    case 'start_integrate':
     case 'enqueue_merge':
     case 'hold':
     case 'claim':
