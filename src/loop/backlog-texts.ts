@@ -59,3 +59,43 @@ export function escalationComment(e: EscalationText): string {
 export function mergeWithoutRepoText(): string {
   return "Phase 'merge' needs a repository; set repos or backstube.repo";
 }
+
+/** Titel der Freigabe-Entscheidung eines Merge-Jobs (`backstube.md §2.6.5`, Freigabe je Job). */
+export function mergeApprovalTitle(issue: string): string {
+  return `Merge ${issue}?`;
+}
+
+export type MergeApprovalText = {
+  issue: string;
+  /** Pfade, die ein Gate ausgelöst haben; fehlt bei `backstube.merge: manual`. */
+  paths?: readonly string[];
+  manual: boolean;
+};
+
+/** Body der Freigabe-Entscheidung im Format der Entscheidungsvorlage (`backe.md §2.25`). */
+export function mergeApprovalBody(a: MergeApprovalText): string {
+  const trigger = a.manual
+    ? `${a.issue} is set to backstube.merge: manual, so the Backstube asks before merging it.`
+    : `The change of ${a.issue} touches gated paths:\n${(a.paths ?? []).map((p) => `- ${p}`).join('\n')}`;
+  const merge = a.manual
+    ? '- merge: merge the change as it is.'
+    : '- merge (recommended if the listed paths look intended): merge the change as it is.';
+  const tipping = a.manual
+    ? ''
+    : '\n\nTipping point: if the listed paths should not change in this issue, choose hold.';
+  return [
+    `Question: Merge the change of ${a.issue} into the target branch?`,
+    `Trigger: ${trigger}`,
+    `Options:\n${merge}\n- hold: merge nothing; ${a.issue} goes on_hold until you resume it.`,
+  ]
+    .join('\n\n')
+    .concat(
+      tipping,
+      `\n\nAnswer: set decision.chosen to merge or hold, then mark this decision done.`,
+    );
+}
+
+/** Kommentar am Arbeits-Issue, wenn die Freigabe abgelehnt wurde (`backstube.md §2.6.5`). */
+export function mergeHeldText(issue: string, decision: string): string {
+  return `Merge of ${issue} not approved by decision ${decision}; the issue is on_hold and nothing was merged. Resuming it asks again.`;
+}
