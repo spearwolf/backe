@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lifeline } from '../../../test/helpers/process.ts';
+import { verifyFingerprint } from './fingerprint.ts';
 import { mergeEnv, runVerify } from './verify.ts';
 
 const ENV = { PATH: process.env.PATH ?? '' };
@@ -32,8 +34,8 @@ const base = (commands: string[], signal = new AbortController().signal) => ({
  * steht (PID-Zeile) und dass er beendet ist (`gone`); so braucht der Test weder Polling noch Fristen
  * und kein `/proc`.
  */
-async function startedGroup<T>(body: string, run: (cmd: string) => Promise<T>) {
-  const line = lifeline(dir);
+async function startedGroup<T>(body: string, run: (cmd: string) => Promise<T>, name = 'lifeline') {
+  const line = lifeline(dir, name);
   const result = run(`${body} sh -c 'echo $$; exec sleep 3600' > ${line.path} & wait`);
   const pid = await line.pid;
   return { result, pid, gone: line.gone };
@@ -93,6 +95,28 @@ describe('runVerify', () => {
     await gone;
   });
 
+  it('ein Timeout ergibt denselben Fingerprint, wie weit das Kommando auch kam; das Log behält alles', async () => {
+    const timedOut = async (body: string, name: string) => {
+      const { result, gone } = await startedGroup(
+        body,
+        (cmd) => runVerify({ ...base(['true', cmd]), timeoutMs: 60_000 }),
+        name,
+      );
+      vi.advanceTimersByTime(60_000);
+      const r = await result;
+      await gone;
+      if (r.ok) throw new Error('verify was green');
+      return r;
+    };
+    const early = await timedOut('echo 3 tests done;', 'early');
+    const late = await timedOut('echo 17 tests done; echo FAIL x;', 'late');
+
+    expect(early.log).toContain('3 tests done\n');
+    expect(late.log).toContain('FAIL x\n');
+    expect(early.failed).toEqual([{ index: 1, output: 'verify timed out after 1 min\n' }]);
+    expect(verifyFingerprint(early.failed, dir)).toBe(verifyFingerprint(late.failed, dir));
+  });
+
   it('schickt nach der Frist SIGKILL, wenn SIGTERM ignoriert wird', async () => {
     const { result, pid, gone } = await startedGroup("trap '' TERM;", (cmd) =>
       runVerify({ ...base([cmd]), timeoutMs: 60_000, graceMs: 5_000 }),
@@ -111,6 +135,19 @@ describe('runVerify', () => {
     const r = await result;
     expect(r).toMatchObject({ ok: false, reason: 'aborted', failed: [] });
     await gone;
+  });
+
+  it('beendet nach einem grünen Kommando, was es im Hintergrund zurückließ', async () => {
+    const line = lifeline(dir);
+    const ready = join(dir, 'ready');
+    execFileSync('mkfifo', [ready]);
+    // Der Hintergrundprozess hält keine Pipe des Kommandos: `close` kommt, während er noch lebt.
+    // Das Kommando endet erst, wenn er seine PID geschrieben hat (`ready`), nicht vorher.
+    const background = `sh -c 'echo $$; echo up > ${ready}; exec sleep 3600' > ${line.path} 2>/dev/null`;
+    const r = await runVerify(base([`${background} & read x < ${ready}`, 'echo weiter']));
+    expect(r).toMatchObject({ ok: true });
+    expect(await line.pid).toBeGreaterThan(0);
+    await line.gone;
   });
 
   it('startet nichts, wenn das Signal schon abgebrochen ist', async () => {

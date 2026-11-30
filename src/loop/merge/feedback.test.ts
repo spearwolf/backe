@@ -40,6 +40,13 @@ describe('buildFeedback', () => {
     expect(summary.startsWith('xxx')).toBe(true);
   });
 
+  it('entfernt ANSI-Sequenzen aus summary', () => {
+    const { summary } = buildFeedback(
+      input('\u001b[31mFAIL\u001b[39m src/a.ts\n\u001b[2m  5|\u001b[22m x'),
+    );
+    expect(summary).toBe('FAIL src/a.ts\n  5| x');
+  });
+
   it('kurze Ausgabe bleibt unverändert; Feldnamen wie in backstube.md §2.7.1', () => {
     const fb = buildFeedback({ ...input('boom'), log: 'verify-1.log' });
     expect(fb).toEqual({

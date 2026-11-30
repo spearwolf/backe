@@ -52,10 +52,10 @@ const truncate = (output: string): string => {
   return summary;
 };
 
-/** Baut das Feedback-Objekt; `output` wird zu `summary` gekürzt und nicht mitgeführt. */
+/** Baut das Feedback-Objekt; `output` wird ohne ANSI-Sequenzen zu `summary` gekürzt und nicht mitgeführt. */
 export const buildFeedback = (
   i: Omit<FeedbackObject, 'summary'> & { output: string },
 ): FeedbackObject => {
   const { output, ...rest } = i;
-  return { ...rest, summary: truncate(output) };
+  return { ...rest, summary: truncate(output.replace(ANSI, '')) };
 };

@@ -42,6 +42,16 @@ describe('verifyFingerprint: gleiche Fehlermeldung, andere Flüchtiges', () => {
       base,
     ],
     [
+      'Randspalte eines vitest-Code-Frames',
+      'FAIL src/a.ts > login rejects\n      5|   expect(1).toBe(2)\n       |             ^',
+      'FAIL src/a.ts > login rejects\n     12|   expect(1).toBe(2)\n       |             ^',
+    ],
+    [
+      'Randspalte eines jest-Code-Frames',
+      'FAIL src/a.ts > login rejects\n    > 12 |   expect(1).toBe(2);\n      13 | });',
+      'FAIL src/a.ts > login rejects\n    > 140 |   expect(1).toBe(2);\n      141 | });',
+    ],
+    [
       'Leerraum',
       'FAIL   src/a.ts >  login rejects\r\n\r\nAssertionError:  expected 1 to be 2  ',
       base,
@@ -76,6 +86,15 @@ describe('normalizeErrorLines', () => {
   it('lässt leere Zeilen fallen und kürzt Root mit Slash am Ende', () => {
     expect(normalizeErrorLines('\n/work/repo/a.ts:1:2 boom\n\n', '/work/repo/')).toEqual([
       'a.ts boom',
+    ]);
+  });
+
+  it('kürzt die Randspalte eines Code-Frames auf den Strich, nicht Striche im Text', () => {
+    expect(normalizeErrorLines('  5| a\n> 12 | b\n   | ^\nx | y', ROOT)).toEqual([
+      '| a',
+      '| b',
+      '| ^',
+      'x | y',
     ]);
   });
 

@@ -40,7 +40,11 @@ export function mergeEnv(i: {
   });
 }
 
-/** `verify timed out after <n> min`; stabil, weil der Fingerprint die letzte Zeile liest. */
+/**
+ * `verify timed out after <n> min`. Bei einem Timeout ist diese Zeile die ganze `output` des
+ * Kommandos, und nur sie geht mit dem Index in den Fingerprint ein (`backstube.md §2.7.2`): Die
+ * Ausgabe bis zum Abbruch hängt davon ab, wie weit das Kommando kam, und steht nur im Log.
+ */
 const timeoutLine = (timeoutMs: number): string =>
   `verify timed out after ${Number((timeoutMs / 60_000).toFixed(2))} min`;
 
@@ -88,6 +92,9 @@ export async function runVerify(i: {
       let grace: ReturnType<typeof setTimeout> | undefined;
       const done = (code: number | null): void => {
         if (grace !== undefined) timers.clearTimeout(grace);
+        // Was das Kommando im Hintergrund zurückließ (Dev-Server, Watcher), endet mit ihm; ohne
+        // übrige Mitglieder der Gruppe ist das ein `ESRCH`, den `signal` schluckt.
+        if (pgid !== undefined) signal(pgid, 'SIGKILL');
         killCurrent = undefined;
         resolve({ code, output });
       };
@@ -118,9 +125,9 @@ export async function runVerify(i: {
       log += `$ ${command}\n`;
       const ran = await run(command);
       if (stop === 'timeout') {
-        const output = withLine(ran.output, timeoutLine(i.timeoutMs));
-        log = withLine(log, timeoutLine(i.timeoutMs));
-        return { ok: false, reason: 'timeout', failed: [{ index, output }], log };
+        const line = timeoutLine(i.timeoutMs);
+        log = withLine(log, line);
+        return { ok: false, reason: 'timeout', failed: [{ index, output: `${line}\n` }], log };
       }
       if (stop === 'aborted') return { ok: false, reason: 'aborted', failed: [], log };
       if (ran.code !== 0) {
