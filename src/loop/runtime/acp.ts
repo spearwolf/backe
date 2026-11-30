@@ -26,6 +26,9 @@ export const FOLLOW_UP_PROMPT =
 /** Frist zwischen `SIGTERM` und `SIGKILL` (§2.9.4). */
 const GRACE_MS = 30_000;
 
+/** Wie oft `drain` nachsieht, ob eine Gruppe vor dem Ende ihrer Frist leer ist. */
+const DRAIN_CHECK_MS = 200;
+
 /**
  * Env des Agent-Prozesses: die des Hosts ohne jede `BACKE_*`-Variable, darüber `spec.env`. Sonst
  * erbte die Session den Kontext der Shell, aus der die Engine lief (`BACKE_PROJECT`,
@@ -77,8 +80,11 @@ type Session = {
   finished: boolean;
 };
 
-/** Eine laufende Frist zwischen `SIGTERM` und `SIGKILL`; `finish` beendet sie vorzeitig. */
-type Grace = { ended: Promise<void>; finish: () => void };
+/**
+ * Eine laufende Frist zwischen `SIGTERM` und `SIGKILL`; `finish` beendet sie vorzeitig, `there`
+ * sagt, ob die Gruppe noch lebt.
+ */
+type Grace = { ended: Promise<void>; finish: () => void; there: () => Promise<boolean> };
 
 type Option = { optionId: string; kind: string };
 
@@ -297,11 +303,35 @@ export class AcpRuntime implements HarnessRuntime {
 
   /**
    * Wartet die laufenden Fristen zwischen `SIGTERM` und `SIGKILL` ab, höchstens `graceMs`: Danach
-   * ist jede beendete Gruppe leer oder hat `SIGKILL` bekommen. Endet eine eigene Gruppe vorher,
-   * endet ihre Frist mit ihr.
+   * ist jede beendete Gruppe leer oder hat `SIGKILL` bekommen. Die Timer der Fristen halten den
+   * Prozess nicht am Leben; solange `drain` wartet, tut es ein Intervall, das alle
+   * `DRAIN_CHECK_MS` nachsieht, ob eine Gruppe schon leer ist, und ihre Frist dann beendet. Sonst
+   * leerte sich die Event-Loop mitten im Warten, und der Prozess endete vor dem `SIGKILL`.
    */
   async drain(): Promise<void> {
-    await Promise.all([...this.grace.values()].map((g) => g.ended));
+    const pending = [...this.grace.values()];
+    if (pending.length === 0) return;
+    const checking = new Set<Grace>();
+    const check = setInterval(() => {
+      for (const g of this.grace.values()) {
+        if (checking.has(g)) continue;
+        checking.add(g);
+        void g
+          .there()
+          .then(
+            (live) => {
+              if (!live) g.finish();
+            },
+            () => undefined,
+          )
+          .finally(() => checking.delete(g));
+      }
+    }, DRAIN_CHECK_MS);
+    try {
+      await Promise.all(pending.map((g) => g.ended));
+    } finally {
+      clearInterval(check);
+    }
   }
 
   private now(): Date {
@@ -494,7 +524,8 @@ export class AcpRuntime implements HarnessRuntime {
   /**
    * `SIGTERM` an die Gruppe, nach der Frist `SIGKILL`, beides nur, solange `there` die Gruppe für
    * lebend hält; scheitert die Prüfung, wird nicht signalisiert. Der Timer hält den Prozess nicht
-   * am Leben; wer vor dem Ende die Frist abwarten will, ruft `drain` (so `stop` der Engine). Endet
+   * am Leben; wer vor dem Ende die Frist abwarten will, ruft `drain` (so `stop` der Engine), das ihn
+   * so lange am Leben hält. Endet
    * der Prozess trotzdem vorher, bleibt die Gruppe über den gespeicherten Handle erreichbar:
    * `alive` und `kill` als fremder Handle beenden sie später (Reaper, Regel 2.8).
    */
@@ -522,7 +553,7 @@ export class AcpRuntime implements HarnessRuntime {
         .finally(finish);
     }, this.deps.graceMs ?? GRACE_MS);
     timer.unref();
-    this.grace.set(pgid, { ended, finish });
+    this.grace.set(pgid, { ended, finish, there });
     // Endete der Agent schon zwischen Prüfung und Signal, kommt kein `exit` mehr, das nachsieht.
     if (own !== undefined) this.endGraceIfGone(own);
   }

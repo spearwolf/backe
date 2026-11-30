@@ -153,8 +153,7 @@ export async function tickOnce(
 
 /**
  * Eigene Sessions laufender Runs, die noch leben, samt Frist nach `limits.phase_timeout_min`.
- * Listet die Runtime `remote-control` (Modul 5) Rückfrage-Sessions, fallen die mit `phase: 'ask'`
- * hier heraus: Sie warten auf den Menschen und laufen nie ab.
+ * Modul 5 muss hier Rückfrage-Sessions auslassen, sobald es sie als solche kennzeichnet.
  */
 async function liveSessions(
   engine: Engine,
@@ -166,7 +165,7 @@ async function liveSessions(
   );
   const limitMs = deps.cfg.limits.phase_timeout_min * 60_000;
   return listRuns(deps.db, { status: ['running'] }).flatMap((run) =>
-    run.handle !== null && own.has(run.handle) && !ended.has(run.handle) && run.phase !== 'ask'
+    run.handle !== null && own.has(run.handle) && !ended.has(run.handle)
       ? [{ handle: run.handle, deadline: Date.parse(run.started_at) + limitMs }]
       : [],
   );

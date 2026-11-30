@@ -1195,7 +1195,7 @@ Die Session erbt den Permission-Modus und `remoteControlAtStartup` aus den Setti
 - MCP-Tool: `kind: "other"`, `name: "mcp__<server>__<tool>"`, der Server zusätzlich in `_meta.claudeCode.mcpServer.name`.
 - Optionen: `allow-once` (`allow_once`), `allow-with-updates` (`allow_always`), `reject` (`reject_once`).
 
-Die Antwort `reject` ist eine schlichte Ablehnung: Der Tool-Call unterbleibt, und der Turn geht weiter, sodass der Agent einen anderen Weg nehmen oder die Phase als `failed` melden kann. `{"outcome": "cancelled"}` dagegen bricht den Tool-Aufruf ab (»Tool use aborted«); die Backstube antwortet so nur, wenn eine Anfrage keine einmalige Option anbietet (§2.11.2).
+Die Antwort `reject` ist eine schlichte Ablehnung: Der Tool-Call unterbleibt, und der Turn geht weiter, sodass der Agent einen anderen Weg nehmen oder die Phase als `failed` melden kann. `{"outcome": "cancelled"}` dagegen bricht den Tool-Aufruf ab (»Tool use aborted«); die Backstube antwortet so nur, wenn eine Anfrage keine einmalige Option anbietet (§2.11.2). Quelle ist das Lesen des Adapter-Quelltexts in Version 0.113.0 (`dist/permissions/effects.js`), kein Probe-Lauf: Dort wird `reject` zu einer Ablehnung ohne Unterbrechung, `cancelled` zum Abbruch mit »Tool use aborted«; dass der Turn nach `reject` weitergeht, ist aus der Ablehnung ohne Unterbrechung gefolgert, nicht geprüft.
 
 ### 3.24 Vertrauen und MCP-Freigabe in frischen Worktrees
 

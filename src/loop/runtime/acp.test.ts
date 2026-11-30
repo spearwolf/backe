@@ -628,6 +628,44 @@ test('drain without a running grace period returns at once', async () => {
   await s.rt.drain();
 });
 
+/** Lebende (nicht zombifizierte) Mitglieder der Gruppe laut `ps`. */
+function liveMembers(pgid: number): number[] {
+  const out = execFileSync('ps', ['-A', '-o', 'pid=,pgid=,stat='], { encoding: 'utf8' });
+  return out
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([, g, stat]) => Number(g) === pgid && stat !== undefined && !stat.startsWith('Z'))
+    .map(([pid]) => Number(pid));
+}
+
+const DRAIN_CHILD = join(import.meta.dirname, '../../../test/helpers/acp-drain-child.ts');
+
+test.each(['own', 'foreign'])(
+  'drain keeps a real process alive until the SIGKILL of a %s group that outlives SIGTERM',
+  async (mode) => {
+    const dir = await tempDir();
+    // Ein echter Prozess: Ob die Event-Loop leer läuft, zeigen Fake Timers nicht.
+    const child = spawn(process.execPath, [DRAIN_CHILD, mode, dir], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    const [code] = (await once(child, 'close')) as [number | null];
+    const match = /^drained (\d+)$/m.exec(stdout);
+    const pgid = Number(match?.[1]);
+    if (pgid > 1) groups.push(pgid);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: '' });
+    expect(match).not.toBeNull();
+    expect(liveMembers(pgid)).toEqual([]);
+  },
+);
+
 test("a foreign handle after a restart is alive while the dead agent's child lives, and kill ends the group", async () => {
   const dir = await tempDir();
   const child = lifeline(dir, 'child');

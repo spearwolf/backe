@@ -21,8 +21,11 @@ export type FakeTurn = {
    * `sleep`: ein `sleep 3600` in der Prozessgruppe des Fake, seine PID steht im Record.
    * `sleep-inherit`: ebenso, erbt aber stdout des Fake und hält damit die Leitung zum Client offen.
    * `sleep-escape`: wie `sleep-inherit`, aber in eigener Prozessgruppe.
+   * `sleep-stubborn`: ein `sleep 3600` in der Gruppe, das `SIGTERM` ignoriert und keine Leitung
+   * zum Client hält; die Gruppe überlebt so das Ende des Fake bis zum `SIGKILL`. Seine PID steht
+   * in `childLifeline`, sobald es `SIGTERM` ignoriert; die FIFO bleibt danach nicht offen.
    */
-  child?: 'sleep' | 'sleep-inherit' | 'sleep-escape' | 'none';
+  child?: 'sleep' | 'sleep-inherit' | 'sleep-escape' | 'sleep-stubborn' | 'none';
   /**
    * FIFO (etwa aus `lifeline`), die das Kind offen hält (`sleep` als stdout, die anderen als
    * stderr); der Fake schreibt die PID des Kinds hinein. So sieht ein Test dessen Ende als Ereignis.

@@ -183,7 +183,14 @@ async function runPrompt(raw: unknown): Promise<unknown> {
       },
     });
   }
-  if (t.child !== undefined && t.child !== 'none') {
+  if (t.child === 'sleep-stubborn') {
+    // Ein ignoriertes Signal bleibt über `exec` ignoriert: `sleep` übersteht das `SIGTERM`. Mit
+    // `childLifeline` schreibt die Shell ihre PID erst nach dem `trap` hinein und schließt sie.
+    const script = 'trap "" TERM; [ -n "$0" ] && echo $$ >"$0"; exec sleep 3600';
+    const child = spawn('sh', ['-c', script, t.childLifeline ?? ''], { stdio: 'ignore' });
+    child.unref();
+    record('child', { pid: child.pid });
+  } else if (t.child !== undefined && t.child !== 'none') {
     const out = t.childLifeline === undefined ? 'ignore' : openSync(t.childLifeline, 'w');
     // `sleep` hält die Lebenslinie als stdout; die anderen erben stdout des Fake und halten sie
     // als stderr.
