@@ -9,7 +9,8 @@ export const m = catalog({
     runDescription: 'Run the Backstube for all orders; never ends by itself',
     initDescription: 'Set up the Backstube without placing an order',
     doctorDescription: 'Check the setup of the Backstube',
-    doctorFixOption: 'Install missing or outdated skills after confirmation (needs a terminal)',
+    doctorFixOption:
+      'Re-create missing or broken merge worktrees, install missing or outdated skills after confirmation (needs a terminal)',
     targetArg: 'Sprint or issue; without it the sprint of the context',
     projectFlags: '-p, --project <path>',
     projectOption: 'Order the issues of this project',
@@ -51,8 +52,17 @@ export const m = catalog({
     tickDescription: 'Run exactly one tick and show the actions it executed',
     statusDescription: 'Show the state of the Backstube',
     logDescription: 'Show the journal of an issue, newest first',
-    pauseDescription: 'Stop the Backstube from starting new work (emergency brake)',
-    resumeDescription: 'Lift the pause of the Backstube',
+    pauseDescription:
+      'Pause the merge queues and the dispatch of new work (emergency brake); with --repo only those of one repo',
+    resumeDescription:
+      'Lift the pause of the merge queues and the dispatch; with --repo only that of one repo',
+    queueDescription:
+      'Show the merge queues: running job with base and step, waiting jobs, last merge',
+    queueRepoOption: 'Only the queues of this repo',
+    noQueues: 'No merge queues',
+    queueStep: 'step',
+    queueBase: 'base',
+    lastMerge: 'last merge',
     revertDescription: 'Undo the merge of an issue through the merge queue and reopen it (on hold)',
     cascadeOption: 'Also revert the done issues that depend on it, newest merge first',
     revertQueued: (issue: string, job: number) => `Revert queued: ${issue} (job ${job})`,
@@ -60,7 +70,7 @@ export const m = catalog({
       `Done issues depend on ${issue}: ${dependents}; nothing was queued`,
     revertCascadeHint: (issue: string) =>
       `Revert them too with \`backe loop revert ${issue} --cascade\``,
-    repoOption: 'Only this repo',
+    pauseRepoOption: 'Only the merge queue and dispatch of this repo',
     notPaused: 'not paused',
     limitOption: 'Number of entries (default 50)',
     beforeOption: 'Only entries before this journal id',
@@ -105,7 +115,7 @@ export const m = catalog({
     initDescription: 'Die Backstube ohne Auftrag einrichten',
     doctorDescription: 'Die Einrichtung der Backstube prüfen',
     doctorFixOption:
-      'Fehlende oder veraltete Skills nach Bestätigung installieren (braucht ein Terminal)',
+      'Fehlende oder kaputte Merge-Worktrees neu anlegen, fehlende oder veraltete Skills nach Bestätigung installieren (braucht ein Terminal)',
     targetArg: 'Sprint oder Issue; ohne Angabe der Sprint des Kontexts',
     projectFlags: '-p, --project <pfad>',
     projectOption: 'Die Issues dieses Projekts beauftragen',
@@ -150,8 +160,17 @@ export const m = catalog({
     tickDescription: 'Genau einen Tick ausführen und seine Aktionen zeigen',
     statusDescription: 'Den Zustand der Backstube zeigen',
     logDescription: 'Das Journal eines Issues zeigen, neueste zuerst',
-    pauseDescription: 'Die Backstube keine neue Arbeit mehr beginnen lassen (Notbremse)',
-    resumeDescription: 'Die Pause der Backstube aufheben',
+    pauseDescription:
+      'Die Merge-Queues und den Dispatch neuer Arbeit pausieren (Notbremse); mit --repo nur die eines Repos',
+    resumeDescription:
+      'Die Pause der Merge-Queues und des Dispatch aufheben; mit --repo nur die eines Repos',
+    queueDescription:
+      'Die Merge-Queues zeigen: laufender Job mit Basis und Schritt, wartende Jobs, letzter Merge',
+    queueRepoOption: 'Nur die Queues dieses Repos',
+    noQueues: 'Keine Merge-Queues',
+    queueStep: 'Schritt',
+    queueBase: 'Basis',
+    lastMerge: 'letzter Merge',
     revertDescription:
       'Den Merge eines Issues über die Merge-Queue rückgängig machen und es wieder öffnen (on_hold)',
     cascadeOption:
@@ -161,7 +180,7 @@ export const m = catalog({
       `Erledigte Issues hängen an ${issue}: ${dependents}; nichts eingestellt`,
     revertCascadeHint: (issue: string) =>
       `Mit \`backe loop revert ${issue} --cascade\` auch sie rückgängig machen`,
-    repoOption: 'Nur dieses Repo',
+    pauseRepoOption: 'Nur Merge-Queue und Dispatch dieses Repos',
     notPaused: 'nicht pausiert',
     limitOption: 'Anzahl der Einträge (Default 50)',
     beforeOption: 'Nur Einträge vor dieser Journal-ID',

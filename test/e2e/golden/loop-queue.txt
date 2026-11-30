@@ -1,0 +1,10 @@
+[exit 0]
+[stdout]
+app:main
+  running: bck-aaa (issue), step verify, base fedcba987654
+  waiting: bck-bbb (issue), bck-ccc (docs)
+  last merge: bck-old, 0123456789ab (<ts>)
+lib:dev  paused
+  running: idle
+  waiting: bck-lib (issue)
+[stderr]

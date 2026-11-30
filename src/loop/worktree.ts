@@ -22,6 +22,19 @@ function tryNormalize(url: string): string | undefined {
 }
 
 /**
+ * Der Remote des Clones, dessen URL zum Repo passt: bei mehreren `origin`, sonst der erste in der
+ * Reihenfolge von `gitRemotes`; `undefined` ohne passenden.
+ */
+export async function matchingRemote(
+  clone: string,
+  canonical: string,
+): Promise<string | undefined> {
+  const wanted = tryNormalize(canonical) ?? canonical;
+  const matching = (await gitRemotes(clone)).filter((r) => tryNormalize(r.url) === wanted);
+  return (matching.find((r) => r.name === 'origin') ?? matching[0])?.name;
+}
+
+/**
  * Basis für den Worktree (backstube.md §2.5.3): mit einem Remote, dessen URL zum Repo passt, der
  * frisch geholte Remote-Stand des Ziel-Branches; sonst der lokale Branch. Mehrere passende Remotes:
  * `origin`, sonst der erste in der Reihenfolge von `gitRemotes`. Der lokale Branch des Menschen
@@ -31,15 +44,13 @@ export async function resolveBase(
   clone: string,
   repo: { canonical: string; defaultRef: string },
 ): Promise<Base> {
-  const wanted = tryNormalize(repo.canonical) ?? repo.canonical;
-  const matching = (await gitRemotes(clone)).filter((r) => tryNormalize(r.url) === wanted);
-  const remote = matching.find((r) => r.name === 'origin') ?? matching[0];
+  const remote = await matchingRemote(clone, repo.canonical);
   if (remote === undefined) return { ref: `refs/heads/${repo.defaultRef}` };
-  const ref = `refs/remotes/${remote.name}/${repo.defaultRef}`;
+  const ref = `refs/remotes/${remote}/${repo.defaultRef}`;
   // Explizite Refspec statt der konfigurierten: ein verengtes oder fehlendes `remote.<name>.fetch`
   // ließe die Basis sonst veraltet stehen.
-  await git(['fetch', remote.name, `+refs/heads/${repo.defaultRef}:${ref}`], { cwd: clone });
-  return { ref, remote: remote.name };
+  await git(['fetch', remote, `+refs/heads/${repo.defaultRef}:${ref}`], { cwd: clone });
+  return { ref, remote };
 }
 
 /** Pfade und Branches der bei `clone` registrierten Worktrees (`git worktree list --porcelain`). */

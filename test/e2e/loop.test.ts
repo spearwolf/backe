@@ -167,6 +167,90 @@ test('status text lists the running and waiting merge jobs of a queue', async ()
   );
 });
 
+/** Zwei Queues: `app:main` mit laufendem, wartenden und gemergtem Job, `lib:dev` pausiert und leer bis auf einen Job. */
+async function seedQueues(s: Setup): Promise<void> {
+  const { db } = openStateDb(s.paths.stateDb);
+  const job = (issue: string, repo = 'app', target = 'main', kind?: 'docs') =>
+    insertMergeJob(db, { issue_id: issue, repo, target, branch: issue, kind });
+  updateMergeJob(
+    db,
+    job('bck-old').id,
+    { status: 'merged', new_sha: '0123456789abcdef0123' },
+    new Date('2026-06-01T10:00:00Z'),
+  );
+  updateMergeJob(db, job('bck-aaa').id, {
+    status: 'running',
+    step: 'verify',
+    base_sha: 'fedcba9876543210fedc',
+    started_at: '2026-06-01T11:00:00.000Z',
+  });
+  job('bck-bbb');
+  job('bck-ccc', 'app', 'main', 'docs');
+  job('bck-lib', 'lib', 'dev');
+  kvSet(db, 'paused', JSON.stringify({ all: false, repos: ['lib'] }));
+  db.close();
+}
+
+test('queue lists running job with base and step, waiting jobs and the last merge', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await seedQueues(s);
+  const text = await cli(['loop', 'queue'], s);
+  expect(text.code).toBe(0);
+  await expect(transcript(text, s.names)).toMatchFileSnapshot('golden/loop-queue.txt');
+});
+
+test('queue --repo filters; --format json equals queues of status --format json', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await seedQueues(s);
+  const status = JSON.parse((await cli(['loop', 'status', '--format', 'json'], s)).stdout);
+  const all = JSON.parse((await cli(['loop', 'queue', '--format', 'json'], s)).stdout);
+  expect(all).toEqual({ queues: status.queues });
+  expect(all.queues).toHaveLength(2);
+  const lib = JSON.parse(
+    (await cli(['loop', 'queue', '--repo', 'lib', '--format', 'json'], s)).stdout,
+  );
+  expect(lib).toEqual({ queues: status.queues.filter((q: { repo: string }) => q.repo === 'lib') });
+  const text = await cli(['loop', 'queue', '--repo', 'lib'], s);
+  expect(text.stdout).toContain('lib:dev');
+  expect(text.stdout).not.toContain('app:main');
+});
+
+test('queue without queues says so, in en and de', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  expect((await cli(['loop', 'queue'], s)).stdout).toBe('No merge queues\n');
+  const de = await cli(['loop', 'queue'], { ...s, env: { ...s.env, BACKE_LANG: 'de' } });
+  expect(de.stdout).toBe('Keine Merge-Queues\n');
+});
+
+test('queue in de names the parts of a queue', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await seedQueues(s);
+  const de = await cli(['loop', 'queue', '--repo', 'app'], {
+    ...s,
+    env: { ...s.env, BACKE_LANG: 'de' },
+  });
+  expect(de.stdout).toContain('läuft');
+  expect(de.stdout).toContain('wartend');
+  expect(de.stdout).toContain('letzter Merge');
+});
+
+test('pause and resume say that they cover the merge queues and the dispatch', async () => {
+  const s = await setup();
+  for (const name of ['pause', 'resume']) {
+    const en = (await cli(['loop', name, '--help'], s)).stdout;
+    expect(en).toMatch(/merge queues/i);
+    expect(en).toMatch(/dispatch/i);
+    const de = (await cli(['loop', name, '--help'], { ...s, env: { ...s.env, BACKE_LANG: 'de' } }))
+      .stdout;
+    expect(de).toMatch(/Merge-Queues/);
+    expect(de).toMatch(/Dispatch/);
+  }
+});
+
 test('plan shows a claim by rule 3.2 for a ready issue in a sprint order', async () => {
   const s = await setup();
   await writeConfig(s);

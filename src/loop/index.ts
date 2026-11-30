@@ -26,6 +26,7 @@ export {
   readJournalSince,
   readLoopInstance,
   readLoopState,
+  readQueues,
 } from './read-model.ts';
 export { type RevertInput, type RevertResult, requestRevert } from './revert.ts';
 export { tickOnce } from './run-loop.ts';
