@@ -205,7 +205,7 @@ test('tick runs once; log lists the start that follows the claim and fails when 
     'start_phase',
     '3.2',
     'failed',
-    expect.stringMatching(/could not be started.*»fake«.*ENOENT/),
+    expect.stringMatching(/could not be started.*»fake«.*: <spawn error>/),
   ]);
   const events = JSON.parse((await cli(['loop', 'log', id, '--limit', '1', '--json'], s)).stdout);
   expect(events.events).toHaveLength(1);
