@@ -223,3 +223,44 @@ export function dispatchPaused(s: LoopSnapshot, issue: Issue, p: PlanContext): b
   const repo = repoOf(issue, orderOf(s, issue.id as string), p.cfg, p.workflows);
   return repo !== undefined && s.paused.repos.includes(repo);
 }
+
+/**
+ * Das Repo, dessen Clone die Session des Issues direkt nutzt: der Workflow des Issues hat
+ * `cwd: repo` und ein Haupt-Repo (`backstube.md §2.5.3`, Modus `repo`). Sonst `undefined`.
+ */
+function cloneRepoOf(
+  s: LoopSnapshot,
+  issue: Issue,
+  p: Pick<PlanContext, 'cfg' | 'workflows'>,
+): string | undefined {
+  const order = orderOf(s, issue.id as string);
+  const workflow = pickWorkflow(backstubeView(issue), order, p.cfg).workflow;
+  if (p.workflows.get(workflow)?.cwd !== 'repo') return undefined;
+  return repoOf(issue, order, p.cfg, p.workflows);
+}
+
+/**
+ * Belegt eine andere Session im Modus `repo` schon den Clone, den dieses Issue bräuchte? Weil dort
+ * auch der Mensch arbeitet, läuft je Repo höchstens eine solche Session (`backstube.md §2.5.3`).
+ * Ein anderes Issue desselben Haupt-Repos mit lebender Session oder mit einem in diesem Tick
+ * geplanten Start belegt ihn, sofern beide Workflows `cwd: repo` haben. Ein Issue ohne Repo oder
+ * mit anderem Modus ist nie betroffen.
+ */
+export function repoModeBusy(
+  s: LoopSnapshot,
+  issue: Issue,
+  p: Pick<PlanContext, 'cfg' | 'workflows' | 'planned'>,
+): boolean {
+  const repo = cloneRepoOf(s, issue, p);
+  if (repo === undefined) return false;
+  const others = new Set(sessions(s).map((r) => r.issue_id));
+  for (const a of p.planned) {
+    if (a.kind === 'start_phase' || a.kind === 'restart') others.add(a.issue);
+  }
+  others.delete(issue.id as string);
+  for (const id of others) {
+    const other = s.issues.get(id);
+    if (other !== undefined && cloneRepoOf(s, other, p) === repo) return true;
+  }
+  return false;
+}

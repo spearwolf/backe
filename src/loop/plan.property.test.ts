@@ -1,8 +1,15 @@
 import fc from 'fast-check';
-import { arbPlanCase, planCtx } from '../../test/helpers/loop-arbitraries.ts';
+import {
+  arbPlanCase,
+  held,
+  planConfig,
+  planCtx,
+  run,
+  snapshot,
+} from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { OPEN_JOB } from './db/tables.ts';
+import { OPEN_JOB, type RunRow } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
@@ -159,6 +166,67 @@ describe('planTick properties', () => {
         for (const a of actions) expect(typeof a.rule).toBe('string');
         expect(planTick(snapshot, planCtx(cfg))).toEqual(actions);
       }),
+    );
+  });
+});
+
+/**
+ * Task-Issues (`cwd: repo`) in 1 bis 3 Repos, jedes von einem eigenen Slot gehalten. Je Repo hat
+ * höchstens eins eine lebende Session: Das hält die Eingabe ein, der Planer darf es nicht brechen.
+ */
+const arbRepoModeCase = fc
+  .record({
+    repos: fc.integer({ min: 1, max: 3 }),
+    issues: fc.array(
+      fc.record({
+        repo: fc.integer({ min: 0, max: 2 }),
+        live: fc.boolean(),
+        withRepo: fc.integer({ min: 0, max: 7 }).map((n) => n !== 0),
+      }),
+      { minLength: 2, maxLength: 3 },
+    ),
+  })
+  .map(({ repos, issues: specs }) => {
+    const slots = ['bs-w1', 'bs-w2', 'bs-w3'];
+    const cfg = planConfig({ slots });
+    const ids = ['bck-0000a', 'bck-0000b', 'bck-0000c'];
+    const withSession = new Set<string>();
+    const issues: Issue[] = [];
+    const runs: RunRow[] = [];
+    specs.forEach((spec, n) => {
+      const repo = `repo${spec.repo % repos}`;
+      const id = ids[n] as string;
+      const lives = spec.live && !withSession.has(repo);
+      if (lives) withSession.add(repo);
+      const props: Record<string, string> = {
+        workflow: 'task',
+        ...(spec.withRepo ? { repo } : {}),
+      };
+      issues.push(
+        held(id, lives ? { ...props, status: 'running' } : props, { assignee: slots[n] as string }),
+      );
+      if (lives) runs.push(run(id, { phase: 'run', slot: slots[n] as string }));
+    });
+    return { snapshot: snapshot({ issues, runs }), cfg };
+  });
+
+describe('mode repo property', () => {
+  test('per repo at most one session with cwd repo, live sessions and planned starts together', () => {
+    fc.assert(
+      fc.property(arbRepoModeCase, ({ snapshot: s, cfg }) => {
+        const workflows = resolveWorkflows(cfg);
+        const clones = new Map<string, number>();
+        const add = (id: string) => {
+          const issue = s.issues.get(id) as Issue;
+          const repo = repoOf(issue);
+          if (repo === undefined || workflows.get('task')?.cwd !== 'repo') return;
+          clones.set(repo, (clones.get(repo) ?? 0) + 1);
+        };
+        for (const r of sessions(s)) add(r.issue_id);
+        for (const a of starts(planTick(s, planCtx(cfg)))) add(a.issue);
+        for (const n of clones.values()) expect(n).toBeLessThanOrEqual(1);
+      }),
+      { numRuns: 500 },
     );
   });
 });

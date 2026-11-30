@@ -915,6 +915,38 @@ describe('claim', () => {
   });
 });
 
+describe('claim in mode repo', () => {
+  test('a repo with a session gets no start after the claim; the issue stays claimed', async () => {
+    f.db.close();
+    f = await loopFixture({ slots: ['bs-w1', 'bs-w2'], script: () => ({ kind: 'hang' }) });
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const props = [TASK, 'backstube.repo=webapp'];
+    const first = await f.issue({ title: 'one', state: 'todo', sprints: ['s1'], props });
+    const second = await f.issue({ title: 'two', state: 'todo', sprints: ['s1'], props });
+    f.order('sprint', 's1');
+    const d = deps({
+      workdirs: {
+        prepare: async () => ({ cwd: '/x', addDirs: [], repo: 'webapp' }),
+        cleanup: async () => {},
+        traces: async () => ({ dirs: new Set(), branches: new Set() }),
+      },
+    });
+
+    await runAll(await plan(d), d);
+
+    // Welches der beiden Issues der Claim zuerst bekommt, entscheidet der Rang, nicht der Test.
+    expect(f.runtime.spawned).toHaveLength(1);
+    expect(f.runtime.spawned[0]?.slot).toBe('bs-w1');
+    const started = f.runtime.spawned[0]?.issue as string;
+    expect([first, second]).toContain(started);
+    expect(statuses('claim')).toEqual(['started', 'succeeded', 'started', 'succeeded']);
+    expect(statuses('start_phase')).toEqual(['started', 'succeeded']);
+    const waiting = await seen('backstube', started === first ? second : first);
+    expect(waiting.assignee).toBe('bs-w2');
+    expect(waiting.state).toBe('in_progress');
+  });
+});
+
 describe('escalate', () => {
   test('creates a decision for the human and blocks the issue on it, assignee unchanged', async () => {
     const owner = await f.b.context();

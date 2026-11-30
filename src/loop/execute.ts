@@ -48,9 +48,9 @@ import { type JournalEntry, journaled, Skipped } from './journal.ts';
 import type { LoopPaths } from './paths.ts';
 import { spawnEnv, startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
-import { startFlags } from './rules/shared.ts';
+import { repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
-import type { SnapshotDeps } from './snapshot.ts';
+import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
 import type { Prepared, Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -577,7 +577,7 @@ async function claim(
     if (hit === undefined) continue;
     deps.hooks?.crashPoint?.(a, 'claimed');
     await syncNow(await deps.as('backstube'), deps.sync);
-    const next = hit.fresh ? startAfterClaim(hit.issue, order, a.slot, deps) : undefined;
+    const next = hit.fresh ? await startAfterClaim(hit.issue, order, a.slot, deps) : undefined;
     return { order: id, issue: hit.issue.id, ...(next === undefined ? {} : { next }) };
   }
   return new Skipped('no_candidate');
@@ -672,18 +672,27 @@ async function issueCandidates(
   return ready.includes(root) ? [root, ...ready.filter((id) => id !== root)] : ready;
 }
 
-/** Was nach einem neuen Claim im selben Tick folgt: der Start als Slot, ein Hold oder nichts. */
-function startAfterClaim(
+/**
+ * Was nach einem neuen Claim im selben Tick folgt: der Start als Slot, ein Hold oder nichts.
+ * Belegt im Modus `repo` schon eine andere Session das Repo, folgt nichts; das Issue bleibt
+ * geclaimt, und Regel 3.1 startet es in einem späteren Tick (`backstube.md §2.5.3`). Die Starts
+ * dieses Ticks stehen schon als Runs in der DB, der frische Snapshot kennt sie.
+ */
+async function startAfterClaim(
   issue: Issue,
   order: OrderRow,
   slot: string,
   deps: EngineDeps,
-): Action | undefined {
+): Promise<Action | undefined> {
   const plan = resolveStart(issue, order, deps.cfg, deps.workflows);
   if ('hold' in plan) {
     return { rule: '3.2', kind: 'hold', issue: issue.id, reason: holdText(plan.hold) };
   }
   if (plan.phase.role !== 'slot') return undefined;
+  const snapshot = await buildSnapshot(deps, deps.tick);
+  if (repoModeBusy(snapshot, issue, { cfg: deps.cfg, workflows: deps.workflows, planned: [] })) {
+    return undefined;
+  }
   const runs = listRuns(deps.db, { issues: [issue.id] });
   return {
     rule: '3.2',
