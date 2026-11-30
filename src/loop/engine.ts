@@ -88,6 +88,11 @@ export type EngineInput = {
    * dieser Prozess (`defaultBackeCommand`).
    */
   backeCommand?: string[];
+  /**
+   * Wird mit der fertigen Engine gerufen, bevor `startEngine` zurückkehrt: Die Runtimes entstehen
+   * vor der Engine, ihr `report` braucht `engine.runtimeEvent` als nachgereichte Senke.
+   */
+  onEngine?: (engine: Engine) => void;
 };
 
 export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock' | 'backeCommand'> & {
@@ -377,7 +382,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   const inflight = new Set<Promise<TickResult>>();
   let stopped = false;
   let closed = false;
-  return {
+  const engine: Engine = {
     deps,
     tick() {
       if (stopped) return Promise.resolve({ tick: deps.tick, actions: [], again: false });
@@ -423,6 +428,8 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
       if (!closed) journalRuntimeEvent(deps, e);
     },
   };
+  input.onEngine?.(engine);
+  return engine;
 }
 
 /**

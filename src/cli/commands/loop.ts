@@ -416,13 +416,14 @@ export function loopCommands(program: Command, rt: Runtime): void {
       action(
         rt,
         async (env, ref: string | undefined, opts: StartOpts) => {
-          const { startOrder, holdText } = await loadLoop();
+          const { startOrder, holdText, engineRuntimes } = await loadLoop();
           const args = orderArgs(ref, opts);
           const { ctx, input } = await engineInput(env);
+          const runtimes = await engineRuntimes(input);
           const outcome = await withAbort((signal) =>
             startOrder({
               ...input,
-              runtimes: {},
+              ...runtimes,
               ctx,
               args,
               dryRun: opts.dryRun === true,
@@ -460,10 +461,11 @@ export function loopCommands(program: Command, rt: Runtime): void {
     action(
       rt,
       async (env) => {
-        const { runService } = await loadLoop();
+        const { runService, engineRuntimes } = await loadLoop();
         const { input } = await engineInput(env);
+        const runtimes = await engineRuntimes(input);
         await withAbort((signal) =>
-          runService({ ...input, runtimes: {}, ui: { showTick: (r) => showTick(env, r) }, signal }),
+          runService({ ...input, ...runtimes, ui: { showTick: (r) => showTick(env, r) }, signal }),
         );
       },
       { statusLine: () => false },
@@ -539,9 +541,9 @@ export function loopCommands(program: Command, rt: Runtime): void {
     action(
       rt,
       async (env) => {
-        const { startEngine } = await loadLoop();
+        const { startEngine, engineRuntimes } = await loadLoop();
         const { input } = await engineInput(env);
-        const engine = await startEngine({ ...input, runtimes: {} });
+        const engine = await startEngine({ ...input, ...(await engineRuntimes(input)) });
         try {
           actionsOut(env, (await engine.tick()).actions);
         } finally {

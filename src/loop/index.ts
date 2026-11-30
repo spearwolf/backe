@@ -27,6 +27,7 @@ export {
   readLoopInstance,
   readLoopState,
 } from './read-model.ts';
+export { engineRuntimes, type LoopRuntimesInput, loopRuntimes } from './runtimes.ts';
 export { runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 export {
   type LoopHooks,

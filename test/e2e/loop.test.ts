@@ -181,7 +181,7 @@ test('plan under the emergency brake claims nothing and says why, in en and de',
   expect((await cli(['loop', 'plan'], s)).stdout).toBe('3.2  claim  bs-w1  orders 1\n');
 });
 
-test('tick runs once; log lists the start that follows the claim and fails without a runtime', async () => {
+test('tick runs once; log lists the start that follows the claim and fails when the agent cannot be started', async () => {
   const s = await setup();
   await writeConfig(s);
   const id = await readyIssue(s);
@@ -199,12 +199,13 @@ test('tick runs once; log lists the start that follows the claim and fails witho
   // Der Claim kennt sein Issue erst nach dem Zuschlag: nur seine Abschlusszeile trägt es.
   expect(rows).toContainEqual(['<ts>', 'claim', '3.2', 'succeeded']);
   expect(rows).toContainEqual(['<ts>', 'start_phase', '3.2', 'started']);
+  // Die Runtime `acp` ist verdrahtet; das Kommando `fake` gibt es nicht, der Start scheitert dort.
   expect(rows).toContainEqual([
     '<ts>',
     'start_phase',
     '3.2',
     'failed',
-    "No runtime available for harness 'fake'",
+    expect.stringMatching(/could not be started.*»fake«.*ENOENT/),
   ]);
   const events = JSON.parse((await cli(['loop', 'log', id, '--limit', '1', '--json'], s)).stdout);
   expect(events.events).toHaveLength(1);
