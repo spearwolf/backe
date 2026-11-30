@@ -10,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Homes } from '../../context/paths.ts';
 import { BackeError } from '../../core/errors.ts';
 import { git } from '../../git/exec.ts';
+import { headState } from '../../git/repo.ts';
 import type { LoopConfig } from '../config.ts';
 import { kvGet, kvSet } from '../db/tables.ts';
 import { isMissing } from '../fs-errors.ts';
@@ -55,9 +56,10 @@ async function isLockedWorktree(clone: string, path: string): Promise<boolean> {
 
 /**
  * Setzt den Merge-Worktree auf `baseSha` zurück und räumt Unversioniertes ab, ausgenommen `keep`
- * (je Eintrag genau ein `-e <eintrag>`, unverändert). Fehlt der Worktree, ist er gesperrt oder
- * scheitert der Reset, wird er entfernt und neu angelegt (`git worktree add --detach`); scheitert
- * auch das, wirft die Funktion `unexpected`.
+ * (je Eintrag genau ein `-e <eintrag>`, unverändert). Fehlt der Worktree, ist er gesperrt, steht
+ * darin noch eine abgebrochene Operation (Rebase, Merge, Revert, Cherry-Pick) oder scheitert der
+ * Reset, wird er entfernt und neu angelegt (`git worktree add --detach`); scheitert auch das, wirft
+ * die Funktion `unexpected`.
  *
  * `recreated` ist `true`, wenn der Worktree neu angelegt wurde: Alles darin, auch die `keep`-Caches,
  * ist dann weg. Der Aufrufer löscht in dem Fall `prepare_hash:<repo>`, damit `prepareIfChanged`
@@ -72,6 +74,9 @@ export async function resetMergeWorktree(i: {
   const path = resolve(i.path);
   if ((await exists(path)) && !(await isLockedWorktree(i.clone, path))) {
     try {
+      // Den Rest eines abgebrochenen Rebase, Merge, Revert oder Cherry-Pick (`rebase-merge/` u. a.)
+      // lässt `reset --hard` stehen, und jeder spätere Schritt scheiterte daran: neu anlegen.
+      if ((await headState(path)).operation !== undefined) throw new Error('operation in progress');
       await git(['reset', '--hard', i.baseSha], { cwd: path });
       await git(['clean', '-ffdx', ...i.keep.flatMap((e) => ['-e', e])], { cwd: path });
       return { recreated: false };

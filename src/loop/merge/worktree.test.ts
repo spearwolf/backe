@@ -7,6 +7,7 @@ import { bareRemoteRepo, revParse } from '../../../test/helpers/git.ts';
 import type { Homes } from '../../context/paths.ts';
 import { BackeError } from '../../core/errors.ts';
 import { git } from '../../git/exec.ts';
+import { headState } from '../../git/repo.ts';
 import { LoopConfigSchema } from '../config.ts';
 import { openMemoryStateDb } from '../db/open.ts';
 import { kvGet, kvSet } from '../db/tables.ts';
@@ -110,6 +111,35 @@ describe('resetMergeWorktree', () => {
 
     expect(r).toEqual({ recreated: true });
     expect(await revParse(t.path, 'HEAD')).toBe(t.sha);
+  });
+
+  it.each([
+    ['ein abgebrochener Rebase', ['rebase', 'side']],
+    ['ein abgebrochener Revert', ['revert', '--no-edit', 'side']],
+    ['ein abgebrochener Cherry-Pick', ['cherry-pick', 'side']],
+  ])('recreates after %s, which a hard reset leaves behind', async (_name, args) => {
+    const t = await setup();
+    await resetMergeWorktree({ ...t, baseSha: t.sha, keep: [] });
+    const g = (...a: string[]) => git(a, { cwd: t.path, env: t.env, okExitCodes: [1] });
+    // `side` ändert `a` gegen die Spitze des Worktrees: Der Schritt bleibt im Konflikt stehen.
+    await g('checkout', '-q', '-b', 'side');
+    await writeFile(join(t.path, 'a'), 'side\n');
+    await g('commit', '-q', '-am', 'side');
+    await g('checkout', '-q', '--detach', t.sha);
+    await writeFile(join(t.path, 'a'), 'merge\n');
+    await g('commit', '-q', '-am', 'merge');
+    if (args[0] === 'revert') {
+      await writeFile(join(t.path, 'a'), 'later\n');
+      await g('commit', '-q', '-am', 'later');
+    }
+    expect((await g(...args)).exitCode).toBe(1);
+    expect((await headState(t.path)).operation).toBeDefined();
+
+    const r = await resetMergeWorktree({ ...t, baseSha: t.sha, keep: [] });
+
+    expect(r).toEqual({ recreated: true });
+    expect(await headState(t.path)).toMatchObject({ operation: undefined, head: t.sha });
+    expect((await git(['status', '--porcelain'], { cwd: t.path })).stdout).toBe('');
   });
 
   it('throws unexpected when even the recreation fails', async () => {

@@ -555,7 +555,7 @@ git worktree add --detach <worktrees>/<repo>/_merge <basis>
 - **Caches bleiben:** Vor jedem Job setzt die Backstube den Merge-Worktree hart zurück (`git reset --hard <baseSha>`, dann `git clean -ffdx` mit je einem `-e <muster>` für jeden Eintrag aus `repos.<name>.keep`). Die Einträge gehen unverändert an Git und haben dessen Ignore-Semantik: `node_modules` schützt jedes Verzeichnis dieses Namens, auch `packages/web/node_modules`, `/node_modules` nur das an der Wurzel. `node_modules` und Build-Caches überleben so von Job zu Job.
 - **Vorbereitung nur bei Bedarf:** `repos.<name>.prepare.run` läuft, wenn sich eine Datei aus `when_changed` oder die Kommandoliste `prepare.run` selbst gegenüber dem letzten Lauf geändert hat, beim ersten Job und nach jedem Wegwerfen der Caches. Der Hash über Kommandos und Dateien steht in SQLite.
 - **Isolation:** Der Merge-Worktree hat einen eigenen Port-Bereich (§2.12) und läuft nie gleichzeitig mit einem zweiten Job derselben Queue.
-- **Wegwerfbar:** `backe loop doctor --fix` und jeder Job, dessen Reset scheitert, entfernen den Merge-Worktree und legen ihn neu an.
+- **Wegwerfbar:** `backe loop doctor --fix` und jeder Job, dessen Reset scheitert oder der im Merge-Worktree den Rest einer abgebrochenen Operation findet (Rebase, Merge, Revert, Cherry-Pick, die `git reset --hard` stehen lässt), entfernen den Merge-Worktree und legen ihn neu an.
 
 #### 2.6.3 Merge-Queue
 
