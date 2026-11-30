@@ -22,7 +22,9 @@ import {
  * Worker schon weitergesetzt hat, nach `failed` oder `stalled` mit Restbudget dieselbe. Eine
  * Phase mit `role: reviewer` läuft als `cfg.reviewer`, sofern der frei ist; jede Identität trägt
  * eine Session (§2.2). Die Merge-Phase stellt einen Job ein, sofern keiner offen ist und keine
- * `integrate`-Runde aus dem jüngsten Job ansteht (`pendingFailure`).
+ * `integrate`-Runde aus dem jüngsten Job ansteht (`pendingFailure`). Steht ein gehaltenes Issue
+ * ohne Session auf `waiting`, hat der Mensch es selbst fortgesetzt (`resume`, Regel 2.5 plant das
+ * nicht): Die Phase startet ohne Fehlversuch.
  *
  * Steht eine an und erkennt Regel 2.4 an ihr nichts (oder hat sie schon eskaliert und der Mensch
  * hat geantwortet), startet die `integrate`-Runde im Slot des Assignees (`start_integrate`,
@@ -42,7 +44,7 @@ export const continuePhases: Rule = (s, p) => {
   for (const [id, issue] of heldCandidates(s, p)) {
     if (hasSession(s, id) || dispatchPaused(s, issue, p)) continue;
     const view = backstubeView(issue);
-    if (view.status === 'running' || view.status === 'waiting') continue;
+    if (view.status === 'running') continue;
     const failed = view.status === 'failed' || view.status === 'stalled';
     if (failed && view.attempts >= p.cfg.limits.attempts) continue;
     const plan = resolveStart(issue, orderOf(s, id), p.cfg, p.workflows);

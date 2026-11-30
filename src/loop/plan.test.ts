@@ -643,9 +643,8 @@ describe('2.7 timeout', () => {
     ]);
   });
 
-  test('a younger session and an ask session never stall', () => {
+  test('a younger session never stalls', () => {
     expect(forIssue(plan(s('build'), cfg(31)), A)).toEqual([]);
-    expect(forIssue(plan(s('ask'), cfg(30)), A)).toEqual([]);
   });
 });
 
@@ -903,12 +902,24 @@ describe('3.1 continue', () => {
     ]);
   });
 
-  test.each([
-    ['waiting', {}],
-    ['done', { skip: true }],
-  ] as const)('status %s %o → nothing', (status, extra) => {
-    const i = held(A, { status, phase: 'build', ...extra });
+  test('status done with skip → nothing', () => {
+    const i = held(A, { status: 'done', phase: 'build', skip: true });
     expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([]);
+  });
+
+  test('status waiting on an in_progress issue without a run: the human resumed it, the phase restarts without an attempt', () => {
+    const i = held(A, { status: 'waiting', phase: 'build', attempts: 0 });
+    const r = run(A, { phase: 'build', status: 'waiting', handle: 'h' });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        slot: 'bs-w1',
+        plan: { phase: { name: 'build' } },
+        resetAttempts: false,
+        bumpRound: false,
+      },
+    ]);
   });
 
   test('the order of the issue picks the workflow', () => {
@@ -1037,6 +1048,30 @@ describe('3.2 claim', () => {
     const i = issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: ['bck-0000x'] });
     const actions = plan(snapshot({ issues: [i], unblockable: [A] }));
     expect(claims(actions).map((c) => c.kind === 'claim' && c.slot)).toEqual(['bs-w2']);
+  });
+
+  test('a slot holding a self-resumed waiting in_progress issue without session claims nothing', () => {
+    const i = issue(A, {
+      state: 'in_progress',
+      assignee: 'bs-w1',
+      bs: { status: 'waiting', phase: 'build' },
+    });
+    const actions = plan(snapshot({ issues: [i], live: [] }));
+    expect(claims(actions).map((c) => c.kind === 'claim' && c.slot)).toEqual(['bs-w2']);
+  });
+
+  test('a waiting issue on blocked frees its own slot: the slot claims new work', () => {
+    const i = issue(A, {
+      state: 'blocked',
+      assignee: 'bs-w1',
+      blocked_by: ['bck-0000x'],
+      bs: { status: 'waiting', phase: 'build' },
+    });
+    const s = snapshot({
+      issues: [i],
+      blockers: [issue('bck-0000x', { state: 'todo', creator: 'backstube' })],
+    });
+    expect(claims(plan(s)).map((c) => c.kind === 'claim' && c.slot)).toContain('bs-w1');
   });
 
   test('the resumed slot is not claimed for new work in the same tick', () => {

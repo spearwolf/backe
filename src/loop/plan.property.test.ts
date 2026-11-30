@@ -100,7 +100,7 @@ describe('planTick properties', () => {
     );
   });
 
-  test('every held in_progress issue without session and not waiting gets an action', () => {
+  test('every held in_progress issue without session gets an action', () => {
     fc.assert(
       fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
         const actions = planTick(snapshot, planCtx(cfg));
@@ -109,7 +109,7 @@ describe('planTick properties', () => {
         for (const [id, issue] of snapshot.issues) {
           const view = backstubeView(issue);
           if (issue.state !== 'in_progress' || !cfg.slots.includes(issue.assignee ?? '')) continue;
-          if (withSession.has(id) || view.status === 'waiting' || view.skip) continue;
+          if (withSession.has(id) || view.skip) continue;
           // Die Pause hält den Dispatch an; laufen kann nur, was Reconcile ohnehin tut.
           if (dispatchPaused(snapshot, issue)) continue;
           // Die Identität, die das Issue bräuchte, ist belegt: Es wartet auf den nächsten Tick.
