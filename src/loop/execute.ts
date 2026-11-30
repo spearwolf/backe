@@ -75,6 +75,8 @@ import {
   type JobPoint,
   runMergeJob,
 } from './merge/runner.ts';
+import { m as notifyText } from './notify.messages.ts';
+import type { Notice, Notifier } from './notify.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
@@ -132,6 +134,8 @@ export type EngineDeps = SnapshotDeps & {
   };
   /** Abhängigkeiten der Sync-Runden von Claim und Slot-Sync. */
   sync?: ClaimDeps;
+  /** Meldungen an den Menschen (`backstube.md §2.3.4`); wirft nie. */
+  notify: Notifier;
   /** Wie die Sessions `backe mcp` starten (`backstube.md §2.11.3`). */
   backe: BackeLaunch;
 };
@@ -196,10 +200,22 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'stall':
       await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       closeRun(deps, a.run, 'stalled');
-      return writeProps(deps, a, {
+      await writeProps(deps, a, {
         'backstube.attempts': a.attempts,
         'backstube.status': 'stalled',
       });
+      await tell(deps, {
+        event: 'stalled',
+        rule: a.rule,
+        issue: a.issue,
+        ...(a.order === undefined ? {} : { order: a.order }),
+        text: notifyText.stalled(
+          a.issue,
+          (await readIssue(deps, a.issue)).title,
+          getRun(deps.db, a.run)?.phase ?? '',
+        ),
+      });
+      return undefined;
     case 'sync_slot':
       await syncNow(await deps.as(a.slot), deps.sync);
       return undefined;
@@ -286,7 +302,9 @@ async function escalate(
   const limit = limitOf(deps, a.reason);
   const attachments =
     a.failure === undefined ? undefined : failureAttachments(deps, a.issue, a.failure);
+  let title = '';
   const refs = await writeIssue(deps, a, (issue) => {
+    title = issue.title;
     const decision: OpOf<'issue.create'> = {
       op: 'issue.create',
       ref: '$e1',
@@ -318,7 +336,23 @@ async function escalate(
   if (a.failure !== undefined) {
     kvSet(deps.db, `${FAILURE_ESCALATED_PREFIX}${a.failure}`, refs.$e1 ?? '');
   }
+  await tell(deps, {
+    event: 'escalated',
+    rule: a.rule,
+    issue: a.issue,
+    ...(a.order === undefined ? {} : { order: a.order }),
+    text: notifyText.escalated(a.issue, title, a.reason),
+  });
   return { decision: refs.$e1 };
+}
+
+/** Meldet dem Menschen; was auch schiefgeht, die Aktion bleibt, wie sie ist (§2.3.4). */
+async function tell(deps: EngineDeps, notice: Notice): Promise<void> {
+  try {
+    await deps.notify(notice);
+  } catch {
+    // Der Notifier journalt seine Fehler selbst; ein Wurf hält die Schleife nie auf.
+  }
 }
 
 // --- integrate --------------------------------------------------------------------------------

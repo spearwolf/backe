@@ -1,6 +1,6 @@
 import type { Action, Rule } from '../actions.ts';
 import { backstubeView } from '../workflows.ts';
-import { sessions } from './shared.ts';
+import { orderOf, sessions } from './shared.ts';
 
 const MINUTE_MS = 60_000;
 
@@ -17,6 +17,7 @@ export const timeout: Rule = (s, p) => {
     const issue = s.issues.get(r.issue_id);
     if (issue === undefined) continue;
     if (Date.parse(r.started_at) + limit > p.now.getTime()) continue;
+    const order = orderOf(s, r.issue_id)?.id;
     out.push({
       rule: '2.7',
       kind: 'stall',
@@ -24,6 +25,7 @@ export const timeout: Rule = (s, p) => {
       run: r.id,
       handle: r.handle,
       attempts: backstubeView(issue).attempts + 1,
+      ...(order === undefined ? {} : { order }),
     });
   }
   return out;

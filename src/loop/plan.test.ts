@@ -185,7 +185,7 @@ describe('2.2 phase ended', () => {
         runStatus: 'failed',
         attempts: 2,
       },
-      { rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2 },
+      { rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2, order: 1 },
     ]);
     const dead = snapshot({ issues: [i], runs: [run(A)], live: [] });
     expect(kinds(forIssue(plan(dead), A))).toEqual(['close_run', 'escalate']);
@@ -441,7 +441,9 @@ describe('2.4 budget', () => {
     const i = held(A, { status: 'failed', phase: 'build', attempts: 2 });
     expect(
       forIssue(plan(snapshot({ issues: [i], runs: [run(A, { status: 'failed' })] })), A),
-    ).toEqual([{ rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2 }]);
+    ).toEqual([
+      { rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2, order: 1 },
+    ]);
   });
 
   test('stalled with exhausted attempts → escalate', () => {
@@ -453,7 +455,7 @@ describe('2.4 budget', () => {
     const i = held(A, { status: 'running', phase: 'build', attempts: 1 });
     expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([
       { rule: '2.3', kind: 'book_crash', issue: A, attempts: 2 },
-      { rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2 },
+      { rule: '2.4', kind: 'escalate', issue: A, reason: 'attempts', count: 2, order: 1 },
     ]);
   });
 
@@ -468,7 +470,7 @@ describe('2.4 budget', () => {
 
   test('the rejection that would raise round to review_rounds escalates instead of a build', () => {
     expect(forIssue(plan(afterChanges(2)), A)).toEqual([
-      { rule: '2.4', kind: 'escalate', issue: A, reason: 'review_rounds', count: 3 },
+      { rule: '2.4', kind: 'escalate', issue: A, reason: 'review_rounds', count: 3, order: 1 },
     ]);
   });
 
@@ -561,6 +563,7 @@ describe('2.7 timeout', () => {
         run: 'bs-bck-0000a-build-1',
         handle: 'h-bck-0000a',
         attempts: 2,
+        order: 1,
       },
     ]);
   });

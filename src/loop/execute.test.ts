@@ -38,6 +38,7 @@ import {
 } from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
+import type { Notice } from './notify.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
@@ -1121,6 +1122,65 @@ describe('escalate', () => {
     expect(JSON.parse(done?.payload_json ?? '')).toEqual({ decision: decisionId });
   });
 
+  describe('notification', () => {
+    const recording = () => {
+      const notices: Notice[] = [];
+      return { notices, notify: async (n: Notice) => void notices.push(n) };
+    };
+
+    test('escalate notifies escalated once after the batch', async () => {
+      const id = await heldIssue();
+      const r = recording();
+
+      await executeAction(
+        { rule: '2.4', kind: 'escalate', issue: id, reason: 'attempts', count: 2, order: 5 },
+        deps({ notify: r.notify }),
+      );
+
+      expect((await seen('backstube', id)).state).toBe('blocked');
+      expect(r.notices).toEqual([
+        { event: 'escalated', rule: '2.4', issue: id, order: 5, text: expect.stringContaining(id) },
+      ]);
+    });
+
+    test('an escalate whose batch fails notifies nothing', async () => {
+      const id = await heldIssue();
+      const r = recording();
+
+      const ok = await executeAction(
+        {
+          rule: '2.4',
+          kind: 'escalate',
+          issue: id,
+          reason: 'attempts',
+          count: 2,
+          expect: { state: 'blocked', attempts: 0, round: 0 },
+        },
+        deps({ notify: r.notify }),
+      );
+
+      expect(ok).toBe(false);
+      expect(r.notices).toEqual([]);
+    });
+
+    test('a failing notify does not fail the action', async () => {
+      const id = await heldIssue();
+      const d = deps({
+        notify: async () => {
+          throw new Error('boom');
+        },
+      });
+
+      const ok = await executeAction(
+        { rule: '2.4', kind: 'escalate', issue: id, reason: 'attempts', count: 2 },
+        d,
+      );
+
+      expect(ok).toBe(true);
+      expect((await seen('backstube', id)).state).toBe('blocked');
+    });
+  });
+
   test('review_rounds names the round limit in the comment', async () => {
     const id = await heldIssue();
 
@@ -1655,6 +1715,35 @@ describe('run bookkeeping', () => {
       'backstube.status': 'stalled',
       'backstube.attempts': 1,
     });
+  });
+
+  test('stall notifies stalled with issue, order and phase', async () => {
+    const id = await heldIssue(['backstube.status=running']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle = await f.runtime.spawn({
+      run: 'y',
+      issue: id,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'worktree',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+    const r = runRow(id, { handle });
+    const notices: Notice[] = [];
+
+    await executeAction(
+      { rule: '2.7', kind: 'stall', issue: id, run: r.id, handle, attempts: 1, order: 2 },
+      deps({ notify: async (n) => void notices.push(n) }),
+    );
+
+    expect(notices).toMatchObject([{ event: 'stalled', rule: '2.7', issue: id, order: 2 }]);
+    expect(notices[0]?.text).toContain(id);
   });
 
   test('a kill without a known runtime fails in the journal and does not throw', async () => {

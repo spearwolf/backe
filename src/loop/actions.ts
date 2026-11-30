@@ -77,9 +77,19 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       fingerprint?: string;
       /** Die anstehende Zeile in `failures`, die als eskaliert markiert wird (`backstube.md §2.7.4`). */
       failure?: number;
+      /** Auftrag der Meldung `escalated` (`backstube.md §2.3.4`), falls das Issue in einem Umfang liegt. */
+      order?: number;
     }
   | { kind: 'resume'; issue: string; resetAttempts: boolean; resetRound: boolean }
-  | { kind: 'stall'; issue: string; run: string; handle: string; attempts: number }
+  | {
+      kind: 'stall';
+      issue: string;
+      run: string;
+      handle: string;
+      attempts: number;
+      /** Auftrag der Meldung `stalled` (`backstube.md §2.3.4`), falls das Issue in einem Umfang liegt. */
+      order?: number;
+    }
   | { kind: 'restart'; issue: string; run: string; slot: string; plan: StartPlan }
   | { kind: 'requeue_job'; job: number }
   /** Regel 3.3: Merge-Job im Hintergrund starten (`backstube.md §2.6.3`). */

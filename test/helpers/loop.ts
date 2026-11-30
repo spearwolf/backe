@@ -134,6 +134,7 @@ export async function loopFixture(
         now: () => new Date(),
         tick: 1,
         sync: { sleep: async () => {}, spawn: () => {} },
+        notify: async () => {},
         backe: {
           command: ['/usr/bin/node', '/opt/backe/bin/backe.js'],
           backlog: owner.backlog.value,
