@@ -52,10 +52,17 @@ import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from 
  */
 export type TickResult = { tick: number; actions: Action[]; again: boolean };
 
+/** `dispatch: false`: Der Tick startet keine Session (Default `true`). */
+export type TickOptions = { dispatch?: boolean };
+
 export type Engine = {
   deps: EngineDeps;
-  /** Ab Beginn von `stop()` tut ein Tick nichts mehr: keine Aktionen, `tick` bleibt stehen. */
-  tick(): Promise<TickResult>;
+  /**
+   * Ab Beginn von `stop()` tut ein Tick nichts mehr: keine Aktionen, `tick` bleibt stehen. Mit
+   * `dispatch: false` plant der Tick wie unter der Notbremse (§2.6.5) ohne die Regeln 3.1, 3.2 und
+   * die Neustarts nach 2.8, nur im Speicher; Reconcile samt 2.3 und 2.7 läuft.
+   */
+  tick(opts?: TickOptions): Promise<TickResult>;
   /**
    * Meldet die Exit-Listener ab, wartet laufende Ticks ab, beendet die lebenden Sessions (ihre
    * Runs bleiben `running`) und gibt die Instanz frei.
@@ -285,11 +292,14 @@ function journalRuntimeEvent(deps: EngineDeps, e: RuntimeEvent): void {
 }
 
 /** Ein Tick nach §2.9.3: Sync, Snapshot, Plan, Aktionen, Heartbeats; jeder zehnte mit Reaper. */
-async function runTick(deps: EngineDeps): Promise<TickResult> {
+async function runTick(deps: EngineDeps, opts: TickOptions = {}): Promise<TickResult> {
   const tick = kvIncr(deps.db, 'tick');
   deps.tick = tick;
   await syncBackstube(deps);
-  const snapshot = await buildSnapshot(deps, tick);
+  const built = await buildSnapshot(deps, tick);
+  // Ohne Dispatch wie unter der Notbremse, aber nur für diesen Tick: `kv` bleibt unberührt.
+  const snapshot =
+    opts.dispatch === false ? { ...built, paused: { ...built.paused, all: true } } : built;
   const actions = planTick(snapshot, { now: deps.now(), cfg: deps.cfg, workflows: deps.workflows });
   let again = false;
   for (const a of actions) {
@@ -384,9 +394,9 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   let closed = false;
   const engine: Engine = {
     deps,
-    tick() {
+    tick(opts) {
       if (stopped) return Promise.resolve({ tick: deps.tick, actions: [], again: false });
-      const run = runTick(deps);
+      const run = runTick(deps, opts);
       inflight.add(run);
       run.then(
         () => inflight.delete(run),

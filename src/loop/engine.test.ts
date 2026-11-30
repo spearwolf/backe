@@ -5,8 +5,9 @@ import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { setLocale } from '../i18n/locale.ts';
-import { editIssue } from '../services/issues.ts';
+import { editIssue, moveIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
+import { createSprint } from '../services/sprints.ts';
 import { type SyncDeps, syncNow } from '../services/sync.ts';
 import { insertMergeJob, kvGet, kvSet, listMergeJobs, listRuns } from './db/tables.ts';
 import { type Engine, planOnce, startEngine, type TickResult } from './engine.ts';
@@ -437,6 +438,107 @@ describe('tickOnce (backe loop tick)', () => {
       status: 'stalled',
       attempts: 1,
     });
+  });
+
+  test('the deadline tick dispatches nothing although a slot is free and an issue is ready', async () => {
+    const limitMs = f.cfg.limits.phase_timeout_min * 60_000;
+    const order: string[] = [];
+    // Die zuerst gestartete Session schließt ihr Issue ab und pusht, ihr Slot ist danach frei; die
+    // zweite hängt. Nach ihrem Spawn ist die Frist beider um.
+    await fixture(
+      (spec) => {
+        order.push(spec.issue);
+        if (order.length === 1) {
+          return {
+            kind: 'finish',
+            write: async (ctx) => {
+              await editIssue(ctx, spec.issue, { props: ['backstube.status=done'] });
+              await moveIssue(ctx, spec.issue, { to: 'done' });
+              await syncNow(ctx, noSpawn);
+            },
+          };
+        }
+        advance(limitMs + 1);
+        return { kind: 'hang' };
+      },
+      ['bs-w1', 'bs-w2'],
+    );
+    await heldIssue();
+    await f.issue({ title: 'held 2', assignee: 'bs-w2', state: 'in_progress', props: [TASK] });
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const ready = await f.issue({ title: 'ready', state: 'todo', sprints: ['s1'], props: [TASK] });
+    f.order('sprint', 's1');
+    await syncNow(await f.b.context(), noSpawn);
+    const engine = await start();
+    // Der Tick zur Frist läuft erst, wenn die erste Session geendet hat: Ihr Slot ist dann frei.
+    const firstEnded = new Promise<void>((resolve) => {
+      const off = f.runtime.onExit(() => {
+        off();
+        resolve();
+      });
+    });
+    const deadlineTicks: TickResult[] = [];
+    const tick = engine.tick.bind(engine);
+    engine.tick = async (opts) => {
+      if (opts?.dispatch !== false) return tick(opts);
+      await firstEnded;
+      const r = await tick(opts);
+      deadlineTicks.push(r);
+      return r;
+    };
+
+    await tickOnce(engine);
+
+    expect(deadlineTicks).toHaveLength(1);
+    const kinds = deadlineTicks[0]?.actions.map((a) => a.kind) ?? [];
+    expect(kinds).toContain('stall');
+    expect(kinds.filter((k) => ['start_phase', 'restart', 'claim'].includes(k))).toEqual([]);
+    expect(f.runtime.spawned).toHaveLength(2);
+    expect((await seen('backstube', ready)).assignee).toBeUndefined();
+    // Gegenprobe: Ein gewöhnlicher Tick danach startet wieder.
+    const next = await start();
+    const dispatched = (await next.tick()).actions.map((a) => a.kind);
+    expect(dispatched.some((k) => ['start_phase', 'restart', 'claim'].includes(k))).toBe(true);
+  });
+
+  test('a failing deadline tick is journalled and retried once; a second failure ends the wait', async () => {
+    await fixture(() => {
+      advance(f.cfg.limits.phase_timeout_min * 60_000 + 1);
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const engine = await start();
+    const tick = engine.tick.bind(engine);
+    let failing = 1;
+    engine.tick = async (opts) => {
+      if (opts?.dispatch === false && failing-- > 0) throw new Error('tick broke');
+      return tick(opts);
+    };
+    await tickOnce(engine);
+    const [run] = listRuns(f.db);
+    // Der Wiederholung gelang der Tick: Regel 2.7 hat gebucht.
+    expect(run?.status).toBe('stalled');
+    const failed = readJournal(f.db, { limit: 100 }).events.filter((e) => e.action === 'tick');
+    expect(failed.map((e) => [e.rule, e.status])).toEqual([['recovery', 'failed']]);
+
+    await fixture(() => {
+      advance(f.cfg.limits.phase_timeout_min * 60_000 + 1);
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const second = await start();
+    const tick2 = second.tick.bind(second);
+    second.tick = async (opts) => {
+      if (opts?.dispatch === false) throw new Error('tick broke');
+      return tick2(opts);
+    };
+    await tickOnce(second);
+    const [kept] = listRuns(f.db);
+    expect(kept?.status).toBe('running');
+    expect(f.runtime.killed).toEqual([kept?.handle]);
+    expect(
+      readJournal(f.db, { limit: 100 }).events.filter((e) => e.action === 'tick'),
+    ).toHaveLength(2);
   });
 
   test('a session the tick at its deadline cannot end ends the wait; stop kills it', async () => {

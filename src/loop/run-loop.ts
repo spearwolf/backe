@@ -10,6 +10,7 @@ import type { WatchFn } from '../services/watch.ts';
 import { requireHeadConfig } from '../services/write.ts';
 import { listRuns } from './db/tables.ts';
 import type { Engine, TickResult } from './engine.ts';
+import { journalFailed } from './journal.ts';
 
 /** Entprellung der Nachbar-Bewegung (`backstube.md §2.9.3`). */
 export const NEIGHBOR_DEBOUNCE_MS = 500;
@@ -130,10 +131,11 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
  * dieser Instanz geendet hat. Sonst endete mit dem Prozess auch die Session, die der Durchlauf
  * gerade gestartet hat, und ein Cron-Aufruf startete sie jedes Mal neu (Regel 2.8, ohne
  * Fehlversuch). Erreicht eine Session `started_at + limits.phase_timeout_min`, folgt genau dann
- * ein weiterer Tick: Regel 2.7 bucht den Timeout und beendet genau diese Session, die übrigen
- * laufen weiter. Sonst läuft während des Wartens kein Tick; die beendeten Runs schließt der
- * nächste `tick` oder `run`. `onPass` bekommt das Ergebnis des Durchlaufs vor dem Warten. Bricht
- * `signal` ab, stoppt die Engine wie sonst und beendet, was noch läuft.
+ * ein Tick ohne Dispatch (`dispatch: false`): Regel 2.7 bucht den Timeout und beendet genau diese
+ * Session, die übrigen laufen weiter, und keine neue startet. Sonst läuft während des Wartens kein
+ * Tick; die beendeten Runs schließt der nächste `tick` oder `run`. So endet `tick` spätestens
+ * `phase_timeout_min` nach seinem Durchlauf. `onPass` bekommt das Ergebnis des Durchlaufs vor dem
+ * Warten. Bricht `signal` ab, stoppt die Engine wie sonst und beendet, was noch läuft.
  */
 export async function tickOnce(
   engine: Engine,
@@ -149,7 +151,11 @@ export async function tickOnce(
   }
 }
 
-/** Eigene Sessions laufender Runs, die noch leben, samt Frist nach `limits.phase_timeout_min`. */
+/**
+ * Eigene Sessions laufender Runs, die noch leben, samt Frist nach `limits.phase_timeout_min`.
+ * Listet die Runtime `remote-control` (Modul 5) Rückfrage-Sessions, fallen die mit `phase: 'ask'`
+ * hier heraus: Sie warten auf den Menschen und laufen nie ab.
+ */
 async function liveSessions(
   engine: Engine,
   ended: Set<string>,
@@ -168,14 +174,16 @@ async function liveSessions(
 
 /**
  * Wartet auf das Ende der eigenen Sessions; Ereignisse statt Abfragen. Ist eine Frist erreicht,
- * tickt es einmal (Regel 2.7) und wartet auf die übrigen, auch auf Sessions, die dieser Tick
- * startet: Jede hat ihre eigene Frist. Lebt eine Session nach dem Tick zu ihrer Frist noch (eine
- * Phase, die Regel 2.7 nicht beendet), endet das Warten, und `stop` beendet den Rest.
+ * tickt es einmal ohne Dispatch (Regel 2.7) und wartet auf die übrigen. Lebt eine Session nach dem
+ * Tick zu ihrer Frist noch (eine Phase, die Regel 2.7 nicht beendet), endet das Warten, und `stop`
+ * beendet den Rest. Wirft dieser Tick, steht der Fehler im Journal, und er wird gleich wiederholt;
+ * erst ein zweiter Fehler in Folge beendet das Warten.
  */
 async function awaitSessions(engine: Engine, signal: AbortSignal | undefined): Promise<void> {
   const { deps } = engine;
   const ended = new Set<string>();
   const ticked = new Set<string>();
+  let failures = 0;
   let wake: (() => void) | undefined;
   // Vor `list()` angemeldet: Ein Ende dazwischen ginge sonst verloren.
   const off = engine.onExit((handle) => {
@@ -191,8 +199,20 @@ async function awaitSessions(engine: Engine, signal: AbortSignal | undefined): P
       const due = open.filter((s) => s.deadline <= now);
       if (due.length > 0) {
         if (due.some((s) => ticked.has(s.handle))) return;
-        for (const s of due) ticked.add(s.handle);
-        await engine.tick();
+        try {
+          await engine.tick({ dispatch: false });
+          failures = 0;
+          for (const s of due) ticked.add(s.handle);
+        } catch (error) {
+          failures += 1;
+          journalFailed(
+            deps.db,
+            { tick: deps.tick, action: 'tick', rule: 'recovery' },
+            error,
+            deps.now,
+          );
+          if (failures >= 2) return;
+        }
         continue;
       }
       const next = Math.min(...open.map((s) => s.deadline));
