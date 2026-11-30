@@ -24,6 +24,10 @@ vi.mock('../../loop/index.ts', async (importActual) => {
     planOnce: spy('planOnce', actual.planOnce),
     // `run` blockiert bis zum Signal; die Verdrahtung genügt.
     runService: spy('runService', async () => {}),
+    tickOnce: (...args: Parameters<typeof actual.tickOnce>) => {
+      seen.calls.push({ fn: 'tickOnce', input: { signal: args[1]?.signal } });
+      return actual.tickOnce(...args);
+    },
   };
 });
 
@@ -71,6 +75,12 @@ test.each([
   const input = inputOf(fn);
   expect(Object.keys(input?.runtimes ?? {})).toEqual(['acp']);
   expect(typeof input?.onEngine).toBe('function');
+});
+
+test('loop tick runs its pass through tickOnce with the abort signal of the command', async () => {
+  await run(await setup(['loop', 'tick']));
+  expect(seen.calls.map((c) => c.fn)).toEqual(['startEngine', 'tickOnce']);
+  expect(seen.calls[1]?.input.signal).toBeInstanceOf(AbortSignal);
 });
 
 test('loop plan hands over no runtime', async () => {

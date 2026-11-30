@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { type NeighborOptions, NeighborWatch } from '../services/neighbors.ts';
 import type { WatchFn } from '../services/watch.ts';
 import { requireHeadConfig } from '../services/write.ts';
+import { listRuns } from './db/tables.ts';
 import type { Engine, TickResult } from './engine.ts';
 
 /** Entprellung der Nachbar-Bewegung (`backstube.md §2.9.3`). */
@@ -119,4 +120,71 @@ export async function runLoop(engine: Engine, opts: LoopOptions): Promise<void> 
     failure ??= { error };
   }
   if (failure !== undefined) throw failure.error;
+}
+
+/** Größte Frist, die `setTimeout` hält (2³¹ − 1 ms); längere Wartezeiten laufen in Runden. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * `backe loop tick` (`backstube.md §2.13`): genau ein Durchlauf, danach warten, bis jede Session
+ * dieser Instanz geendet hat, längstens bis `started_at + limits.phase_timeout_min` ihres Runs.
+ * Ist diese Grenze für eine Session erreicht oder bricht `signal` ab, stoppt die Engine wie sonst
+ * und beendet, was noch läuft. Sonst endete mit dem Prozess auch die Session, die der Durchlauf
+ * gerade gestartet hat, und ein Cron-Aufruf startete sie jedes Mal neu (Regel 2.8). Während des
+ * Wartens läuft kein weiterer Tick: Die beendeten Runs schließt der nächste `tick` oder `run`.
+ */
+export async function tickOnce(
+  engine: Engine,
+  opts: { signal?: AbortSignal } = {},
+): Promise<TickResult> {
+  try {
+    const result = await engine.tick();
+    await awaitSessions(engine, opts.signal);
+    return result;
+  } finally {
+    await engine.stop();
+  }
+}
+
+/** Wartet auf das Ende der eigenen Sessions laufender Runs; Ereignisse statt Abfragen. */
+async function awaitSessions(engine: Engine, signal: AbortSignal | undefined): Promise<void> {
+  const { deps } = engine;
+  const ended = new Set<string>();
+  let wake: (() => void) | undefined;
+  // Vor `list()` angemeldet: Ein Ende dazwischen ginge sonst verloren.
+  const off = engine.onExit((handle) => {
+    ended.add(handle);
+    wake?.();
+  });
+  try {
+    const own = new Set(
+      (await Promise.all(Object.values(deps.runtimes).map((r) => r?.list() ?? []))).flat(),
+    );
+    const limitMs = deps.cfg.limits.phase_timeout_min * 60_000;
+    const waiting = listRuns(deps.db, { status: ['running'] }).flatMap((run) =>
+      run.handle !== null && own.has(run.handle)
+        ? [{ handle: run.handle, deadline: Date.parse(run.started_at) + limitMs }]
+        : [],
+    );
+    for (;;) {
+      const open = waiting.filter((w) => !ended.has(w.handle));
+      if (open.length === 0 || signal?.aborted === true) return;
+      const now = deps.now().getTime();
+      const next = Math.min(...open.map((w) => w.deadline));
+      if (next <= now) return;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, Math.min(next - now, MAX_TIMER_MS));
+        signal?.addEventListener('abort', done);
+        function done() {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', done);
+          wake = undefined;
+          resolve();
+        }
+        wake = done;
+      });
+    }
+  } finally {
+    off();
+  }
 }

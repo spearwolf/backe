@@ -13,6 +13,7 @@ import { type Engine, planOnce, startEngine, type TickResult } from './engine.ts
 import { instanceStatus, releaseInstance } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { setPaused } from './pause.ts';
+import { tickOnce } from './run-loop.ts';
 import type { HarnessRuntime, Runtimes, SpawnSpec } from './runtime/types.ts';
 import { backstubeView } from './workflows.ts';
 
@@ -336,6 +337,91 @@ describe('restart of the Backstube', () => {
     expect(t.actions).toEqual(
       expect.arrayContaining([expect.objectContaining({ rule: '2.8', kind: 'hold', issue: lost })]),
     );
+  });
+});
+
+describe('tickOnce (backe loop tick)', () => {
+  test('waits after its pass until the session it started ends, and kills nothing', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let spawned: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      spawned = resolve;
+    });
+    await fixture(() => {
+      spawned();
+      return { kind: 'finish', write: () => gate };
+    });
+    await heldIssue();
+    const engine = await start();
+    let returned = false;
+    const done = tickOnce(engine).then((r) => {
+      returned = true;
+      return r;
+    });
+    await started;
+    expect(returned).toBe(false);
+    release();
+    const result = await done;
+    expect(result.actions.map((a) => [a.rule, a.kind])).toEqual([['3.1', 'start_phase']]);
+    // Ohne Warten hätte `stop` die lebende Session beendet.
+    expect(f.runtime.killed).toEqual([]);
+    // Schließen ist Sache des nächsten Ticks.
+    expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
+  });
+
+  test('past phase_timeout_min since started_at it stops at once and kills the session', async () => {
+    await fixture(() => {
+      // Der Run trägt die Zeit vor dem Spawn; danach liegt die Grenze schon zurück.
+      advance(f.cfg.limits.phase_timeout_min * 60_000 + 1);
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const engine = await start();
+    await tickOnce(engine);
+    const [run] = listRuns(f.db);
+    expect(f.runtime.killed).toEqual([run?.handle]);
+    expect(run?.status).toBe('running');
+  });
+
+  test('an aborted signal stops without waiting and kills the session', async () => {
+    const ac = new AbortController();
+    await fixture(() => {
+      ac.abort();
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const engine = await start();
+    await tickOnce(engine, { signal: ac.signal });
+    expect(f.runtime.killed).toEqual([listRuns(f.db)[0]?.handle]);
+  });
+
+  test('an abort while waiting ends the wait and kills the session', async () => {
+    const ac = new AbortController();
+    let spawned: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      spawned = resolve;
+    });
+    await fixture(() => {
+      spawned();
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const engine = await start();
+    const done = tickOnce(engine, { signal: ac.signal });
+    await started;
+    ac.abort();
+    await done;
+    expect(f.runtime.killed).toEqual([listRuns(f.db)[0]?.handle]);
+  });
+
+  test('without a live session it returns right after its pass', async () => {
+    await syncNow(await f.b.context(), noSpawn);
+    const engine = await start();
+    expect(await tickOnce(engine)).toMatchObject({ tick: 1, actions: [] });
+    expect(f.runtime.killed).toEqual([]);
   });
 });
 

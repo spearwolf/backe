@@ -541,14 +541,12 @@ export function loopCommands(program: Command, rt: Runtime): void {
     action(
       rt,
       async (env) => {
-        const { startEngine, engineRuntimes } = await loadLoop();
+        const { startEngine, engineRuntimes, tickOnce } = await loadLoop();
         const { input } = await engineInput(env);
         const engine = await startEngine({ ...input, ...(await engineRuntimes(input)) });
-        try {
-          actionsOut(env, (await engine.tick()).actions);
-        } finally {
-          await engine.stop();
-        }
+        // Wartet auf das Ende der eben gestarteten Sessions; Ctrl-C beendet sie wie bisher.
+        const result = await withAbort((signal) => tickOnce(engine, { signal }));
+        actionsOut(env, result.actions);
       },
       { statusLine: () => false },
     ),
