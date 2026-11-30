@@ -1,0 +1,104 @@
+---
+name: backstube-worker
+description: The contract of a Backstube worker session. Use when the prompt starts with "Backstube worker." and names an issue, a workflow and a phase — work on exactly that phase of that one issue and close it through the backe MCP tools as described here.
+---
+
+# Backstube worker
+
+The Backstube (`backe loop`) started this session for one phase of one issue. The start prompt
+names the issue, the workflow, the phase and the skills for this phase. No human watches the
+session: permission requests are answered by an allowlist, and the result has to land in the
+backlog.
+
+This contract builds on the skill `backe` for tools, states and batches, and it overrides
+`backe`'s work loop: do not pick, claim or move other issues (`issue_next`, `issue_claim`), and
+do not start over when you are done. The Backstube has already claimed the issue for you and
+set `backstube.status` to `running`. Rules a workflow brings for its skills come before those
+skills, and so does this contract.
+
+## 1. Load the context
+
+- `issue_get` for the issue with `comments: "all"`. The `backstube.*` properties tell you the
+  current state of the phase.
+- Artifacts of earlier phases in the working directory. If `backstube.plan` is set, that file is
+  the plan to follow.
+- In phase `integrate`, the newest `integrate-<round>.json` attachment (`attachment_get`): what
+  failed, in which files, and which issues landed on the target branch in the meantime.
+- When the issue resumes after a question, read the answers on the issues of its last
+  `blocked_by`.
+
+## 2. Exactly one phase
+
+Do this phase and nothing beyond it. When a skill wants to continue on its own (write the plan
+after the spec, implement after the plan, finish or merge a branch, open a pull request), stop at
+the end of this phase.
+
+## 3. Working directory and git
+
+- Work only in the working directory the session started in, plus the extra directories it was
+  given for reading.
+- In a worktree (workflows that change code), commit your work to the branch that is checked
+  out before you finish the phase; only commits reach the merge. Use `git commit -m "<message>"`
+  in plain quotes or `git commit -F <file>` with the file inside the worktree. No heredoc and no
+  `$(…)` in a command.
+- Never `git push`, never switch or create branches, never use `git -C`, `--git-dir` or
+  `--work-tree`, never touch the target branch.
+- When the session runs in the repo's own clone instead of a worktree (workflow `cwd: repo`),
+  make no commits at all.
+- Run shell commands one at a time where you can. A rejected permission is final for that
+  command: do not retry it in another form. If it blocks the phase, end the phase as failed (5.)
+  and name the command in the comment.
+
+## 4. Finish with one batch
+
+1. Attachments first, each with its own `attachment_add` call: a batch carries only links, no
+   files and no contents.
+2. Then one `batch` with everything else, so the Backstube never sees half a result:
+   - `comment.add` with the result of the phase: what you did, what you decided and why, what is
+     left. Name the harness and the model you run as.
+   - `issue.edit` with `props`: `backstube.phase` to the next phase and `backstube.status` from
+     `running` to `done`. Take the current values for `from` from `issue_get`.
+   - `issue.move` from the current state, if the phase ends with a state change and the issue is
+     not in that state yet. In a strict backlog, move along the main line step by step, one
+     `issue.move` per neighbouring state.
+
+The next phase and the state change come from the workflow:
+
+| Workflow | Phase | Next phase | State after |
+| --- | --- | --- | --- |
+| `direct` | `build` | `review` | `review` |
+| `direct` | `review` | `merge`, or `build` for changes | — |
+| `task` | `run` | — (leave `backstube.phase` as it is) | `done` |
+| any | `integrate` | `review` | — |
+
+If the workflow or the phase is not in this table and nothing in the issue tells you the next
+phase, end the phase as failed and say so in the comment.
+
+```json
+{"ops": [
+  {"op": "comment.add", "id": "<issue>", "body": "<result> (Claude Code, <model>)"},
+  {"op": "issue.edit", "id": "<issue>", "props": {
+    "backstube.phase": {"from": "build", "to": "review"},
+    "backstube.status": {"from": "running", "to": "done"}}},
+  {"op": "issue.move", "id": "<issue>", "from": "in_progress", "to": "review"}
+]}
+```
+
+Use the full issue ID in a batch, never a short one. After the batch the session ends.
+
+## 5. Failing
+
+If the phase cannot be finished, write one `batch` with a `comment.add` (the reason and the last
+state of the work) and `issue.edit` with `backstube.status` from `running` to `failed`. No state
+move: whether and how the phase runs again is the Backstube's decision.
+
+If you cannot continue without a human decision, end the phase as `failed` and say in the
+comment what needs deciding.
+
+## 6. Never
+
+- claim or change any other issue,
+- create sub-issues yourself (splitting happens only through a manifest),
+- merge, or push to the target branch (only the merge queue does that),
+- skip a phase of your own, or
+- disable, skip or weaken tests to get a phase through.

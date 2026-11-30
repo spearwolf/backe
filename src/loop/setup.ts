@@ -3,9 +3,10 @@
  * Harness-Kommando und Meldungs-Kommando erfragen, dann Identitäten der Rollen und Properties aus
  * `backstube.md §2.4` schreiben und pushen, zuletzt `config.jsonc` in einem Zug.
  * Was sich nicht erkennen lässt, fragt die injizierte `SetupAsk`; ob ein Terminal da ist,
- * entscheidet der Aufrufer. Skills und Remote Control kommen mit den Modulen, die sie bauen.
+ * entscheidet der Aufrufer. Die Skills aus `backstube.md §2.14` installiert sie nach Bestätigung;
+ * Remote Control kommt mit dem Modul, das es baut.
  */
-import { type Env, findOnPath, type Homes } from '../context/paths.ts';
+import { type Env, expandPath, findOnPath, type Homes } from '../context/paths.ts';
 import { type ResolvedContext, requireWriter, resolveContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { sameValue } from '../core/same-value.ts';
@@ -22,6 +23,7 @@ import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { detectRepo, type RepoDetection } from './repo-detect.ts';
 import { m } from './setup.messages.ts';
+import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
 
 export type SetupAsk = {
   verify(repo: string, detected: RepoDetection): Promise<string[]>;
@@ -31,7 +33,7 @@ export type SetupAsk = {
 };
 
 export type SetupStep = {
-  step: 'identities' | 'props' | 'repos' | 'harness' | 'notify' | 'push' | 'config';
+  step: 'identities' | 'props' | 'repos' | 'harness' | 'skills' | 'notify' | 'push' | 'config';
   status: 'done' | 'skipped' | 'warn';
   detail: string;
 };
@@ -47,11 +49,27 @@ export type SetupInput = {
 };
 
 /**
+ * Ein bekannter Harness: sein Kommando und was die Einrichtung dazu in die Config schreibt
+ * (`session_meta`, `skills_dir`, `backstube.md §2.3.5`).
+ */
+export type HarnessCandidate = {
+  command: readonly string[];
+  sessionMeta?: Record<string, unknown>;
+  skillsDir?: string;
+};
+
+/**
  * Geprüfte Kommandos des ACP-Adapters von Claude Code, in Vorrangreihenfolge (`backstube.md §3.23`).
  * Die Version steht fest, damit ein neues Release des Adapters erst nach erneuter Prüfung greift.
+ * `session_meta` schaltet Remote Control in Worker-Sessions ab (`backstube.md §2.11.2`);
+ * `skills_dir` bleibt mit `~` stehen und wird erst beim Gebrauch aufgelöst.
  */
-export const HARNESS_CANDIDATES: readonly (readonly string[])[] = [
-  ['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0'],
+export const HARNESS_CANDIDATES: readonly HarnessCandidate[] = [
+  {
+    command: ['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0'],
+    sessionMeta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
+    skillsDir: '~/.claude/skills',
+  },
 ];
 
 type Emit = (step: SetupStep['step'], status: SetupStep['status'], detail: string) => void;
@@ -71,11 +89,11 @@ export function missingRepos(cfg: LoopConfig, repos: readonly string[]): string[
 /** Erster Kandidat, dessen Programm auf dem `PATH` liegt. */
 export async function findHarness(
   env: Env,
-  candidates: readonly (readonly string[])[] = HARNESS_CANDIDATES,
-): Promise<string[] | undefined> {
-  for (const command of candidates) {
-    const [bin] = command;
-    if (bin !== undefined && (await findOnPath(env, bin)) !== undefined) return [...command];
+  candidates: readonly HarnessCandidate[] = HARNESS_CANDIDATES,
+): Promise<HarnessCandidate | undefined> {
+  for (const candidate of candidates) {
+    const [bin] = candidate.command;
+    if (bin !== undefined && (await findOnPath(env, bin)) !== undefined) return candidate;
   }
   return undefined;
 }
@@ -202,19 +220,67 @@ async function setupRepo(
   return { path: ['repos', name], value: { ...detected, verify } };
 }
 
+/**
+ * Harness-Eintrag: ein Kandidat vom `PATH`, sonst das erfragte Kommando. Gleicht es einem
+ * Kandidaten, bekommt es dessen `session_meta` und `skills_dir`; ein unbekanntes Kommando bleibt
+ * ohne, und der Schritt `skills` warnt. Liefert neben dem Config-Write das `skills_dir`.
+ */
 async function setupHarness(
   ctx: ResolvedContext,
   harness: string,
   ask: SetupAsk,
   emit: Emit,
-): Promise<ConfigSet> {
+): Promise<{ set: ConfigSet; skillsDir: string | undefined }> {
   const found = await findHarness(ctx.env);
-  const command = found ?? (await ask.harnessCommand());
+  const command = found ? [...found.command] : await ask.harnessCommand();
   if (command.length === 0) {
     throw new BackeError('validation', m.harnessEmpty, { hint: m.harnessEmptyHint });
   }
   emit('harness', 'done', (found ? m.harnessFound : m.harnessGiven)(command.join(' ')));
-  return { path: ['harnesses', harness], value: { runtime: 'acp', command } };
+  const known = found ?? HARNESS_CANDIDATES.find((c) => sameValue([...c.command], command));
+  const value = {
+    runtime: 'acp',
+    command,
+    ...(known?.sessionMeta === undefined ? {} : { session_meta: known.sessionMeta }),
+    ...(known?.skillsDir === undefined ? {} : { skills_dir: known.skillsDir }),
+  };
+  return { set: { path: ['harnesses', harness], value }, skillsDir: known?.skillsDir };
+}
+
+/**
+ * Schritt `skills` (`backstube.md §2.3.2`, Punkt 4): fehlende oder veraltete Skills aus
+ * `LOOP_SKILLS` nach `skillsDir` kopieren, wenn `confirm` zustimmt. Abgelehnt bleibt es eine
+ * Warnung mit dem Hinweis auf `backe loop doctor --fix`; ohne `skillsDir` ebenso eine Warnung.
+ * Das Skill-Verzeichnis ist Konfiguration des Menschen, nicht des Backlogs: Ein späterer Abbruch
+ * der Einrichtung lässt kopierte Skills liegen, ein neuer Lauf findet sie aktuell vor.
+ */
+async function setupSkills(
+  homes: Homes,
+  harness: string,
+  skillsDir: string | undefined,
+  ask: SetupAsk,
+  emit: Emit,
+): Promise<void> {
+  if (skillsDir === undefined) {
+    emit('skills', 'warn', m.skillsNoDir(harness));
+    return;
+  }
+  const dir = expandPath(skillsDir, { home: homes.home, base: homes.backeHome });
+  const stale: string[] = [];
+  for (const name of LOOP_SKILLS) {
+    if ((await skillStatus(dir, name)) !== 'ok') stale.push(name);
+  }
+  if (stale.length === 0) {
+    emit('skills', 'skipped', m.skillsCurrent(dir));
+    return;
+  }
+  const names = stale.join(', ');
+  if (!(await ask.confirm(m.skillsConfirm(names, dir)))) {
+    emit('skills', 'warn', m.skillsDeclined(names));
+    return;
+  }
+  for (const name of stale) await installSkill(dir, name);
+  emit('skills', 'done', m.skillsInstalled(names, dir));
 }
 
 /** Ungepushte Commits der Arbeitskopie und ihr Remote, wie `backe sync status` sie zählt. */
@@ -266,9 +332,9 @@ async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undef
 /**
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
  * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), und die
- * Properties, die noch fehlen. Erst prüft und fragt sie alles (Rollen, Repos, Harness,
- * Meldungen), dann schreibt sie Identitäten und Properties: Ein Abbruch bei einer Frage
- * hinterlässt nichts im Backlog. Jeder Schritt
+ * Properties, die noch fehlen; veraltete Skills holt dann `backe loop doctor --fix` nach. Erst
+ * prüft und fragt sie alles (Rollen, Repos, Harness samt Skills, Meldungen), dann schreibt sie
+ * Identitäten und Properties: Ein Abbruch bei einer Frage hinterlässt nichts im Backlog. Jeder Schritt
  * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt;
  * was noch ungepusht ist, pusht sie vor der Config (`pushSetup`). Geschrieben wird die Config
  * zuletzt in einem `updateLoopConfig`-Aufruf.
@@ -301,7 +367,9 @@ export async function runSetup(
       const set = await setupRepo(ctx, name, ask, emit);
       if (set) sets.push(set);
     }
-    sets.push(await setupHarness(ctx, base.harness, ask, emit));
+    const harness = await setupHarness(ctx, base.harness, ask, emit);
+    sets.push(harness.set);
+    await setupSkills(homes, base.harness, harness.skillsDir, ask, emit);
     const notify = await setupNotify(ask, emit);
     if (notify) sets.push(notify);
     ctx = await setupIdentities(ctx, roles, missing, emit);

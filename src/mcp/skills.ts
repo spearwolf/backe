@@ -4,33 +4,19 @@
  * (backstube.md §2.14) bleiben draußen. Die SDK-Anbindung ist experimentell und steckt darum
  * nur hier.
  */
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import {
   type SkillCatalog,
   type SkillFiles,
   SkillsExtension,
 } from '@modelcontextprotocol/server/ext/skills';
 import { nodeSkillFiles } from '@modelcontextprotocol/server/ext/skills/node';
+import { packageRoot } from '../context/package-root.ts';
+
+export { packageRoot };
 
 export const SKILL_NAME = 'backe';
 export const SKILL_URI = `skill://${SKILL_NAME}/SKILL.md`;
-
-/**
- * Der nächste Ordner mit `package.json` oberhalb des Moduls `from`. Im Bundle ist das das Paket
- * neben `dist/`, im Quellbaum die Wurzel des Repos; so findet `backe mcp` seine Skills relativ
- * zum Code, nicht zum Arbeitsverzeichnis.
- */
-export function packageRoot(from: string): string {
-  let dir = dirname(fileURLToPath(from));
-  while (!existsSync(join(dir, 'package.json'))) {
-    const up = dirname(dir);
-    if (up === dir) throw new Error(`No package.json above ${fileURLToPath(from)}`);
-    dir = up;
-  }
-  return dir;
-}
 
 /** `skills/` des Pakets, in dem dieses Modul liegt. */
 export const defaultSkillsDir = (): string => join(packageRoot(import.meta.url), 'skills');

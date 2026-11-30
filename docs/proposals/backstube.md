@@ -222,7 +222,8 @@ Die Einrichtung (§2.3.2) schreibt die Betriebsparameter des Hosts nach `<BACKE_
       "runtime": "acp",
       "command": ["npx", "--yes", "@agentclientprotocol/claude-agent-acp@0.113.0"],  // geprüft nach §3.23
       "mode": "default",              // ACP-Modus der Session, damit die Allowlist entscheidet (§2.11.2)
-      "session_meta": { "claudeCode": { "options": { "settings": { "remoteControlAtStartup": false } } } }
+      "session_meta": { "claudeCode": { "options": { "settings": { "remoteControlAtStartup": false } } } },
+      "skills_dir": "~/.claude/skills" // User-Skill-Verzeichnis des Harness (§2.14)
     }
   },
   "repos": {                          // je backe-Repo-Name, von der Einrichtung erkannt (§2.3.2, §2.5.3, §2.6.2)
@@ -272,6 +273,8 @@ Die Einrichtung (§2.3.2) schreibt die Betriebsparameter des Hosts nach `<BACKE_
 **Workflow eines Issues:** `backstube.workflow` am Issue; sonst `superpowers`, wenn das Issue einen Proposal-Bezug hat (§2.5.7); sonst `--workflow` des Auftrags; sonst der globale `workflow`, Default `direct` (§3.10).
 
 **Harness einer Phase:** `backstube.harness` am Issue, sonst `harness` der Phase im Workflow, sonst der globale `harness`.
+
+**Skills je Harness:** `harnesses.<name>.skills_dir` ist das User-Skill-Verzeichnis des Harness, in das die Einrichtung und `backe loop doctor --fix` die Skills aus §2.14 nach Bestätigung kopieren; `~` steht für das Home-Verzeichnis. Für den ACP-Adapter von Claude Code (§3.23) setzt die Einrichtung `~/.claude/skills` zusammen mit `session_meta`. Für einen Harness, dessen Kommando die Einrichtung nicht kennt, bleibt es ungesetzt, und `backe loop doctor` warnt, bis es in der Config steht.
 
 ### 2.4 Properties
 

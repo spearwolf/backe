@@ -1,6 +1,7 @@
 /**
  * `backe loop doctor` (backstube.md §2.13): prüft die Einrichtung aus `backstube.md §2.3.2`
- * jederzeit nach.
+ * jederzeit nach. `--fix` installiert fehlende oder veraltete Skills nach Bestätigung; Merge-Worktrees
+ * repariert es erst mit dem Modul, das sie anlegt.
  */
 
 import { constants } from 'node:fs';
@@ -21,13 +22,16 @@ import { m } from './doctor.messages.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { loopRoles } from './setup.ts';
+import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
 
 export type LoopDoctorInput = {
   ctx: ResolvedContext;
   homes: Homes;
   env: Env;
-  /** `--fix` gibt es in diesem Modul nicht; gesetzt bricht der Lauf mit `usage` ab. */
+  /** `--fix`: Skills nach Bestätigung über `confirm` installieren; ohne `confirm` bricht der Lauf mit `usage` ab. */
   fix?: boolean;
+  /** Ja/Nein-Frage an den Menschen; der Aufrufer reicht sie nur mit Terminal herein. */
+  confirm?: (message: string) => Promise<boolean>;
 };
 
 const message = (error: unknown): string =>
@@ -179,6 +183,56 @@ async function checkHarnesses(env: Env, cfg: LoopConfig): Promise<DoctorCheck[]>
 }
 
 /**
+ * `loop.skills.<harness>` je Harness (`backstube.md §2.14`): ob jeder Skill aus `LOOP_SKILLS` in
+ * `skills_dir` byte-gleich mit der Paketfassung liegt. Mit `confirm` (`--fix`) fragt der Check je
+ * Harness einmal und kopiert bei Ja die fehlenden und veralteten Skills; das Ergebnis ist dann `ok`.
+ */
+async function checkSkills(
+  homes: Homes,
+  cfg: LoopConfig,
+  confirm: LoopDoctorInput['confirm'],
+): Promise<DoctorCheck[]> {
+  const out: DoctorCheck[] = [];
+  for (const [name, harness] of Object.entries(cfg.harnesses)) {
+    const id = `loop.skills.${name}`;
+    if (harness.skills_dir === undefined) {
+      out.push(check(id, 'warn', m.skillsNoDir, m.skillsNoDirHint(name)));
+      continue;
+    }
+    let dir: string;
+    try {
+      dir = expandPath(harness.skills_dir, { home: homes.home, base: homes.backeHome });
+    } catch (error) {
+      out.push(check(id, 'fail', message(error), m.skillsNoDirHint(name)));
+      continue;
+    }
+    const missing: string[] = [];
+    const outdated: string[] = [];
+    for (const skill of LOOP_SKILLS) {
+      const status = await skillStatus(dir, skill);
+      if (status === 'missing') missing.push(skill);
+      else if (status === 'outdated') outdated.push(skill);
+    }
+    const stale = [...missing, ...outdated];
+    if (stale.length === 0) {
+      out.push(check(id, 'ok', m.skillsOk(LOOP_SKILLS.length, dir)));
+      continue;
+    }
+    if (confirm !== undefined && (await confirm(m.skillsConfirm(stale.join(', '), dir)))) {
+      for (const skill of stale) await installSkill(dir, skill);
+      out.push(check(id, 'ok', m.skillsInstalled(stale.join(', '), dir)));
+      continue;
+    }
+    const parts = [
+      ...(missing.length === 0 ? [] : [m.skillsMissing(missing.join(', '), dir)]),
+      ...(outdated.length === 0 ? [] : [m.skillsOutdated(outdated.join(', '), dir)]),
+    ];
+    out.push(check(id, 'warn', parts.join('; '), 'backe loop doctor --fix'));
+  }
+  return out;
+}
+
+/**
  * Harnesses, die Kontextdateien nennen und deren Dateien alle im Repo fehlen
  * (`backstube.md §2.5.3`, Punkt 5).
  */
@@ -256,15 +310,16 @@ async function checkNotify(env: Env, cfg: LoopConfig): Promise<DoctorCheck> {
 }
 
 /**
- * Prüft Config, Identitäten, Properties, Datenbank, Harnesses, Repos und Meldungskommando der
- * Backstube dieses Backlogs. Ohne gültige Config bleiben Properties und Datenbank, die nicht von
+ * Prüft Config, Identitäten, Properties, Datenbank, Harnesses samt Skills, Repos und
+ * Meldungskommando der Backstube dieses Backlogs. Ohne gültige Config bleiben Properties und Datenbank, die nicht von
  * ihr abhängen, und eine Warnung nennt, was ausgelassen ist. Das Ergebnis trägt dieselbe Form wie
  * `backe doctor`; die Exit-Code-Regel liefert `doctorFailure` aus `services/doctor.ts`. Die
  * Datenbank liest der Lauf nur: Eine fehlende `state.db` bleibt fehlend.
  */
 export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck[]> {
-  if (input.fix === true) {
-    throw new BackeError('usage', m.fixUnsupported, { hint: m.fixUnsupportedHint });
+  const fix = input.fix === true;
+  if (fix && input.confirm === undefined) {
+    throw new BackeError('usage', m.fixNoTerminal, { hint: m.fixNoTerminalHint });
   }
   const { ctx, homes, env } = input;
   const paths = loopPaths(homes, ctx.backlog.value);
@@ -288,8 +343,10 @@ export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck
   checks.push(checkDb(paths.stateDb));
   if (cfg !== undefined) {
     checks.push(...(await checkHarnesses(env, cfg)));
+    checks.push(...(await checkSkills(homes, cfg, fix ? input.confirm : undefined)));
     for (const name of Object.keys(cfg.repos)) checks.push(...(await checkRepo(ctx, cfg, name)));
     checks.push(await checkNotify(env, cfg));
   }
+  if (fix) checks.push(check('loop.fix.worktrees', 'warn', m.fixWorktreesPending));
   return checks;
 }

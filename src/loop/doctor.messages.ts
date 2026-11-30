@@ -2,9 +2,19 @@ import { catalog } from '../i18n/catalog.ts';
 
 export const m = catalog({
   en: {
-    fixUnsupported: '--fix is not available yet',
-    fixUnsupportedHint:
-      'backe loop doctor only reports for now; merge worktrees and skills come with later modules',
+    fixNoTerminal: '--fix asks before it installs skills and needs a terminal for that',
+    fixNoTerminalHint: 'Run backe loop doctor --fix in a terminal',
+    fixWorktreesPending:
+      '--fix does not repair merge worktrees yet; that comes with the merge queue',
+    skillsOk: (n: number, dir: string) => `${n} skills in ${dir} match the package`,
+    skillsMissing: (names: string, dir: string) => `missing in ${dir}: ${names}`,
+    skillsOutdated: (names: string, dir: string) =>
+      `differs from the package version in ${dir}: ${names}`,
+    skillsInstalled: (names: string, dir: string) => `installed ${names} into ${dir}`,
+    skillsConfirm: (names: string, dir: string) => `Install the skills ${names} into ${dir}?`,
+    skillsNoDir: 'no skills_dir; the skills of the Backstube cannot be checked',
+    skillsNoDirHint: (name: string) =>
+      `Set harnesses.${name}.skills_dir to the user skill directory of the harness (Claude Code: ~/.claude/skills), then run backe loop doctor --fix`,
     configMissing: (file: string) => `${file} does not exist`,
     configMissingHint: 'backe loop init',
     configOk: (file: string) => file,
@@ -59,9 +69,19 @@ export const m = catalog({
     notifyNotFoundHint: 'Fix notify.command in the config',
   },
   de: {
-    fixUnsupported: '--fix gibt es noch nicht',
-    fixUnsupportedHint:
-      'backe loop doctor meldet vorerst nur; Merge-Worktrees und Skills kommen mit späteren Modulen',
+    fixNoTerminal: '--fix fragt, bevor es Skills installiert, und braucht dafür ein Terminal',
+    fixNoTerminalHint: 'backe loop doctor --fix in einem Terminal ausführen',
+    fixWorktreesPending:
+      '--fix repariert Merge-Worktrees noch nicht; das kommt mit der Merge-Queue',
+    skillsOk: (n: number, dir: string) => `${n} Skills in ${dir} passen zum Paket`,
+    skillsMissing: (names: string, dir: string) => `fehlt in ${dir}: ${names}`,
+    skillsOutdated: (names: string, dir: string) =>
+      `weicht in ${dir} von der Paketfassung ab: ${names}`,
+    skillsInstalled: (names: string, dir: string) => `${names} nach ${dir} installiert`,
+    skillsConfirm: (names: string, dir: string) => `Die Skills ${names} nach ${dir} installieren?`,
+    skillsNoDir: 'kein skills_dir; die Skills der Backstube lassen sich nicht prüfen',
+    skillsNoDirHint: (name: string) =>
+      `harnesses.${name}.skills_dir auf das User-Skill-Verzeichnis des Harness setzen (Claude Code: ~/.claude/skills), danach backe loop doctor --fix ausführen`,
     configMissing: (file: string) => `${file} fehlt`,
     configMissingHint: 'backe loop init',
     configOk: (file: string) => file,

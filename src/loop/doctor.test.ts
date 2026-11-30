@@ -21,6 +21,7 @@ import { runLoopDoctor } from './doctor.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { loopRoles } from './setup.ts';
+import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
 
 const ROLES = loopRoles(LoopConfigSchema.parse({ human: 'spw' }));
 
@@ -34,6 +35,7 @@ let repoDir: string;
 let config: Json;
 
 const configFile = () => loopPaths(b.homes, 'acme').config;
+const skillsDir = () => join(b.homes.home, '.claude', 'skills');
 const env = () => ({ ...b.env, PATH: bin });
 
 async function writeConfig(over: Json = {}): Promise<void> {
@@ -82,12 +84,18 @@ beforeEach(async () => {
   config = {
     human: 'spw',
     harnesses: {
-      'claude-acp': { runtime: 'acp', command: ['claude-acp-bin'], context: ['CLAUDE.md'] },
+      'claude-acp': {
+        runtime: 'acp',
+        command: ['claude-acp-bin'],
+        context: ['CLAUDE.md'],
+        skills_dir: '~/.claude/skills',
+      },
     },
     repos: { webapp: { local_files: ['.env'], verify: ['pnpm test'] } },
     notify: { command: ['notify-bin'] },
   };
   await writeConfig();
+  for (const name of LOOP_SKILLS) await installSkill(skillsDir(), name);
 });
 
 test('a complete setup reports ok for every check and no failure', async () => {
@@ -99,6 +107,7 @@ test('a complete setup reports ok for every check and no failure', async () => {
     'loop.props',
     'loop.db',
     'loop.harness.claude-acp',
+    'loop.skills.claude-acp',
     'loop.repo.webapp.path',
     'loop.repo.webapp.local_files',
     'loop.repo.webapp.verify',
@@ -370,13 +379,99 @@ describe('loop.notify', () => {
   });
 });
 
+describe('loop.skills', () => {
+  const [skill] = LOOP_SKILLS as [string];
+  const harness = (over: Json) => ({
+    harnesses: { 'claude-acp': { runtime: 'acp', command: ['claude-acp-bin'], ...over } },
+  });
+
+  test('installed skills of the package version are ok', async () => {
+    const c = await one('loop.skills.claude-acp');
+    expect(c.status).toBe('ok');
+    expect(c.detail).toContain(skillsDir());
+  });
+
+  test('a missing skill warns with the hint to --fix', async () => {
+    await rm(join(skillsDir(), skill), { recursive: true });
+    const c = await one('loop.skills.claude-acp');
+    expect(c).toMatchObject({ status: 'warn', hint: 'backe loop doctor --fix' });
+    expect(c.detail).toContain(skill);
+  });
+
+  test('a skill that differs from the package warns as outdated', async () => {
+    await writeFile(join(skillsDir(), skill, 'SKILL.md'), 'old\n');
+    const c = await one('loop.skills.claude-acp');
+    expect(c).toMatchObject({ status: 'warn', hint: 'backe loop doctor --fix' });
+    expect(c.detail).toContain(skill);
+  });
+
+  test('a harness without skills_dir warns with the hint to set it', async () => {
+    await writeConfig(harness({}));
+    const c = await one('loop.skills.claude-acp');
+    expect(c.status).toBe('warn');
+    expect(c.hint).toContain('harnesses.claude-acp.skills_dir');
+  });
+
+  test('a skills_dir with ~user fails', async () => {
+    await writeConfig(harness({ skills_dir: '~other/skills' }));
+    expect((await one('loop.skills.claude-acp')).status).toBe('fail');
+  });
+});
+
 describe('--fix', () => {
-  test('is refused as a usage error with a hint', async () => {
-    const error = await catchErrAsync(() =>
-      runLoopDoctor({ ctx, homes: b.homes, env: env(), fix: true }),
+  const [skill] = LOOP_SKILLS as [string];
+  const fix = (confirm?: (message: string) => Promise<boolean>) =>
+    b.context().then((c) =>
+      runLoopDoctor({
+        ctx: c,
+        homes: b.homes,
+        env: env(),
+        fix: true,
+        ...(confirm === undefined ? {} : { confirm }),
+      }),
     );
+
+  test('without a way to confirm it is a usage error with a hint', async () => {
+    const error = await catchErrAsync(() => fix());
     expect(error).toMatchObject({ code: 'usage' });
     expect((error as { hint?: string }).hint).toBeDefined();
+  });
+
+  test('installs missing skills after confirmation', async () => {
+    await rm(skillsDir(), { recursive: true });
+    const confirm = vi.fn(async (_message: string) => true);
+    const checks = await fix(confirm);
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls[0]?.[0]).toContain(skillsDir());
+    expect(byId(checks, 'loop.skills.claude-acp')).toEqual([
+      expect.objectContaining({ status: 'ok' }),
+    ]);
+    expect(await skillStatus(skillsDir(), skill)).toBe('ok');
+  });
+
+  test('declined, the skills stay as they are and the check warns', async () => {
+    await writeFile(join(skillsDir(), skill, 'SKILL.md'), 'old\n');
+    const checks = await fix(async () => false);
+
+    expect(byId(checks, 'loop.skills.claude-acp')[0]?.status).toBe('warn');
+    expect(await readFile(join(skillsDir(), skill, 'SKILL.md'), 'utf8')).toBe('old\n');
+  });
+
+  test('asks nothing when the skills are current', async () => {
+    const confirm = vi.fn(async (_message: string) => true);
+    const checks = await fix(confirm);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(byId(checks, 'loop.skills.claude-acp')[0]?.status).toBe('ok');
+  });
+
+  test('says that it does not repair merge worktrees yet', async () => {
+    const checks = await fix(async () => true);
+    expect(byId(checks, 'loop.fix.worktrees')).toEqual([
+      expect.objectContaining({ status: 'warn' }),
+    ]);
+    // Ohne --fix fehlt der Eintrag.
+    expect(byId(await run(), 'loop.fix.worktrees')).toEqual([]);
   });
 });
 

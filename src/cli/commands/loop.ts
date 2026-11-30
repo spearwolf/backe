@@ -500,11 +500,14 @@ export function loopCommands(program: Command, rt: Runtime): void {
         async (env, opts: { fix?: boolean }) => {
           const { runLoopDoctor } = await loadLoop();
           const { ctx } = await engineInput(env);
+          // Gefragt wird nur im Terminal; ohne `confirm` lehnt `--fix` mit `usage` ab.
+          const tty = env.io.stdinIsTTY && env.io.isTTY;
           const checks = await runLoopDoctor({
             ctx,
             homes: env.homes,
             env: env.io.env,
             ...(opts.fix === true ? { fix: true } : {}),
+            ...(opts.fix === true && tty ? { confirm: setupAsk(env.io).confirm } : {}),
           });
           emit(
             env,

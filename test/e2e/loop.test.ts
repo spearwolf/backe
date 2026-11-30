@@ -380,6 +380,14 @@ test('doctor reports the missing config as a failure with exit code 2', async ()
   expect(text.stdout).toMatch(/^fail {2}loop\.config /m);
 });
 
+test('doctor --fix without a terminal is a usage error and asks nothing', async () => {
+  const s = await setup();
+  const r = await cli(['loop', 'doctor', '--fix', '--format', 'json'], s);
+  expect(r.code).toBe(2);
+  expect(r.stdout).toBe('');
+  expect(JSON.parse(r.stderr).error).toMatchObject({ code: 'usage' });
+});
+
 /** Lässt eine Instanz laufen scheinen (der Testprozess lebt), damit `start` übergibt und endet. */
 function fakeInstance(s: Setup): void {
   const { db } = openStateDb(s.paths.stateDb);

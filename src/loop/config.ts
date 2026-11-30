@@ -38,6 +38,11 @@ const HarnessSchema = z.strictObject({
   mode: z.string().min(1).default('default'),
   /** Geht unverändert als `_meta` an `session/new`. */
   session_meta: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * User-Skill-Verzeichnis des Harness (`backstube.md §2.3.5`), wie geschrieben; `~` löst erst der
+   * Gebrauch per `expandPath` auf.
+   */
+  skills_dir: z.string().min(1).optional(),
 });
 
 const RepoSchema = z.strictObject({

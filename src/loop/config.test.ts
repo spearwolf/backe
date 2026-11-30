@@ -115,6 +115,19 @@ test('harness mode and session_meta pass through; session_meta must be an object
   expect(error.message).toContain('harnesses.h.session_meta');
 });
 
+test('harness skills_dir stays as written, with ~; it must be a string', async () => {
+  const config = await readLoopConfig(
+    await write(
+      '{ "human": "spw", "harnesses": { "h": { "runtime": "acp", "command": ["x"], "skills_dir": "~/.claude/skills" } } }',
+    ),
+  );
+  expect(config?.harnesses.h?.skills_dir).toBe('~/.claude/skills');
+  const error = await failure(
+    '{ "human": "spw", "harnesses": { "h": { "runtime": "acp", "command": ["x"], "skills_dir": 1 } } }',
+  );
+  expect(error.message).toContain('harnesses.h.skills_dir');
+});
+
 test('limits.attempts of 0 is a validation error with the key path', async () => {
   const error = await failure('{ "human": "spw", "limits": { "attempts": 0 } }');
   expect(error.code).toBe('validation');
