@@ -16,6 +16,8 @@ export type BackstubeView = {
   skip: boolean;
   proposal?: string;
   repo?: string;
+  /** `manual`: Freigabe je Job vor dem Merge (`backstube.md §2.6.5`). */
+  merge?: string;
 };
 
 export function backstubeView(issue: Issue): BackstubeView {
@@ -34,7 +36,15 @@ export function backstubeView(issue: Issue): BackstubeView {
     round: count('round'),
     skip: props['backstube.skip'] === true,
   };
-  for (const key of ['workflow', 'phase', 'harness', 'session', 'proposal', 'repo'] as const) {
+  for (const key of [
+    'workflow',
+    'phase',
+    'harness',
+    'session',
+    'proposal',
+    'repo',
+    'merge',
+  ] as const) {
     const v = str(key);
     if (v !== undefined) view[key] = v;
   }

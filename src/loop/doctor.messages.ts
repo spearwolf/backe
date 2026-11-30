@@ -4,8 +4,33 @@ export const m = catalog({
   en: {
     fixNoTerminal: '--fix asks before it installs skills and needs a terminal for that',
     fixNoTerminalHint: 'Run backe loop doctor --fix in a terminal',
-    fixWorktreesPending:
-      '--fix does not repair merge worktrees yet; that comes with the merge queue',
+    worktreeOk: (path: string) => path,
+    worktreeLazy: (path: string) => `${path} does not exist yet; created by the first merge job`,
+    worktreeMissing: (path: string) => `merge worktree ${path} does not exist`,
+    worktreeBroken: (path: string) => `merge worktree ${path} is broken`,
+    worktreeHint: 'backe loop doctor --fix re-creates it; the queue also does that on its next job',
+    worktreeFixed: (path: string) => `merge worktree ${path} re-created on the current target`,
+    worktreeFixFailed: (path: string, error: string) =>
+      `merge worktree ${path} could not be re-created: ${error}`,
+    checkedOutOk: (target: string) => `${target} is checked out nowhere`,
+    checkedOutFail: (target: string, path: string) =>
+      `${target} is checked out in ${path} and the repo has no remote: auto-merge would update the branch under that checkout and is refused`,
+    checkedOutHint: (path: string, name: string) =>
+      `Switch ${path} to another branch, or add a remote that matches repos.${name}`,
+    pushOk: (remote: string, target: string) => `${remote} accepts a push to ${target} (dry run)`,
+    pushDenied: (remote: string, target: string, line: string) =>
+      `${remote} refuses a push to ${target}: ${line}`,
+    pushDeniedHint: (remote: string) =>
+      `Give the credentials that ${remote} uses write access to the branch (deploy key, token scope, branch protection), otherwise auto-merge fails at its last step`,
+    pushUnreachable: (remote: string, line: string) =>
+      `${remote} is not reachable, push rights not checked: ${line}`,
+    pushUnreachableHint: 'Check the network and run backe loop doctor again',
+    pushFailed: (remote: string, target: string, line: string) =>
+      `dry-run push to ${remote} ${target} failed: ${line}`,
+    pushFailedHint: (remote: string) => `Run git push --dry-run ${remote} in the clone to see why`,
+    pushNoTarget: (remote: string, target: string) => `${remote} has no branch ${target}`,
+    pushNoTargetHint: (name: string) =>
+      `Push the target branch once, or fix the default_ref of ${name}`,
     skillsOk: (n: number, dir: string) => `${n} skills in ${dir} match the package`,
     skillsMissing: (names: string, dir: string) => `missing in ${dir}: ${names}`,
     skillsOutdated: (names: string, dir: string) =>
@@ -77,8 +102,36 @@ export const m = catalog({
   de: {
     fixNoTerminal: '--fix fragt, bevor es Skills installiert, und braucht dafür ein Terminal',
     fixNoTerminalHint: 'backe loop doctor --fix in einem Terminal ausführen',
-    fixWorktreesPending:
-      '--fix repariert Merge-Worktrees noch nicht; das kommt mit der Merge-Queue',
+    worktreeOk: (path: string) => path,
+    worktreeLazy: (path: string) => `${path} fehlt noch; der erste Merge-Job legt ihn an`,
+    worktreeMissing: (path: string) => `Merge-Worktree ${path} fehlt`,
+    worktreeBroken: (path: string) => `Merge-Worktree ${path} ist kaputt`,
+    worktreeHint:
+      'backe loop doctor --fix legt ihn neu an; die Queue tut das auch beim nächsten Job',
+    worktreeFixed: (path: string) => `Merge-Worktree ${path} auf dem aktuellen Ziel neu angelegt`,
+    worktreeFixFailed: (path: string, error: string) =>
+      `Merge-Worktree ${path} ließ sich nicht neu anlegen: ${error}`,
+    checkedOutOk: (target: string) => `${target} ist nirgends ausgecheckt`,
+    checkedOutFail: (target: string, path: string) =>
+      `${target} ist in ${path} ausgecheckt und das Repo hat keinen Remote: Auto-Merge risse den Branch unter diesem Checkout weg und wird verweigert`,
+    checkedOutHint: (path: string, name: string) =>
+      `${path} auf einen anderen Branch umschalten, oder einen Remote ergänzen, der zu repos.${name} passt`,
+    pushOk: (remote: string, target: string) =>
+      `${remote} nimmt einen Push auf ${target} an (Dry-Run)`,
+    pushDenied: (remote: string, target: string, line: string) =>
+      `${remote} lehnt einen Push auf ${target} ab: ${line}`,
+    pushDeniedHint: (remote: string) =>
+      `Den Zugangsdaten, die ${remote} nutzt, Schreibrecht auf den Branch geben (Deploy-Key, Token-Scope, Branch-Schutz), sonst scheitert Auto-Merge im letzten Schritt`,
+    pushUnreachable: (remote: string, line: string) =>
+      `${remote} ist nicht erreichbar, Push-Rechte ungeprüft: ${line}`,
+    pushUnreachableHint: 'Netzwerk prüfen und backe loop doctor erneut ausführen',
+    pushFailed: (remote: string, target: string, line: string) =>
+      `Dry-Run-Push nach ${remote} ${target} scheiterte: ${line}`,
+    pushFailedHint: (remote: string) =>
+      `Im Clone git push --dry-run ${remote} ausführen, um den Grund zu sehen`,
+    pushNoTarget: (remote: string, target: string) => `${remote} hat keinen Branch ${target}`,
+    pushNoTargetHint: (name: string) =>
+      `Den Ziel-Branch einmal pushen, oder default_ref von ${name} korrigieren`,
     skillsOk: (n: number, dir: string) => `${n} Skills in ${dir} passen zum Paket`,
     skillsMissing: (names: string, dir: string) => `fehlt in ${dir}: ${names}`,
     skillsOutdated: (names: string, dir: string) =>

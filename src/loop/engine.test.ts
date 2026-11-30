@@ -1,18 +1,35 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
-import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
+import {
+  type LoopFixture,
+  loopFixture,
+  type MergeFixture,
+  mergeFixture,
+} from '../../test/helpers/loop.ts';
 import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { setLocale } from '../i18n/locale.ts';
-import { editIssue, moveIssue } from '../services/issues.ts';
+import { editIssue, moveIssue, resumeIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { type SyncDeps, syncNow } from '../services/sync.ts';
-import { insertMergeJob, kvGet, kvSet, listMergeJobs, listRuns } from './db/tables.ts';
+import {
+  insertMergeJob,
+  kvGet,
+  kvSet,
+  listMergeJobs,
+  listRuns,
+  type MergeJobPatch,
+  updateMergeJob,
+} from './db/tables.ts';
 import { type Engine, planOnce, startEngine, type TickResult } from './engine.ts';
 import { instanceStatus, releaseInstance } from './instance.ts';
 import { readJournal } from './journal.ts';
+import type { JobPoint } from './merge/runner.ts';
 import { setPaused } from './pause.ts';
 import { tickOnce } from './run-loop.ts';
 import type { HarnessRuntime, Runtimes, SpawnSpec } from './runtime/types.ts';
@@ -98,6 +115,10 @@ async function loseStateDb(): Promise<void> {
 }
 
 const journal = (e: Engine) => readJournal(e.deps.db, { limit: 100 }).events.reverse();
+
+function updateMergeJobRow(m: MergeFixture, p: MergeJobPatch): void {
+  updateMergeJob(m.db, m.jobId, p);
+}
 
 describe('startEngine', () => {
   test('a second start on the same backlog conflicts; stop releases the instance', async () => {
@@ -610,6 +631,189 @@ describe('tickOnce (backe loop tick)', () => {
   });
 });
 
+describe('merge jobs in the background (backstube.md §2.9.3 Punkt 3.3)', () => {
+  let mf: MergeFixture;
+
+  /** Merge-Fixture mit einem Issue, das `bs-w1` hält; `f` zeigt darauf (für `start` und `afterEach`). */
+  async function merging(opts: Parameters<typeof mergeFixture>[0] = {}): Promise<void> {
+    mf = await mergeFixture({ assignee: 'bs-w1', ...opts });
+    f = mf;
+  }
+
+  /** Haken, der den Job an `point` anhält, bis der Test ihn freigibt. */
+  function holdAt(point: JobPoint) {
+    let reached: () => void = () => {};
+    let release: () => void = () => {};
+    const at = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return {
+      at,
+      release: () => release(),
+      jobPoint: async (_job: number, p: JobPoint) => {
+        if (p !== point) return;
+        reached();
+        await gate;
+      },
+    };
+  }
+
+  const queueKinds = (r: TickResult) =>
+    r.actions
+      .filter((a) => ['start_job', 'requeue_job', 'abort_job'].includes(a.kind))
+      .map((a) => [a.rule, a.kind]);
+
+  test('start_job runs in the background: the tick returns before the job ends, its end wakes the loop', async () => {
+    await merging();
+    const engine = await start();
+    const hold = holdAt('applied');
+    engine.deps.hooks = { jobPoint: hold.jobPoint };
+    const woken = vi.fn();
+    engine.onJobEnd(woken);
+
+    const first = await engine.tick();
+
+    expect(first.actions).toContainEqual(
+      expect.objectContaining({ rule: '3.3', kind: 'start_job', job: mf.jobId, issue: mf.id }),
+    );
+    await hold.at;
+    expect(mf.job()).toMatchObject({ status: 'running' });
+    expect(engine.deps.activeJobs).toEqual(new Set([mf.jobId]));
+    // Ein Tick, während der Job läuft, startet ihn nicht noch einmal und stellt ihn nicht zurück.
+    expect(queueKinds(await engine.tick())).toEqual([]);
+    expect(woken).not.toHaveBeenCalled();
+
+    hold.release();
+    await engine.jobs();
+
+    expect(woken).toHaveBeenCalledTimes(1);
+    expect(engine.deps.activeJobs.size).toBe(0);
+    expect(mf.job()).toMatchObject({ status: 'merged', step: null });
+    expect((await mf.read(mf.id)).state).toBe('done');
+  });
+
+  test('stop during verify aborts the job and waits for it; the next start merges it', async () => {
+    const dir = await tempDir();
+    const fifo = join(dir, 'verify.fifo');
+    const ok = join(dir, 'ok');
+    execFileSync('mkfifo', [fifo]);
+    // Meldet den Start über die FIFO und läuft, bis er abgebrochen wird; mit `ok` gleich grün.
+    await merging({
+      repo: { verify: [`test -e '${ok}' || { echo up > '${fifo}'; exec sleep 600; }`] },
+    });
+    const engine = await start();
+    await engine.tick();
+    expect(await readFile(fifo, 'utf8')).toBe('up\n');
+    expect(mf.job()).toMatchObject({ status: 'running', step: 'verify' });
+
+    await stop(engine);
+
+    // Abgebrochen vor dem Veröffentlichen: zurück in die Queue, ohne Fehler, nichts gemerged.
+    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
+    expect((await mf.read(mf.id)).state).toBe('review');
+
+    await writeFile(ok, '');
+    const next = await start();
+    expect(journal(next).filter((e) => e.action === 'requeue_job')).toEqual([]);
+    expect(queueKinds(await next.tick())).toEqual([['3.3', 'start_job']]);
+    await next.jobs();
+    expect(mf.job()).toMatchObject({ status: 'merged' });
+  });
+
+  test('a job left running by a dead runner goes back to pending at the next start, then runs', async () => {
+    await merging();
+    updateMergeJobRow(mf, { status: 'running', step: 'verify' });
+    const engine = await start();
+    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
+    expect(queueKinds(await engine.tick())).toEqual([['3.3', 'start_job']]);
+    await engine.jobs();
+    expect(mf.job()).toMatchObject({ status: 'merged' });
+  });
+
+  test('an unexpected throw of the runner is journalled as failed; the job is pending again, the tick survives', async () => {
+    await merging();
+    const engine = await start();
+    const boom = new Error('runner broke');
+    engine.deps.hooks = {
+      jobPoint: (_job, p) => {
+        if (p === 'applied') throw boom;
+      },
+    };
+    const woken = vi.fn();
+    engine.onJobEnd(woken);
+
+    await engine.tick();
+    await engine.jobs();
+
+    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
+    expect(engine.deps.activeJobs.size).toBe(0);
+    const failed = journal(engine).filter((e) => e.action === 'merge_job');
+    expect(failed.map((e) => [e.rule, e.status, e.issue_id])).toEqual([['3.3', 'failed', mf.id]]);
+    expect(failed[0]?.payload_json).toContain('runner broke');
+    // Kein Weckruf: Ein Job, der jedes Mal wirft, liefe sonst ohne Pause im Kreis.
+    expect(woken).not.toHaveBeenCalled();
+    engine.deps.hooks = {};
+    expect(queueKinds(await engine.tick())).toEqual([['3.3', 'start_job']]);
+    await engine.jobs();
+    expect(mf.job()).toMatchObject({ status: 'merged' });
+  });
+
+  test('the human puts the issue on hold while its job runs: 2.1 aborts it, the job ends pending', async () => {
+    await merging();
+    const engine = await start();
+    const hold = holdAt('applied');
+    engine.deps.hooks = { jobPoint: hold.jobPoint };
+    await engine.tick();
+    await hold.at;
+    await moveIssue(await mf.b.context(), mf.id, { to: 'on_hold' });
+    await mf.refresh();
+
+    const aborting = await engine.tick();
+    hold.release();
+    await engine.jobs();
+
+    expect(queueKinds(aborting)).toEqual([['2.1', 'abort_job']]);
+    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
+    expect(queueKinds(await engine.tick())).toEqual([]);
+
+    // Fortgesetzt startet die Queue den Job wieder.
+    await resumeIssue(await mf.b.context(), mf.id);
+    await mf.refresh();
+    expect(queueKinds(await engine.tick())).toEqual([['3.3', 'start_job']]);
+    await engine.jobs();
+    expect(mf.job()).toMatchObject({ status: 'merged' });
+  });
+
+  test('a throwing end listener neither rejects the job strand nor stops the other listeners', async () => {
+    await merging();
+    const engine = await start();
+    const after = vi.fn();
+    engine.onJobEnd(() => {
+      throw new Error('listener broke');
+    });
+    engine.onJobEnd(after);
+
+    await engine.tick();
+    await engine.jobs();
+
+    // Eine unbehandelte Ablehnung ließe den Lauf scheitern (Vitest meldet sie als Fehler).
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(mf.job()).toMatchObject({ status: 'merged' });
+  });
+
+  test('tickOnce waits for the merge job it started instead of aborting it', async () => {
+    await merging();
+    const engine = await start();
+    const result = await tickOnce(engine);
+    engines = engines.filter((e) => e !== engine);
+    expect(queueKinds(result)).toEqual([['3.3', 'start_job']]);
+    expect(mf.job()).toMatchObject({ status: 'merged' });
+  });
+});
+
 describe('tick', () => {
   test('counts the tick, writes heartbeat and last_tick for live runs', async () => {
     await heldIssue();
@@ -790,6 +994,26 @@ describe('runtime events', () => {
 });
 
 describe('planOnce', () => {
+  test('against a live instance its running merge jobs count as active: no 2.9 requeue', async () => {
+    await syncNow(await f.b.context(), noSpawn);
+    const engine = await start();
+    insertMergeJob(f.db, {
+      issue_id: 'bk-x',
+      repo: 'r',
+      target: 'default',
+      branch: 'b',
+      status: 'running',
+    });
+    const input = { homes: f.b.homes, env: f.b.env, backlog: 'acme', now, sync: noSpawn, lock };
+    const requeues = async () =>
+      (await planOnce(input)).actions.filter((a) => a.kind === 'requeue_job');
+
+    expect(await requeues()).toEqual([]);
+
+    await stop(engine);
+    expect(await requeues()).toEqual([{ rule: '2.9', kind: 'requeue_job', job: 1 }]);
+  });
+
   test('plans without instance and without creating a missing state.db', async () => {
     const id = await heldIssue();
     await loseStateDb();

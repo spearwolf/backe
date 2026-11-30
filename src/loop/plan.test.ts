@@ -1,4 +1,6 @@
 import {
+  decision,
+  failure,
   held,
   issue,
   mergeJob,
@@ -10,9 +12,11 @@ import {
   STALE,
   snapshot,
 } from '../../test/helpers/loop-arbitraries.ts';
+import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { holdText } from './backlog-texts.ts';
+import { holdText, mergeHeldText } from './backlog-texts.ts';
 import type { LoopConfig } from './config.ts';
+import type { MergeJobRow } from './db/tables.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 
@@ -387,7 +391,8 @@ describe('2.8 restart of the Backstube', () => {
       live: [],
       mergeJobs: [mergeJob(1, A, 'pending')],
     });
-    expect(forIssue(plan(open), A)).toEqual([]);
+    // Kein zweiter Job; den offenen startet die Queue.
+    expect(forIssue(plan(open), A)).toEqual([{ rule: '3.3', kind: 'start_job', job: 1, issue: A }]);
   });
 });
 
@@ -642,7 +647,11 @@ describe('3.1 continue', () => {
     expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([
       { rule: '3.1', kind: 'enqueue_merge', issue: A },
     ]);
-    const open = snapshot({ issues: [i], mergeJobs: [mergeJob(1, A, 'gated')] });
+    const open = snapshot({
+      issues: [i],
+      mergeJobs: [mergeJob(1, A, 'gated')],
+      gates: { 1: decision('bck-00d01', A) },
+    });
     expect(forIssue(plan(open), A)).toEqual([]);
     const settled = snapshot({ issues: [i], mergeJobs: [mergeJob(1, A, 'merged')] });
     expect(kinds(forIssue(plan(settled), A))).toEqual(['enqueue_merge']);
@@ -1029,6 +1038,560 @@ describe('counters ignore runs that never started', () => {
       { kind: 'start_phase', resetAttempts: false },
     ]);
   });
+});
+
+describe('3.3 merge queues', () => {
+  const C = 'bck-0000c';
+  const D = 'bck-00d01';
+  const E = 'bck-0000e';
+  /** Ein Issue in Phase `merge`, gehalten von `bs-w1`, im Repo `repo`. */
+  const merging = (
+    id: string,
+    repo: string,
+    bs: Record<string, string | boolean> = {},
+    over: Partial<Issue> = {},
+  ) => held(id, { phase: 'merge', repo, ...bs }, { state: 'review', ...over });
+  const job = (id: number, of: string, repo: string, status: MergeJobRow['status'] = 'pending') =>
+    mergeJob(id, of, status, { repo });
+  const revertJob = (id: number, of: string, repo: string): MergeJobRow => ({
+    ...job(id, of, repo),
+    kind: 'revert',
+    branch: 'a'.repeat(40),
+  });
+  const QUEUE_KINDS: readonly Action['kind'][] = [
+    'start_job',
+    'gate_job',
+    'ungate_job',
+    'drop_job',
+    'abort_job',
+  ];
+  const queueActions = (actions: Action[]) => actions.filter((a) => QUEUE_KINDS.includes(a.kind));
+  const cfgWith = (verify_concurrency: number) => planConfig({ limits: { verify_concurrency } });
+
+  type Case = {
+    issues: Issue[];
+    jobs: MergeJobRow[];
+    active?: number[];
+    paused?: { all?: boolean; repos?: string[] };
+    gates?: Record<number, Issue>;
+    concurrency?: number;
+    expected: Action[];
+  };
+
+  test.each<[string, Case]>([
+    [
+      'two queues, verify_concurrency 1: one start_job, the older queue first',
+      {
+        issues: [merging(A, 'webapp'), merging(B, 'api')],
+        jobs: [job(1, A, 'webapp'), job(2, B, 'api')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'two queues, verify_concurrency 2: both start',
+      {
+        issues: [merging(A, 'webapp'), merging(B, 'api')],
+        jobs: [job(1, A, 'webapp'), job(2, B, 'api')],
+        concurrency: 2,
+        expected: [
+          { rule: '3.3', kind: 'start_job', job: 1, issue: A },
+          { rule: '3.3', kind: 'start_job', job: 2, issue: B },
+        ],
+      },
+    ],
+    [
+      'a running job in queue A: nothing in A, nothing in B (semaphore)',
+      {
+        issues: [merging(A, 'webapp'), merging(C, 'webapp'), merging(B, 'api')],
+        jobs: [job(1, A, 'webapp', 'running'), job(2, C, 'webapp'), job(3, B, 'api')],
+        active: [1],
+        expected: [],
+      },
+    ],
+    [
+      'a running job in queue A with verify_concurrency 2: B starts, A waits',
+      {
+        issues: [merging(A, 'webapp'), merging(C, 'webapp'), merging(B, 'api')],
+        jobs: [job(1, A, 'webapp', 'running'), job(2, C, 'webapp'), job(3, B, 'api')],
+        active: [1],
+        concurrency: 2,
+        expected: [{ rule: '3.3', kind: 'start_job', job: 3, issue: B }],
+      },
+    ],
+    [
+      'a job that is still settling (active, no longer running) occupies its queue',
+      {
+        issues: [merging(A, 'webapp'), merging(C, 'webapp')],
+        jobs: [job(1, A, 'webapp', 'merged'), job(2, C, 'webapp')],
+        active: [1],
+        concurrency: 2,
+        expected: [],
+      },
+    ],
+    [
+      'pause for repo webapp only: api starts',
+      {
+        issues: [merging(A, 'webapp'), merging(B, 'api')],
+        jobs: [job(1, A, 'webapp'), job(2, B, 'api')],
+        paused: { repos: ['webapp'] },
+        expected: [{ rule: '3.3', kind: 'start_job', job: 2, issue: B }],
+      },
+    ],
+    [
+      'global pause: nothing, not even a gate',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' }), merging(B, 'api')],
+        jobs: [job(1, A, 'webapp'), job(2, B, 'api'), job(3, C, 'api', 'gated')],
+        gates: { 3: decision(D, C, 'merge') },
+        paused: { all: true },
+        expected: [],
+      },
+    ],
+    [
+      'backstube.merge manual without approval: gate_job without paths',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [job(1, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'gate_job', job: 1, issue: A, paths: [] }],
+      },
+    ],
+    [
+      'backstube.merge manual, the question to this job still open: gate_job (it is reused)',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [job(1, A, 'webapp')],
+        gates: { 1: decision(D, A, 'open') },
+        expected: [{ rule: '3.3', kind: 'gate_job', job: 1, issue: A, paths: [] }],
+      },
+    ],
+    [
+      'backstube.merge manual, approved for this job: start_job',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [job(1, A, 'webapp')],
+        gates: { 1: decision(D, A, 'merge') },
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'gated and approved: ungate_job',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [job(1, A, 'webapp', 'gated')],
+        gates: { 1: decision(D, A, 'merge') },
+        expected: [{ rule: '3.3', kind: 'ungate_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'gated and declined: drop_job with the reason for on_hold',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [job(1, A, 'webapp', 'gated')],
+        gates: { 1: decision(D, A, 'hold') },
+        expected: [
+          { rule: '3.3', kind: 'drop_job', job: 1, issue: A, reason: mergeHeldText(A, D) },
+        ],
+      },
+    ],
+    [
+      'gated and cancelled: drop_job',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [job(1, A, 'webapp', 'gated')],
+        gates: { 1: decision(D, A, 'cancelled') },
+        expected: [
+          { rule: '3.3', kind: 'drop_job', job: 1, issue: A, reason: mergeHeldText(A, D) },
+        ],
+      },
+    ],
+    [
+      'gated without a visible decision: ungate_job, the queue asks again',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [job(1, A, 'webapp', 'gated')],
+        expected: [{ rule: '3.3', kind: 'ungate_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'an approved older job goes back to pending: the younger one does not overtake it',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' }), merging(B, 'webapp')],
+        jobs: [job(5, A, 'webapp', 'gated'), job(7, B, 'webapp')],
+        gates: { 5: decision(D, A, 'merge') },
+        concurrency: 2,
+        expected: [{ rule: '3.3', kind: 'ungate_job', job: 5, issue: A }],
+      },
+    ],
+    [
+      'an approved job younger than the head: both, ungate and the head start',
+      {
+        issues: [merging(A, 'webapp'), merging(B, 'webapp', { merge: 'manual' })],
+        jobs: [job(5, A, 'webapp'), job(7, B, 'webapp', 'gated')],
+        gates: { 7: decision(D, B, 'merge') },
+        expected: [
+          { rule: '3.3', kind: 'ungate_job', job: 7, issue: B },
+          { rule: '3.3', kind: 'start_job', job: 5, issue: A },
+        ],
+      },
+    ],
+    [
+      'a gated job with an open question frees its queue: the next job starts',
+      {
+        issues: [merging(A, 'webapp', {}, { state: 'blocked' }), merging(B, 'webapp')],
+        jobs: [job(1, A, 'webapp', 'gated'), job(2, B, 'webapp')],
+        gates: { 1: decision(D, A, 'open') },
+        expected: [{ rule: '3.3', kind: 'start_job', job: 2, issue: B }],
+      },
+    ],
+    ...(['blocked', 'on_hold', 'cancelled', 'rejected'] as const).map((state): [string, Case] => [
+      `a pending job of an issue on ${state} is skipped and does not block the queue`,
+      {
+        issues: [merging(A, 'webapp', {}, { state }), merging(B, 'webapp')],
+        jobs: [job(1, A, 'webapp'), job(2, B, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 2, issue: B }],
+      },
+    ]),
+    [
+      'a pending job of an issue with backstube.skip or gone from the snapshot is skipped',
+      {
+        issues: [merging(A, 'webapp', { skip: true }), merging(B, 'webapp')],
+        jobs: [job(1, A, 'webapp'), job(2, C, 'webapp'), job(3, B, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 3, issue: B }],
+      },
+    ],
+    [
+      'a revert job of a done issue starts, without asking even under backstube.merge manual (backstube.md §2.6.5)',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' }, { state: 'done' })],
+        jobs: [revertJob(1, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'a revert job of an issue its own reopen batch put on hold starts (recovery after a crash)',
+      {
+        issues: [merging(A, 'webapp', {}, { state: 'on_hold' })],
+        jobs: [revertJob(1, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    ...(['cancelled', 'rejected'] as const).map((state): [string, Case] => [
+      `a revert job of an issue on ${state} is skipped`,
+      {
+        issues: [merging(A, 'webapp', {}, { state }), merging(B, 'webapp')],
+        jobs: [revertJob(1, A, 'webapp'), job(2, B, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 2, issue: B }],
+      },
+    ]),
+    [
+      'a revert job with backstube.skip or gone is skipped',
+      {
+        issues: [merging(A, 'webapp', { skip: true }, { state: 'done' }), merging(B, 'webapp')],
+        jobs: [revertJob(1, A, 'webapp'), revertJob(2, C, 'webapp'), job(3, B, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 3, issue: B }],
+      },
+    ],
+    [
+      'a running revert job of a done or reopened (on_hold) issue is not aborted',
+      {
+        issues: [
+          merging(A, 'webapp', {}, { state: 'done' }),
+          merging(B, 'api', {}, { state: 'on_hold' }),
+        ],
+        jobs: [
+          { ...revertJob(1, A, 'webapp'), status: 'running' },
+          { ...revertJob(2, B, 'api'), status: 'running' },
+        ],
+        active: [1, 2],
+        concurrency: 2,
+        expected: [],
+      },
+    ],
+    [
+      'a running revert job of a cancelled, reopened (backlog, in_progress), skipped or gone issue: abort_job',
+      {
+        issues: [
+          merging(A, 'webapp', {}, { state: 'cancelled' }),
+          merging(B, 'api', { skip: true }, { state: 'done' }),
+          merging(D, 'docs', {}, { state: 'backlog' }),
+          merging(E, 'web', {}, { state: 'in_progress' }),
+        ],
+        jobs: [
+          { ...revertJob(1, A, 'webapp'), status: 'running' },
+          { ...revertJob(2, B, 'api'), status: 'running' },
+          { ...revertJob(3, C, 'lib'), status: 'running' },
+          { ...revertJob(4, D, 'docs'), status: 'running' },
+          { ...revertJob(5, E, 'web'), status: 'running' },
+        ],
+        active: [1, 2, 3, 4, 5],
+        concurrency: 5,
+        expected: [
+          { rule: '2.1', kind: 'abort_job', job: 1, issue: A },
+          { rule: '2.1', kind: 'abort_job', job: 2, issue: B },
+          { rule: '2.1', kind: 'abort_job', job: 3, issue: C },
+          { rule: '2.1', kind: 'abort_job', job: 4, issue: D },
+          { rule: '2.1', kind: 'abort_job', job: 5, issue: E },
+        ],
+      },
+    ],
+    [
+      'on_hold with a running job: abort_job by 2.1, the queue stays occupied',
+      {
+        issues: [merging(A, 'webapp', {}, { state: 'on_hold' }), merging(B, 'webapp')],
+        jobs: [job(1, A, 'webapp', 'running'), job(2, B, 'webapp')],
+        active: [1],
+        concurrency: 2,
+        expected: [{ rule: '2.1', kind: 'abort_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'cancelled, rejected, skip and gone with a running job: abort_job',
+      {
+        issues: [
+          merging(A, 'webapp', {}, { state: 'cancelled' }),
+          merging(B, 'api', {}, { state: 'rejected' }),
+          merging(C, 'lib', { skip: true }),
+        ],
+        jobs: [
+          job(1, A, 'webapp', 'running'),
+          job(2, B, 'api', 'running'),
+          job(3, C, 'lib', 'running'),
+          job(4, D, 'docs', 'running'),
+        ],
+        active: [1, 2, 3, 4],
+        concurrency: 4,
+        expected: [
+          { rule: '2.1', kind: 'abort_job', job: 1, issue: A },
+          { rule: '2.1', kind: 'abort_job', job: 2, issue: B },
+          { rule: '2.1', kind: 'abort_job', job: 3, issue: C },
+          { rule: '2.1', kind: 'abort_job', job: 4, issue: D },
+        ],
+      },
+    ],
+    [
+      'a running job without a live strand is requeued by 2.9 and occupies its queue this tick',
+      {
+        issues: [merging(A, 'webapp'), merging(B, 'webapp')],
+        jobs: [job(1, A, 'webapp', 'running'), job(2, B, 'webapp')],
+        concurrency: 2,
+        expected: [],
+      },
+    ],
+  ])('%s', (_name, c) => {
+    const s = snapshot({
+      issues: c.issues,
+      mergeJobs: c.jobs,
+      activeJobs: c.active ?? [],
+      gates: c.gates ?? {},
+      paused: c.paused ?? {},
+    });
+    expect(queueActions(plan(s, cfgWith(c.concurrency ?? 1)))).toEqual(c.expected);
+  });
+
+  test('an issue another rule already acts on waits; the queue does not skip it', () => {
+    // Regel 2.1 beendet die Session von A; sein Job ist der Kopf der Queue und wartet.
+    const a = merging(A, 'webapp', { status: 'running' }, { assignee: 'spw' });
+    const s = snapshot({
+      issues: [a, merging(B, 'webapp')],
+      runs: [run(A, { phase: 'merge' })],
+      mergeJobs: [job(1, A, 'webapp'), job(2, B, 'webapp')],
+    });
+    expect(queueActions(plan(s, cfgWith(2)))).toEqual([]);
+  });
+});
+
+describe('3.1 merge phase after a job ended', () => {
+  const i = held(A, { status: 'done', phase: 'merge' }, { state: 'review' });
+  test.each([
+    [
+      'conflict of the youngest job without feedback: integrate, no new job',
+      'conflict',
+      [failure(1, A, 1)],
+      ['start_integrate'],
+    ],
+    [
+      'verify_failed of the youngest job without feedback: integrate, no new job',
+      'verify_failed',
+      [failure(1, A, 1, { kind: 'verify_failed' })],
+      ['start_integrate'],
+    ],
+    [
+      'feedback already set (integrate ran): a new job',
+      'conflict',
+      [failure(1, A, 1, { feedback: 'integrate-1.json' })],
+      ['enqueue_merge'],
+    ],
+    [
+      'a failure of an older job only: a new job',
+      'conflict',
+      [failure(1, A, 0)],
+      ['enqueue_merge'],
+    ],
+  ] as const)('%s', (_name, status, failures, expected) => {
+    const s = snapshot({
+      issues: [i],
+      mergeJobs: [mergeJob(0, A, 'conflict'), mergeJob(1, A, status)],
+      failures: [...failures],
+    });
+    expect(kinds(forIssue(plan(s), A))).toEqual(expected);
+  });
+
+  test('a job that has settled in the database but is still active counts as open', () => {
+    const s = snapshot({ issues: [i], mergeJobs: [mergeJob(1, A, 'merged')], activeJobs: [1] });
+    expect(forIssue(plan(s), A)).toEqual([]);
+  });
+});
+
+describe('2.4 and 3.1 circuit breaker (backstube.md §2.7.4)', () => {
+  /** Issue nach einem gescheiterten Job: Phase `merge`, `done`, State `review`. */
+  const failed = (round: number) =>
+    held(A, { status: 'done', phase: 'merge', round }, { state: 'review' });
+
+  /**
+   * Frühere Runden `history` (je mit `feedback`, Job `n`), dann die anstehende Zeile `next` des
+   * jüngsten Jobs mit `round = backstube.round + 1`.
+   */
+  function breaker(history: string[], next: string, round: number, escalated = false) {
+    const rows = history.map((fp, n) =>
+      failure(n + 1, A, n + 1, {
+        round: n + 1,
+        fingerprint: fp,
+        feedback: `integrate-${n + 1}.json`,
+      }),
+    );
+    const job = history.length + 1;
+    const pending = failure(job, A, job, { round: round + 1, fingerprint: next });
+    return snapshot({
+      issues: [failed(round)],
+      mergeJobs: rows
+        .map((_, n) => mergeJob(n + 1, A, 'conflict'))
+        .concat(mergeJob(job, A, 'conflict')),
+      failures: [...rows, pending],
+      ...(escalated ? { escalatedFailures: [job] } : {}),
+    });
+  }
+
+  const integrate = (failureId: number): Partial<Action> => ({
+    rule: '3.1',
+    kind: 'start_integrate',
+    issue: A,
+    slot: 'bs-w1',
+    failure: failureId,
+  });
+  const escalate = (reason: string, count: number, fingerprint: string): Partial<Action> =>
+    ({
+      rule: '2.4',
+      kind: 'escalate',
+      issue: A,
+      reason,
+      count,
+      fingerprint,
+    }) as Partial<Action>;
+
+  test.each([
+    ['round 1, conflict A → integrate', [], 'A', 0, [integrate(1)]],
+    ['history [A] + A → repeated', ['A'], 'A', 1, [escalate('repeated', 2, 'A')]],
+    ['history [A, B] + A → oscillation', ['A', 'B'], 'A', 2, [escalate('oscillation', 3, 'A')]],
+    ['history [A, B] + B → repeated', ['A', 'B'], 'B', 2, [escalate('repeated', 3, 'B')]],
+    ['round 2 of 3 + new C → integrate', ['A', 'B'], 'C', 2, [integrate(3)]],
+    [
+      'round 3 with integrate_rounds 3 + new C → integrate_rounds',
+      ['A', 'B', 'D'],
+      'C',
+      3,
+      [escalate('integrate_rounds', 4, 'C')],
+    ],
+  ] as const)('%s', (_name, history, next, round, expected) => {
+    expect(forIssue(plan(breaker([...history], next, round)), A)).toMatchObject(expected);
+  });
+
+  test('the integrate round carries the plan of phase integrate in the slot of the assignee', () => {
+    const [a] = forIssue(plan(breaker([], 'A', 0)), A);
+    expect(a).toMatchObject({
+      kind: 'start_integrate',
+      plan: { workflow: 'direct', phase: { name: 'integrate', role: 'slot' }, harness: 'fake' },
+    });
+  });
+
+  test('an escalated row is not escalated again; after the answer integrate starts for it', () => {
+    expect(forIssue(plan(breaker(['A'], 'A', 0, true)), A)).toMatchObject([integrate(2)]);
+    expect(forIssue(plan(breaker(['A', 'B', 'D'], 'C', 0, true)), A)).toMatchObject([integrate(4)]);
+  });
+
+  test('a later new failure is still compared against the full history', () => {
+    // Runde 2 war eskaliert (Wiederholung von A), der Mensch hat fortgesetzt, `round` steht auf 1.
+    const s = breaker(['A', 'A'], 'A', 1);
+    expect(forIssue(plan(s), A)).toMatchObject([escalate('repeated', 2, 'A')]);
+  });
+
+  test('integrate waits for a busy slot and for the pause', () => {
+    const busy = breaker([], 'A', 0);
+    const other = held(B, { status: 'running', phase: 'build' });
+    const withSession = {
+      ...busy,
+      issues: new Map([...busy.issues, [B, other]]),
+      runs: [run(B)],
+      live: new Set([run(B).id]),
+    };
+    expect(forIssue(plan(withSession), A)).toEqual([]);
+    expect(forIssue(plan({ ...busy, paused: { all: true, repos: [] } }), A)).toEqual([]);
+  });
+
+  test('an unknown harness holds the issue instead of the integrate round', () => {
+    const s = breaker([], 'A', 0);
+    const ghost = held(
+      A,
+      { status: 'done', phase: 'merge', harness: 'ghost' },
+      { state: 'review' },
+    );
+    const actions = forIssue(plan({ ...s, issues: new Map([[A, ghost]]) }), A);
+    expect(actions).toMatchObject([{ rule: '3.1', kind: 'hold' }]);
+  });
+
+  test('a failed integrate session with budget left restarts phase integrate', () => {
+    const i = held(A, { status: 'failed', phase: 'integrate', attempts: 1, round: 1 });
+    const s = snapshot({
+      issues: [i],
+      runs: [run(A, { phase: 'integrate', status: 'failed' })],
+      mergeJobs: [mergeJob(1, A, 'conflict')],
+      failures: [failure(1, A, 1, { feedback: 'integrate-1.json' })],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        plan: { phase: { name: 'integrate' } },
+        resetAttempts: false,
+      },
+    ]);
+  });
+
+  test.each([
+    ['repeated', ['A'], 'A', 1],
+    ['integrate_rounds', ['A', 'B', 'D'], 'C', 3],
+  ] as const)(
+    '2.5 after an answered escalation for %s resets the round',
+    (_r, history, next, round) => {
+      const s = breaker([...history], next, round, true);
+      const blocked = issue(A, {
+        state: 'blocked',
+        assignee: 'bs-w1',
+        blocked_by: ['bck-0000x'],
+        bs: { status: 'done', phase: 'merge', round },
+      });
+      const answered = {
+        ...s,
+        issues: new Map([[A, blocked]]),
+        unblockable: new Set([A]),
+        blockers: new Map([
+          ['bck-0000x', issue('bck-0000x', { state: 'done', creator: 'backstube' })],
+        ]),
+      };
+      expect(forIssue(plan(answered), A)).toEqual([
+        { rule: '2.5', kind: 'resume', issue: A, resetAttempts: true, resetRound: true },
+      ]);
+    },
+  );
 });
 
 describe('expect', () => {

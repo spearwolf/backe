@@ -1,13 +1,15 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
-import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
+import { bareRemote, type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import type { PropDeclaration } from '../core/schemas.ts';
+import { git } from '../git/exec.ts';
 import { setLocale } from '../i18n/locale.ts';
 import type { DoctorCheck } from '../services/doctor.ts';
 import { doctorFailure } from '../services/doctor.ts';
@@ -16,8 +18,10 @@ import { addRepo } from '../services/repos.ts';
 import { LoopConfigSchema } from './config.ts';
 import { openStateDb } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
+import { insertMergeJob, kvGet, kvSet } from './db/tables.ts';
 import { m } from './doctor.messages.ts';
 import { runLoopDoctor } from './doctor.ts';
+import { mergeWorktreePath, resetMergeWorktree } from './merge/worktree.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { HARNESS_CANDIDATES, loopRoles } from './setup.ts';
@@ -31,8 +35,21 @@ let b: TestBacklog;
 let ctx: ResolvedContext;
 let bin: string;
 let repoDir: string;
+/** Bare-Remote, auf den `insteadOf` die kanonische URL des Repos umbiegt: kein Netz. */
+let remoteDir: string;
 /** Basis-Config, in der jeder Check `ok` meldet; Tests überschreiben einzelne Schlüssel. */
 let config: Json;
+
+const IDENTITY = {
+  GIT_AUTHOR_NAME: 'T',
+  GIT_AUTHOR_EMAIL: 't@example.invalid',
+  GIT_COMMITTER_NAME: 'T',
+  GIT_COMMITTER_EMAIL: 't@example.invalid',
+};
+const g = async (...args: string[]): Promise<string> =>
+  (await git(args, { cwd: repoDir, env: IDENTITY })).stdout.trim();
+const mergeDir = () =>
+  mergeWorktreePath(LoopConfigSchema.parse(config), loopPaths(b.homes, 'acme'), b.homes, 'webapp');
 
 const configFile = () => loopPaths(b.homes, 'acme').config;
 const skillsDir = () => join(b.homes.home, '.claude', 'skills');
@@ -72,10 +89,16 @@ beforeEach(async () => {
     ROLES.map((role) => ({ path: ['identities', 'acme', role], value: { key: b.key.priv } })),
   );
   await declareProps(ctx, BACKSTUBE_PROPS);
-  const url = 'https://github.com/acme/webapp';
-  await addRepo(ctx, { url, name: 'webapp', defaultRef: 'main' });
+  await addRepo(ctx, { url: 'https://github.com/acme/webapp', name: 'webapp', defaultRef: 'main' });
   repoDir = join(b.homes.home, 'code', 'webapp');
   await gitInit(repoDir);
+  await g('checkout', '-q', '-b', 'main');
+  await g('commit', '-q', '--allow-empty', '-m', 'init');
+  const url = 'https://github.com/acme/webapp';
+  remoteDir = await bareRemote();
+  await g('remote', 'add', 'origin', url);
+  await g('config', `url.${remoteDir}.insteadOf`, url);
+  await g('push', '-q', 'origin', 'main');
   await writeFile(join(repoDir, 'CLAUDE.md'), '');
   await writeFile(join(repoDir, '.env'), '');
   await updateUserConfig(b.homes.backeHome, () => [
@@ -95,6 +118,12 @@ beforeEach(async () => {
     notify: { command: ['notify-bin'] },
   };
   await writeConfig();
+  await resetMergeWorktree({
+    clone: repoDir,
+    path: mergeDir(),
+    baseSha: await g('rev-parse', 'HEAD'),
+    keep: [],
+  });
   for (const name of LOOP_SKILLS) await installSkill(skillsDir(), name);
 });
 
@@ -112,6 +141,8 @@ test('a complete setup reports ok for every check and no failure', async () => {
     'loop.repo.webapp.local_files',
     'loop.repo.webapp.verify',
     'loop.repo.webapp.context',
+    'loop.merge.worktree.webapp',
+    'loop.merge.push.webapp',
     'loop.notify',
   ]);
   expect(doctorFailure(checks)).toBeUndefined();
@@ -363,6 +394,209 @@ describe('loop.repo', () => {
   });
 });
 
+describe('loop.merge', () => {
+  const openStateDbRaw = () =>
+    new DatabaseSync(loopPaths(b.homes, 'acme').stateDb, { readOnly: true });
+  const fixRun = () =>
+    b
+      .context()
+      .then((c) =>
+        runLoopDoctor({ ctx: c, homes: b.homes, env: env(), fix: true, confirm: async () => true }),
+      );
+  const worktree = 'loop.merge.worktree.webapp';
+  const checkedOut = 'loop.merge.checked_out.webapp';
+  const push = 'loop.merge.push.webapp';
+
+  /** `receivepack` des Remotes als Skript, das `stderr` meldet und scheitert (deterministisch, ohne Netz). */
+  async function failingReceivePack(stderr: string, exitCode: number): Promise<void> {
+    const script = join(bin, 'receive-pack-stub');
+    await writeFile(script, `#!/bin/sh\necho '${stderr}' >&2\nexit ${exitCode}\n`, {
+      mode: 0o755,
+    });
+    await g('config', 'remote.origin.receivepack', script);
+  }
+
+  test('a present merge worktree is ok and names its path', async () => {
+    const c = await one(worktree);
+    expect(c.status).toBe('ok');
+    expect(c.detail).toContain(mergeDir());
+  });
+
+  test('a repo without verify has no merge rows', async () => {
+    await writeConfig({ repos: { webapp: { local_files: ['.env'] } } });
+    const ids = (await run()).map((c) => c.id);
+    expect(ids.filter((id) => id.startsWith('loop.merge.'))).toEqual([]);
+  });
+
+  /** Die Queue hat für `webapp` schon einen Job gesehen; `extra` schreibt weiter in `kv`. */
+  function seenJob(extra?: (db: ReturnType<typeof openStateDb>['db']) => void): void {
+    const { db } = openStateDb(loopPaths(b.homes, 'acme').stateDb);
+    insertMergeJob(db, { issue_id: 'bck-x', repo: 'webapp', target: 'main', branch: 'b' });
+    extra?.(db);
+    db.close();
+  }
+
+  test('a worktree that does not exist before the first merge job is ok and says so', async () => {
+    await g('worktree', 'remove', '--force', mergeDir());
+    const c = await one(worktree);
+    expect(c.status).toBe('ok');
+    expect(c.detail).toContain('erste Merge-Job');
+    setLocale('en');
+    try {
+      expect((await one(worktree)).detail).toContain('created by the first merge job');
+    } finally {
+      setLocale('de');
+    }
+  });
+
+  test('a missing worktree warns and points at --fix; --fix re-creates it on the remote tip', async () => {
+    seenJob();
+    await g('worktree', 'remove', '--force', mergeDir());
+    const c = await one(worktree);
+    expect(c).toMatchObject({ status: 'warn', hint: expect.stringContaining('--fix') });
+    expect(existsSync(mergeDir())).toBe(false);
+
+    // Die Spitze des Remotes wandert: der neue Worktree steht darauf, nicht auf dem lokalen `main`.
+    await g('commit', '-q', '--allow-empty', '-m', 'second');
+    await g('push', '-q', 'origin', 'main');
+    await g('reset', '-q', '--hard', 'HEAD~1');
+    const fixed = byId(await fixRun(), worktree);
+    expect(fixed).toEqual([expect.objectContaining({ status: 'ok', detail: expect.any(String) })]);
+    expect(existsSync(mergeDir())).toBe(true);
+    const tip = (await git(['rev-parse', 'HEAD'], { cwd: mergeDir() })).stdout.trim();
+    expect(tip).toBe(await g('rev-parse', 'refs/remotes/origin/main'));
+    expect((await one(worktree)).status).toBe('ok');
+  });
+
+  test('a broken worktree warns; --fix re-creates it and forgets the prepare hash', async () => {
+    await rm(join(mergeDir(), '.git'));
+    expect((await one(worktree)).status).toBe('warn');
+
+    const { db } = openStateDb(loopPaths(b.homes, 'acme').stateDb);
+    kvSet(db, 'prepare_hash:webapp', 'old');
+    db.close();
+    expect(byId(await fixRun(), worktree)[0]?.status).toBe('ok');
+    expect((await one(worktree)).status).toBe('ok');
+    const again = openStateDb(loopPaths(b.homes, 'acme').stateDb);
+    expect(kvGet(again.db, 'prepare_hash:webapp')).toBeUndefined();
+    again.db.close();
+  });
+
+  test('--fix on a corrupt state.db re-creates the worktree and leaves the file untouched', async () => {
+    const file = loopPaths(b.homes, 'acme').stateDb;
+    await mkdir(join(file, '..'), { recursive: true });
+    await writeFile(file, 'this is not a database'.repeat(40));
+    const before = { bytes: await readFile(file), ino: statSync(file).ino };
+    await rm(join(mergeDir(), '.git'));
+
+    expect(byId(await fixRun(), worktree)[0]?.status).toBe('ok');
+    expect((await one(worktree)).status).toBe('ok');
+    expect(await readFile(file)).toEqual(before.bytes);
+    expect(statSync(file).ino).toBe(before.ino);
+    expect(existsSync(`${file}.corrupt`)).toBe(false);
+  });
+
+  test('--fix keeps the prepare hash of a state.db with a newer schema', async () => {
+    seenJob((db) => {
+      kvSet(db, 'prepare_hash:webapp', 'old');
+      kvSet(db, 'schema_version', String(SCHEMA_VERSION + 1));
+    });
+    await rm(join(mergeDir(), '.git'));
+    expect(byId(await fixRun(), worktree)[0]?.status).toBe('ok');
+    const again = openStateDbRaw();
+    expect(kvGet(again, 'prepare_hash:webapp')).toBe('old');
+    again.close();
+  });
+
+  test('--fix leaves a healthy worktree alone', async () => {
+    await writeFile(join(mergeDir(), 'cache'), 'x');
+    expect(byId(await fixRun(), worktree)[0]?.status).toBe('ok');
+    expect(existsSync(join(mergeDir(), 'cache'))).toBe(true);
+  });
+
+  test('--fix that cannot re-create the worktree fails with the reason', async () => {
+    await g('worktree', 'remove', '--force', mergeDir());
+    await g('config', 'url.file:///nowhere/none.git.insteadOf', 'https://github.com/acme/webapp');
+    await g('config', '--unset-all', `url.${remoteDir}.insteadOf`);
+    const c = byId(await fixRun(), worktree)[0];
+    expect(c?.status).toBe('fail');
+    expect(c?.detail).toContain('nowhere');
+  });
+
+  describe('without a remote', () => {
+    beforeEach(async () => {
+      await g('remote', 'remove', 'origin');
+    });
+
+    test('a target branch that is checked out fails and names the worktree', async () => {
+      const c = await one(checkedOut);
+      expect(c).toMatchObject({ status: 'fail', detail: expect.stringContaining(repoDir) });
+      expect(c.hint).toBeDefined();
+      expect(doctorFailure(await run())).toBeDefined();
+    });
+
+    test('a target branch that nobody has checked out is ok; there is no push row', async () => {
+      await g('checkout', '-q', '-b', 'other');
+      const checks = await run();
+      expect(byId(checks, checkedOut)[0]?.status).toBe('ok');
+      expect(byId(checks, push)).toEqual([]);
+    });
+  });
+
+  test('with a remote there is no checked_out row', async () => {
+    expect(byId(await run(), checkedOut)).toEqual([]);
+  });
+
+  test('a push that works as a dry run is ok and moves nothing', async () => {
+    const before = await git(['rev-parse', 'refs/heads/main'], { cwd: remoteDir });
+    const c = await one(push);
+    expect(c.status).toBe('ok');
+    expect(c.detail).toContain('origin');
+    expect(await git(['rev-parse', 'refs/heads/main'], { cwd: remoteDir })).toEqual(before);
+  });
+
+  test('missing push rights warn with a hint', async () => {
+    await failingReceivePack('ERROR: Permission to acme/webapp.git denied to deploy-key.', 1);
+    const c = await one(push);
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('Permission to acme/webapp.git denied');
+    expect(c.hint).toBeDefined();
+  });
+
+  test('an unreachable remote warns with a different message than missing rights', async () => {
+    await failingReceivePack('ssh: Could not resolve hostname github.com', 128);
+    const net = await one(push);
+    await failingReceivePack('ERROR: Permission to acme/webapp.git denied to deploy-key.', 1);
+    const perm = await one(push);
+    expect(net.status).toBe('warn');
+    expect(net.detail).not.toBe(perm.detail);
+    expect(net.detail).toContain('Could not resolve hostname');
+    expect(net.hint).not.toBe(perm.hint);
+  });
+
+  test('any other push failure warns with its first line', async () => {
+    await failingReceivePack('fatal: something odd', 1);
+    const c = await one(push);
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('something odd');
+  });
+
+  test('a target branch that the remote does not have warns', async () => {
+    await git(['branch', '-m', 'main', 'trunk'], { cwd: remoteDir });
+    const c = await one(push);
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('main');
+  });
+
+  test('a remote whose tip the clone has not fetched yet is still checked', async () => {
+    const other = join(await tempDir(), 'other');
+    await git(['clone', '-q', remoteDir, other], { cwd: b.homes.home });
+    await git(['commit', '-q', '--allow-empty', '-m', 'elsewhere'], { cwd: other, env: IDENTITY });
+    await git(['push', '-q', 'origin', 'HEAD:main'], { cwd: other });
+    expect((await one(push)).status).toBe('ok');
+  });
+});
+
 describe('loop.notify', () => {
   test('no notify command warns', async () => {
     const { notify: _drop, ...rest } = config;
@@ -525,15 +759,6 @@ describe('--fix', () => {
     const checks = await fix(confirm);
     expect(confirm).not.toHaveBeenCalled();
     expect(byId(checks, 'loop.skills.claude-acp')[0]?.status).toBe('ok');
-  });
-
-  test('says that it does not repair merge worktrees yet', async () => {
-    const checks = await fix(async () => true);
-    expect(byId(checks, 'loop.fix.worktrees')).toEqual([
-      expect.objectContaining({ status: 'warn' }),
-    ]);
-    // Ohne --fix fehlt der Eintrag.
-    expect(byId(await run(), 'loop.fix.worktrees')).toEqual([]);
   });
 });
 

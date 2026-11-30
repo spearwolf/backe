@@ -32,8 +32,8 @@ import {
   updateRun,
 } from './db/tables.ts';
 import { m } from './engine.messages.ts';
-import { type EngineDeps, executeAction } from './execute.ts';
-import { acquireInstance, releaseInstance } from './instance.ts';
+import { backgroundJobs, type EngineDeps, executeAction } from './execute.ts';
+import { acquireInstance, instanceStatus, releaseInstance } from './instance.ts';
 import { journalEvent, journaled, journalFailed } from './journal.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
 import { planTick } from './plan.ts';
@@ -64,10 +64,19 @@ export type Engine = {
    */
   tick(opts?: TickOptions): Promise<TickResult>;
   /**
-   * Meldet die Exit-Listener ab, wartet laufende Ticks ab, beendet die lebenden Sessions (ihre
-   * Runs bleiben `running`) und gibt die Instanz frei.
+   * Meldet die Exit-Listener ab, wartet laufende Ticks ab, bricht laufende Merge-Jobs ab und wartet
+   * auf sie (ein Job endet so vor dem Veröffentlichen auf `pending`; bliebe einer auf `running`,
+   * stellt ihn der nächste Start zurück), beendet die lebenden Sessions (ihre Runs bleiben
+   * `running`) und gibt die Instanz frei.
    */
   stop(): Promise<void>;
+  /** Wartet, bis kein Merge-Job dieser Engine mehr läuft, auch keiner, der währenddessen startet. */
+  jobs(): Promise<void>;
+  /**
+   * Meldet das reguläre Ende eines Merge-Jobs (`backstube.md §2.9.3`, »ein Ereignis der Backstube
+   * selbst«); `runLoop` nimmt es als Weckruf. Liefert die Abmeldung.
+   */
+  onJobEnd(listener: () => void): () => void;
   /**
    * Meldet das Ende einer Session aus einer der Runtimes. Der Listener schließt nichts: Das
    * Schließen des Runs ist Sache von Regel 2.2 im nächsten Tick. Liefert die Abmeldung.
@@ -110,7 +119,7 @@ export type EngineInput = {
   onEngine?: (engine: Engine) => void;
 };
 
-export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock' | 'backeCommand'> & {
+export type PlanInput = Omit<EngineInput, 'runtimes' | 'backeCommand'> & {
   runtimes?: Runtimes;
 };
 
@@ -129,6 +138,7 @@ const AGAIN: readonly Action['kind'][] = [
   'book_crash',
   'stall',
   'resume',
+  'ungate_job',
 ];
 
 /**
@@ -374,6 +384,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
     as,
     instanceStartedAt: startedAt,
     activeJobs: new Set(),
+    jobs: backgroundJobs(),
     paths,
     workdirs: loopWorkdirs({ paths, homes: input.homes, cfg, as }),
     reaper: reaperMemory(),
@@ -423,6 +434,9 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
       try {
         // Ein laufender Tick endet noch auf offener Datenbank; seinen Fehler hat sein Aufrufer.
         await Promise.allSettled([...inflight]);
+        // Ebenso die Merge-Jobs: abgebrochen enden sie vor dem Veröffentlichen.
+        for (const job of deps.jobs.running.values()) job.abort.abort();
+        await engine.jobs();
         failure = await killSessions(deps);
         // Bis eine Gruppe, die `SIGTERM` ignoriert, nach der Frist `SIGKILL` bekommen hat: Sonst
         // endete der Prozess (`backe loop tick`) vorher, und sie liefe weiter.
@@ -432,6 +446,19 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
         releaseAndClose(db);
       }
       if (failure !== undefined) throw failure;
+    },
+    async jobs() {
+      while (deps.jobs.running.size > 0) {
+        await Promise.allSettled([...deps.jobs.running.values()].map((j) => j.done));
+      }
+    },
+    onJobEnd(listener) {
+      // Je Anmeldung ein eigener Eintrag: Derselbe Listener zweimal angemeldet zählt zweimal.
+      const own = () => listener();
+      deps.jobs.ended.add(own);
+      return () => {
+        deps.jobs.ended.delete(own);
+      };
     },
     onExit(listener) {
       const offs = Object.values(deps.runtimes).flatMap((r) =>
@@ -479,6 +506,11 @@ export async function planOnce(input: PlanInput): Promise<PlanResult> {
     if (db.reconstruct) {
       await reconstructRuns({ db: db.db, cfg, workflows, as, tick, now });
     }
+    // Läuft eine Instanz, gehören ihre Jobs auf `running` lebenden Strängen; sonst zeigte der Plan
+    // für jeden ein `requeue_job` nach Regel 2.9, das die Instanz nie ausführt.
+    const activeJobs = instanceStatus(db.db, input.lock).running
+      ? new Set(listMergeJobs(db.db, { status: ['running'] }).map((j) => j.id))
+      : new Set<number>();
     const snapshot = await buildSnapshot(
       {
         db: db.db,
@@ -486,7 +518,7 @@ export async function planOnce(input: PlanInput): Promise<PlanResult> {
         runtimes: input.runtimes ?? {},
         as,
         instanceStartedAt: at.toISOString(),
-        activeJobs: new Set(),
+        activeJobs,
       },
       tick,
     );

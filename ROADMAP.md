@@ -12,7 +12,7 @@ sonst.
 
 Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
 
-Stand: Module 1–3 (Engine, Aufträge und Einrichtung, Worker) sind gebaut, dazu aus Modul 4 die Notbremse `backe loop pause|resume`, die den Dispatch anhält (für die Merge-Queue folgt sie mit Modul 4), und der Tab Loop in `backe ui`; als Nächstes kommt Modul 4 (Merge) nach BS §6.
+Stand: Module 1–4 (Engine, Aufträge und Einrichtung, Worker, Merge) sind gebaut, dazu der Tab Loop in `backe ui`; als Nächstes kommt Modul 5 (Rückfragen) nach BS §6.
 
 ## Offene Entscheidungen
 
@@ -43,6 +43,7 @@ Stand: Module 1–3 (Engine, Aufträge und Einrichtung, Worker) sind gebaut, daz
 | Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert                                      | BS §4.2       |
 | Integrations-Branch je aufgeteiltem Issue                   | ein Plansatz hinterlässt einen Zwischenstand, der `verify` besteht, aber nicht in den Hauptzweig gehört | BS §4.2       |
 | Gemeinsamer Lock für schwere Tests (`backe loop lock`)      | Worker-Tests und Merge-Verify verdrängen sich, obwohl die Zahl der Slots schon gesenkt ist              | BS §4.2       |
+| `merge.strategy: rebase`                                    | ein Repo braucht die einzelnen Commits eines Issues im Ziel-Branch ohne Merge-Commit                    | BS §4.2       |
 | Regelvorschläge der Triage                                  | unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich             | BS §4.2       |
 | Triage und `backe loop stats`                               | an mehreren Tagen einer Woche erreichen den Menschen mehr als fünf Fragen am Tag                        | BS §6         |
 | Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §6         |
@@ -63,6 +64,7 @@ Stand: Module 1–3 (Engine, Aufträge und Einrichtung, Worker) sind gebaut, daz
 - Lokalen Hub auf ein später ergänztes Remote umhängen (BK §4.2)
 - Zugriff auf die UI von anderen Rechnern mit echter Authentifizierung (UI §4.3)
 - Weitere Steuerung im Tab Loop: `kick`, `revert` (UI §4.3)
+- `backe loop kick`: Phase von Hand starten oder zurücksetzen (BS §2.13)
 - `next` mit `--prop`-Filter (BS §4.2)
 - Weitere Harnesses über ACP, Kosten je Issue (BS §4.2)
 - CI als Verify, Container je Worktree, Aufträge ins Backlog (BS §4.2)

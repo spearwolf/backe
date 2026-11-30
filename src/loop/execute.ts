@@ -7,27 +7,37 @@
  * bucht. Bricht es dazwischen ab, bucht der nächste Tick ihn nicht doppelt (Regel 2.3 sieht keinen
  * laufenden Run mehr, Regel 2.2 keinen offenen).
  */
-import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
-import type { Issue, PropValue } from '../core/schemas.ts';
-import type { Operation, OpOf } from '../ops/operation.ts';
+import type { Issue } from '../core/schemas.ts';
+import type { OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
 import { listIssues } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
+import { locateRepo } from '../services/repo-local.ts';
 import { syncNow } from '../services/sync.ts';
-import { executeWrite } from '../services/write.ts';
-import type { BacklogSnapshot } from '../store/snapshot.ts';
 import type { Action, Expect } from './actions.ts';
 import {
   escalationBody,
   escalationComment,
   escalationTitle,
   holdText,
+  integrateErrorText,
+  integrateOverwrittenText,
+  integrateWithoutWorktreeText,
   mergeWithoutRepoText,
 } from './backlog-texts.ts';
+import {
+  checkExpect,
+  editProps,
+  hold,
+  readIssue,
+  type Target,
+  writeIssue,
+  writeProps,
+} from './backlog-writes.ts';
 import type { WorkflowDef } from './config.ts';
 import {
   getRun,
@@ -37,26 +47,46 @@ import {
   kvDeletePrefix,
   kvGet,
   kvSet,
+  listFailures,
+  listMergeJobs,
   listOrders,
   listRuns,
+  type MergeJobRow,
+  type MergeJobStatus,
   type OrderRow,
   type RunStatus,
+  setFailureFeedback,
   updateMergeJob,
   updateRun,
 } from './db/tables.ts';
 import { m } from './execute.messages.ts';
-import { type JournalEntry, journaled, Skipped } from './journal.ts';
+import { type JournalEntry, journaled, journalFailed, Skipped } from './journal.ts';
+import {
+  attached,
+  feedbackName,
+  integrateHeadKey,
+  SHORT_SHA,
+  syncIntegrate,
+} from './merge/integrate.ts';
+import {
+  askMergeApproval,
+  dropApproval,
+  errorLine,
+  type JobPoint,
+  runMergeJob,
+} from './merge/runner.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
 import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { type BackeLaunch, sessionParts } from './session.ts';
-import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
-import type { Prepared, Workdirs } from './workdirs.ts';
+import { buildSnapshot, FAILURE_ESCALATED_PREFIX, type SnapshotDeps } from './snapshot.ts';
+import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
   type Hold,
+  INTEGRATE_PHASE,
   mainRepoRef,
   resolveStart,
   type StartPlan,
@@ -69,6 +99,20 @@ import {
  */
 export type CrashPoint = 'claimed' | 'run_inserted' | 'props_written';
 
+/**
+ * Die Merge-Jobs, die diese Engine im Hintergrund ausführt (Regel 3.3): je Job der Abbruch und das
+ * Ende seines Strangs. Ihre IDs stehen zugleich in `activeJobs`.
+ */
+export type BackgroundJobs = {
+  running: Map<number, { abort: AbortController; done: Promise<void> }>;
+  /** Wird nach dem regulären Ende jedes Jobs gerufen, etwa der Weckruf der Schleife. */
+  ended: Set<() => void>;
+};
+
+export function backgroundJobs(): BackgroundJobs {
+  return { running: new Map(), ended: new Set() };
+}
+
 export type EngineDeps = SnapshotDeps & {
   paths: LoopPaths;
   workdirs: Workdirs;
@@ -77,16 +121,20 @@ export type EngineDeps = SnapshotDeps & {
   workflows: Map<string, WorkflowDef>;
   now(): Date;
   tick: number;
-  /** Testhaken für simulierte Abstürze: wirft er, bricht die Aktion an `point` ab. */
-  hooks?: { crashPoint?: (a: Action, point: CrashPoint) => void };
+  jobs: BackgroundJobs;
+  /**
+   * Testhaken: wirft `crashPoint`, bricht die Aktion an `point` ab wie bei einem Absturz;
+   * `jobPoint` greift in einen Merge-Job ein (`runMergeJob`).
+   */
+  hooks?: {
+    crashPoint?: (a: Action, point: CrashPoint) => void;
+    jobPoint?: (job: number, p: JobPoint) => void | Promise<void>;
+  };
   /** Abhängigkeiten der Sync-Runden von Claim und Slot-Sync. */
   sync?: ClaimDeps;
   /** Wie die Sessions `backe mcp` starten (`backstube.md §2.11.3`). */
   backe: BackeLaunch;
 };
-
-type Props = Record<string, PropValue | null>;
-type Derive = (s: BacklogSnapshot) => Operation[];
 
 /**
  * Führt eine Aktion aus, mit `started` davor und `succeeded`, `skipped` oder `failed` danach. Ein
@@ -157,11 +205,37 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return undefined;
     case 'escalate':
       return escalate(a, deps);
+    case 'start_integrate':
+      return startIntegrate(a, deps);
     case 'resume':
       return resume(a, deps);
     case 'requeue_job':
       updateMergeJob(deps.db, a.job, { status: 'pending', step: null }, deps.now());
       return undefined;
+    case 'start_job':
+      return startJob(a, deps);
+    case 'gate_job': {
+      const job = jobIn(deps, a.job, 'pending');
+      if (job instanceof Skipped) return job;
+      return { decision: await askMergeApproval(deps, job, a, a.paths) };
+    }
+    case 'ungate_job': {
+      const job = jobIn(deps, a.job, 'gated');
+      if (job instanceof Skipped) return job;
+      updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now());
+      return undefined;
+    }
+    case 'drop_job': {
+      const job = jobIn(deps, a.job, 'gated');
+      if (job instanceof Skipped) return job;
+      return dropApproval(deps, job.id, a, a.reason);
+    }
+    case 'abort_job': {
+      const running = deps.jobs.running.get(a.job);
+      if (running === undefined) return new Skipped('not_running');
+      running.abort.abort();
+      return undefined;
+    }
     case 'enqueue_merge':
       return enqueueMerge(a, deps);
     case 'hold': {
@@ -178,93 +252,46 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
 
 // --- Backlog ----------------------------------------------------------------------------------
 
-function issueIn(s: BacklogSnapshot, id: string): Issue {
-  const stored = s.issues.get(id);
-  if (stored === undefined) throw new BackeError('not_found', m.issueNotFound(id));
-  return stored.data;
+/** Grenze des Grundes einer Eskalation, für den Kommentar. */
+function limitOf(deps: EngineDeps, reason: Extract<Action, { kind: 'escalate' }>['reason']) {
+  const { limits } = deps.cfg;
+  if (reason === 'attempts') return limits.attempts;
+  return reason === 'review_rounds' ? limits.review_rounds : limits.integrate_rounds;
 }
 
-async function readIssue(deps: EngineDeps, id: string): Promise<Issue> {
-  const { snapshot } = await openSnapshot(await deps.as('backstube'));
-  return issueIn(snapshot, id);
+/**
+ * Anhänge, auf die der Kommentar einer Eskalation an Zeile `failure` verweist: die
+ * Feedback-Objekte früherer Runden und die Verify-Ausgabe des gescheiterten Jobs.
+ */
+function failureAttachments(deps: EngineDeps, issue: string, failure: number): string[] {
+  const names = listFailures(deps.db, issue)
+    .sort((x, y) => x.id - y.id)
+    .flatMap((f) => (f.feedback === null ? [] : [f.feedback]));
+  const row = listFailures(deps.db, issue).find((f) => f.id === failure);
+  const log = listMergeJobs(deps.db).find((j) => j.id === row?.merge_job_id)?.log_ref;
+  return [...new Set([...names, ...(log === null || log === undefined ? [] : [log])])];
 }
 
-/** `issue.edit` mit Vorbedingungen aus dem frischen Stand; ohne wirksame Änderung keine Operation. */
-function editProps(issue: Issue, props: Props): OpOf<'issue.edit'>[] {
-  const changes: NonNullable<OpOf<'issue.edit'>['props']> = {};
-  for (const [key, to] of Object.entries(props)) {
-    const own = issue.props !== undefined && Object.hasOwn(issue.props, key);
-    const from = (own ? issue.props?.[key] : null) ?? null;
-    if (!isDeepStrictEqual(from, to)) changes[key] = { from, to };
-  }
-  return Object.keys(changes).length === 0
-    ? []
-    : [{ op: 'issue.edit', id: issue.id, props: changes }];
-}
-
-/** Ein Batch als `backstube`, abgeleitet unter dem Write-Lock; liefert die aufgelösten Platzhalter. */
-async function writeBackstube(deps: EngineDeps, derive: Derive): Promise<Record<string, string>> {
-  const r = await executeWrite(await deps.as('backstube'), { kind: 'derive', derive });
-  return r.refs;
-}
-
-/** Das Ziel eines Writes: das Issue und der Stand, gegen den die Aktion geplant wurde. */
-type Target = { issue: string; expect?: Expect };
-
-/** Steht das Issue nicht mehr so da, wie die Aktion es vorfand, ist sie überholt: `conflict`. */
-function checkExpect(issue: Issue, expect: Expect | undefined): void {
-  if (expect === undefined) return;
-  const view = backstubeView(issue);
-  const now: Expect = {
-    state: issue.state,
-    ...(view.status === undefined ? {} : { status: view.status }),
-    attempts: view.attempts,
-    round: view.round,
-  };
-  if (!isDeepStrictEqual(now, expect)) {
-    throw new BackeError('conflict', m.changedSincePlan(issue.id), { details: { expect, now } });
-  }
-}
-
-/** Ein Batch als `backstube` für ein Issue, nur solange es dasteht wie geplant. */
-function writeIssue(
-  deps: EngineDeps,
-  t: Target,
-  build: (issue: Issue) => Operation[],
-): Promise<Record<string, string>> {
-  return writeBackstube(deps, (s) => {
-    const issue = issueIn(s, t.issue);
-    checkExpect(issue, t.expect);
-    return build(issue);
-  });
-}
-
-async function writeProps(deps: EngineDeps, t: Target, props: Props): Promise<undefined> {
-  await writeIssue(deps, t, (issue) => editProps(issue, props));
-  return undefined;
-}
-
-async function hold(deps: EngineDeps, t: Target, reason: string): Promise<{ held: string }> {
-  await writeIssue(deps, t, (issue) => [
-    { op: 'issue.move', id: t.issue, from: issue.state, to: 'on_hold' },
-    { op: 'comment.add', id: t.issue, body: reason },
-  ]);
-  return { held: reason };
-}
-
-/** Eskalation nach `backstube.md §2.7.4`: Kommentar, Entscheidung an den Menschen, `blocked`. */
+/**
+ * Eskalation nach `backstube.md §2.7.4`: Kommentar, Entscheidung an den Menschen, `blocked`. Bei
+ * einer Zeile in `failures` (`integrate_rounds`, `repeated`, `oscillation`) nennt der Kommentar
+ * Runde, Fingerprint und Anhänge, und nach dem Batch steht `failure_escalated:<id>` in `kv`:
+ * Regel 2.4 eskaliert die Zeile nicht noch einmal, Regel 3.1 startet nach der Antwort ihre Runde.
+ */
 async function escalate(
   a: Extract<Action, { kind: 'escalate' }>,
   deps: EngineDeps,
 ): Promise<{ decision: string | undefined }> {
-  const { limits, human } = deps.cfg;
-  const limit = a.reason === 'attempts' ? limits.attempts : limits.review_rounds;
+  const { human } = deps.cfg;
+  const limit = limitOf(deps, a.reason);
+  const attachments =
+    a.failure === undefined ? undefined : failureAttachments(deps, a.issue, a.failure);
   const refs = await writeIssue(deps, a, (issue) => {
     const decision: OpOf<'issue.create'> = {
       op: 'issue.create',
       ref: '$e1',
       title: escalationTitle(a.issue),
-      body: escalationBody(a.issue),
+      body: escalationBody(a.issue, a.reason),
       assignee: human,
       props: { kind: 'decision' },
     };
@@ -274,13 +301,104 @@ async function escalate(
       {
         op: 'comment.add',
         id: a.issue,
-        body: escalationComment({ issue: a.issue, reason: a.reason, count: a.count, limit }),
+        body: escalationComment({
+          issue: a.issue,
+          reason: a.reason,
+          count: a.count,
+          limit,
+          ...(a.fingerprint === undefined ? {} : { fingerprint: a.fingerprint }),
+          ...(attachments === undefined ? {} : { attachments }),
+        }),
       },
       decision,
       { op: 'issue.move', id: a.issue, from: issue.state, to: 'blocked', blocked_by: ['$e1'] },
     ];
   });
+  // Nach dem Batch: Scheitert er, gilt die Zeile nicht als eskaliert.
+  if (a.failure !== undefined) {
+    kvSet(deps.db, `${FAILURE_ESCALATED_PREFIX}${a.failure}`, refs.$e1 ?? '');
+  }
   return { decision: refs.$e1 };
+}
+
+// --- integrate --------------------------------------------------------------------------------
+
+/**
+ * Regel 3.1: die `integrate`-Runde für die anstehende Zeile `a.failure` (`backstube.md §2.6.4`,
+ * §2.7.1). Reihenfolge: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Sync und Anhang
+ * (`syncIntegrate`), dann ein Batch als `backstube` (`backstube.phase: integrate`,
+ * `backstube.round + 1`, `backstube.attempts: 0`, State `in_progress`), dann `failures.feedback`
+ * und der Start der Session wie bei jeder Phase.
+ *
+ * `failures.feedback` folgt dem Batch: Bräche es dazwischen ab, stünde die Zeile ohne `feedback`
+ * und das Issue schon in Phase `integrate`; Regel 3.1 plant die Runde dann erneut, und dieser Lauf
+ * findet ihren Anhang und setzt nur noch `feedback` und startet, ohne erneut zu mergen oder
+ * `round` ein zweites Mal zu erhöhen. Umgekehrt bliebe das Issue in Phase `merge` ohne anstehende
+ * Zeile, und Regel 3.1 stellte einen neuen Merge-Job ein, der als Wiederholung eskalierte.
+ */
+async function startIntegrate(
+  a: Extract<Action, { kind: 'start_integrate' }>,
+  deps: EngineDeps,
+): Promise<{ run: string; handle: string; feedback: string } | { held: string } | Skipped> {
+  const issue = await readIssue(deps, a.issue);
+  checkExpect(issue, a.expect);
+  const rows = listFailures(deps.db, a.issue);
+  const failure = rows.find((f) => f.id === a.failure);
+  if (failure === undefined || failure.feedback !== null) return new Skipped('failure_changed');
+  const start: Start = { ...a, resetAttempts: false, bumpRound: false };
+  const view = backstubeView(issue);
+
+  // Wiederaufnahme nach einem Abbruch zwischen Batch und `failures.feedback`.
+  const resumed = feedbackName(rows, failure, view.round);
+  if (view.phase === INTEGRATE_PHASE.name && attached(issue, resumed)) {
+    setFailureFeedback(deps.db, failure.id, resumed);
+    const r = await startPhase(start, a, deps);
+    return 'held' in r ? r : { ...r, feedback: resumed };
+  }
+
+  const workflow = deps.workflows.get(a.plan.workflow) as WorkflowDef;
+  const prepared = await prepareCounted(deps, start, issue, workflow);
+  if ('hold' in prepared) return hold(deps, a, holdText(prepared.hold));
+  const ctx = await deps.as('backstube');
+  const repo = prepared.repo === undefined ? undefined : await locateRepo(ctx, prepared.repo);
+  if (workflow.cwd !== 'worktree' || repo?.defaultRef === undefined) {
+    return hold(deps, a, integrateWithoutWorktreeText(a.plan.workflow));
+  }
+  const round = view.round + 1;
+  const name = feedbackName(rows, failure, round);
+  const synced = await syncCounted(deps, a, failure.id, () =>
+    syncIntegrate({ deps, issue, cwd: prepared.cwd, repo, failure, round, name }),
+  );
+  if ('held' in synced) return synced;
+  if ('overwritten' in synced) {
+    const branch = issueBranch(a.issue);
+    return hold(deps, a, integrateOverwrittenText(branch, synced.target, synced.overwritten));
+  }
+
+  let after: Expect | undefined;
+  await writeIssue(deps, a, (current) => {
+    const now = backstubeView(current);
+    after = {
+      state: 'in_progress',
+      ...(now.status === undefined ? {} : { status: now.status }),
+      attempts: 0,
+      round: now.round + 1,
+    };
+    return [
+      ...editProps(current, {
+        'backstube.phase': INTEGRATE_PHASE.name,
+        'backstube.round': now.round + 1,
+        'backstube.attempts': 0,
+      }),
+      ...(current.state === 'in_progress'
+        ? []
+        : [{ op: 'issue.move', id: a.issue, from: current.state, to: 'in_progress' } as const]),
+    ];
+  });
+  setFailureFeedback(deps.db, failure.id, name);
+  const expect = after === undefined ? {} : { expect: after };
+  const r = await startPhase({ ...start, ...expect, prepared }, a, deps);
+  return 'held' in r ? r : { ...r, feedback: name };
 }
 
 /** Fortsetzen (Regel 2.5); nach einer beantworteten Eskalation mit den Zählern im selben Batch. */
@@ -321,6 +439,91 @@ async function enqueueMerge(
     deps.now(),
   );
   return { job: job.id };
+}
+
+// --- Merge-Jobs -------------------------------------------------------------------------------
+
+/**
+ * Der Job, wenn er noch auf `status` steht und hier kein Strang für ihn läuft; sonst ist die
+ * Aktion überholt (`Skipped`), und der nächste Tick bewertet neu.
+ */
+function jobIn(deps: EngineDeps, id: number, status: MergeJobStatus): MergeJobRow | Skipped {
+  const job = listMergeJobs(deps.db).find((j) => j.id === id);
+  if (job === undefined || job.status !== status || deps.activeJobs.has(id)) {
+    return new Skipped('job_changed');
+  }
+  return job;
+}
+
+/**
+ * Startet einen Merge-Job im Hintergrund (`backstube.md §2.6.3`): `running` mit `started_at`, die
+ * ID in `activeJobs`, dann `runMergeJob` ohne `await`; der Tick wartet nicht auf ihn. Steht das
+ * Issue nicht mehr da wie geplant, startet nichts.
+ */
+async function startJob(
+  a: Extract<Action, { kind: 'start_job' }>,
+  deps: EngineDeps,
+): Promise<{ job: number } | Skipped> {
+  const job = jobIn(deps, a.job, 'pending');
+  if (job instanceof Skipped) return job;
+  checkExpect(await readIssue(deps, a.issue), a.expect);
+  const stamp = deps.now().toISOString();
+  updateMergeJob(deps.db, job.id, { status: 'running', step: null, started_at: stamp }, deps.now());
+  launchJob(deps, { ...job, status: 'running', started_at: stamp });
+  return { job: job.id };
+}
+
+/**
+ * Der Strang eines Jobs. Sein Ende entfernt ihn aus `activeJobs` und `jobs.running` und ruft
+ * `jobs.ended`. Wirft der Runner unerwartet, steht der Fehler im Journal (Regel 3.3), der Job geht
+ * zurück auf `pending`, und nichts wird geweckt: Ein Job, der jedes Mal wirft, liefe sonst ohne
+ * Pause im Kreis; er wartet bis zum nächsten regulären Tick. Den Fehler, der `limits.attempts` in
+ * Folge erreicht, wirft der Runner nicht mehr, sondern hält das Issue an (`runMergeJob`). Kein
+ * Fehler verlässt den Strang: Er liefe als unbehandelte Ablehnung ins Leere und beendete den
+ * Prozess.
+ */
+function launchJob(deps: EngineDeps, job: MergeJobRow): void {
+  const abort = new AbortController();
+  deps.activeJobs.add(job.id);
+  const done = (async () => {
+    let regular = true;
+    try {
+      await runMergeJob(job, { ...deps, signal: abort.signal });
+    } catch (error) {
+      regular = false;
+      try {
+        journalFailed(
+          deps.db,
+          {
+            tick: deps.tick,
+            issue_id: job.issue_id,
+            action: 'merge_job',
+            rule: '3.3',
+            payload: { job: job.id },
+          },
+          error,
+          deps.now,
+        );
+        updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now());
+      } catch {
+        // Scheitert schon das Buchen, bleibt der Job auf `running`; Regel 2.9 stellt ihn zurück,
+        // sobald er nicht mehr in `activeJobs` steht.
+      }
+    } finally {
+      deps.activeJobs.delete(job.id);
+      deps.jobs.running.delete(job.id);
+    }
+    if (!regular) return;
+    for (const listener of [...deps.jobs.ended]) {
+      try {
+        listener();
+      } catch {
+        // Ein Weckruf, der wirft, hält weder den Job noch die übrigen Listener auf.
+      }
+    }
+  })();
+  done.catch(() => {});
+  deps.jobs.running.set(job.id, { abort, done });
 }
 
 // --- Runs -------------------------------------------------------------------------------------
@@ -365,6 +568,8 @@ type Start = Target & {
   bumpRound: boolean;
   /** Bei `restart` der Run der früheren Instanz; er wird `killed`, sobald der neue Run steht. */
   replaces?: string;
+  /** Schon vorbereitetes Arbeitsverzeichnis (`start_integrate`); sonst bereitet der Start es vor. */
+  prepared?: Prepared;
 };
 
 /**
@@ -390,6 +595,38 @@ async function publishStart(
   const session = backstubeView(await readIssue(deps, issue)).session;
   if (session !== run) throw new BackeError('conflict', m.startNotPublished(issue, run));
   await syncNow(await deps.as(slot), deps.sync);
+}
+
+/** `kv`-Schlüssel der unerwarteten Fehler beim Sync einer `integrate`-Runde in Folge, je Zeile. */
+const integrateErrorsKey = (failure: number): string => `integrate_errors:${failure}`;
+
+/**
+ * `syncIntegrate` mit Zähler (`backstube.md §2.6.4`, Punkt 1): Unter `limits.attempts` Fehlern in
+ * Folge zählt `integrate_errors:<failure-id>` einen Wurf und wirft weiter; der nächste Tick
+ * versucht es neu. Der Fehler, der die Grenze erreicht, hält das Issue mit seiner ersten Zeile an.
+ * Ein Ergebnis setzt den Zähler zurück.
+ */
+async function syncCounted<T extends object>(
+  deps: EngineDeps,
+  a: Target,
+  failure: number,
+  sync: () => Promise<T>,
+): Promise<T | { held: string }> {
+  const key = integrateErrorsKey(failure);
+  try {
+    const out = await sync();
+    kvDelete(deps.db, key);
+    return out;
+  } catch (error) {
+    const count = Number(kvGet(deps.db, key) ?? 0) + 1;
+    if (count < deps.cfg.limits.attempts) {
+      kvSet(deps.db, key, String(count));
+      throw error;
+    }
+    const held = await hold(deps, a, integrateErrorText(count, errorLine(error)));
+    kvDelete(deps.db, key);
+    return held;
+  }
 }
 
 /** `kv`-Schlüssel der Fehlschläge von `prepare` in Folge, je Issue und Phase. */
@@ -493,7 +730,7 @@ async function startPhase(
   // Überholt, bevor etwas entsteht: keine Run-Zeile, der ersetzte Run bleibt, wie er ist.
   checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
-  const prepared = await prepareCounted(deps, s, issue, workflow);
+  const prepared = s.prepared ?? (await prepareCounted(deps, s, issue, workflow));
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));
     if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
@@ -560,6 +797,7 @@ async function startPhase(
         phase,
         skills: s.plan.phase.skills,
         ...phaseTransitions(workflow, phase),
+        ...afterIntegrate(deps, s, run.id),
       }),
       cwd: prepared.cwd,
       mode,
@@ -580,6 +818,31 @@ async function startPhase(
   }
   updateRun(deps.db, run.id, { handle });
   return { run: run.id, handle };
+}
+
+/**
+ * Folgt ein Review auf eine `integrate`-Runde, nennt sein Start-Prompt das Feedback-Objekt der
+ * Runde und die Spitze des Issue-Branches vor dem Sync (`backstube.md §2.8`, §2.6.4 Punkt 4). Ob
+ * es folgt, entscheidet der jüngste frühere Run einer anderen Phase (ohne Rückfrage-Sessions): So
+ * bekommt auch ein Neustart desselben Reviews die Angaben, ein Review nach einem neuen Build nicht.
+ */
+function afterIntegrate(
+  deps: EngineDeps,
+  s: Start,
+  run: string,
+): { afterIntegrate?: { feedback: string; since: string } } {
+  if (s.plan.phase.role !== 'reviewer') return {};
+  const before = listRuns(deps.db, { issues: [s.issue] }).filter(
+    (r) => r.id !== run && r.phase !== s.plan.phase.name && r.phase !== 'ask',
+  );
+  if (before.at(-1)?.phase !== INTEGRATE_PHASE.name) return {};
+  const feedback = listFailures(deps.db, s.issue)
+    .filter((f) => f.feedback !== null)
+    .sort((x, y) => x.id - y.id)
+    .at(-1)?.feedback;
+  const head = kvGet(deps.db, integrateHeadKey(s.issue));
+  if (feedback === undefined || feedback === null || head === undefined) return {};
+  return { afterIntegrate: { feedback, since: head.slice(0, SHORT_SHA) } };
 }
 
 // --- Claim ------------------------------------------------------------------------------------

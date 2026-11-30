@@ -1,14 +1,17 @@
+import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
 import { holdText } from '../backlog-texts.ts';
-import { backstubeView, resolveStart } from '../workflows.ts';
+import { backstubeView, INTEGRATE_PHASE, resolveStart } from '../workflows.ts';
 import {
   busyIdentities,
   dispatchPaused,
+  failureEscalation,
   hasOpenMergeJob,
   hasSession,
   heldCandidates,
   identityOf,
   orderOf,
+  pendingFailure,
   repoModeBusy,
   startFlags,
 } from './shared.ts';
@@ -18,7 +21,14 @@ import {
  * startet die Phase aus `backstube.phase`: ohne Status die aktuelle, nach `done` die, auf die der
  * Worker schon weitergesetzt hat, nach `failed` oder `stalled` mit Restbudget dieselbe. Eine
  * Phase mit `role: reviewer` läuft als `cfg.reviewer`, sofern der frei ist; jede Identität trägt
- * eine Session (§2.2). Die Merge-Phase stellt einen Job ein, sofern keiner offen ist.
+ * eine Session (§2.2). Die Merge-Phase stellt einen Job ein, sofern keiner offen ist und keine
+ * `integrate`-Runde aus dem jüngsten Job ansteht (`pendingFailure`).
+ *
+ * Steht eine an und erkennt Regel 2.4 an ihr nichts (oder hat sie schon eskaliert und der Mensch
+ * hat geantwortet), startet die `integrate`-Runde im Slot des Assignees (`start_integrate`,
+ * `backstube.md §2.6.4`), wie jeder Start erst bei freier Identität und ohne Notbremse. Das gilt
+ * in Phase `merge` und in Phase `integrate`, falls ein Abbruch zwischen dem Batch der Runde und
+ * `failures.feedback` lag.
  *
  * Im Modus `repo` startet die Phase nur, wenn kein anderes Issue desselben Repos eine Session hat
  * oder in diesem Tick startet (`repoModeBusy`); sie wartet auf den nächsten Tick.
@@ -40,8 +50,33 @@ export const continuePhases: Rule = (s, p) => {
       out.push({ rule: '3.1', kind: 'hold', issue: id, reason: holdText(plan.hold) });
       continue;
     }
+    const integrating = plan.phase.role === 'backstube' || plan.phase.name === 'integrate';
+    if (integrating && hasOpenMergeJob(s, id)) continue;
+    const failure = pendingFailure(s, id);
+    if (integrating && failure !== undefined) {
+      // Wiederholung, Oszillation oder Rundengrenze: Regel 2.4 ist am Zug, nicht `integrate`.
+      if (failureEscalation(s, id, p.cfg) !== undefined) continue;
+      const integrate = resolveStart(withIntegrate(issue), orderOf(s, id), p.cfg, p.workflows);
+      if ('hold' in integrate) {
+        out.push({ rule: '3.1', kind: 'hold', issue: id, reason: holdText(integrate.hold) });
+        continue;
+      }
+      const slot = issue.assignee as string;
+      if (busy.has(slot) || repoModeBusy(s, issue, { ...p, planned: [...p.planned, ...out] }))
+        continue;
+      busy.add(slot);
+      out.push({
+        rule: '3.1',
+        kind: 'start_integrate',
+        issue: id,
+        slot,
+        plan: integrate,
+        failure: failure.id,
+      });
+      continue;
+    }
     if (plan.phase.role === 'backstube') {
-      if (!hasOpenMergeJob(s, id)) out.push({ rule: '3.1', kind: 'enqueue_merge', issue: id });
+      out.push({ rule: '3.1', kind: 'enqueue_merge', issue: id });
       continue;
     }
     const slot = identityOf(plan, issue, p.cfg);
@@ -59,3 +94,8 @@ export const continuePhases: Rule = (s, p) => {
   }
   return out;
 };
+
+/** Das Issue, wie es mit `backstube.phase: integrate` dastünde: für den Plan der Runde. */
+function withIntegrate(issue: Issue): Issue {
+  return { ...issue, props: { ...issue.props, 'backstube.phase': INTEGRATE_PHASE.name } };
+}

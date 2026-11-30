@@ -109,6 +109,39 @@ export async function bareRemote(): Promise<string> {
   return dir;
 }
 
+const REPO_IDENTITY = {
+  GIT_AUTHOR_NAME: 'Human',
+  GIT_AUTHOR_EMAIL: 'human@example.invalid',
+  GIT_COMMITTER_NAME: 'Human',
+  GIT_COMMITTER_EMAIL: 'human@example.invalid',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+};
+
+/**
+ * Klon (Branch `main`, ein Commit `a`) mit lokalem Bare-Remote `origin`, auf den `main` gepusht
+ * ist. `env` trägt eine feste Identität und kappt die Git-Config des Systems; Schreibzugriffe von
+ * Tests laufen damit über `git(args, { cwd, env })`.
+ */
+export async function bareRemoteRepo(): Promise<{
+  clone: string;
+  remote: string;
+  env: typeof REPO_IDENTITY;
+}> {
+  const remote = await bareRemote();
+  const clone = join(dirname(remote), 'clone');
+  await mkdir(clone);
+  const env = REPO_IDENTITY;
+  await git(['init', '-q', '-b', 'main'], { cwd: clone, env });
+  await writeFile(join(clone, 'a'), 'a\n');
+  await git(['add', 'a'], { cwd: clone, env });
+  await git(['commit', '-q', '-m', 'a'], { cwd: clone, env });
+  await git(['remote', 'add', 'origin', remote], { cwd: clone, env });
+  await git(['push', '-q', 'origin', 'main'], { cwd: clone, env });
+  await git(['fetch', '-q', 'origin'], { cwd: clone, env });
+  return { clone, remote, env };
+}
+
 export type TestBacklog = {
   homes: Homes;
   env: Env;

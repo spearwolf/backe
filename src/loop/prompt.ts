@@ -4,7 +4,7 @@
  * Phase stehen im Prompt, weil der Worker die Workflows der Host-Config nicht sieht.
  */
 import type { WorkflowDef } from './config.ts';
-import { nextPhase, previousPhase } from './workflows.ts';
+import { INTEGRATE_PHASE, integrateTarget, nextPhase, previousPhase } from './workflows.ts';
 
 /** Was der Worker im Abschluss-Batch schreibt: nächste Phase, State danach, Rücksprung nach »changes«. */
 export type PhaseTransitions = {
@@ -16,8 +16,15 @@ export type PhaseTransitions = {
   onChanges?: string;
 };
 
-/** Übergänge der Phase `phase` in `wf` (`backstube.md §2.5.1`, §2.5.2). */
+/**
+ * Übergänge der Phase `phase` in `wf` (`backstube.md §2.5.1`, §2.5.2). `integrate` führt zurück zur
+ * Phase mit `role: reviewer` vor `merge`, State danach `review` (§2.6.4, Punkt 4).
+ */
 export function phaseTransitions(wf: WorkflowDef, phase: string): PhaseTransitions {
+  if (phase === INTEGRATE_PHASE.name) {
+    const next = integrateTarget(wf)?.name;
+    return { next, stateAfter: next === undefined ? undefined : 'review' };
+  }
   const def = wf.phases.find((p) => p.name === phase);
   const back = def?.role === 'reviewer' ? previousPhase(wf, phase)?.name : undefined;
   return {
@@ -37,6 +44,11 @@ export function startPrompt(
     mode: WorkflowDef['cwd'];
     phase: string;
     skills: string[];
+    /**
+     * Nur beim Review nach einer `integrate`-Runde: das Feedback-Objekt der Runde und die Spitze
+     * des Issue-Branches vor dem Sync (`kv` `integrate_head:<issue>`, gekürzt).
+     */
+    afterIntegrate?: { feedback: string; since: string };
   } & PhaseTransitions,
 ): string {
   const skills = i.skills.length > 0 ? i.skills.map(code).join(', ') : 'none';
@@ -46,5 +58,9 @@ export function startPrompt(
     i.onChanges === undefined
       ? ''
       : `, on changes: phase ${code(i.onChanges)}, state ${code('in_progress')}`;
-  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}${changes}. Skills for this phase: ${skills}. Load the skill ${code('backstube-worker')}.`;
+  const integrated =
+    i.afterIntegrate === undefined
+      ? ''
+      : `, after integrate: feedback ${code(i.afterIntegrate.feedback)}, diff since ${code(i.afterIntegrate.since)}`;
+  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}${changes}${integrated}. Skills for this phase: ${skills}. Load the skill ${code('backstube-worker')}.`;
 }

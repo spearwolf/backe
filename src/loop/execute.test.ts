@@ -1,23 +1,35 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import {
+  type LoopFixture,
+  loopFixture,
+  type MergeFixture,
+  mergeFixture,
+} from '../../test/helpers/loop.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
+import { git } from '../git/exec.ts';
+import { addAttachment, getAttachment } from '../services/attachments.ts';
 import { listIssueComments } from '../services/comments.ts';
-import { editIssue, moveIssue } from '../services/issues.ts';
+import { editIssue, moveIssue, resumeIssue } from '../services/issues.ts';
 import { createProject } from '../services/projects.ts';
 import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action } from './actions.ts';
+import { mergeHeldText } from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
 import {
+  insertFailure,
   insertMergeJob,
   insertOrder,
   insertRun,
+  kvDelete,
   kvGet,
   kvSet,
+  listFailures,
   listMergeJobs,
   listRuns,
   type RunRow,
@@ -1120,6 +1132,399 @@ describe('escalate', () => {
     const comments = await listIssueComments(await f.as('backstube'), id);
     expect(comments.at(-1)?.body).toContain('review round');
   });
+  test.each([
+    ['repeated', 'the same error as the round before'],
+    ['oscillation', 'an error of an earlier round'],
+    ['integrate_rounds', 'limit of 3 integrate rounds'],
+  ] as const)(
+    '%s names reason, round, fingerprint and attachments and marks the row',
+    async (reason, text) => {
+      const id = await heldIssue();
+      insertFailure(f.db, {
+        issue_id: id,
+        round: 1,
+        kind: 'conflict',
+        fingerprint: 'sha256:aaa',
+        feedback: 'integrate-1.json',
+      });
+      const job = insertMergeJob(f.db, { issue_id: id, repo: 'r', target: 'default', branch: 'b' });
+      updateMergeJob(f.db, job.id, { status: 'verify_failed', log_ref: `verify-${job.id}.log` });
+      const row = insertFailure(f.db, {
+        issue_id: id,
+        round: 4,
+        kind: 'verify_failed',
+        fingerprint: 'sha256:bbb',
+        merge_job_id: job.id,
+      });
+
+      await executeAction(
+        {
+          rule: '2.4',
+          kind: 'escalate',
+          issue: id,
+          reason,
+          count: 4,
+          fingerprint: 'sha256:bbb',
+          failure: row.id,
+        },
+        deps(),
+      );
+
+      const body = (await listIssueComments(await f.as('backstube'), id)).at(-1)?.body ?? '';
+      expect(body).toContain(reason);
+      expect(body).toContain(text);
+      expect(body).toContain('round 4');
+      expect(body).toContain('sha256:bbb');
+      expect(body).toContain('integrate-1.json');
+      expect(body).toContain(`verify-${job.id}.log`);
+      expect(kvGet(f.db, `failure_escalated:${row.id}`)).toBeDefined();
+      expect((await seen('backstube', id)).state).toBe('blocked');
+    },
+  );
+});
+
+describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
+  let mf: MergeFixture;
+
+  /** Issue nach einem gescheiterten Job: Phase `merge`, `done`, State `review`, im Slot `bs-w1`. */
+  async function failedJob(props: string[] = []): Promise<void> {
+    mf = await mergeFixture({ assignee: 'bs-w1', props: ['backstube.status=done', ...props] });
+    f = mf;
+  }
+
+  const tip = () => mf.git(mf.worktree, 'rev-parse', 'HEAD');
+
+  /** Commits der Arbeitskopie von `backstube` seit `from`, älteste zuerst. */
+  async function subjectsSince(from: string): Promise<string[]> {
+    const { root } = await openSnapshot(await mf.as('backstube'));
+    const { stdout } = await git(['log', '--reverse', '--format=%s', `${from}..HEAD`], {
+      cwd: root as string,
+    });
+    return stdout.split('\n').filter((l) => l !== '');
+  }
+
+  async function headOfBackstube(): Promise<string> {
+    const { root } = await openSnapshot(await mf.as('backstube'));
+    return (await git(['rev-parse', 'HEAD'], { cwd: root as string })).stdout.trim();
+  }
+
+  async function feedbackOf(name: string): Promise<Record<string, unknown>> {
+    const attachment = await getAttachment(await mf.as('backstube'), mf.id, name);
+    return JSON.parse(await readFile((attachment as { path: string }).path, 'utf8'));
+  }
+
+  test('conflict: attachment before the batch, markers in the worktree, feedback set, in_progress with round + 1', async () => {
+    await failedJob();
+    await mf.humanCommit('feature.txt', 'human\n');
+    const base = await mf.git(mf.clone, 'rev-parse', 'main');
+    updateMergeJob(mf.db, mf.jobId, { status: 'conflict', base_sha: base });
+    const row = insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+      merge_job_id: mf.jobId,
+    });
+    await mf.refresh();
+    const d = mf.deps();
+    const actions = forIssue(await plan(d), mf.id);
+    expect(actions).toMatchObject([{ rule: '3.1', kind: 'start_integrate', failure: row.id }]);
+    const before = await tip();
+    const backlogBefore = await headOfBackstube();
+
+    expect(await executeAction(actions[0] as Action, d)).toBe(true);
+
+    expect(kvGet(mf.db, `integrate_head:${mf.id}`)).toBe(before);
+    expect(await readFile(join(mf.worktree, 'feature.txt'), 'utf8')).toContain('<<<<<<<');
+    const feedback = await feedbackOf('integrate-1.json');
+    expect(Object.keys(feedback).sort()).toEqual(
+      ['base', 'files', 'fingerprint', 'history', 'kind', 'round', 'since', 'summary'].sort(),
+    );
+    expect(feedback).toMatchObject({
+      kind: 'conflict',
+      round: 1,
+      base: base.slice(0, 7),
+      files: ['feature.txt'],
+      fingerprint: 'sha256:aaa',
+      history: [],
+      since: [],
+    });
+    expect(feedback.summary).toContain('feature.txt');
+    expect(listFailures(mf.db, mf.id)[0]?.feedback).toBe('integrate-1.json');
+    const issue = await mf.read(mf.id);
+    expect(issue.state).toBe('in_progress');
+    expect(issue.props).toMatchObject({
+      'backstube.phase': 'integrate',
+      'backstube.round': 1,
+      'backstube.attempts': 0,
+      'backstube.status': 'running',
+    });
+    const [spawned] = mf.runtime.spawned;
+    expect(spawned?.prompt).toContain(
+      'phase `integrate`, next phase `review`, state after `review`.',
+    );
+    expect(spawned?.cwd).toBe(mf.worktree);
+    const subjects = await subjectsSince(backlogBefore);
+    const attached = subjects.findIndex((l) => l.startsWith('attach add'));
+    const batch = subjects.findIndex((l) => l.startsWith('batch:'));
+    expect(attached).toBeGreaterThanOrEqual(0);
+    expect(batch).toBeGreaterThan(attached);
+  });
+
+  test('verify_failed: summary, files and log from the verify log, history and since from the target', async () => {
+    await failedJob(['backstube.round:=1']);
+    await writeFile(join(mf.clone, 'other.txt'), 'other\n');
+    await mf.git(mf.clone, 'add', 'other.txt');
+    await mf.git(mf.clone, 'commit', '-q', '-m', 'Other\n\nBacke-Issue: bck-zzzzz');
+    await mf.git(mf.clone, 'push', '-q', 'origin', 'main');
+    const log = `verify-${mf.jobId}.log`;
+    await addAttachment(await mf.as('backstube'), mf.id, {
+      name: log,
+      source: {
+        kind: 'file',
+        fileName: log,
+        content: Buffer.from('$ pnpm test\nsrc/app.ts:12:3 error: boom\n', 'utf8'),
+      },
+    });
+    updateMergeJob(mf.db, mf.jobId, {
+      status: 'verify_failed',
+      base_sha: 'abcdef0123456789',
+      log_ref: log,
+    });
+    insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:old',
+      feedback: 'integrate-1.json',
+    });
+    insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 2,
+      kind: 'verify_failed',
+      fingerprint: 'sha256:new',
+      merge_job_id: mf.jobId,
+    });
+    await mf.refresh();
+    const d = mf.deps();
+    const [action] = forIssue(await plan(d), mf.id);
+    expect(action).toMatchObject({ kind: 'start_integrate' });
+    const before = await tip();
+
+    expect(await executeAction(action as Action, d)).toBe(true);
+
+    expect(await feedbackOf('integrate-2.json')).toEqual({
+      kind: 'verify_failed',
+      round: 2,
+      base: 'abcdef0',
+      files: ['src/app.ts'],
+      summary: '$ pnpm test\nsrc/app.ts:12:3 error: boom\n',
+      fingerprint: 'sha256:new',
+      history: [{ round: 1, kind: 'conflict', fingerprint: 'sha256:old' }],
+      since: ['bck-zzzzz'],
+      log,
+    });
+    // Sauber gemergt: der Ziel-Branch steckt im Issue-Branch, die alte Spitze steht in `kv`.
+    expect(existsSync(join(mf.worktree, 'other.txt'))).toBe(true);
+    expect(kvGet(mf.db, `integrate_head:${mf.id}`)).toBe(before);
+    expect((await mf.read(mf.id)).props).toMatchObject({ 'backstube.round': 2 });
+  });
+
+  test('after a crash between batch and feedback the next attempt only sets feedback and starts', async () => {
+    await failedJob();
+    await mf.humanCommit('feature.txt', 'human\n');
+    updateMergeJob(mf.db, mf.jobId, { status: 'conflict' });
+    const row = insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+      merge_job_id: mf.jobId,
+    });
+    await mf.refresh();
+    const d = mf.deps();
+    const [action] = forIssue(await plan(d), mf.id);
+    await executeAction(action as Action, d);
+    // Der Abbruch: `feedback` fehlt noch, die Session lief nie.
+    mf.db.prepare('UPDATE failures SET feedback = NULL WHERE id = ?').run(row.id);
+    for (const r of listRuns(mf.db)) updateRun(mf.db, r.id, { status: 'done', ended_at: T1 });
+    await mf.refresh();
+    await editIssue(await mf.b.context(), mf.id, { props: ['backstube.status=done'] });
+    await mf.refresh();
+    const head = kvGet(mf.db, `integrate_head:${mf.id}`);
+
+    const [again] = forIssue(await plan(d), mf.id);
+    expect(again).toMatchObject({ kind: 'start_integrate', failure: row.id });
+    expect(await executeAction(again as Action, d)).toBe(true);
+
+    expect(listFailures(mf.db, mf.id)[0]?.feedback).toBe('integrate-1.json');
+    expect((await mf.read(mf.id)).props).toMatchObject({
+      'backstube.round': 1,
+      'backstube.status': 'running',
+    });
+    expect(kvGet(mf.db, `integrate_head:${mf.id}`)).toBe(head);
+    expect(mf.runtime.spawned).toHaveLength(2);
+  });
+
+  /** Zeile `conflict` ohne `feedback` und die geplante Aktion `start_integrate` dafür. */
+  async function pendingConflict(): Promise<{ row: number; action: Action }> {
+    updateMergeJob(mf.db, mf.jobId, { status: 'conflict' });
+    const row = insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+      merge_job_id: mf.jobId,
+    });
+    await mf.refresh();
+    const [action] = forIssue(await plan(mf.deps()), mf.id);
+    expect(action).toMatchObject({ kind: 'start_integrate', failure: row.id });
+    return { row: row.id, action: action as Action };
+  }
+
+  test('files in the worktree the merge would overwrite: on_hold naming them, nothing merged, no feedback', async () => {
+    await failedJob();
+    await mf.humanCommit('new.txt', 'main\n');
+    await writeFile(join(mf.worktree, 'new.txt'), 'session leftover\n');
+    kvSet(mf.db, `integrate_head:${mf.id}`, 'earlier');
+    const before = await tip();
+    const { row, action } = await pendingConflict();
+
+    expect(await executeAction(action, mf.deps())).toBe(true);
+
+    expect(await tip()).toBe(before);
+    expect(await readFile(join(mf.worktree, 'new.txt'), 'utf8')).toBe('session leftover\n');
+    expect(kvGet(mf.db, `integrate_head:${mf.id}`)).toBe('earlier');
+    expect(listFailures(mf.db, mf.id).find((f) => f.id === row)?.feedback).toBeNull();
+    const issue = await mf.read(mf.id);
+    expect(issue.state).toBe('on_hold');
+    expect(issue.props?.['backstube.phase']).toBe('merge');
+    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
+    expect(comments.at(-1)?.body).toContain('would overwrite files in its worktree: new.txt');
+    expect(mf.runtime.spawned).toEqual([]);
+  });
+
+  test('unexpected errors of the sync in a row: counted per row, on_hold at limits.attempts with the first line', async () => {
+    await failedJob();
+    const { row, action } = await pendingConflict();
+    const remote = mf.remote as string;
+    await rename(remote, `${remote}.off`);
+
+    expect(await executeAction(action, mf.deps())).toBe(false);
+    expect(kvGet(mf.db, `integrate_errors:${row}`)).toBe('1');
+    expect((await mf.read(mf.id)).state).toBe('review');
+
+    expect(await executeAction(action, mf.deps())).toBe(true);
+
+    expect(kvGet(mf.db, `integrate_errors:${row}`)).toBeUndefined();
+    expect((await mf.read(mf.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
+    expect(comments.at(-1)?.body).toContain('failed 2 times in a row (limits.attempts)');
+    expect(comments.at(-1)?.body).toContain('git fetch');
+    expect(listFailures(mf.db, mf.id).find((f) => f.id === row)?.feedback).toBeNull();
+    expect(mf.runtime.spawned).toEqual([]);
+  });
+
+  test('a successful sync resets the error count of its row', async () => {
+    await failedJob();
+    const { row, action } = await pendingConflict();
+    const remote = mf.remote as string;
+    await rename(remote, `${remote}.off`);
+    expect(await executeAction(action, mf.deps())).toBe(false);
+    await rename(`${remote}.off`, remote);
+
+    expect(await executeAction(action, mf.deps())).toBe(true);
+
+    expect(kvGet(mf.db, `integrate_errors:${row}`)).toBeUndefined();
+    expect(listFailures(mf.db, mf.id).find((f) => f.id === row)?.feedback).toBe('integrate-1.json');
+  });
+
+  test('a row whose round has begun is skipped', async () => {
+    await failedJob();
+    updateMergeJob(mf.db, mf.jobId, { status: 'conflict' });
+    const row = insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+      merge_job_id: mf.jobId,
+      feedback: 'integrate-1.json',
+    });
+    await mf.refresh();
+
+    await executeAction(
+      {
+        rule: '3.1',
+        kind: 'start_integrate',
+        issue: mf.id,
+        slot: 'bs-w1',
+        plan: {
+          workflow: 'direct',
+          workflowSource: 'config',
+          phase: { name: 'integrate', role: 'slot', skills: [] },
+          harness: 'fake',
+        },
+        failure: row.id,
+      },
+      mf.deps(),
+    );
+
+    expect(statuses('start_integrate')).toEqual(['started', 'skipped']);
+    expect(mf.runtime.spawned).toEqual([]);
+  });
+
+  test('a hold from the working directory holds the issue and writes no feedback', async () => {
+    await failedJob();
+    updateMergeJob(mf.db, mf.jobId, { status: 'conflict' });
+    insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+      merge_job_id: mf.jobId,
+    });
+    await mf.refresh();
+    const d = mf.deps({
+      workdirs: {
+        prepare: async () => ({ hold: { code: 'target_missing', detail: { repo: 'webapp' } } }),
+        cleanup: async () => [],
+        traces: async () => ({ dirs: new Set(), branches: new Set() }),
+      },
+    });
+    const [action] = forIssue(await plan(d), mf.id);
+
+    await executeAction(action as Action, d);
+
+    expect((await mf.read(mf.id)).state).toBe('on_hold');
+    expect(listFailures(mf.db, mf.id)[0]?.feedback).toBeNull();
+    expect(kvGet(mf.db, `integrate_head:${mf.id}`)).toBeUndefined();
+    expect(mf.runtime.spawned).toEqual([]);
+  });
+
+  test('the next review start after integrate names feedback and diff base', async () => {
+    await failedJob(['backstube.round:=1']);
+    await editIssue(await mf.b.context(), mf.id, { props: ['backstube.phase=review'] });
+    insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+      merge_job_id: mf.jobId,
+      feedback: 'integrate-1.json',
+    });
+    kvSet(mf.db, `integrate_head:${mf.id}`, 'abc1234def567890');
+    runRow(mf.id, { phase: 'integrate', status: 'done', handle: 'h-old' });
+    await mf.refresh();
+    const d = mf.deps();
+    const [action] = forIssue(await plan(d), mf.id);
+    expect(action).toMatchObject({ kind: 'start_phase', slot: 'bs-review' });
+
+    await executeAction(action as Action, d);
+
+    expect(mf.runtime.spawned[0]?.prompt).toContain(
+      ', after integrate: feedback `integrate-1.json`, diff since `abc1234`. Skills',
+    );
+  });
 });
 
 describe('resume', () => {
@@ -1309,6 +1714,171 @@ describe('merge and slots', () => {
 
     await syncNow(await f.as('backstube'), noSpawn);
     expect(backstubeView(await seen('backstube', id)).status).toBe('done');
+  });
+});
+
+describe('merge queue actions (backstube.md §2.6.5)', () => {
+  let mf: MergeFixture;
+  const gateKey = () => `merge_gate:${mf.jobId}`;
+
+  async function merging(opts: Parameters<typeof mergeFixture>[0] = {}): Promise<void> {
+    mf = await mergeFixture({ assignee: 'bs-w1', props: ['backstube.merge=manual'], ...opts });
+    f = mf;
+  }
+
+  const gate = (): Action => ({
+    rule: '3.3',
+    kind: 'gate_job',
+    job: mf.jobId,
+    issue: mf.id,
+    paths: [],
+  });
+
+  const decisions = async () => {
+    const { snapshot } = await openSnapshot(await mf.as('backstube'));
+    return [...snapshot.issues.values()].filter(
+      (i) => i.data.props?.['backstube.asked_by'] === mf.id,
+    );
+  };
+
+  /** Der Mensch beantwortet die Frage »Mergen?« mit `chosen`. */
+  async function answer(decision: string, chosen: 'merge' | 'hold'): Promise<void> {
+    await mf.refresh();
+    const owner = await mf.b.context();
+    await editIssue(owner, decision, { props: [`decision.chosen=${chosen}`] });
+    await moveIssue(owner, decision, { to: 'done' });
+    await mf.refresh();
+  }
+
+  test('gate_job asks without paths: decision, issue blocked on it, job gated, merge_gate set', async () => {
+    await merging();
+
+    expect(await executeAction(gate(), mf.deps())).toBe(true);
+
+    const decision = kvGet(mf.db, gateKey()) as string;
+    expect(await mf.read(decision)).toMatchObject({
+      title: `Merge ${mf.id}?`,
+      props: { kind: 'decision', 'backstube.asked_by': mf.id },
+    });
+    expect(await mf.read(mf.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
+    expect(mf.job()).toMatchObject({ status: 'gated', step: null });
+  });
+
+  test('gate_job reuses the open question of the issue when merge_gate is missing (crash window)', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const first = kvGet(mf.db, gateKey()) as string;
+    // Abbruch zwischen Batch und `kvSet`: die Frage steht, die Zuordnung fehlt.
+    kvDelete(mf.db, gateKey());
+    updateMergeJob(mf.db, mf.jobId, { status: 'pending' });
+
+    await executeAction(gate(), mf.deps());
+
+    expect(kvGet(mf.db, gateKey())).toBe(first);
+    expect(mf.job()).toMatchObject({ status: 'gated' });
+    expect(await decisions()).toHaveLength(1);
+  });
+
+  test('gate_job asks again once the earlier question is settled', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const first = kvGet(mf.db, gateKey()) as string;
+    await answer(first, 'hold');
+    kvDelete(mf.db, gateKey());
+    updateMergeJob(mf.db, mf.jobId, { status: 'pending' });
+    await resumeIssue(await mf.b.context(), mf.id);
+    await mf.refresh();
+
+    await executeAction(gate(), mf.deps());
+
+    expect(kvGet(mf.db, gateKey())).not.toBe(first);
+    expect(await decisions()).toHaveLength(2);
+  });
+
+  test('ungate_job puts a gated job back to pending and keeps its approval', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const decision = kvGet(mf.db, gateKey());
+
+    await executeAction(
+      { rule: '3.3', kind: 'ungate_job', job: mf.jobId, issue: mf.id },
+      mf.deps(),
+    );
+
+    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
+    expect(kvGet(mf.db, gateKey())).toBe(decision);
+  });
+
+  test('drop_job: issue on_hold with the reason, merge_gate gone, job pending', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const decision = kvGet(mf.db, gateKey()) as string;
+    await answer(decision, 'hold');
+    const reason = mergeHeldText(mf.id, decision);
+
+    await executeAction(
+      { rule: '3.3', kind: 'drop_job', job: mf.jobId, issue: mf.id, reason },
+      mf.deps(),
+    );
+
+    expect((await mf.read(mf.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
+    expect(comments.at(-1)?.body.trim()).toBe(reason);
+    expect(kvGet(mf.db, gateKey())).toBeUndefined();
+    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
+  });
+
+  test('drop_job on an issue the human already put on hold only releases the job', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const decision = kvGet(mf.db, gateKey()) as string;
+    await answer(decision, 'hold');
+    await moveIssue(await mf.b.context(), mf.id, { to: 'on_hold' });
+    await mf.refresh();
+    const before = await listIssueComments(await mf.as('backstube'), mf.id);
+
+    await executeAction(
+      { rule: '3.3', kind: 'drop_job', job: mf.jobId, issue: mf.id, reason: 'x' },
+      mf.deps(),
+    );
+
+    expect(await listIssueComments(await mf.as('backstube'), mf.id)).toEqual(before);
+    expect(kvGet(mf.db, gateKey())).toBeUndefined();
+    expect(mf.job()).toMatchObject({ status: 'pending' });
+  });
+
+  test('start_job of a job that is no longer pending, and abort_job of a job that does not run here, skip', async () => {
+    await merging({ props: [] });
+    updateMergeJob(mf.db, mf.jobId, { status: 'gated' });
+    const d = mf.deps();
+
+    await executeAction({ rule: '3.3', kind: 'start_job', job: mf.jobId, issue: mf.id }, d);
+    await executeAction({ rule: '2.1', kind: 'abort_job', job: mf.jobId, issue: mf.id }, d);
+
+    expect(d.activeJobs.size).toBe(0);
+    expect(mf.job()).toMatchObject({ status: 'gated' });
+    const skipped = readJournal(mf.db, { limit: 20 })
+      .events.filter((e) => e.status === 'skipped')
+      .map((e) => e.action)
+      .sort();
+    expect(skipped).toEqual(['abort_job', 'start_job']);
+  });
+
+  test('start_job against an issue that changed since planning starts nothing', async () => {
+    await merging({ props: [] });
+    const d = mf.deps();
+    const a: Action = {
+      rule: '3.3',
+      kind: 'start_job',
+      job: mf.jobId,
+      issue: mf.id,
+      expect: { state: 'in_progress', attempts: 0, round: 0 },
+    };
+
+    expect(await executeAction(a, d)).toBe(false);
+
+    expect(d.activeJobs.size).toBe(0);
+    expect(mf.job()).toMatchObject({ status: 'pending', started_at: null });
   });
 });
 

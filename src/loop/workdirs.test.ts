@@ -16,7 +16,7 @@ import { linkIssue, unlinkIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
 import { type LoopConfig, LoopConfigSchema, type WorkflowDef } from './config.ts';
-import { errnoText, loopWorkdirs, type Prepared } from './workdirs.ts';
+import { errnoText, loopWorkdirs, MERGE_DIR, type Prepared } from './workdirs.ts';
 import { BUILTIN_WORKFLOWS } from './workflows.ts';
 
 const ID = {
@@ -572,6 +572,18 @@ describe('traces', () => {
     const t = await workdirs(moved).traces();
     expect(t.dirs).toEqual(new Set());
     expect(t.branches).toEqual(new Set([id]));
+  });
+
+  it('skips the merge worktree directory', async () => {
+    await codeRepo('web');
+    const issue = await newIssue(['web']);
+    const id = issue.id as string;
+    await workdirs().prepare({ issue, workflow: direct });
+    await mkdir(join(f.paths.worktrees, 'web', MERGE_DIR), { recursive: true });
+
+    const t = await workdirs().traces();
+
+    expect([...t.dirs]).toEqual([id]);
   });
 
   it('without directories and repos there is nothing', async () => {

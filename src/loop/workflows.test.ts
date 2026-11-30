@@ -7,6 +7,7 @@ import type { OrderRow } from './db/tables.ts';
 import {
   BUILTIN_WORKFLOWS,
   type Hold,
+  INTEGRATE_PHASE,
   nextPhase,
   previousPhase,
   resolveStart,
@@ -95,8 +96,20 @@ describe('phase resolution', () => {
     expect(holdText(h)).toBe("Unknown phase 'spec' in workflow 'direct'");
   });
 
-  test.each(['integrate', 'close'])('the implicit phase %s is not resolvable yet', (name) => {
-    expect(hold(start(issue({ 'backstube.phase': name }))).code).toBe('unknown_phase');
+  test('the implicit phase integrate resolves to a slot phase with the usual harness', () => {
+    const r = plan(start(issue({ 'backstube.phase': 'integrate' })));
+    expect(r.phase).toEqual(INTEGRATE_PHASE);
+    expect(INTEGRATE_PHASE).toEqual({ name: 'integrate', role: 'slot', skills: [] });
+    expect(r).toMatchObject({ workflow: 'direct', harness: 'claude-acp' });
+  });
+
+  test('integrate in a workflow without merge phase is unknown', () => {
+    const h = hold(start(issue({ 'backstube.phase': 'integrate', 'backstube.workflow': 'task' })));
+    expect(h).toEqual({ code: 'unknown_phase', detail: { phase: 'integrate', workflow: 'task' } });
+  });
+
+  test('the implicit phase close is not resolvable yet', () => {
+    expect(hold(start(issue({ 'backstube.phase': 'close' }))).code).toBe('unknown_phase');
   });
 
   test('the merge phase needs no harness and yields an empty one', () => {

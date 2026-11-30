@@ -1,12 +1,15 @@
 /**
- * `backe loop plan|tick|status|log` als echter Prozess gegen `dist/cli.js` (backstube.md §2.13).
+ * `backe loop plan|tick|status|log|revert` als echter Prozess gegen `dist/cli.js` (backstube.md §2.13).
  * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
  * auf der Platte: Der Prozess hat kein Terminal, und die Einrichtung läuft nur mit einem.
  * Deshalb läuft `start` mit Einrichtung im Testprozess, mit Fake-`SetupAsk` und Fake-Runtime;
  * `stop` und `doctor` daneben als echte Prozesse. Der Abschnitt zur Runtime `acp` (Abnahme von
  * Modul 3, backstube.md §6) lässt die Engine im Testprozess laufen, mit dem Fake-ACP-Agent als
- * echtem Prozess und `backe mcp` aus `dist/cli.js`.
+ * echtem Prozess und `backe mcp` aus `dist/cli.js`; der Abschnitt Merge (Modul 4) treibt so einen
+ * Sprint mit `backe loop start` bis in den Ziel-Branch eines Bare-Remotes.
  */
+import { execFileSync } from 'node:child_process';
+import { closeSync, constants, existsSync, openSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,11 +20,15 @@ import { openStateDb } from '../../src/loop/db/open.ts';
 import {
   insertMergeJob,
   insertOrder,
+  kvGet,
+  kvKeys,
   kvSet,
+  listFailures,
   listMergeJobs,
   listOrders,
   listRuns,
   type RunRow,
+  selectStepEvents,
   updateMergeJob,
 } from '../../src/loop/db/tables.ts';
 import {
@@ -33,6 +40,7 @@ import {
 } from '../../src/loop/engine.ts';
 import { journalSkip } from '../../src/loop/journal.ts';
 import { loopPaths } from '../../src/loop/paths.ts';
+import type { HarnessRuntime } from '../../src/loop/runtime/types.ts';
 import { engineRuntimes } from '../../src/loop/runtimes.ts';
 import type { SetupStep } from '../../src/loop/setup.ts';
 import { type StartUi, startOrder } from '../../src/loop/start.ts';
@@ -164,6 +172,90 @@ test('status text lists the running and waiting merge jobs of a queue', async ()
   expect(text.stdout).toMatch(
     /app:main\s+bck-aaa \(issue\)\s+waiting: bck-bbb \(issue\), bck-ccc \(docs\)/,
   );
+});
+
+/** Zwei Queues: `app:main` mit laufendem, wartenden und gemergtem Job, `lib:dev` pausiert und leer bis auf einen Job. */
+async function seedQueues(s: Setup): Promise<void> {
+  const { db } = openStateDb(s.paths.stateDb);
+  const job = (issue: string, repo = 'app', target = 'main', kind?: 'docs') =>
+    insertMergeJob(db, { issue_id: issue, repo, target, branch: issue, kind });
+  updateMergeJob(
+    db,
+    job('bck-old').id,
+    { status: 'merged', new_sha: '0123456789abcdef0123' },
+    new Date('2026-06-01T10:00:00Z'),
+  );
+  updateMergeJob(db, job('bck-aaa').id, {
+    status: 'running',
+    step: 'verify',
+    base_sha: 'fedcba9876543210fedc',
+    started_at: '2026-06-01T11:00:00.000Z',
+  });
+  job('bck-bbb');
+  job('bck-ccc', 'app', 'main', 'docs');
+  job('bck-lib', 'lib', 'dev');
+  kvSet(db, 'paused', JSON.stringify({ all: false, repos: ['lib'] }));
+  db.close();
+}
+
+test('queue lists running job with base and step, waiting jobs and the last merge', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await seedQueues(s);
+  const text = await cli(['loop', 'queue'], s);
+  expect(text.code).toBe(0);
+  await expect(transcript(text, s.names)).toMatchFileSnapshot('golden/loop-queue.txt');
+});
+
+test('queue --repo filters; --format json equals queues of status --format json', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await seedQueues(s);
+  const status = JSON.parse((await cli(['loop', 'status', '--format', 'json'], s)).stdout);
+  const all = JSON.parse((await cli(['loop', 'queue', '--format', 'json'], s)).stdout);
+  expect(all).toEqual({ queues: status.queues });
+  expect(all.queues).toHaveLength(2);
+  const lib = JSON.parse(
+    (await cli(['loop', 'queue', '--repo', 'lib', '--format', 'json'], s)).stdout,
+  );
+  expect(lib).toEqual({ queues: status.queues.filter((q: { repo: string }) => q.repo === 'lib') });
+  const text = await cli(['loop', 'queue', '--repo', 'lib'], s);
+  expect(text.stdout).toContain('lib:dev');
+  expect(text.stdout).not.toContain('app:main');
+});
+
+test('queue without queues says so, in en and de', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  expect((await cli(['loop', 'queue'], s)).stdout).toBe('No merge queues\n');
+  const de = await cli(['loop', 'queue'], { ...s, env: { ...s.env, BACKE_LANG: 'de' } });
+  expect(de.stdout).toBe('Keine Merge-Queues\n');
+});
+
+test('queue in de names the parts of a queue', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  await seedQueues(s);
+  const de = await cli(['loop', 'queue', '--repo', 'app'], {
+    ...s,
+    env: { ...s.env, BACKE_LANG: 'de' },
+  });
+  expect(de.stdout).toContain('läuft');
+  expect(de.stdout).toContain('wartend');
+  expect(de.stdout).toContain('letzter Merge');
+});
+
+test('pause and resume say that they cover the merge queues and the dispatch', async () => {
+  const s = await setup();
+  for (const name of ['pause', 'resume']) {
+    const en = (await cli(['loop', name, '--help'], s)).stdout;
+    expect(en).toMatch(/merge queues/i);
+    expect(en).toMatch(/dispatch/i);
+    const de = (await cli(['loop', name, '--help'], { ...s, env: { ...s.env, BACKE_LANG: 'de' } }))
+      .stdout;
+    expect(de).toMatch(/Merge-Queues/);
+    expect(de).toMatch(/Dispatch/);
+  }
 });
 
 test('plan shows a claim by rule 3.2 for a ready issue in a sprint order', async () => {
@@ -316,6 +408,31 @@ test('pause without config is not_found', async () => {
   const r = await cli(['loop', 'pause', '--format', 'json'], s);
   expect(r.code).toBe(3);
   expect(JSON.parse(r.stderr).error.code).toBe('not_found');
+});
+
+test('revert refuses an issue that is not done, and names done dependents without --cascade', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const open = await cli(['new', '-t', 'Open', '--state', 'todo'], s);
+  const a = await cli(['new', '-t', 'A', '--state', 'done'], s);
+  const id = a.stdout.trim();
+  const b = await cli(['new', '-t', 'B', '--state', 'done', '--dep', id], s);
+  expect((await cli(['sync'], s)).code).toBe(0);
+
+  const notDone = await cli(['loop', 'revert', open.stdout.trim(), '--format', 'json'], s);
+  expect(notDone.code).toBe(2);
+  expect(JSON.parse(notDone.stderr).error.code).toBe('validation');
+
+  const dependents = await cli(['loop', 'revert', id, '--format', 'json'], s);
+  expect(dependents.code).toBe(2);
+  expect(JSON.parse(dependents.stderr).error).toMatchObject({
+    code: 'validation',
+    details: { dependents: [b.stdout.trim()] },
+  });
+  const de = await cli(['loop', 'revert', id], { ...s, env: { ...s.env, BACKE_LANG: 'de' } });
+  expect(de.stderr).toContain(`Erledigte Issues hängen an ${id}: ${b.stdout.trim()}`);
+  expect(de.stderr).toContain(`backe loop revert ${id} --cascade`);
+  expect(existsSync(s.paths.stateDb)).toBe(false);
 });
 
 /** Ein Sprint `s1` mit einem Issue, ohne Auftrag; die Rollen sehen es nach dem Sync. */
@@ -634,8 +751,9 @@ const COMMITTER = {
 /**
  * Code-Repo `app`: Clone unter `<home>/code/app` mit einem Commit und Bare-Remote `origin`, über
  * das CLI im Backlog mit `default_ref: main` registriert und mit lokalem Pfad in der User-Config.
+ * Liefert den Pfad des Bare-Remotes.
  */
-async function codeRepo(s: Setup): Promise<void> {
+async function codeRepo(s: Setup): Promise<string> {
   const clone = join(s.b.homes.home, 'code', 'app');
   const g = (...args: string[]) => git(args, { cwd: clone, env: COMMITTER });
   await mkdir(clone, { recursive: true });
@@ -648,6 +766,7 @@ async function codeRepo(s: Setup): Promise<void> {
   await g('push', '-q', 'origin', 'main');
   expect((await cli(['repo', 'add', remote, '--name', 'app', '--ref', 'main'], s)).code).toBe(0);
   expect((await cli(['config', 'set', `repos.${remote}`, clone], s)).code).toBe(0);
+  return remote;
 }
 
 /** Ein `direct`-Issue mit Repo `app` im Sprint-Auftrag `s1`; die Rollen sehen es nach dem Sync. */
@@ -702,8 +821,15 @@ function finish(
   return { mcp: [{ server: 'backe', tool: 'batch', args: { ops } }] };
 }
 
-/** Config mit Harness `fake` auf der Runtime `acp` und Repo `app`; liefert den Record des Fake. */
-async function writeAcpConfig(s: Setup, script: FakeScript): Promise<string> {
+/**
+ * Config mit Harness `fake` auf der Runtime `acp` und Repo `app` (`verify` Default `true`); liefert
+ * den Record des Fake.
+ */
+async function writeAcpConfig(
+  s: Setup,
+  script: FakeScript,
+  verify: string[] = ['true'],
+): Promise<string> {
   const { command, record } = fakeAgentCommand(script, await tempDir());
   await mkdir(dirname(s.paths.config), { recursive: true });
   const raw = {
@@ -711,7 +837,7 @@ async function writeAcpConfig(s: Setup, script: FakeScript): Promise<string> {
     harness: 'fake',
     harnesses: { fake: { runtime: 'acp', command } },
     slots: ['bs-w1'],
-    repos: { app: { verify: ['true'] } },
+    repos: { app: { verify } },
   };
   await writeFile(s.paths.config, JSON.stringify(raw, null, 2));
   return record;
@@ -723,6 +849,11 @@ type Worker = {
   exited(handle: string): Promise<void>;
   /** Tickt, bis `done` etwas liefert; nach `max` Ticks ohne Treffer scheitert es samt Aktionen. */
   tickUntil<T>(done: () => T | undefined, max?: number): Promise<T>;
+  /**
+   * Wie `tickUntil`, wartet aber nach jedem Tick, bis seine Sessions und Merge-Jobs geendet haben,
+   * wie `backe loop tick`: Jeder Tick sieht das Ergebnis aller vorigen.
+   */
+  settleUntil<T>(done: () => T | undefined, max: number): Promise<T>;
 };
 
 /**
@@ -750,21 +881,31 @@ async function worker(s: Setup): Promise<Worker> {
     ended.add(handle);
     waiting.get(handle)?.();
   });
+  const exited = (handle: string): Promise<void> =>
+    ended.has(handle) ? Promise.resolve() : new Promise((resolve) => waiting.set(handle, resolve));
+  /** Wartet auf die Merge-Jobs und die lebenden Sessions der laufenden Runs. */
+  const settle = async () => {
+    await engine.jobs();
+    const acp = engine.deps.runtimes.acp as HarnessRuntime;
+    for (const run of listRuns(engine.deps.db, { status: ['running'] })) {
+      if (run.handle !== null && (await acp.alive(run.handle))) await exited(run.handle);
+    }
+  };
+  const until = async <T>(done: () => T | undefined, max: number, after: () => Promise<void>) => {
+    const seen: TickResult[] = [];
+    for (let i = 0; i < max; i++) {
+      seen.push(await engine.tick());
+      await after();
+      const hit = done();
+      if (hit !== undefined) return hit;
+    }
+    throw new Error(`not reached in ${max} ticks: ${JSON.stringify(seen.map((t) => t.actions))}`);
+  };
   return {
     engine,
-    exited: (handle) =>
-      ended.has(handle)
-        ? Promise.resolve()
-        : new Promise((resolve) => waiting.set(handle, resolve)),
-    async tickUntil(done, max = 6) {
-      const seen: TickResult[] = [];
-      for (let i = 0; i < max; i++) {
-        seen.push(await engine.tick());
-        const hit = done();
-        if (hit !== undefined) return hit;
-      }
-      throw new Error(`not reached in ${max} ticks: ${JSON.stringify(seen.map((t) => t.actions))}`);
-    },
+    exited,
+    tickUntil: (done, max = 6) => until(done, max, async () => {}),
+    settleUntil: (done, max) => until(done, max, settle),
   };
 }
 
@@ -1004,4 +1145,338 @@ test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the
   expect(pids).toEqual([first.handle, again.handle].map(pgidOf));
   // Wie im ersten Fall nach `exited`; der abgestürzte Fake hatte kein `backe mcp` gestartet.
   expect(pids.filter(groupAlive)).toEqual([]);
+});
+
+// --- Merge bis in den Ziel-Branch (backstube.md §6, Modul 4) ----------------------------------
+
+/**
+ * Ein Issue `title` mit Repo `app` im Sprint `s1`, im Rang hinter allen bisherigen: `backe next`
+ * reicht die Issues so in der Reihenfolge ihres Anlegens weiter, nicht in der ihrer zufälligen
+ * IDs. Den Workflow `direct` setzt die Config.
+ */
+async function sprintIssue(s: Setup, title: string, extra: string[] = []): Promise<string> {
+  const created = await cli(
+    ['new', '-t', title, '--state', 'todo', '--sprint', 's1', '--repo', 'app', ...extra],
+    s,
+  );
+  expect(created.code).toBe(0);
+  const id = created.stdout.trim();
+  expect((await cli(['issue', 'rank', id, '--bottom'], s)).code).toBe(0);
+  return id;
+}
+
+/** Der Build als Turn: Dateien im Worktree ändern und committen, dann der Abschluss-Batch. */
+const buildTurn = (id: string, files: Record<string, string>): FakeTurn => ({
+  git: { files, message: `Build ${id}` },
+  ...finish(id, { from: null, to: 'review' }, { from: 'in_progress', to: 'review' }),
+});
+
+const reviewTurn = (id: string): FakeTurn => finish(id, { from: 'review', to: 'merge' });
+
+/**
+ * `integrate` als Turn: Konfliktmarker durch `files` ersetzen und den Merge des Ziel-Branches
+ * committen, mit `abortMerge` stattdessen den Merge verwerfen und nur `files` committen. Danach
+ * zurück in `review` (`backstube.md §2.6.4`, Punkt 4).
+ */
+const integrateTurn = (
+  id: string,
+  files: Record<string, string>,
+  abortMerge = false,
+): FakeTurn => ({
+  git: { files, message: `Integrate ${id}`, abortMerge },
+  ...finish(id, { from: 'integrate', to: 'review' }, { from: 'in_progress', to: 'review' }),
+});
+
+type TargetCommit = { sha: string; subject: string; author: string; issue: string };
+
+/** Die Commits auf `main` des Remotes, älteste zuerst, mit Trailer `Backe-Issue`. */
+async function targetLog(remote: string): Promise<TargetCommit[]> {
+  const { stdout } = await git(
+    [
+      'log',
+      '--reverse',
+      '--format=%H%x1f%s%x1f%an%x1f%(trailers:key=Backe-Issue,valueonly,separator=%x2C)',
+      'main',
+    ],
+    { cwd: remote },
+  );
+  return stdout
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => {
+      const [sha = '', subject = '', author = '', issue = ''] = line.split('\x1f');
+      return { sha, subject, author, issue };
+    });
+}
+
+/** Erfüllt sich, sobald je Issue aus `ids` ein Merge-Job auf `merged` steht; liefert die Jobs. */
+const mergedAll = (w: Worker, ids: string[]) => () => {
+  const jobs = listMergeJobs(w.engine.deps.db).filter((j) => j.status === 'merged');
+  return ids.every((id) => jobs.some((j) => j.issue_id === id)) ? jobs : undefined;
+};
+
+/** Die Git-Einträge des Fake im Worktree des Issues `id`. */
+async function gitSteps(s: Setup, record: string, id: string) {
+  const worktree = join(s.paths.worktrees, 'app', id);
+  return (await readRecord(record))
+    .filter((r) => r.method === 'git')
+    .map((r) => r.params as { cwd: string; head: string; commit: string })
+    .filter((p) => p.cwd === worktree);
+}
+
+/** Die Sessions je `<id> <phase>`, in der Reihenfolge ihres Starts. */
+async function sessionKeys(record: string): Promise<string[]> {
+  return (await readRecord(record))
+    .filter((r) => r.method === 'script')
+    .map((r) => (r.params as { key: string }).key);
+}
+
+test('loop start brings a sprint of three direct issues into main without a human merge', async () => {
+  const s = await setup();
+  const remote = await codeRepo(s);
+  expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
+  const a = await sprintIssue(s, 'Bake bread');
+  const b = await sprintIssue(s, 'Bake rolls');
+  const c = await sprintIssue(s, 'Slice bread', ['--dep', a]);
+  expect((await cli(['sync'], s)).code).toBe(0);
+  // `a` und `b` ändern dieselbe Datei, `b` löst den Konflikt in `integrate` mit beiden Seiten.
+  const record = await writeAcpConfig(s, {
+    turns: [],
+    prompts: {
+      [`${a} build`]: [[buildTurn(a, { 'shared.txt': 'bread\n' })]],
+      [`${a} review`]: [[reviewTurn(a)]],
+      [`${b} build`]: [[buildTurn(b, { 'shared.txt': 'rolls\n' })]],
+      [`${b} integrate`]: [[integrateTurn(b, { 'shared.txt': 'bread\nrolls\n' })]],
+      [`${b} review`]: [[reviewTurn(b)], [reviewTurn(b)]],
+      [`${c} build`]: [[buildTurn(c, { 'slices.txt': 'slices\n' })]],
+      [`${c} review`]: [[reviewTurn(c)]],
+    },
+  });
+
+  let engine: Engine | undefined;
+  try {
+    const w = await worker(s);
+    engine = w.engine;
+    // Der einzige Befehl des Menschen; die laufende Instanz übernimmt den Auftrag.
+    const start = await cli(['loop', 'start', 's1', '-y', '--format', 'json'], s);
+    expect(start.code).toBe(0);
+    const out = JSON.parse(start.stdout);
+    expect(out.handed_to).toEqual({ host: hostname(), pid: process.pid });
+    expect(
+      out.preview.items.map((i: { id: string; workflow: string }) => [i.id, i.workflow]).sort(),
+    ).toEqual([a, b, c].sort().map((id) => [id, 'direct']));
+    await w.settleUntil(mergedAll(w, [a, b, c]), 30);
+    // Ein Tick mehr: Sein Sync pusht den Abschluss-Batch des letzten Merges; einen Sync im
+    // Hintergrund startet die Engine im Test nicht.
+    await w.settleUntil(() => true, 1);
+  } finally {
+    await engine?.stop();
+  }
+
+  // Drei Squash-Commits der Backstube mit Trailer, keiner von Hand; `c` vor `b`, weil `b` erst
+  // durch `integrate` und ein zweites Review muss.
+  const log = await targetLog(remote);
+  expect(log.map((l) => [l.subject, l.author, l.issue])).toEqual([
+    ['init', 'T', ''],
+    ['Bake bread', 'backstube', a],
+    ['Slice bread', 'backstube', c],
+    ['Bake rolls', 'backstube', b],
+  ]);
+  const shaOf = (id: string) => log.find((l) => l.issue === id)?.sha as string;
+  const show = async (file: string) =>
+    (await git(['show', `main:${file}`], { cwd: remote })).stdout;
+  expect(await show('shared.txt')).toBe('bread\nrolls\n');
+  expect(await show('slices.txt')).toBe('slices\n');
+
+  for (const id of [a, b, c]) {
+    const issue = await shown(s, id);
+    expect(issue).toMatchObject({ state: 'done' });
+    expect(issue.repos).toEqual([`app@${shaOf(id)}`]);
+    expect(existsSync(join(s.paths.worktrees, 'app', id))).toBe(false);
+  }
+
+  // `c` startet erst nach dem Abschluss-Batch des Merges von `a` und zweigt von dessen Commit ab.
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    const events = (id: string) => selectStepEvents(db, { issue: id, limit: 1000 }).reverse();
+    const mergedA = events(a).find(
+      (e) => e.action === 'backe.batch' && e.status === 'succeeded' && e.rule === '3.3',
+    );
+    const startC = events(c).find((e) => e.action === 'start_phase');
+    expect(mergedA?.payload_json).toContain(`"merged":"${shaOf(a)}"`);
+    expect(startC?.id).toBeGreaterThan(mergedA?.id as number);
+    // `b`: Konflikt in Runde 1, danach ein zweiter Job, der mergt.
+    expect(listMergeJobs(db, { issues: [b] }).map((j) => j.status)).toEqual(['conflict', 'merged']);
+    expect(listFailures(db, b)).toMatchObject([
+      { round: 1, kind: 'conflict', feedback: 'integrate-1.json' },
+    ]);
+  } finally {
+    db.close();
+  }
+  const [forkC] = await gitSteps(s, record, c);
+  expect(forkC?.head).toBe(shaOf(a));
+
+  // Je Issue die Phasen in ihrer Reihenfolge; `b` nach `integrate` erneut im Review.
+  const keys = await sessionKeys(record);
+  const phases = (id: string) =>
+    keys.filter((k) => k.startsWith(`${id} `)).map((k) => k.slice(id.length + 1));
+  expect(phases(a)).toEqual(['build', 'review']);
+  expect(phases(b)).toEqual(['build', 'review', 'integrate', 'review']);
+  expect(phases(c)).toEqual(['build', 'review']);
+  const calls = (await readRecord(record)).filter((r) => r.method === 'mcp/call');
+  expect(calls).toHaveLength(8);
+  for (const call of calls) expect(call.result).not.toMatchObject({ isError: true });
+});
+
+test('an unsolvable conflict with the same fingerprint escalates in round 2 as repeated', async () => {
+  const s = await setup();
+  const remote = await codeRepo(s);
+  expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
+  const a = await sprintIssue(s, 'Bake bread');
+  const b = await sprintIssue(s, 'Bake rolls');
+  expect((await cli(['sync'], s)).code).toBe(0);
+  // `integrate` verwirft den Merge und ändert wieder nur die eigene Seite: Der nächste Job
+  // scheitert an derselben Datei, also mit demselben Fingerprint.
+  const record = await writeAcpConfig(s, {
+    turns: [],
+    prompts: {
+      [`${a} build`]: [[buildTurn(a, { 'shared.txt': 'bread\n' })]],
+      [`${a} review`]: [[reviewTurn(a)]],
+      [`${b} build`]: [[buildTurn(b, { 'shared.txt': 'rolls\n' })]],
+      [`${b} integrate`]: [[integrateTurn(b, { 'shared.txt': 'rolls, again\n' }, true)]],
+      [`${b} review`]: [[reviewTurn(b)], [reviewTurn(b)]],
+    },
+  });
+
+  let engine: Engine | undefined;
+  let decision: string;
+  try {
+    const w = await worker(s);
+    engine = w.engine;
+    expect((await cli(['loop', 'start', 's1', '-y'], s)).code).toBe(0);
+    decision = await w.settleUntil(() => {
+      const [key] = kvKeys(w.engine.deps.db, 'failure_escalated:');
+      return key === undefined ? undefined : kvGet(w.engine.deps.db, key);
+    }, 30);
+    await w.settleUntil(() => true, 1);
+  } finally {
+    await engine?.stop();
+  }
+
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    const [first, second, ...more] = listFailures(db, b);
+    expect(more).toEqual([]);
+    expect(first).toMatchObject({ round: 1, kind: 'conflict', feedback: 'integrate-1.json' });
+    // Keine zweite `integrate`-Runde: Die Zeile bleibt ohne Feedback.
+    expect(second).toMatchObject({ round: 2, kind: 'conflict', feedback: null });
+    expect(second?.fingerprint).toBe(first?.fingerprint);
+    expect(kvGet(db, `failure_escalated:${second?.id}`)).toBe(decision);
+    // Der Eintrag `started` trägt die Aktion, `succeeded` ihr Ergebnis.
+    const escalations = selectStepEvents(db, { issue: b, limit: 1000 })
+      .reverse()
+      .filter((e) => e.action === 'escalate')
+      .map((e) => [e.rule, e.status, JSON.parse(e.payload_json as string)]);
+    expect(escalations).toEqual([
+      [
+        '2.4',
+        'started',
+        expect.objectContaining({
+          reason: 'repeated',
+          count: 2,
+          failure: second?.id,
+          fingerprint: second?.fingerprint,
+        }),
+      ],
+      ['2.4', 'succeeded', { decision }],
+    ]);
+  } finally {
+    db.close();
+  }
+  expect(await shown(s, b)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
+  expect(await shown(s, decision)).toMatchObject({
+    assignee: 'spw',
+    props: expect.objectContaining({ kind: 'decision' }),
+  });
+  // Nur `a` steht im Ziel; Branch und Worktree von `b` bleiben für den Wiedereinstieg stehen.
+  expect((await targetLog(remote)).map((l) => l.issue)).toEqual(['', a]);
+  expect(existsSync(join(s.paths.worktrees, 'app', b))).toBe(true);
+  const keys = (await sessionKeys(record)).filter((k) => k.startsWith(`${b} `));
+  expect(keys).toEqual([`${b} build`, `${b} review`, `${b} integrate`, `${b} review`]);
+});
+
+/**
+ * Gibt Leser hängender FIFOs frei, falls der Test vorher scheitert: einen Lesenden im Test, der
+ * sonst einen Thread des libuv-Pools festhält, und `cat` im Verify vor dem `stop` der Engine.
+ */
+function unblock(...paths: string[]): void {
+  for (const path of paths) {
+    try {
+      closeSync(openSync(path, constants.O_WRONLY | constants.O_NONBLOCK));
+    } catch {
+      // Niemand liest: nichts freizugeben.
+    }
+  }
+}
+
+test('a restart of the engine in the middle of verify leaves exactly one commit in main', async () => {
+  const s = await setup();
+  const remote = await codeRepo(s);
+  expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
+  const id = await sprintIssue(s, 'Bake bread');
+  expect((await cli(['sync'], s)).code).toBe(0);
+  // Verify meldet seinen Start über `started` und wartet dann auf `gate`: Der Test hält es dort an,
+  // ohne Frist und ohne Polling.
+  const dir = await tempDir();
+  const started = join(dir, 'started');
+  const gate = join(dir, 'gate');
+  execFileSync('mkfifo', [started, gate]);
+  await writeAcpConfig(
+    s,
+    {
+      turns: [],
+      prompts: {
+        [`${id} build`]: [[buildTurn(id, { 'bread.txt': 'bread\n' })]],
+        [`${id} review`]: [[reviewTurn(id)]],
+      },
+    },
+    [`echo verify > ${started}; cat ${gate}`],
+  );
+  const running = (w: Worker) => () => (w.engine.deps.jobs.running.size > 0 ? true : undefined);
+
+  let engine: Engine | undefined;
+  try {
+    const first = await worker(s);
+    engine = first.engine;
+    expect((await cli(['loop', 'start', 's1', '-y'], s)).code).toBe(0);
+    await first.settleUntil(() => listMergeJobs(first.engine.deps.db)[0], 10);
+    let inVerify = readFile(started, 'utf8');
+    await first.tickUntil(running(first));
+    await inVerify;
+    // Abbruch mitten im Verify: Der Job endet vor dem Veröffentlichen auf `pending`.
+    await first.engine.stop();
+    engine = undefined;
+    expect(await targetLog(remote)).toHaveLength(1);
+
+    const second = await worker(s);
+    engine = second.engine;
+    const [job] = listMergeJobs(second.engine.deps.db);
+    expect(job).toMatchObject({ status: 'pending', step: null });
+    inVerify = readFile(started, 'utf8');
+    await second.tickUntil(running(second));
+    await inVerify;
+    await writeFile(gate, 'go\n');
+    await second.engine.jobs();
+    expect(listMergeJobs(second.engine.deps.db)).toMatchObject([{ id: job?.id, status: 'merged' }]);
+    await second.settleUntil(() => true, 1);
+  } finally {
+    unblock(started, gate);
+    await engine?.stop();
+  }
+
+  const log = await targetLog(remote);
+  expect(log.filter((l) => l.issue === id)).toHaveLength(1);
+  expect(log.map((l) => l.subject)).toEqual(['init', 'Bake bread']);
+  const issue = await shown(s, id);
+  expect(issue).toMatchObject({ state: 'done', repos: [`app@${log[1]?.sha}`] });
 });

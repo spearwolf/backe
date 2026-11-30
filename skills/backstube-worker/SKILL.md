@@ -113,3 +113,40 @@ comment what needs deciding.
 - merge, or push to the target branch (only the merge queue does that),
 - skip a phase of your own, or
 - disable, skip or weaken tests to get a phase through.
+
+## Phase integrate
+
+The Backstube starts phase `integrate` after the merge queue failed on this issue with a
+conflict or a red verify. Before the session starts, it merged the current target branch into
+the issue branch; conflict markers stay in the working directory for you to resolve.
+
+- Read the newest `integrate-<round>.json` attachment with `attachment_get` (the last one of
+  that name pattern in the issue's attachment list): `kind` (`conflict` or `verify_failed`),
+  `files`, `summary`, `history` of earlier rounds, `log` (the full verify output, its own
+  attachment) and `since`, the issues whose commits reached the target branch since this branch
+  forked. Read their specs with `issue_get`: both sides count.
+- Three guardrails come before every skill and every other consideration:
+  1. Do not delete, weaken or skip tests: no `skip`, no `only`, no commented-out assertions.
+  2. In a conflict keep both sides: the change of this issue and the new changes from the target
+     branch. What cannot be combined is a question for a human, not your choice: end the phase
+     as failed (5.) and say in the comment what needs deciding.
+  3. Stop cleanly when the fix leaves the scope of the issue: end the phase as failed (5.) with
+     the reason instead of a half rebuild.
+- Resolve the conflict markers, stage the resolved files by path and commit; the commit
+  concludes the merge the Backstube started.
+- Before finishing, run the checks that failed according to the feedback (`summary`, `log`) and
+  the project's tests locally. Finish only when they pass; otherwise end the phase as failed (5.).
+- Finish with the batch from 4.: `backstube.phase` and the state move from the start prompt
+  (next phase is the review, state after `review`), because the integration is new code.
+
+## Review after integrate
+
+When the start prompt names `after integrate: feedback <attachment>, diff since <sha>`, this
+review follows an integrate round. Review as in every round (spec, plan, the whole diff against
+the target branch) and in addition:
+
+- read the feedback object named there with `attachment_get`;
+- read the integration diff since the tip before the sync (`git diff <sha>`) and check it
+  against the three guardrails of phase integrate: no test deleted, weakened or skipped, both
+  sides of every conflict kept, nothing outside the scope of the issue. A violation is a verdict
+  of changes; name the guardrail in the comment.

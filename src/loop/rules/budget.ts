@@ -1,11 +1,11 @@
 import type { Issue } from '../../core/schemas.ts';
-import type { Action, Rule } from '../actions.ts';
+import type { Action, EscalationReason, Rule } from '../actions.ts';
 import type { LoopConfig, WorkflowDef } from '../config.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import { backstubeView, resolveStart, resolveWorkflows } from '../workflows.ts';
-import { hasSession, isHeld, orderOf, returnsAfterReview } from './shared.ts';
+import { failureEscalation, hasSession, isHeld, orderOf, returnsAfterReview } from './shared.ts';
 
-export type EscalationReason = 'attempts' | 'review_rounds';
+export type { EscalationReason } from '../actions.ts';
 
 /** Kehrt das Issue nach »changes« eines Reviewers zurück, mit der Phase, die jetzt ansteht? */
 export function returnsAfterChanges(
@@ -21,8 +21,10 @@ export function returnsAfterChanges(
 /**
  * Gründe, das Issue nach `backstube.md §2.7.4` zu eskalieren: `attempts` bei einer gescheiterten
  * oder abgelaufenen Phase ohne Restbudget, `review_rounds` statt des Builds nach »changes«, der
- * `round` auf `limits.review_rounds` heben würde (§2.5.2 »Review-Schleife«). Regel 2.4 eskaliert damit, Regel 2.5 setzt
- * beim Fortsetzen `round` zurück, wenn ein anderer Grund als `attempts` zutrifft.
+ * `round` auf `limits.review_rounds` heben würde (§2.5.2 »Review-Schleife«), und
+ * `integrate_rounds`, `repeated` oder `oscillation` an einer anstehenden, noch nicht eskalierten
+ * Zeile in `failures` (`failureEscalation`). Regel 2.4 eskaliert damit, Regel 2.5 setzt beim
+ * Fortsetzen `round` zurück, wenn ein anderer Grund als `attempts` zutrifft.
  */
 export function escalationReasons(
   issue: Issue,
@@ -45,6 +47,8 @@ export function escalationReasons(
   ) {
     reasons.push('review_rounds');
   }
+  const failure = failureEscalation(s, issue.id as string, cfg);
+  if (failure !== undefined) reasons.push(failure.reason);
   return reasons;
 }
 
@@ -58,7 +62,8 @@ function bookedAttempts(planned: readonly Action[], issueId: string): number | u
 }
 
 /**
- * Regel 2.4 aus `backstube.md §2.9.3`: Budget erschöpft. Ein gehaltenes Issue ohne Session
+ * Regel 2.4 aus `backstube.md §2.9.3`: Budget erschöpft, Rundengrenze, Wiederholung oder
+ * Oszillation. Ein gehaltenes Issue ohne Session
  * eskaliert, auch wenn erst ein Fehlversuch dieses Ticks das Budget aufbraucht (`book_crash`,
  * `kill` oder `close_run` mit `attempts`, dann auch bei noch lebender Session, die derselbe Tick
  * beendet); sonst überspringt die Regel Issues, für die schon eine Aktion geplant ist. `count`
@@ -80,8 +85,24 @@ export const budget: Rule = (s, p) => {
     const [reason] = escalationReasons(effective, s, p.cfg, p.workflows);
     if (reason === undefined) continue;
     const view = backstubeView(effective);
-    const count = reason === 'attempts' ? view.attempts : view.round + 1;
-    out.push({ rule: '2.4', kind: 'escalate', issue: id, reason, count });
+    if (reason === 'attempts' || reason === 'review_rounds') {
+      const count = reason === 'attempts' ? view.attempts : view.round + 1;
+      out.push({ rule: '2.4', kind: 'escalate', issue: id, reason, count });
+      continue;
+    }
+    // Die Zeile, an der der Grund erkannt wurde; `count` ist ihre gescheiterte Runde.
+    const { failure } = failureEscalation(s, id, p.cfg) as NonNullable<
+      ReturnType<typeof failureEscalation>
+    >;
+    out.push({
+      rule: '2.4',
+      kind: 'escalate',
+      issue: id,
+      reason,
+      count: failure.round,
+      fingerprint: failure.fingerprint,
+      failure: failure.id,
+    });
   }
   return out;
 };

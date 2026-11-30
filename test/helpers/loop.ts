@@ -3,20 +3,28 @@ import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ResolvedContext } from '../../src/context/resolve.ts';
 import { updateUserConfig } from '../../src/context/user-config.ts';
+import type { Issue } from '../../src/core/schemas.ts';
 import { normalizeRepoUrl } from '../../src/core/url.ts';
 import { git } from '../../src/git/exec.ts';
 import type { LoopConfig } from '../../src/loop/config.ts';
 import { LoopConfigSchema } from '../../src/loop/config.ts';
 import { openStateDb } from '../../src/loop/db/open.ts';
-import { insertOrder, type OrderKind } from '../../src/loop/db/tables.ts';
-import type { EngineDeps } from '../../src/loop/execute.ts';
+import {
+  insertMergeJob,
+  insertOrder,
+  listMergeJobs,
+  type MergeJobRow,
+  type OrderKind,
+} from '../../src/loop/db/tables.ts';
+import { backgroundJobs, type EngineDeps } from '../../src/loop/execute.ts';
 import { type LoopPaths, loopPaths } from '../../src/loop/paths.ts';
 import { reaperMemory } from '../../src/loop/reaper.ts';
 import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
 import { loopWorkdirs } from '../../src/loop/workdirs.ts';
-import { resolveWorkflows } from '../../src/loop/workflows.ts';
+import { BUILTIN_WORKFLOWS, resolveWorkflows } from '../../src/loop/workflows.ts';
 import { createAgent } from '../../src/services/agent.ts';
 import { createIssue, type IssueCreateInput } from '../../src/services/issues.ts';
+import { openSnapshot } from '../../src/services/read.ts';
 import { addRepo } from '../../src/services/repos.ts';
 import { syncNow } from '../../src/services/sync.ts';
 import { ensureWorkingCopy } from '../../src/services/working-copy.ts';
@@ -51,6 +59,8 @@ export async function loopFixture(
     script?: (spec: SpawnSpec) => FakeStep;
     /** Ohne Remote syncen die Arbeitskopien über den lokalen Hub (`backe.md §2.16.1`). */
     remote?: boolean;
+    /** Weitere Felder der Host-Config (`repos`, `gates`, `merge` …). */
+    config?: Record<string, unknown>;
   } = {},
 ): Promise<LoopFixture> {
   const b = await testBacklog({ remote: opts.remote ?? true });
@@ -63,6 +73,7 @@ export async function loopFixture(
     harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
     ...(opts.slots === undefined ? {} : { slots: opts.slots }),
     ...(opts.limits === undefined ? {} : { limits: opts.limits }),
+    ...opts.config,
   };
   const cfg = LoopConfigSchema.parse(raw);
   await mkdir(dirname(paths.config), { recursive: true });
@@ -115,6 +126,7 @@ export async function loopFixture(
         as,
         instanceStartedAt: '2026-01-01T00:00:00.000Z',
         activeJobs: new Set(),
+        jobs: backgroundJobs(),
         paths,
         workdirs: loopWorkdirs({ paths, homes: b.homes, cfg: used, as }),
         reaper: reaperMemory(),
@@ -192,4 +204,122 @@ export async function addCodeRepo(
     ]);
   }
   return { clone, ...(remote === undefined ? {} : { remote }) };
+}
+
+export type MergeFixture = LoopFixture & {
+  /** Clone des Repos `webapp` (der Mensch hat dort `main` ausgecheckt). */
+  clone: string;
+  /** Bare-Remote `origin`; fehlt mit `remote: false`. */
+  remote?: string;
+  /** Das Arbeits-Issue: State `review`, Phase `merge`, Branch `backstube/<id>` mit einem Commit. */
+  id: string;
+  /** Worktree des Issues. */
+  worktree: string;
+  /** ID des Merge-Jobs des Issues. */
+  jobId: number;
+  /** Die Zeile des Jobs, frisch aus der Datenbank. */
+  job(): MergeJobRow;
+  /** Abhängigkeiten von `runMergeJob`: Engine-Deps mit einem nicht abgebrochenen Signal. */
+  jobDeps(over?: Record<string, unknown>): EngineDeps & { signal: AbortSignal };
+  /** Git mit fester Test-Identität; liefert stdout ohne Zeilenende. */
+  git(cwd: string, ...args: string[]): Promise<string>;
+  /** Ein Commit auf `main` im Clone des Menschen, gepusht (ohne Remote nur lokal); liefert den Commit. */
+  humanCommit(file: string, content?: string): Promise<string>;
+  /** Owner und `backstube` holen den Stand des jeweils anderen. */
+  refresh(): Promise<void>;
+  /** Ein Issue aus der Arbeitskopie von `backstube`. */
+  read(id: string): Promise<Issue>;
+};
+
+/**
+ * Merge-Queue gegen echte Git-Repos (`backstube.md §5`): Backlog mit lokalem Hub, Repo `webapp` mit
+ * Bare-Remote (wie `bareRemoteRepo()`, über `addCodeRepo`), Host-Config mit `repos.webapp` (Default
+ * `verify: ['true']`), ein Issue in Phase `merge`, dessen Worktree `workdirs.prepare` anlegt, mit
+ * einem Commit aus `files` auf `backstube/<id>`, und ein Merge-Job auf `pending`.
+ */
+export async function mergeFixture(
+  opts: {
+    repo?: Record<string, unknown>;
+    config?: Record<string, unknown>;
+    limits?: Partial<LoopConfig['limits']>;
+    remote?: boolean;
+    /** Dateien des Commits auf dem Issue-Branch; `{}` lässt den Branch ohne Commit. */
+    files?: Record<string, string>;
+    /** Assignee des Issues, etwa ein Slot, damit der Snapshot der Engine es sieht. */
+    assignee?: string;
+    /** Weitere Properties des Issues (`key=value`). */
+    props?: string[];
+  } = {},
+): Promise<MergeFixture> {
+  const f = await loopFixture({
+    slots: ['bs-w1'],
+    remote: false,
+    ...(opts.limits === undefined ? {} : { limits: opts.limits }),
+    config: { repos: { webapp: { verify: ['true'], ...opts.repo } }, ...opts.config },
+  });
+  const { clone, remote } = await addCodeRepo(f, 'webapp', { remote: opts.remote ?? true });
+  const g = async (cwd: string, ...args: string[]) =>
+    (await git(args, { cwd, env: COMMITTER })).stdout.trim();
+  const owner = await f.b.context();
+  const sync = { sleep: async () => {}, spawn: () => {} };
+  const refresh = async () => {
+    const backstube = await f.as('backstube');
+    await syncNow(backstube, sync);
+    await syncNow(owner, sync);
+    await syncNow(backstube, sync);
+  };
+  const read = async (id: string) => {
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    return snapshot.issues.get(id)?.data as Issue;
+  };
+  const id = await f.issue({
+    title: 'Add feature',
+    state: 'review',
+    repos: ['webapp'],
+    props: ['backstube.phase=merge', ...(opts.props ?? [])],
+    ...(opts.assignee === undefined ? {} : { assignee: opts.assignee }),
+  });
+  await refresh();
+  const prepared = await f
+    .deps()
+    .workdirs.prepare({ issue: await read(id), workflow: BUILTIN_WORKFLOWS.direct });
+  if (!('cwd' in prepared)) throw new Error(`worktree not prepared: ${JSON.stringify(prepared)}`);
+  const worktree = prepared.cwd;
+  const files = opts.files ?? { 'feature.txt': 'feature\n' };
+  if (Object.keys(files).length > 0) {
+    for (const [file, content] of Object.entries(files)) {
+      await mkdir(dirname(join(worktree, file)), { recursive: true });
+      await writeFile(join(worktree, file), content);
+    }
+    await g(worktree, 'add', '-A');
+    await g(worktree, 'commit', '-q', '-m', 'feature');
+  }
+  await refresh();
+  const jobId = insertMergeJob(f.db, {
+    issue_id: id,
+    repo: 'webapp',
+    target: 'default',
+    branch: `backstube/${id}`,
+  }).id;
+  return {
+    ...f,
+    clone,
+    ...(remote === undefined ? {} : { remote }),
+    id,
+    worktree,
+    jobId,
+    job: () => listMergeJobs(f.db).find((j) => j.id === jobId) as MergeJobRow,
+    jobDeps: (over = {}) => ({ ...f.deps(), signal: new AbortController().signal, ...over }),
+    git: g,
+    async humanCommit(file, content = `${file}\n`) {
+      await mkdir(dirname(join(clone, file)), { recursive: true });
+      await writeFile(join(clone, file), content);
+      await g(clone, 'add', '-A');
+      await g(clone, 'commit', '-q', '-m', `human ${file}`);
+      if (remote !== undefined) await g(clone, 'push', '-q', 'origin', 'main');
+      return g(clone, 'rev-parse', 'HEAD');
+    },
+    refresh,
+    read,
+  };
 }

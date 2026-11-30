@@ -13,14 +13,17 @@ import type { LoopConfig } from './config.ts';
 import {
   type FailureRow,
   kvGet,
+  kvKeys,
   listFailures,
   listMergeJobs,
   listOrders,
   listRuns,
   type MergeJobRow,
+  OPEN_JOB,
   type OrderRow,
   type RunRow,
 } from './db/tables.ts';
+import { readMergeGates } from './merge/gates.ts';
 import { roles as loopRoles, viewIdentity } from './rules/shared.ts';
 import type { Runtimes } from './runtime/types.ts';
 
@@ -39,8 +42,20 @@ export type LoopSnapshot = {
   /** IDs der Runs, deren Session lebt. */
   live: Set<string>;
   mergeJobs: MergeJobRow[];
+  /**
+   * IDs der Jobs, deren Ausführungsstrang lebt, festgehalten vor allem anderen: Ein Job, der
+   * während des Snapshots endet, zählt damit noch als laufend, auch wenn `mergeJobs` schon seinen
+   * Endstand und `issues` noch den Stand davor zeigen.
+   */
   activeJobs: Set<number>;
   failures: FailureRow[];
+  /** IDs eskalierter Zeilen in `failures` aus `kv` `failure_escalated:<id>` (`backstube.md §2.7.4`). */
+  escalatedFailures: Set<number>;
+  /**
+   * Job-ID → Entscheidung »Mergen?« aus `merge_gate:<job>` (`backstube.md §2.6.5`), gelesen aus
+   * der Arbeitskopie von `backstube`; fehlt die Entscheidung dort, fehlt der Eintrag.
+   */
+  gates: Map<number, Issue>;
   /**
    * Issue-ID → das Issue, wie es die Arbeitskopie der Identität seines jüngsten Runs sieht (der
    * Reviewer bei Review-Phasen), ohne Run die seines Assignees; nur für Rollen.
@@ -129,8 +144,29 @@ async function liveRuns(deps: SnapshotDeps, runs: RunRow[]): Promise<Set<string>
   return live;
 }
 
+/** `kv`-Präfix der eskalierten Zeilen in `failures` (`backstube.md §2.7.4`, §2.9.1). */
+export const FAILURE_ESCALATED_PREFIX = 'failure_escalated:';
+
+function escalatedFailures(db: DatabaseSync): Set<number> {
+  const ids = kvKeys(db, FAILURE_ESCALATED_PREFIX).map((k) =>
+    Number(k.slice(FAILURE_ESCALATED_PREFIX.length)),
+  );
+  return new Set(ids.filter((id) => Number.isInteger(id)));
+}
+
+/** Job-ID → Entscheidung aus `kv` `merge_gate:<job>`, sofern die Entscheidung in `all` steht. */
+function mergeGates(db: DatabaseSync, all: Map<string, Issue>): Map<number, Issue> {
+  const gates = new Map<number, Issue>();
+  for (const [job, id] of readMergeGates(db)) {
+    const decision = all.get(id);
+    if (decision !== undefined) gates.set(job, decision);
+  }
+  return gates;
+}
+
 export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<LoopSnapshot> {
   const { db, cfg } = deps;
+  const activeJobs = new Set(deps.activeJobs);
   const orders = listOrders(db, { state: ['active', 'stuck'] }).sort((a, b) => a.id - b.id);
   const backstube = await deps.as('backstube');
   const { snapshot } = await openSnapshot(backstube);
@@ -148,6 +184,14 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
   const roles = loopRoles(cfg);
   for (const [id, issue] of all) {
     if (issue.assignee !== undefined && roles.has(issue.assignee)) issues.set(id, issue);
+  }
+
+  // Ein Revert-Job (`backstube.md §2.6.5`, »Rückgängig«) gilt einem erledigten Issue, das weder in
+  // einem Auftrag noch bei einer Rolle stehen muss; ohne es übergingen Queue und Regel 2.1 den Job.
+  const mergeJobs = listMergeJobs(db);
+  for (const j of mergeJobs) {
+    const issue = all.get(j.issue_id);
+    if (j.kind === 'revert' && OPEN_JOB.includes(j.status) && issue) issues.set(j.issue_id, issue);
   }
 
   const unblockable = new Set(
@@ -193,9 +237,11 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     blockers,
     runs,
     live: await liveRuns(deps, runs),
-    mergeJobs: listMergeJobs(db),
-    activeJobs: deps.activeJobs,
+    mergeJobs,
+    activeJobs,
     failures: [...issues.keys()].flatMap((id) => listFailures(db, id)),
+    escalatedFailures: escalatedFailures(db),
+    gates: mergeGates(db, all),
     slotViews,
     paused: readPaused(db),
   };

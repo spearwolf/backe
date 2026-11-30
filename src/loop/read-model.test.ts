@@ -25,6 +25,7 @@ import {
   readJournalSince,
   readLoopInstance,
   readLoopState,
+  readQueues,
 } from './read-model.ts';
 import { BUILTIN_WORKFLOWS } from './workflows.ts';
 
@@ -148,6 +149,40 @@ describe('readLoopState', () => {
 
     expect((await read())?.attention).toEqual([
       expect.objectContaining({ issue: id, kind: 'escalated' }),
+    ]);
+  });
+
+  test('merge_approval: blocked on the decision a merge_gate key names, not escalated', async () => {
+    const decision = await backstubeDecision();
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const job = insertMergeJob(f.db, { issue_id: id, repo: 'app', target: 'main', branch: 'b' });
+    kvSet(f.db, `merge_gate:${job.id}`, decision);
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([
+      {
+        issue: id,
+        kind: 'merge_approval',
+        reason: `Waiting for merge approval ${decision}`,
+      },
+    ]);
+  });
+
+  test('merge_approval: also recognised by title and asked_by before merge_gate is written', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    await syncAll('backstube');
+    const { id: decision } = await createIssue(await f.as('backstube'), {
+      title: `Merge ${id}?`,
+      state: 'todo',
+      props: ['kind=decision', `backstube.asked_by=${id}`],
+    });
+    await syncAll('backstube');
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
+    await syncAll('backstube');
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'merge_approval' }),
     ]);
   });
 
@@ -449,6 +484,36 @@ describe('readLoopState', () => {
     } finally {
       await engine.stop();
     }
+  });
+});
+
+describe('readQueues', () => {
+  const seed = () => {
+    const job = (repo: string, target: string) =>
+      insertMergeJob(f.db, { issue_id: 'bck-x', repo, target, branch: 'b' });
+    return { app: job('app', 'main'), lib: job('lib', 'dev') };
+  };
+
+  test('without state.db there are no queues', async () => {
+    await rm(join(f.b.homes.backeHome, 'loop'), { recursive: true, force: true });
+    expect(await readQueues({ homes: f.b.homes, backlog })).toEqual([]);
+  });
+
+  test('is the queues of the read model, filtered by repo', async () => {
+    const { lib } = seed();
+    kvSet(f.db, 'paused', JSON.stringify({ all: false, repos: ['lib'] }));
+    const all = await readQueues({ homes: f.b.homes, backlog });
+    expect(all).toEqual((await read())?.queues);
+    expect(all.map((q) => q.repo)).toEqual(['app', 'lib']);
+    expect(await readQueues({ homes: f.b.homes, backlog, repo: 'lib' })).toEqual([
+      {
+        repo: 'lib',
+        target: 'dev',
+        paused: true,
+        pending: [{ id: lib.id, issue: 'bck-x', kind: 'issue' }],
+      },
+    ]);
+    expect(await readQueues({ homes: f.b.homes, backlog, repo: 'none' })).toEqual([]);
   });
 });
 

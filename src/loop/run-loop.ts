@@ -128,9 +128,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * `backe loop tick` (`backstube.md §2.13`): genau ein Durchlauf, danach warten, bis jede Session
- * dieser Instanz geendet hat. Sonst endete mit dem Prozess auch die Session, die der Durchlauf
- * gerade gestartet hat, und ein Cron-Aufruf startete sie jedes Mal neu (Regel 2.8, ohne
- * Fehlversuch). Erreicht eine Session `started_at + limits.phase_timeout_min`, folgt genau dann
+ * und jeder Merge-Job dieser Instanz geendet hat. Sonst endete mit dem Prozess auch die Session,
+ * die der Durchlauf gerade gestartet hat, und ein Cron-Aufruf startete sie jedes Mal neu (Regel
+ * 2.8, ohne Fehlversuch); ein Merge-Job bräche `stop` jedes Mal vor dem Veröffentlichen ab. Erreicht eine Session `started_at + limits.phase_timeout_min`, folgt genau dann
  * ein Tick ohne Dispatch (`dispatch: false`): Regel 2.7 bucht den Timeout und beendet genau diese
  * Session, die übrigen laufen weiter, und keine neue startet. Sonst läuft während des Wartens kein
  * Tick; die beendeten Runs schließt der nächste `tick` oder `run`. So endet `tick` spätestens
@@ -145,9 +145,26 @@ export async function tickOnce(
     const result = await engine.tick();
     opts.onPass?.(result);
     await awaitSessions(engine, opts.signal);
+    await untilAborted(engine.jobs(), opts.signal);
     return result;
   } finally {
     await engine.stop();
+  }
+}
+
+/** Wartet auf `p`, höchstens bis `signal` abbricht; `stop` bricht dann ab, was noch läuft. */
+async function untilAborted(p: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal === undefined) return p;
+  if (signal.aborted) return;
+  let onAbort: () => void = () => {};
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = () => resolve();
+  });
+  signal.addEventListener('abort', onAbort);
+  try {
+    await Promise.race([p, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
   }
 }
 

@@ -31,6 +31,17 @@ export type RuleId =
   | 'runtime';
 
 /**
+ * Gründe einer Eskalation (`backstube.md §2.7.4`): Fehlversuche, Review-Rundengrenze und die drei
+ * Mechanismen an einer anstehenden Zeile in `failures`.
+ */
+export type EscalationReason =
+  | 'attempts'
+  | 'review_rounds'
+  | 'integrate_rounds'
+  | 'repeated'
+  | 'oscillation';
+
+/**
  * Der Stand des Issues, gegen den eine Aktion geplant wurde (Arbeitskopie von `backstube`, nach
  * den Buchungen früherer Aktionen desselben Ticks). Der Executor schreibt nur, wenn das Issue
  * unter dem Write-Lock noch so dasteht; sonst `conflict`, und der nächste Tick bewertet neu.
@@ -56,11 +67,34 @@ export type Action = { rule: RuleId; expect?: Expect } & (
   | { kind: 'close_run'; issue: string; run: string; runStatus: RunStatus; attempts?: number }
   | { kind: 'book_crash'; issue: string; run?: string; attempts: number }
   | { kind: 'sync_slot'; issue: string; slot: string }
-  | { kind: 'escalate'; issue: string; reason: 'attempts' | 'review_rounds'; count: number }
+  | {
+      kind: 'escalate';
+      issue: string;
+      reason: EscalationReason;
+      /** `attempts`: Fehlversuche; sonst die Runde, die erreicht wäre bzw. gescheitert ist. */
+      count: number;
+      /** Bei `integrate_rounds`, `repeated` und `oscillation`: Fingerprint der anstehenden Zeile. */
+      fingerprint?: string;
+      /** Die anstehende Zeile in `failures`, die als eskaliert markiert wird (`backstube.md §2.7.4`). */
+      failure?: number;
+    }
   | { kind: 'resume'; issue: string; resetAttempts: boolean; resetRound: boolean }
   | { kind: 'stall'; issue: string; run: string; handle: string; attempts: number }
   | { kind: 'restart'; issue: string; run: string; slot: string; plan: StartPlan }
   | { kind: 'requeue_job'; job: number }
+  /** Regel 3.3: Merge-Job im Hintergrund starten (`backstube.md §2.6.3`). */
+  | { kind: 'start_job'; job: number; issue: string }
+  /**
+   * Regel 3.3: Frage »Mergen?« vor dem Start (`backstube.md §2.6.5`, Freigabe je Job); `paths` ist
+   * bei `backstube.merge: manual` leer.
+   */
+  | { kind: 'gate_job'; job: number; issue: string; paths: string[] }
+  /** Regel 3.3: freigegebener Job zurück auf `pending`; die Zuordnung `merge_gate:<job>` bleibt. */
+  | { kind: 'ungate_job'; job: number; issue: string }
+  /** Regel 3.3: Freigabe abgelehnt; Issue mit `reason` auf `on_hold`, Job zurück auf `pending`. */
+  | { kind: 'drop_job'; job: number; issue: string; reason: string }
+  /** Regel 2.1: laufenden Job eines angehaltenen Issues vor dem Veröffentlichen abbrechen. */
+  | { kind: 'abort_job'; job: number; issue: string }
   | {
       kind: 'start_phase';
       issue: string;
@@ -69,6 +103,11 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       resetAttempts: boolean;
       bumpRound: boolean;
     }
+  /**
+   * Regel 3.1: `integrate`-Runde für die anstehende Zeile `failure` (`backstube.md §2.6.4`) im Slot
+   * des Assignees; `plan` ist der Plan der Phase `integrate`.
+   */
+  | { kind: 'start_integrate'; issue: string; slot: string; plan: StartPlan; failure: number }
   | { kind: 'enqueue_merge'; issue: string }
   | {
       kind: 'hold';

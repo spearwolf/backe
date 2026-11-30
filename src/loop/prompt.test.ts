@@ -49,6 +49,27 @@ describe('the built-in workflows', () => {
     );
   });
 
+  test('direct: integrate goes back to the reviewer phase before merge and ends in review', () => {
+    expect(prompt('direct', 'integrate')).toBe(
+      'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `integrate`, next phase `review`, state after `review`. Skills for this phase: none. Load the skill `backstube-worker`.',
+    );
+  });
+
+  test('a review after integrate names the feedback object and the diff base', () => {
+    const text = startPrompt({
+      issue: 'bk-1',
+      workflow: 'direct',
+      mode: 'worktree',
+      phase: 'review',
+      skills: [],
+      ...phaseTransitions(BUILTIN_WORKFLOWS.direct, 'review'),
+      afterIntegrate: { feedback: 'integrate-2.json', since: 'abc1234' },
+    });
+    expect(text).toBe(
+      'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `review`, next phase `merge`, state after unchanged, on changes: phase `build`, state `in_progress`, after integrate: feedback `integrate-2.json`, diff since `abc1234`. Skills for this phase: none. Load the skill `backstube-worker`.',
+    );
+  });
+
   test('task: run is the last phase and ends in done', () => {
     expect(prompt('task', 'run')).toContain(
       'workflow `task`, mode `repo`, phase `run`, next phase none, state after `done`.',
@@ -68,4 +89,20 @@ test('a reviewer as first phase has no way back; an unknown phase has no transit
   };
   expect(phaseTransitions(wf, 'check')).toEqual({ next: 'run', stateAfter: undefined });
   expect(phaseTransitions(wf, 'nope')).toEqual({ next: undefined, stateAfter: undefined });
+});
+
+test('integrate without a reviewer before merge goes straight to merge; without merge it has none', () => {
+  const plain: WorkflowDef = {
+    repo: 'required',
+    cwd: 'worktree',
+    phases: [
+      { name: 'build', role: 'slot', skills: [] },
+      { name: 'merge', role: 'backstube', skills: [] },
+    ],
+  };
+  expect(phaseTransitions(plain, 'integrate')).toEqual({ next: 'merge', stateAfter: 'review' });
+  expect(phaseTransitions(BUILTIN_WORKFLOWS.task, 'integrate')).toEqual({
+    next: undefined,
+    stateAfter: undefined,
+  });
 });

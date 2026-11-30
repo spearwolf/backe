@@ -36,6 +36,12 @@ describe('the packaged skills', () => {
     expect(named.filter((s) => !tools.has(s))).toEqual([]);
   });
 
+  test('the worker contract covers phase integrate and the review after it (backstube.md §2.7.3)', async () => {
+    const text = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
+    const headings = [...text.matchAll(/^#+ (.+)$/gm)].map((m) => m[1]);
+    expect(headings).toEqual(expect.arrayContaining(['Phase integrate', 'Review after integrate']));
+  });
+
   test('the worker contract is backstube-worker, the prompt loads it by that name', () => {
     expect(LOOP_SKILLS).toEqual(['backstube-worker']);
   });

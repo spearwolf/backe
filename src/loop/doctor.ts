@@ -1,29 +1,35 @@
 /**
  * `backe loop doctor` (backstube.md §2.13): prüft die Einrichtung aus `backstube.md §2.3.2`
- * jederzeit nach. `--fix` installiert fehlende oder veraltete Skills nach Bestätigung; Merge-Worktrees
- * repariert es erst mit dem Modul, das sie anlegt.
+ * jederzeit nach. `--fix` installiert fehlende oder veraltete Skills nach Bestätigung und legt fehlende
+ * oder kaputte Merge-Worktrees neu an (wegwerfbar, `backstube.md §2.6.2`); dafür öffnet es eine
+ * vorhandene `state.db` schreibend und vergisst den `prepare`-Hash des Repos.
  */
 
 import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { access, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { type Env, expandPath, findOnPath, type Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { sameValue } from '../core/same-value.ts';
+import { git } from '../git/exec.ts';
 import type { DoctorCheck } from '../services/doctor.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { updateLoopConfig } from './config-write.ts';
-import { openStateDbReadOnly } from './db/open.ts';
+import { hasKvTable, openStateDbPlain, openStateDbReadOnly } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
-import { kvGet } from './db/tables.ts';
+import { kvDelete, kvGet, listMergeJobs } from './db/tables.ts';
 import { m } from './doctor.messages.ts';
-import { loopPaths } from './paths.ts';
+import { targetCheckedOut } from './merge/git.ts';
+import { mergeWorktreePath, resetMergeWorktree } from './merge/worktree.ts';
+import { type LoopPaths, loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { HARNESS_CANDIDATES, loopRoles } from './setup.ts';
 import { LOOP_SKILLS, offerSkills, skillsDirPath } from './skills.ts';
+import { matchingRemote, registeredWorktrees, resolveBase } from './worktree.ts';
 
 export type LoopDoctorInput = {
   ctx: ResolvedContext;
@@ -301,17 +307,213 @@ async function missingContext(
   return out;
 }
 
+/** Was die Merge-Checks eines Repos brauchen. */
+type MergeRepo = { name: string; clone: string; canonical: string; target: string };
+
+const firstLine = (text: string): string => text.split('\n').find((l) => l.trim() !== '') ?? '';
+
+/** Realpath, oder der Pfad selbst, wenn es ihn nicht gibt. */
+async function real(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    return path;
+  }
+}
+
+/** Steht der Merge-Worktree als Worktree des Clones da und lässt sich `HEAD` darin lesen? */
+async function worktreeHealthy(clone: string, path: string): Promise<boolean> {
+  if (!(await isFile(join(path, '.git'), constants.F_OK))) return false;
+  const wanted = await real(path);
+  const registered = await registeredWorktrees(clone);
+  const known = await Promise.all(registered.map((w) => real(w.path)));
+  if (!known.includes(wanted)) return false;
+  const head = await git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd: path, okExitCodes: [1] });
+  return head.exitCode === 0;
+}
+
+/**
+ * Liest `state.db` nur lesend und gibt `read` die Verbindung, wenn sie brauchbar ist: lesbar, mit
+ * `kv`-Tabelle und einer Schema-Version, die nicht neuer ist als die unterstützte. Sonst
+ * `undefined`; `loop.db` meldet den Befund.
+ */
+function withUsableDb<T>(stateDb: string, read: (db: DatabaseSync) => T): T | undefined {
+  try {
+    const db = openStateDbReadOnly(stateDb);
+    if (db === undefined) return undefined;
+    try {
+      if (!hasKvTable(db)) return undefined;
+      const version = Number(kvGet(db, 'schema_version') ?? 0);
+      return Number.isInteger(version) && version <= SCHEMA_VERSION ? read(db) : undefined;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/** Hat `state.db` je einen Merge-Job für `repo` gesehen? Ohne brauchbare Datenbank: nein. */
+function hasMergeJobs(stateDb: string, repo: string): boolean {
+  return withUsableDb(stateDb, (db) => listMergeJobs(db).some((j) => j.repo === repo)) === true;
+}
+
+/**
+ * Vergisst `prepare_hash:<repo>`: Im neuen Worktree liegt nichts mehr von einem früheren `prepare`.
+ * Schreibt nur in eine unversehrt lesbare `state.db` und ohne Migration oder Quarantäne
+ * (`openStateDbPlain`): Ein Diagnosekommando legt keine Datenbank beiseite.
+ */
+function forgetPrepareHash(stateDb: string, repo: string): void {
+  if (withUsableDb(stateDb, () => true) !== true) return;
+  try {
+    const db = openStateDbPlain(stateDb);
+    try {
+      if (db !== undefined) kvDelete(db, `prepare_hash:${repo}`);
+    } finally {
+      db?.close();
+    }
+  } catch {
+    // Gesperrt oder gerade ersetzt: Der nächste Merge-Job holt den Hash selbst ein.
+  }
+}
+
+/**
+ * `loop.merge.worktree.<repo>`: Fehlt der Merge-Worktree oder ist er kaputt, warnt der Check; mit
+ * `--fix` legt er ihn über `resetMergeWorktree` auf dem frisch geholten Ziel neu an. Wegwerfbar
+ * (`backstube.md §2.6.2`), deshalb ohne Rückfrage.
+ */
+async function checkMergeWorktree(
+  r: MergeRepo,
+  paths: LoopPaths,
+  homes: Homes,
+  cfg: LoopConfig,
+  fix: boolean,
+): Promise<DoctorCheck> {
+  const id = `loop.merge.worktree.${r.name}`;
+  const path = mergeWorktreePath(cfg, paths, homes, r.name);
+  if (await worktreeHealthy(r.clone, path)) return check(id, 'ok', m.worktreeOk(path));
+  if (!fix) {
+    const exists = await isFile(path, constants.F_OK);
+    // Der erste Merge-Job legt den Worktree an; vorher fehlt er zu Recht.
+    if (!exists && !hasMergeJobs(paths.stateDb, r.name)) {
+      return check(id, 'ok', m.worktreeLazy(path));
+    }
+    return check(
+      id,
+      'warn',
+      exists ? m.worktreeBroken(path) : m.worktreeMissing(path),
+      m.worktreeHint,
+    );
+  }
+  try {
+    const base = await resolveBase(r.clone, { canonical: r.canonical, defaultRef: r.target });
+    const baseSha = (
+      await git(['rev-parse', `${base.ref}^{commit}`], { cwd: r.clone })
+    ).stdout.trim();
+    await resetMergeWorktree({
+      clone: r.clone,
+      path,
+      baseSha,
+      keep: cfg.repos[r.name]?.keep ?? [],
+    });
+  } catch (error) {
+    return check(id, 'fail', m.worktreeFixFailed(path, firstLine(message(error))));
+  }
+  forgetPrepareHash(paths.stateDb, r.name);
+  return check(id, 'ok', m.worktreeFixed(path));
+}
+
+/** Fehlermeldungen von git, die ein Problem der Verbindung beschreiben, nicht der Rechte. */
+const UNREACHABLE =
+  /could not resolve host|name or service not known|temporary failure in name resolution|network is unreachable|connection (refused|timed out|reset)|operation timed out|no route to host|unable to access|could not connect/i;
+/** Fehlermeldungen von git oder der Plattform, die fehlende Rechte beschreiben. */
+const DENIED =
+  /permission|denied|forbidden|not granted|authentication failed|publickey|\b40[13]\b|read[- ]only|could not read username/i;
+
+/**
+ * `loop.merge.push.<repo>`: ein Push ohne Wirkung (`--dry-run`, die Spitze des Remotes als Quelle)
+ * auf `refs/heads/<ziel>`. Ein echter Push geschieht hier nie. Fehlende Rechte und ein
+ * unerreichbarer Remote warnen mit je eigener Meldung; `ls-remote` und Push teilen sich die Einordnung.
+ */
+async function checkMergePush(r: MergeRepo, remote: string): Promise<DoctorCheck> {
+  const id = `loop.merge.push.${r.name}`;
+  const ref = `refs/heads/${r.target}`;
+  const options = { cwd: r.clone, okExitCodes: [1, 128], timeoutMs: 30_000 } as const;
+  const verdict = (stderr: string): DoctorCheck => {
+    const line = firstLine(stderr);
+    if (UNREACHABLE.test(stderr) && !DENIED.test(stderr)) {
+      return check(id, 'warn', m.pushUnreachable(remote, line), m.pushUnreachableHint);
+    }
+    return DENIED.test(stderr)
+      ? check(id, 'warn', m.pushDenied(remote, r.target, line), m.pushDeniedHint(remote))
+      : check(id, 'warn', m.pushFailed(remote, r.target, line), m.pushFailedHint(remote));
+  };
+  try {
+    const ls = await git(['ls-remote', remote, ref], options);
+    if (ls.exitCode !== 0) return verdict(ls.stderr);
+    const sha = ls.stdout.split('\t')[0]?.trim();
+    if (sha === undefined || sha === '') {
+      return check(id, 'warn', m.pushNoTarget(remote, r.target), m.pushNoTargetHint(r.name));
+    }
+    // Der Push braucht das Objekt lokal; ein Fetch ohne Ref-Update holt es, falls es fehlt.
+    const known = await git(['cat-file', '-e', `${sha}^{commit}`], {
+      cwd: r.clone,
+      okExitCodes: [1, 128],
+    });
+    if (known.exitCode !== 0) {
+      const fetched = await git(['fetch', '-q', remote, ref], options);
+      if (fetched.exitCode !== 0) return verdict(fetched.stderr);
+    }
+    const dry = await git(['push', '--dry-run', '-q', remote, `${sha}:${ref}`], options);
+    return dry.exitCode === 0 ? check(id, 'ok', m.pushOk(remote, r.target)) : verdict(dry.stderr);
+  } catch (error) {
+    return verdict(message(error));
+  }
+}
+
+/**
+ * Merge-Checks eines Repos mit `verify` und bekanntem Ziel (`backstube.md §2.6`): Merge-Worktree,
+ * bei einem Repo ohne passenden Remote der Ausgecheckt-Test des Ziels (§2.6.3, Schritt 5), bei einem
+ * mit Remote die Push-Rechte.
+ */
+async function checkMerge(
+  r: MergeRepo,
+  paths: LoopPaths,
+  homes: Homes,
+  cfg: LoopConfig,
+  fix: boolean,
+): Promise<DoctorCheck[]> {
+  const out = [await checkMergeWorktree(r, paths, homes, cfg, fix)];
+  const remote = await matchingRemote(r.clone, r.canonical);
+  if (remote !== undefined) {
+    out.push(await checkMergePush(r, remote));
+    return out;
+  }
+  const at = await targetCheckedOut(r.clone, r.target);
+  const id = `loop.merge.checked_out.${r.name}`;
+  out.push(
+    at === undefined
+      ? check(id, 'ok', m.checkedOutOk(r.target))
+      : check(id, 'fail', m.checkedOutFail(r.target, at), m.checkedOutHint(at, r.name)),
+  );
+  return out;
+}
+
 async function checkRepo(
   ctx: ResolvedContext,
   cfg: LoopConfig,
   name: string,
+  paths: LoopPaths,
+  fix: boolean,
 ): Promise<DoctorCheck[]> {
   const repo = cfg.repos[name] as LoopConfig['repos'][string];
   const out: DoctorCheck[] = [];
   const id = (part: string) => `loop.repo.${name}.${part}`;
   let path: string | undefined;
+  let located: Awaited<ReturnType<typeof locateRepo>> | undefined;
   try {
-    path = (await locateRepo(ctx, name)).path;
+    located = await locateRepo(ctx, name);
+    path = located.path;
     out.push(check(id('path'), 'ok', m.repoPathOk(path)));
   } catch (error) {
     out.push(check(id('path'), 'fail', message(error), m.repoPathHint(name)));
@@ -344,6 +546,16 @@ async function checkRepo(
             m.contextHint,
           ),
     );
+  }
+  // Ohne `verify` gibt es keinen Auto-Merge und keinen Merge-Worktree (`loop.repo.<name>.verify` warnt).
+  if (located?.defaultRef !== undefined && repo.verify.length > 0) {
+    const merge = {
+      name,
+      clone: located.path,
+      canonical: located.canonical,
+      target: located.defaultRef,
+    };
+    out.push(...(await checkMerge(merge, paths, ctx.homes, cfg, fix)));
   }
   return out;
 }
@@ -395,9 +607,9 @@ export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck
     checks.push(...(await checkHarnesses(env, cfg)));
     checks.push(...(await checkSessionMeta(paths.config, cfg, fix ? input.confirm : undefined)));
     checks.push(...(await checkSkills(homes, cfg, fix ? input.confirm : undefined)));
-    for (const name of Object.keys(cfg.repos)) checks.push(...(await checkRepo(ctx, cfg, name)));
+    for (const name of Object.keys(cfg.repos))
+      checks.push(...(await checkRepo(ctx, cfg, name, paths, fix)));
     checks.push(await checkNotify(env, cfg));
   }
-  if (fix) checks.push(check('loop.fix.worktrees', 'warn', m.fixWorktreesPending));
   return checks;
 }

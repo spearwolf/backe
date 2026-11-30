@@ -15,6 +15,14 @@ export type FakeTurn = {
     locations?: string[];
     mcpServer?: string;
   }[];
+  /**
+   * Git-Arbeit im `cwd` aus `session/new`, vor den MCP-Aufrufen: `abortMerge` bricht einen offenen
+   * Merge ab, dann werden `files` (Pfad → Inhalt) geschrieben, genau diese per `git add` vorgemerkt
+   * und mit `message` committet, als Autor und Committer `fake-acp-agent` statt der Git-Config des
+   * Menschen. Steht ein Merge offen, schließt der Commit ihn ab. Im Record steht `git` mit `cwd`,
+   * der Spitze davor (`head`) und dem Commit.
+   */
+  git?: { files: Record<string, string>; message: string; abortMerge?: boolean };
   /** Tool-Aufrufe gegen Server aus `session/new.mcpServers`. */
   mcp?: { server: string; tool: string; args: object }[];
   /**
@@ -47,6 +55,14 @@ export type FakeScript = {
    * aufeinander folgen: Zwei gleichzeitige könnten dieselbe Nummer zählen.
    */
   sessions?: FakeTurn[][];
+  /**
+   * Turns je Issue und Phase, gelesen aus dem ersten Prompt einer Session (``Issue `<id>` `` und
+   * ``phase `<name>` `` im Start-Prompt, `backstube.md §2.8`): Schlüssel `<id> <phase>`, die `n`-te
+   * Session mit diesem Schlüssel liest den `n`-ten Eintrag. Gezählt wird an den `script`-Einträgen
+   * im Record; so laufen Sessions verschiedener Issues gleichzeitig, ohne sich die Zählung zu
+   * nehmen. Ohne Schlüssel oder Eintrag gelten `sessions` bzw. `turns`.
+   */
+  prompts?: Record<string, FakeTurn[][]>;
   capabilities?: { additionalDirectories?: boolean };
 };
 

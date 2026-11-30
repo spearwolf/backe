@@ -412,6 +412,11 @@ export function insertFailure(db: DatabaseSync, row: FailureInsert, now?: Date):
     .get(result.lastInsertRowid) as FailureRow;
 }
 
+/** Setzt `feedback` einer Zeile: Die `integrate`-Runde für sie hat begonnen (`backstube.md §2.7.1`). */
+export function setFailureFeedback(db: DatabaseSync, id: number, feedback: string): void {
+  db.prepare('UPDATE failures SET feedback = ? WHERE id = ?').run(feedback, id);
+}
+
 /** Fehlschläge eines Issues aufsteigend nach `round`. */
 export function listFailures(db: DatabaseSync, issue: string): FailureRow[] {
   return db

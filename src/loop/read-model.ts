@@ -13,8 +13,9 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
+
 import { type LoopConfig, readLoopConfig } from './config.ts';
-import { openStateDbReadOnly } from './db/open.ts';
+import { hasKvTable, openStateDbReadOnly } from './db/open.ts';
 import {
   type FailureRow,
   kvGet,
@@ -29,6 +30,7 @@ import {
 } from './db/tables.ts';
 import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
+import { isMergeApproval, readMergeGates } from './merge/gates.ts';
 import { loopPaths } from './paths.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { roles } from './rules/shared.ts';
@@ -66,20 +68,29 @@ const SETTLED = ['done', 'cancelled', 'rejected'];
 const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
 
 /** `attention` eines Issues im Umfang; `reason` ist ein fester englischer Datentext, nicht lokalisiert. */
-function attentionOf(issue: Issue, all: Map<string, Issue>): LoopState['attention'] {
+function attentionOf(
+  issue: Issue,
+  all: Map<string, Issue>,
+  gates: ReadonlySet<string>,
+): LoopState['attention'] {
   const id = issue.id as string;
   const out: LoopState['attention'] = [];
   for (const blockerId of issue.blocked_by ?? []) {
     const blocker = all.get(blockerId);
     if (blocker === undefined || settled(blocker) || blocker.props?.kind !== 'decision') continue;
+    // Freigabe für einen Merge (`backstube.md §2.6.5`): `merge_gate:<job>` nennt die Entscheidung;
+    // zwischen Batch und Eintrag in `kv` erkennt man sie an Titel und `backstube.asked_by`.
+    const approval = gates.has(blockerId) || isMergeApproval(blocker, id);
     out.push(
-      blocker.creator === 'backstube'
-        ? {
-            issue: id,
-            kind: 'escalated',
-            reason: `Waiting for decision ${blockerId} from the Backstube`,
-          }
-        : { issue: id, kind: 'decision', reason: `Waiting for decision ${blockerId}` },
+      approval
+        ? { issue: id, kind: 'merge_approval', reason: `Waiting for merge approval ${blockerId}` }
+        : blocker.creator === 'backstube'
+          ? {
+              issue: id,
+              kind: 'escalated',
+              reason: `Waiting for decision ${blockerId} from the Backstube`,
+            }
+          : { issue: id, kind: 'decision', reason: `Waiting for decision ${blockerId}` },
     );
   }
   if (backstubeView(issue).status === 'stalled') {
@@ -188,6 +199,11 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
   });
 }
 
+/** Entscheidungs-IDs der offenen Merge-Freigaben aus `kv` (`merge_gate:<job>`). */
+function mergeGateDecisions(db: DatabaseSync | undefined): Set<string> {
+  return db === undefined ? new Set() : new Set(readMergeGates(db).values());
+}
+
 /**
  * Workflow je Issue im Umfang nach `pickWorkflow`, der Regel der Engine: Issue, Proposal-Bezug,
  * Auftrag, Host-Config. Als Auftrag zählt wie in `orderOf` (`rules/shared.ts`) der aktive oder
@@ -274,6 +290,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
     const runs = db === undefined ? [] : listRuns(db);
     const paused = db === undefined ? { all: false, repos: [] } : readPaused(db);
     const workflows = resolveWorkflows(cfg);
+    const gates = mergeGateDecisions(db);
 
     return {
       instance: instanceOf(db, input.lock),
@@ -295,12 +312,33 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       queues: db === undefined ? [] : queueEntries(db, paused),
       attention: scopeIds.flatMap((id) => {
         const issue = all.get(id) as Issue;
-        return settled(issue) ? [] : attentionOf(issue, all);
+        return settled(issue) ? [] : attentionOf(issue, all, gates);
       }),
     };
   } finally {
     // Schließen beendet die Lese-Transaktion.
     db?.close();
+  }
+}
+
+/**
+ * Die Merge-Queues wie `queues` in `readLoopState`, ohne Backlog-Snapshot und ohne Config; mit
+ * `repo` nur die Queues dieses Repos. Ohne `state.db` keine.
+ */
+export async function readQueues(input: {
+  homes: Homes;
+  backlog: string;
+  repo?: string;
+}): Promise<LoopState['queues']> {
+  const db = openStateDbReadOnly(loopPaths(input.homes, input.backlog).stateDb);
+  if (db === undefined) return [];
+  try {
+    db.exec('BEGIN');
+    if (!hasKvTable(db)) return [];
+    const queues = queueEntries(db, readPaused(db));
+    return input.repo === undefined ? queues : queues.filter((q) => q.repo === input.repo);
+  } finally {
+    db.close();
   }
 }
 

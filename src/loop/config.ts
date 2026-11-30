@@ -142,5 +142,16 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   }
   const result = LoopConfigSchema.safeParse(value);
   if (!result.success) throw schemaError(path, result.error);
+  // `github-pr` ist Transportmittel für geschützte Branches (`backstube.md §2.6.5`) und noch nicht
+  // gebaut; bis dahin weist das Laden es ab, statt still per `git` zu pushen.
+  if (result.data.merge.via === 'github-pr') {
+    throw new BackeError('validation', m.githubPr(path), { hint: m.githubPrHint });
+  }
+  // Unter `rebase` käme ein Issue nie über einen Konflikt hinweg: `integrate` merged den Ziel-Branch
+  // in den Issue-Branch, und das Rebase in der Queue verwirft diesen Merge-Commit wieder
+  // (`backstube.md §4.2`, »Strategie `rebase`«).
+  if (result.data.merge.strategy === 'rebase') {
+    throw new BackeError('validation', m.rebaseStrategy(path), { hint: m.rebaseStrategyHint });
+  }
   return result.data;
 }

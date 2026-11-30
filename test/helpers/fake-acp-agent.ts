@@ -5,8 +5,17 @@
  * Record, davor ein `start` mit Nummer und PID des Prozesses. Nur erasable TypeScript-Syntax,
  * damit Node die Datei direkt ausführt.
  */
-import { spawn } from 'node:child_process';
-import { appendFileSync, closeSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { RpcPeer } from '../../src/loop/runtime/jsonrpc.ts';
@@ -22,24 +31,57 @@ const record = (method: string, params: unknown, result?: unknown): void => {
   );
 };
 
-/** Der wievielte Start mit diesem Record: die Zahl der `start`-Einträge darin. */
-function startNumber(): number {
+/**
+ * Die Einträge des Records. Eine Zeile, die ein gleichzeitig laufender Fake gerade schreibt, kann
+ * unvollständig sein; sie zählt nicht.
+ */
+function entries(): { method?: unknown; params?: unknown }[] {
   let text: string;
   try {
     text = readFileSync(recordFile, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  return text
-    .split('\n')
-    .filter((line) => line !== '' && (JSON.parse(line) as { method?: unknown }).method === 'start')
-    .length;
+  return text.split('\n').flatMap((line) => {
+    try {
+      return line === '' ? [] : [JSON.parse(line) as { method?: unknown; params?: unknown }];
+    } catch {
+      return [];
+    }
+  });
 }
 
-const started = startNumber();
+/** Der wievielte Start mit diesem Record: die Zahl der `start`-Einträge darin. */
+const started = entries().filter((e) => e.method === 'start').length;
 record('start', { n: started, pid: process.pid });
-const turns: FakeTurn[] = script.sessions?.[started] ?? script.turns;
+let turns: FakeTurn[] = script.sessions?.[started] ?? script.turns;
+/** Ist die Turn-Liste nach `prompts` schon gewählt (beim ersten Prompt der Session)? */
+let chosen = false;
+
+/** Schlüssel `<id> <phase>` aus dem Start-Prompt, wie `startPrompt` ihn formt. */
+function promptKey(params: unknown): string | undefined {
+  const prompt = (params as { prompt?: { text?: unknown }[] }).prompt ?? [];
+  const text = prompt.map((p) => (typeof p.text === 'string' ? p.text : '')).join('\n');
+  const issue = /Issue `([^`]+)`/.exec(text)?.[1];
+  const phase = /phase `([^`]+)`/.exec(text)?.[1];
+  return issue === undefined || phase === undefined ? undefined : `${issue} ${phase}`;
+}
+
+/** Wählt beim ersten Prompt die Turns nach `prompts`, gezählt an den `script`-Einträgen. */
+function choose(params: unknown): void {
+  if (chosen) return;
+  chosen = true;
+  const key = promptKey(params);
+  const lists = key === undefined ? undefined : script.prompts?.[key];
+  if (lists === undefined) return;
+  const n = entries().filter(
+    (e) => e.method === 'script' && (e.params as { key?: unknown }).key === key,
+  ).length;
+  record('script', { key, n });
+  const list = lists[n];
+  if (list !== undefined) turns = list;
+}
 
 type McpServerSpec = {
   name: string;
@@ -50,6 +92,7 @@ type McpServerSpec = {
 
 const peer = new RpcPeer(process.stdin, process.stdout);
 let mcpServers: McpServerSpec[] = [];
+let cwd = process.cwd();
 let turn = 0;
 let stubborn = false;
 
@@ -74,8 +117,9 @@ handle('initialize', () => ({
   },
 }));
 
-handle('session/new', (params: { mcpServers?: McpServerSpec[] }) => {
+handle('session/new', (params: { cwd?: string; mcpServers?: McpServerSpec[] }) => {
   mcpServers = params.mcpServers ?? [];
+  if (params.cwd !== undefined) cwd = params.cwd;
   return {
     sessionId: 'fake-session-1',
     modes: {
@@ -149,6 +193,33 @@ async function callMcp(call: NonNullable<FakeTurn['mcp']>[number]) {
   }
 }
 
+/** Feste Identität der Commits des Fake, unabhängig von der Git-Config des Menschen. */
+const IDENTITY = {
+  GIT_AUTHOR_NAME: 'fake-acp-agent',
+  GIT_AUTHOR_EMAIL: 'fake@example.invalid',
+  GIT_COMMITTER_NAME: 'fake-acp-agent',
+  GIT_COMMITTER_EMAIL: 'fake@example.invalid',
+};
+
+function gitStep(step: NonNullable<FakeTurn['git']>): void {
+  const run = (...args: string[]) =>
+    execFileSync('git', args, {
+      cwd,
+      env: { ...process.env, ...IDENTITY },
+      encoding: 'utf8',
+    }).trim();
+  const head = run('rev-parse', 'HEAD');
+  if (step.abortMerge) run('merge', '--abort');
+  const files = Object.keys(step.files);
+  for (const file of files) {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    writeFileSync(join(cwd, file), step.files[file] as string);
+  }
+  run('add', '--', ...files);
+  run('commit', '-q', '-m', step.message);
+  record('git', { cwd, head, commit: run('rev-parse', 'HEAD') });
+}
+
 peer.onRequest('session/prompt', async (raw) => {
   try {
     return await runPrompt(raw);
@@ -165,6 +236,7 @@ async function runPrompt(raw: unknown): Promise<unknown> {
   const params = raw as { sessionId: string };
   // Vor jeder Aktion protokolliert: `mid_turn` beendet den Prozess, bevor eine Antwort existiert.
   record('session/prompt', params);
+  choose(params);
   const t: FakeTurn = turns[turn] ?? {};
   const callNo = turn++;
   const { sessionId } = params;
@@ -225,6 +297,7 @@ async function runPrompt(raw: unknown): Promise<unknown> {
     const answer = await peer.request('session/request_permission', request);
     record('session/request_permission', request, answer);
   }
+  if (t.git !== undefined) gitStep(t.git);
   for (const call of t.mcp ?? []) await callMcp(call);
   if (t.exit === 'mid_turn') process.exit(0);
   if (t.exit === 'after_turn') setImmediate(() => process.exit(0));

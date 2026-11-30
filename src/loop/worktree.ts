@@ -4,10 +4,14 @@ import { BackeError } from '../core/errors.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { git } from '../git/exec.ts';
 import { gitRemotes } from '../git/query.ts';
+import { FETCH_TIMEOUT_MS } from '../services/sync.ts';
 import { m } from './worktree.messages.ts';
 
-/** Basis eines neuen Issue-Branches: der volle Ref, von dem er abzweigt. */
-export type Base = { ref: string };
+/**
+ * Basis eines neuen Issue-Branches: der volle Ref, von dem er abzweigt. `remote` nennt den Remote,
+ * von dem der Ref frisch geholt wurde; ohne passenden Remote fehlt er (backstube.md §2.6.3 Schritt 5).
+ */
+export type Base = { ref: string; remote?: string };
 
 /** Normalisiert, ohne an einer unlesbaren Remote-URL zu scheitern: die passt dann eben nicht. */
 function tryNormalize(url: string): string | undefined {
@@ -16,6 +20,19 @@ function tryNormalize(url: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Der Remote des Clones, dessen URL zum Repo passt: bei mehreren `origin`, sonst der erste in der
+ * Reihenfolge von `gitRemotes`; `undefined` ohne passenden.
+ */
+export async function matchingRemote(
+  clone: string,
+  canonical: string,
+): Promise<string | undefined> {
+  const wanted = tryNormalize(canonical) ?? canonical;
+  const matching = (await gitRemotes(clone)).filter((r) => tryNormalize(r.url) === wanted);
+  return (matching.find((r) => r.name === 'origin') ?? matching[0])?.name;
 }
 
 /**
@@ -28,19 +45,24 @@ export async function resolveBase(
   clone: string,
   repo: { canonical: string; defaultRef: string },
 ): Promise<Base> {
-  const wanted = tryNormalize(repo.canonical) ?? repo.canonical;
-  const matching = (await gitRemotes(clone)).filter((r) => tryNormalize(r.url) === wanted);
-  const remote = matching.find((r) => r.name === 'origin') ?? matching[0];
+  const remote = await matchingRemote(clone, repo.canonical);
   if (remote === undefined) return { ref: `refs/heads/${repo.defaultRef}` };
-  const ref = `refs/remotes/${remote.name}/${repo.defaultRef}`;
+  const ref = `refs/remotes/${remote}/${repo.defaultRef}`;
   // Explizite Refspec statt der konfigurierten: ein verengtes oder fehlendes `remote.<name>.fetch`
   // ließe die Basis sonst veraltet stehen.
-  await git(['fetch', remote.name, `+refs/heads/${repo.defaultRef}:${ref}`], { cwd: clone });
-  return { ref };
+  // Mit Frist wie der Sync: Ein Remote, der nicht antwortet, hielte sonst einen Merge-Job ewig auf
+  // `running` und den Semaphor belegt (`backstube.md §2.6.3`, Schritt 1).
+  await git(['fetch', remote, `+refs/heads/${repo.defaultRef}:${ref}`], {
+    cwd: clone,
+    timeoutMs: FETCH_TIMEOUT_MS,
+  });
+  return { ref, remote };
 }
 
 /** Pfade und Branches der bei `clone` registrierten Worktrees (`git worktree list --porcelain`). */
-async function registeredWorktrees(clone: string): Promise<{ path: string; branch?: string }[]> {
+export async function registeredWorktrees(
+  clone: string,
+): Promise<{ path: string; branch?: string }[]> {
   const { stdout } = await git(['worktree', 'list', '--porcelain'], { cwd: clone });
   const out: { path: string; branch?: string }[] = [];
   for (const line of stdout.split('\n')) {

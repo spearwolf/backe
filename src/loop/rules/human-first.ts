@@ -6,6 +6,13 @@ import { backstubeView } from '../workflows.ts';
 
 const STOPPED = ['on_hold', 'cancelled', 'rejected'];
 
+/**
+ * States, in denen ein laufender Revert-Job weiterläuft: `done`, solange er läuft, und `on_hold`
+ * nach seinem eigenen Reopen-Batch (`backstube.md §2.6.5`, »Rückgängig«). Jeder andere heißt, der
+ * Mensch hat das Issue geöffnet (oder danach abgebrochen); dann bricht der Job ab.
+ */
+const REVERT_RUNNING = ['done', 'on_hold'];
+
 /** Phasen-Status, deren tote Runs Regel 2.2 mit diesem Status schließt (samt Fehlversuch). */
 const SETTLED = ['done', 'failed', 'waiting'];
 
@@ -34,9 +41,23 @@ function overruled(issue: Issue, run: RunRow, cfg: LoopConfig): boolean {
  * gehört, auf eine andere Phase gesetzt wurde oder nicht mehr im Snapshot steht, endet als
  * `killed`: eine lebende Session per `kill`, ein toter Run per `close_run`. Einen toten Run, dessen
  * Phase schon abgeschlossen ist, schließt Regel 2.2 mit dem gemeldeten Status.
+ *
+ * Ein laufender Merge-Job eines solchen Issues (angehalten, abgebrochen, abgelehnt, `skip` oder
+ * weg) wird vor dem Veröffentlichen abgebrochen (`abort_job`); der Runner stellt ihn selbst
+ * zurück auf `pending`. Ein Revert-Job bricht ab, sobald sein Issue weder `done` (sein Normalfall)
+ * noch `on_hold` (sein eigener Reopen-Batch) ist, `skip` trägt oder fehlt (`REVERT_RUNNING`); ein
+ * Job ohne lebenden Strang ist Sache von Regel 2.9.
  */
 export const humanFirst: Rule = (s, p) => {
   const out: Action[] = [];
+  for (const j of s.mergeJobs) {
+    if (j.status !== 'running' || !s.activeJobs.has(j.id) || p.touched.has(j.issue_id)) continue;
+    const issue = s.issues.get(j.issue_id);
+    const stopped = (state: string) =>
+      j.kind === 'revert' ? !REVERT_RUNNING.includes(state) : STOPPED.includes(state);
+    if (issue !== undefined && !stopped(issue.state) && !backstubeView(issue).skip) continue;
+    out.push({ rule: '2.1', kind: 'abort_job', job: j.id, issue: j.issue_id });
+  }
   for (const r of s.runs) {
     if (r.status !== 'running' || p.touched.has(r.issue_id)) continue;
     const issue = s.issues.get(r.issue_id);

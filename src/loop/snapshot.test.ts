@@ -262,4 +262,20 @@ describe('buildSnapshot', () => {
     expect(snap.failures.map((x) => x.fingerprint)).toEqual(['fp']);
     expect(snap.activeJobs).toEqual(new Set([job.id]));
   });
+
+  test('the issue of an open revert job is observed without order or role; a settled one is not', async () => {
+    const open = await f.issue({ title: 'reverting', state: 'done' });
+    const settled = await f.issue({ title: 'reverted', state: 'done' });
+    const plain = await f.issue({ title: 'merge job', state: 'done' });
+    await syncAll('backstube');
+    const { insertMergeJob } = await import('./db/tables.ts');
+    const at = { repo: 'r', target: 'default', branch: 'a'.repeat(40) };
+    insertMergeJob(f.db, { issue_id: open, kind: 'revert', ...at });
+    insertMergeJob(f.db, { issue_id: settled, kind: 'revert', status: 'merged', ...at });
+    insertMergeJob(f.db, { issue_id: plain, ...at });
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...snap.issues.keys()]).toEqual([open]);
+  });
 });

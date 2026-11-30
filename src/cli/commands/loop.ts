@@ -1,5 +1,6 @@
 /**
- * `backe loop start|stop|run|init|doctor|plan|tick|status|log|pause|resume` (backstube.md §2.13).
+ * `backe loop start|stop|run|init|doctor|plan|tick|status|queue|log|pause|resume|revert` (backstube.md
+ * §2.13).
  * Die Engine lädt nur per `await import()` aus `src/loop/index.ts`, damit `node:sqlite` in einem
  * eigenen Chunk bleibt (backstube.md §2.14); Typen kommen per `import type`.
  */
@@ -61,6 +62,7 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: `run ${a.run}` };
     case 'restart':
     case 'start_phase':
+    case 'start_integrate':
       return {
         ...base,
         issue: a.issue,
@@ -69,6 +71,14 @@ function actionRow(a: Action): ActionRow {
       };
     case 'requeue_job':
       return { ...base, detail: `job ${a.job}` };
+    case 'start_job':
+    case 'ungate_job':
+    case 'abort_job':
+      return { ...base, issue: a.issue, detail: `job ${a.job}` };
+    case 'gate_job':
+      return { ...base, issue: a.issue, detail: `job ${a.job} ${a.paths.join(',')}`.trim() };
+    case 'drop_job':
+      return { ...base, issue: a.issue, detail: `job ${a.job}: ${a.reason}` };
     case 'enqueue_merge':
       return { ...base, issue: a.issue, detail: '' };
     case 'hold':
@@ -377,6 +387,33 @@ function statusText(s: LoopState): string {
   ]);
 }
 
+const SHORT_SHA = 12;
+
+/** Eine Queue als Block: Kopf mit Repo, Ziel und Pause, dann laufender Job, wartende Jobs und letzter Merge. */
+function queueLines(q: LoopState['queues'][number]): string[] {
+  const head = `${q.repo}:${q.target}${q.paused ? `  ${m.paused}` : ''}`;
+  const running =
+    q.running === undefined
+      ? m.idle
+      : [
+          `${q.running.issue} (${q.running.kind})`,
+          `${m.queueStep} ${q.running.step ?? '-'}`,
+          `${m.queueBase} ${q.running.base_sha?.slice(0, SHORT_SHA) ?? '-'}`,
+        ].join(', ');
+  const waiting =
+    q.pending.length === 0 ? '-' : q.pending.map((j) => `${j.issue} (${j.kind})`).join(', ');
+  return [
+    head,
+    `  ${m.running}: ${running}`,
+    `  ${m.pendingJobs}: ${waiting}`,
+    ...(q.last_merge === undefined
+      ? []
+      : [
+          `  ${m.lastMerge}: ${q.last_merge.issue}, ${q.last_merge.new_sha?.slice(0, SHORT_SHA) ?? '-'} (${q.last_merge.updated_at})`,
+        ]),
+  ];
+}
+
 /** Was pausiert ist, als Aufzählung: `all` vorneweg, dann die Repos; leer, wenn nichts. */
 function pausedParts(p: { all: boolean; repos: string[] }): string[] {
   return [...(p.all ? [m.pausedAll] : []), ...p.repos];
@@ -570,12 +607,33 @@ export function loopCommands(program: Command, rt: Runtime): void {
     ),
   );
 
+  subcommand(loop, 'queue', m.queueDescription)
+    .option('--repo <name>', m.queueRepoOption)
+    .action(
+      action(
+        rt,
+        async (env, opts: { repo?: string }) => {
+          const { readQueues } = await loadLoop();
+          const { input } = await engineInput(env);
+          const queues = await readQueues({
+            homes: input.homes,
+            backlog: input.backlog,
+            ...(opts.repo === undefined ? {} : { repo: opts.repo }),
+          });
+          emit(env, { queues }, () =>
+            lines(queues.length === 0 ? [m.noQueues] : queues.flatMap(queueLines)),
+          );
+        },
+        { read: true, statusLine: () => false },
+      ),
+    );
+
   for (const [name, pause, description] of [
     ['pause', true, m.pauseDescription],
     ['resume', false, m.resumeDescription],
   ] as const) {
     subcommand(loop, name, description)
-      .option('--repo <name>', m.repoOption)
+      .option('--repo <name>', m.pauseRepoOption)
       .action(
         action(
           rt,
@@ -594,6 +652,36 @@ export function loopCommands(program: Command, rt: Runtime): void {
         ),
       );
   }
+
+  subcommand(loop, 'revert <id>', m.revertDescription)
+    .option('--cascade', m.cascadeOption)
+    .action(
+      action(
+        rt,
+        async (env, id: string, opts: { cascade?: boolean }) => {
+          const { requestRevert } = await loadLoop();
+          const { input } = await engineInput(env);
+          const result = await requestRevert({
+            homes: input.homes,
+            env: input.env,
+            backlog: input.backlog,
+            issue: id,
+            cascade: opts.cascade === true,
+          });
+          // Ohne `--cascade` revertiert die Backstube nichts, woran erledigte Issues hängen
+          // (backstube.md §2.6.5): Fehler `validation` mit den Abhängigen.
+          if ('dependents' in result) {
+            throw new BackeError(
+              'validation',
+              m.revertDependents(id, result.dependents.join(', ')),
+              { hint: m.revertCascadeHint(id), details: { dependents: result.dependents } },
+            );
+          }
+          emit(env, result, () => lines(result.jobs.map((j) => m.revertQueued(j.issue, j.id))));
+        },
+        { statusLine: () => false },
+      ),
+    );
 
   subcommand(loop, 'log <id>', m.logDescription)
     .option('--limit <n>', m.limitOption)

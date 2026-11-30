@@ -1,7 +1,8 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, PlanContext } from '../actions.ts';
 import type { LoopConfig, WorkflowDef } from '../config.ts';
-import { OPEN_JOB, type OrderRow, type RunRow } from '../db/tables.ts';
+import { type FailureRow, OPEN_JOB, type OrderRow, type RunRow } from '../db/tables.ts';
+import { classify } from '../merge/fingerprint.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import {
   backstubeView,
@@ -189,13 +190,80 @@ export function identityOf(plan: StartPlan, issue: Issue, cfg: LoopConfig): stri
 export function busyIdentities(s: LoopSnapshot, planned: readonly Action[]): Set<string> {
   const busy = new Set(sessions(s).map((r) => r.slot));
   for (const a of planned) {
-    if (a.kind === 'start_phase' || a.kind === 'restart' || a.kind === 'claim') busy.add(a.slot);
+    if (
+      a.kind === 'start_phase' ||
+      a.kind === 'restart' ||
+      a.kind === 'start_integrate' ||
+      a.kind === 'claim'
+    ) {
+      busy.add(a.slot);
+    }
   }
   return busy;
 }
 
+/**
+ * Hat das Issue einen Merge-Job, der läuft oder laufen wird? Ein Job, dessen Ausführungsstrang
+ * noch lebt, zählt auch mit einem Endstand: Er schreibt das Issue womöglich gerade fertig.
+ */
 export function hasOpenMergeJob(s: LoopSnapshot, issueId: string): boolean {
-  return s.mergeJobs.some((j) => j.issue_id === issueId && OPEN_JOB.includes(j.status));
+  return s.mergeJobs.some(
+    (j) => j.issue_id === issueId && (OPEN_JOB.includes(j.status) || s.activeJobs.has(j.id)),
+  );
+}
+
+/**
+ * Die anstehende `integrate`-Runde eines Issues (`backstube.md §2.7.1`): die jüngste Zeile in
+ * `failures` ohne `feedback`, die zum jüngsten Merge-Job des Issues gehört. Eine Zeile eines
+ * älteren Jobs ist überholt.
+ */
+export function pendingFailure(s: LoopSnapshot, issueId: string): FailureRow | undefined {
+  let job: number | undefined;
+  for (const j of s.mergeJobs) if (j.issue_id === issueId && (job ?? -1) < j.id) job = j.id;
+  if (job === undefined) return undefined;
+  let found: FailureRow | undefined;
+  for (const f of s.failures) {
+    if (f.issue_id !== issueId || f.feedback !== null || f.merge_job_id !== job) continue;
+    if (found === undefined || f.id > found.id) found = f;
+  }
+  return found;
+}
+
+/** Was Regel 2.4 an einer anstehenden Zeile in `failures` erkennt (`backstube.md §2.7.4`). */
+export type FailureEscalation = {
+  reason: 'integrate_rounds' | 'repeated' | 'oscillation';
+  failure: FailureRow;
+};
+
+/**
+ * Die drei Grenzen aus `backstube.md §2.7.4` an der anstehenden, noch nicht eskalierten Zeile:
+ * Wiederholung und Oszillation gegen alle früheren Zeilen des Issues, dann die Rundengrenze
+ * (`round` der Zeile über `limits.integrate_rounds`, also `backstube.round` beim Scheitern
+ * mindestens die Grenze). Verglichen wird in der Reihenfolge des Entstehens (`id`), nicht nach
+ * `round`: Nach einem Fortsetzen mit `backstube.round: 0` beginnen die Runden von vorn, und »die
+ * vorige Runde« ist die zuletzt entstandene Zeile.
+ */
+export function failureEscalation(
+  s: LoopSnapshot,
+  issueId: string,
+  cfg: LoopConfig,
+): FailureEscalation | undefined {
+  const failure = pendingFailure(s, issueId);
+  if (failure === undefined || s.escalatedFailures.has(failure.id)) return undefined;
+  const earlier = s.failures
+    .filter((f) => f.issue_id === issueId && f.id < failure.id)
+    .sort((a, b) => a.id - b.id)
+    .map((f, n) => ({ round: n, fingerprint: f.fingerprint }));
+  const verdict = classify(failure.fingerprint, earlier);
+  if (verdict !== undefined) return { reason: verdict, failure };
+  if (failure.round > cfg.limits.integrate_rounds) return { reason: 'integrate_rounds', failure };
+  return undefined;
+}
+
+/** Steht eine schon eskalierte Zeile an? Dann startet nach der Antwort ihre `integrate`-Runde. */
+export function escalatedFailurePending(s: LoopSnapshot, issueId: string): boolean {
+  const failure = pendingFailure(s, issueId);
+  return failure !== undefined && s.escalatedFailures.has(failure.id);
 }
 
 /**
@@ -255,7 +323,9 @@ export function repoModeBusy(
   if (repo === undefined) return false;
   const others = new Set(sessions(s).map((r) => r.issue_id));
   for (const a of p.planned) {
-    if (a.kind === 'start_phase' || a.kind === 'restart') others.add(a.issue);
+    if (a.kind === 'start_phase' || a.kind === 'restart' || a.kind === 'start_integrate') {
+      others.add(a.issue);
+    }
   }
   const own = issue.id as string;
   others.delete(own);

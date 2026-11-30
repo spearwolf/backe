@@ -3,6 +3,7 @@ import type { Action, Rule } from '../actions.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import { backstubeView } from '../workflows.ts';
 import { escalationReasons } from './budget.ts';
+import { escalatedFailurePending } from './shared.ts';
 
 /** Ist einer der erledigten Blocker eine Entscheidung, die die Backstube angelegt hat? */
 function answeredEscalation(issue: Issue, s: LoopSnapshot): boolean {
@@ -17,7 +18,8 @@ function answeredEscalation(issue: Issue, s: LoopSnapshot): boolean {
  * einem Slot als Assignee, das `--unblockable` meldet, wird fortgesetzt; der Slot hält es auch
  * dann, wenn sein Auftrag beendet ist. War der Blocker eine beantwortete
  * Eskalation, setzt dieselbe Aktion `attempts` zurück und `round`, wenn eine Rundenbedingung
- * zutrifft (§2.7.4 »Fortsetzen nach der Antwort«).
+ * zutrifft oder eine eskalierte Zeile in `failures` ansteht (§2.7.4 »Fortsetzen nach der
+ * Antwort«).
  */
 export const unblocked: Rule = (s, p) => {
   const out: Action[] = [];
@@ -26,8 +28,11 @@ export const unblocked: Rule = (s, p) => {
     if (p.touched.has(id) || !s.unblockable.has(id) || backstubeView(issue).skip) continue;
     if (!ordered.has(id) && !p.cfg.slots.includes(issue.assignee ?? '')) continue;
     const escalation = answeredEscalation(issue, s);
+    // Eine eskalierte Zeile in `failures` war eine Rundengrenze, Wiederholung oder Oszillation.
     const resetRound =
-      escalation && escalationReasons(issue, s, p.cfg, p.workflows).some((r) => r !== 'attempts');
+      escalation &&
+      (escalatedFailurePending(s, id) ||
+        escalationReasons(issue, s, p.cfg, p.workflows).some((r) => r !== 'attempts'));
     out.push({ rule: '2.5', kind: 'resume', issue: id, resetAttempts: escalation, resetRound });
   }
   return out;

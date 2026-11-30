@@ -3,6 +3,7 @@ import type { Issue } from '../../src/core/schemas.ts';
 import type { PlanContext } from '../../src/loop/actions.ts';
 import { type LoopConfig, LoopConfigSchema } from '../../src/loop/config.ts';
 import type {
+  FailureRow,
   MergeJobRow,
   MergeJobStatus,
   OrderRow,
@@ -83,7 +84,12 @@ export function run(issueId: string, over: Partial<RunRow> = {}): RunRow {
   };
 }
 
-export function mergeJob(id: number, issueId: string, status: MergeJobStatus): MergeJobRow {
+export function mergeJob(
+  id: number,
+  issueId: string,
+  status: MergeJobStatus,
+  over: Partial<MergeJobRow> = {},
+): MergeJobRow {
   return {
     id,
     issue_id: issueId,
@@ -101,7 +107,47 @@ export function mergeJob(id: number, issueId: string, status: MergeJobStatus): M
     log_ref: null,
     created_at: RECENT,
     updated_at: RECENT,
+    ...over,
   };
+}
+
+/** Eine Zeile in `failures`; ohne `feedback` steht die `integrate`-Runde noch an. */
+export function failure(
+  id: number,
+  issueId: string,
+  job: number | null,
+  over: Partial<FailureRow> = {},
+): FailureRow {
+  return {
+    id,
+    issue_id: issueId,
+    round: 1,
+    kind: 'conflict',
+    fingerprint: `fp-${id}`,
+    merge_job_id: job,
+    feedback: null,
+    created_at: RECENT,
+    ...over,
+  };
+}
+
+/** Die Entscheidung »Mergen?« eines Jobs, wie `merge_gate:<job>` sie nennt. */
+export function decision(
+  id: string,
+  asker: string,
+  answer: 'open' | 'merge' | 'hold' | 'cancelled' = 'open',
+): Issue {
+  return issue(id, {
+    title: `Merge ${asker}?`,
+    assignee: 'spw',
+    creator: 'backstube',
+    state: answer === 'open' ? 'todo' : answer === 'cancelled' ? 'cancelled' : 'done',
+    props: {
+      kind: 'decision',
+      'backstube.asked_by': asker,
+      ...(answer === 'merge' || answer === 'hold' ? { 'decision.chosen': answer } : {}),
+    },
+  });
 }
 
 export function order(id: number, state: OrderRow['state'] = 'active'): OrderRow {
@@ -129,6 +175,11 @@ export type SnapInput = {
   live?: string[];
   mergeJobs?: MergeJobRow[];
   activeJobs?: number[];
+  failures?: FailureRow[];
+  /** IDs eskalierter Zeilen in `failures` (`failure_escalated:<id>`, `backstube.md §2.7.4`). */
+  escalatedFailures?: number[];
+  /** Job-ID → Entscheidung aus `merge_gate:<job>`. */
+  gates?: Record<number, Issue>;
   slotViews?: Issue[];
   blockers?: Issue[];
   unblockable?: string[];
@@ -155,7 +206,9 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     ),
     mergeJobs: i.mergeJobs ?? [],
     activeJobs: new Set(i.activeJobs ?? []),
-    failures: [],
+    failures: i.failures ?? [],
+    escalatedFailures: new Set(i.escalatedFailures ?? []),
+    gates: new Map(Object.entries(i.gates ?? {}).map(([k, v]) => [Number(k), v])),
     slotViews: new Map((i.slotViews ?? []).map((x) => [x.id as string, x])),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
   };
@@ -215,7 +268,16 @@ const arbIssueSpec = (roles: string[]) =>
       }),
       { maxLength: 2 },
     ),
-    job: optional(fc.record({ status: fc.constantFrom(...JOB_STATUSES), active: fc.boolean() })),
+    job: optional(
+      fc.record({
+        status: fc.constantFrom(...JOB_STATUSES),
+        active: fc.boolean(),
+        /** Entscheidung unter `merge_gate:<job>`, falls gefragt wurde. */
+        gate: optional(fc.constantFrom<'open' | 'merge' | 'hold'>('open', 'merge', 'hold')),
+      }),
+    ),
+    /** `backstube.merge: manual` (Freigabe je Job, `backstube.md §2.6.5`). */
+    manual: fc.boolean(),
     slotView: optional(fc.constantFrom('running', 'done', 'failed', 'waiting')),
     ordered: fc.boolean(),
     unblockable: fc.boolean(),
@@ -257,15 +319,20 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
       }),
       orders: fc.array(fc.constantFrom<OrderRow['state']>('active', 'stuck'), { maxLength: 2 }),
       paused: arbPaused,
+      concurrency: fc.integer({ min: 1, max: 3 }),
     })
-    .map(({ slots, issues: specs, orders: orderStates, paused }) => {
-      const cfg = planConfig({ slots: ['bs-w1', 'bs-w2', 'bs-w3'].slice(0, slots) });
+    .map(({ slots, issues: specs, orders: orderStates, paused, concurrency }) => {
+      const cfg = planConfig({
+        slots: ['bs-w1', 'bs-w2', 'bs-w3'].slice(0, slots),
+        limits: { verify_concurrency: concurrency },
+      });
       const issues: Issue[] = [];
       const runs: RunRow[] = [];
       const live: string[] = [];
       const busy = new Set<string>();
       const mergeJobs: MergeJobRow[] = [];
       const activeJobs: number[] = [];
+      const gates: Record<number, Issue> = {};
       const slotViews: Issue[] = [];
       const blockers: Issue[] = [];
       const unblockable: string[] = [];
@@ -280,6 +347,7 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
         if (spec.props.phase) bs.phase = spec.props.phase;
         if (spec.props.workflow) bs.workflow = spec.props.workflow;
         if (spec.skip) bs.skip = true;
+        if (spec.manual) bs.merge = 'manual';
         if (spec.repo && spec.repo.via !== 'repos') {
           bs.repo = spec.repo.via === 'prop' ? spec.repo.name : `${spec.repo.name}@main`;
         }
@@ -322,8 +390,10 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           }
         });
         if (spec.job) {
-          mergeJobs.push(mergeJob(n + 1, id, spec.job.status));
+          // Die Queue ist das Haupt-Repo des Issues, wie beim Einstellen (`enqueue_merge`).
+          mergeJobs.push(mergeJob(n + 1, id, spec.job.status, { repo: spec.repo?.name ?? 'r' }));
           if (spec.job.active) activeJobs.push(n + 1);
+          if (spec.job.gate) gates[n + 1] = decision(`bck-d000${n}`, id, spec.job.gate);
         }
         if (spec.slotView) {
           slotViews.push(issue(id, { state: spec.state, bs: { ...bs, status: spec.slotView } }));
@@ -344,6 +414,7 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           live,
           mergeJobs,
           activeJobs,
+          gates,
           slotViews,
           blockers,
           unblockable,
