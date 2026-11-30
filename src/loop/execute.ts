@@ -46,10 +46,11 @@ import {
 import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, Skipped } from './journal.ts';
 import type { LoopPaths } from './paths.ts';
-import { spawnEnv, startPrompt } from './prompt.ts';
+import { startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
 import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
+import { type BackeLaunch, sessionParts } from './session.ts';
 import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
 import type { Prepared, Workdirs } from './workdirs.ts';
 import {
@@ -79,6 +80,8 @@ export type EngineDeps = SnapshotDeps & {
   hooks?: { crashPoint?: (a: Action, point: CrashPoint) => void };
   /** Abhängigkeiten der Sync-Runden von Claim und Slot-Sync. */
   sync?: ClaimDeps;
+  /** Wie die Sessions `backe mcp` starten (`backstube.md §2.11.3`). */
+  backe: BackeLaunch;
 };
 
 type Props = Record<string, PropValue | null>;
@@ -460,7 +463,8 @@ async function prepareCounted(
 
 /**
  * Startet eine Phase: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Run-Zeile ohne Handle,
- * Props als `backstube` und gepusht, `spawn`, Handle. `s.slot` ist die Identität der Session.
+ * Props als `backstube` und gepusht, Env, MCP-Server und Allowlist (`session.ts`), `spawn`, Handle.
+ * `s.slot` ist die Identität der Session; das Modell der Phase geht nicht mit.
  * Den Harness hält `runs.harness` fest, nicht `backstube.harness`: Die setzt nur der Mensch, und
  * `resolveStart` liest sie zuerst, sie hielte sonst jede spätere Phase fest (`backstube.md §2.4`).
  * Scheitert der Backlog-Write, schließt der Run als `failed`; scheitert der Push, bleibt er ohne
@@ -516,6 +520,19 @@ async function startPhase(
   deps.hooks?.crashPoint?.(a, 'props_written');
   let handle: string;
   try {
+    // Hier statt vor der Run-Zeile: Eine kaputte `.mcp.json` bucht dann einen Fehlversuch und
+    // eskaliert nach `limits.attempts`, statt jeden Tick still zu scheitern.
+    const parts = await sessionParts({
+      cfg: deps.cfg,
+      backe: deps.backe,
+      slot: s.slot,
+      issue: s.issue,
+      phase,
+      harness: s.plan.harness,
+      cwd: prepared.cwd,
+      ...(prepared.repo === undefined ? {} : { repo: prepared.repo }),
+      scratch: workflow.cwd === 'scratch',
+    });
     handle = await runtime.spawn({
       run: run.id,
       issue: s.issue,
@@ -530,9 +547,7 @@ async function startPhase(
       }),
       cwd: prepared.cwd,
       addDirs: prepared.addDirs,
-      env: spawnEnv({ slot: s.slot, issue: s.issue, phase }),
-      mcpServers: [],
-      allow: [],
+      ...parts,
     });
   } catch (error) {
     closeRun(deps, run.id, 'failed');

@@ -799,6 +799,8 @@ Zeitstempel sind ISO 8601 in UTC. Das Schema trägt eine Version in `kv`; Migrat
 
 Jede Aktion steht vor der Ausführung als `started` und danach als `succeeded`, `failed` oder `skipped` im Journal, zusammen mit der Reconcile-Regel, die sie ausgelöst hat. `backe loop log <id>` zeigt daraus, warum die Backstube ein Issue gestartet, beendet, zurückgesetzt oder eskaliert hat, ohne dass jemand das Log eines Sprachmodells lesen muss (§0.4). Das Journal ist Erklärung, nicht Wiederherstellungsquelle: Ein `started` ohne Abschluss nach einem Absturz wird nicht nachgespielt, sondern im nächsten Tick neu bewertet (§2.9.4).
 
+Ereignisse einer Runtime zwischen zwei Ticks stehen mit der Regel `runtime`, der Run-ID und dem zuletzt gezählten Tick im Journal: Session angelegt, Permission abgelehnt, Folge-Prompt und Turn-Ende ohne Abschluss (§2.11.2). Sie sind keine Aktionen und haben darum nur einen Eintrag, ohne `started`; sein Status ist `succeeded`, `skipped` oder `failed`.
+
 Einträge älter als 90 Tage räumt der Reaper ab; die Fingerprints in `failures` bleiben, solange das Issue offen ist.
 
 #### 2.9.3 Die Schleife
@@ -1019,7 +1021,7 @@ sequenceDiagram
 
 #### 2.11.3 Werkzeuge über MCP
 
-Jede Session bekommt `backe mcp` als MCP-Server mit `BACKE_USER=<slot>`, `<reviewer>` bzw. `bs-ask` (BK §2.19). Damit spricht jeder Harness dieselbe Tür zum Backlog, signiert mit dem Key der Rolle, und der Worker-Vertrag (§2.8) ist unabhängig davon, ob ein Harness eine Shell hat. Projekt-MCP-Server des Repos lädt der Harness aus dessen Konfiguration; über ACP gibt die Backstube sie zusätzlich ausdrücklich mit, wenn `harnesses.<name>.project_mcp` sie aus `.mcp.json` übernehmen soll.
+Jede Session bekommt `backe mcp` als MCP-Server mit `BACKE_USER=<slot>`, `<reviewer>` bzw. `bs-ask` (BK §2.19). Damit spricht jeder Harness dieselbe Tür zum Backlog, signiert mit dem Key der Rolle, und der Worker-Vertrag (§2.8) ist unabhängig davon, ob ein Harness eine Shell hat. Projekt-MCP-Server des Repos lädt der Harness aus dessen Konfiguration; über ACP gibt die Backstube sie zusätzlich ausdrücklich mit, wenn `harnesses.<name>.project_mcp` sie aus `.mcp.json` im Arbeitsverzeichnis übernehmen soll. Übernommen werden nur stdio-Einträge (`command`, `args`, `env`), HTTP- und SSE-Einträge bleiben dem Harness. ACP verlangt ein absolutes Kommando: Ein Kommando ohne Pfad löst die Backstube über den `PATH` auf, ein relatives gegen das Arbeitsverzeichnis; ein unauflösbares geht unverändert mit, und der Agent meldet den Fehler. Ein Eintrag namens `backe` wird übergangen, denn der Name gehört `backe mcp`.
 
 Die Backstube selbst ruft den Service-Layer im Prozess auf (§3.3); MCP ist die Tür der Worker.
 
@@ -1030,7 +1032,7 @@ Die Backstube selbst ruft den Service-Layer im Prozess auf (§3.3); MCP ist die 
 ### 2.12 Ressourcen und Budgets
 
 - **Getrennte Semaphoren:** Sessions belegen Slots (`slots`, typisch zwei bis drei). Verify-Läufe der Merge-Queues teilen sich `limits.verify_concurrency` (Default 1), unabhängig von der Zahl der Queues. CPU- und speicherhungrige Test-Suites laufen damit nie parallel zueinander, auch wenn mehrere Repos Jobs haben. Die lokalen Tests der Worker in ihren Worktrees zählen nicht dazu: Bei drei Slots in `build` laufen bis zu drei Suites plus ein Verify gleichzeitig. Wer dort Engpässe sieht, senkt die Zahl der Slots; ein gemeinsamer Lock für Worker-Tests steht in §4.2.
-- **Port- und Umgebungsisolation:** Jede Session und jeder Merge-Job bekommt Env-Variablen: `BACKE_LOOP=1`, `BACKE_LOOP_ISSUE`, `BACKE_LOOP_PHASE`, `BACKE_LOOP_SLOT` und `BACKE_LOOP_PORT_BASE`. Der Port-Bereich ist `ports.base + k · ports.span` für den k-ten Slot (k ab 0) und der Bereich hinter dem letzten Slot für die Merge-Worktrees. Ob Dev-Server und Integrationstests eines Repos diese Variable lesen, entscheidet das Repo; `backe loop doctor` weist auf Repos hin, deren `verify` feste Ports nutzt, sofern es das erkennt. Container je Worktree sind eine spätere Option (§4.1).
+- **Port- und Umgebungsisolation:** Jede Session und jeder Merge-Job bekommt Env-Variablen: `BACKE_LOOP=1`, `BACKE_LOOP_ISSUE`, `BACKE_LOOP_PHASE`, `BACKE_LOOP_SLOT` und `BACKE_LOOP_PORT_BASE`, eine Session dazu `BACKE_USER` mit ihrer Identität. Ein Port-Bereich beginnt bei `ports.base + k · ports.span` und ist `ports.span` Ports breit; `k` zählt ab 0 in dieser Reihenfolge: die Slots aus `slots`, dann der Reviewer, dann die Merge-Worktrees. Ob Dev-Server und Integrationstests eines Repos diese Variable lesen, entscheidet das Repo; `backe loop doctor` weist auf Repos hin, deren `verify` feste Ports nutzt, sofern es das erkennt. Container je Worktree sind eine spätere Option (§4.1).
 - **Lease lokal:** `heartbeat_at` in `runs` ist die Lease einer Session auf diesem Host. Läuft sie ab, ohne dass `alive(handle)` wahr war, greift die Absturz-Regel (§2.9.3, Punkt 2.3). Eine Lease im Backlog gibt es erst mit mehreren Hosts (§3.5).
 - **Zeitbudget:** jede Phase `limits.phase_timeout_min`, jedes Verify `limits.verify_timeout_min`, beide hart. Ein Token- oder Kostenbudget gibt es in der ersten Version nicht (§4.2).
 

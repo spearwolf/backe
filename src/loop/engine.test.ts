@@ -352,6 +352,44 @@ describe('tick', () => {
     expect(kvGet(engine.deps.db, 'last_tick')).toBe(now().toISOString());
   });
 
+  test('heartbeat_at takes the last activity of the session and never goes back', async () => {
+    await heldIssue();
+    const engine = await start();
+    await engine.tick();
+    const [run] = listRuns(engine.deps.db);
+    const handle = run?.handle as string;
+    advance(10_000);
+    const active = now();
+    advance(10_000);
+    f.runtime.activities.set(handle, active);
+    await engine.tick();
+    expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(active.toISOString());
+
+    // Ohne neues Lebenszeichen bleibt der Wert; ein älteres setzt ihn nicht zurück.
+    advance(10_000);
+    f.runtime.activities.set(handle, new Date(active.getTime() - 5_000));
+    await engine.tick();
+    expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(active.toISOString());
+  });
+
+  test('a runtime without activity gives the tick time as heartbeat', async () => {
+    await heldIssue();
+    const runtime: HarnessRuntime = {
+      spawn: (spec) => f.runtime.spawn(spec),
+      alive: (handle) => f.runtime.alive(handle),
+      kill: (handle) => f.runtime.kill(handle),
+      link: (handle) => f.runtime.link(handle),
+      list: () => f.runtime.list(),
+      onExit: (listener) => f.runtime.onExit(listener),
+    };
+    const engine = await start({ runtimes: { acp: runtime } });
+    await engine.tick();
+    f.runtime.activities.set(listRuns(engine.deps.db)[0]?.handle as string, new Date(0));
+    advance(5_000);
+    await engine.tick();
+    expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(now().toISOString());
+  });
+
   test('a BackeError from the sync is journalled and the tick goes on with the local state', async () => {
     const id = await heldIssue();
     let calls = 0;
@@ -471,6 +509,48 @@ describe('tick', () => {
     });
     await start();
     expect(f.runtime.killed).toEqual([orphan]);
+  });
+});
+
+describe('runtime events', () => {
+  test('an event lands in the journal with rule runtime, its run, the issue and the current tick', async () => {
+    const id = await heldIssue();
+    const engine = await start();
+    await engine.tick();
+    const [run] = listRuns(engine.deps.db);
+    engine.runtimeEvent({
+      run: run?.id as string,
+      kind: 'permission',
+      status: 'skipped',
+      payload: { reason: 'not_listed' },
+    });
+    const [event] = journal(engine).filter((e) => e.rule === 'runtime');
+    expect(event).toMatchObject({
+      tick: 1,
+      rule: 'runtime',
+      run_id: run?.id,
+      issue_id: id,
+      action: 'permission',
+      status: 'skipped',
+      created_at: now().toISOString(),
+    });
+    expect(JSON.parse(event?.payload_json ?? '')).toEqual({ reason: 'not_listed' });
+  });
+
+  test('before the first tick an event of an unknown run keeps its run in the payload', async () => {
+    const engine = await start();
+    engine.runtimeEvent({ run: 'bs-x-1', kind: 'session', status: 'failed', payload: { a: 1 } });
+    const [event] = journal(engine).filter((e) => e.rule === 'runtime');
+    expect(event).toMatchObject({ tick: 0, run_id: null, issue_id: null, action: 'session' });
+    expect(JSON.parse(event?.payload_json ?? '')).toEqual({ run: 'bs-x-1', payload: { a: 1 } });
+  });
+
+  test('after stop an event is dropped without an error', async () => {
+    const engine = await start();
+    await stop(engine);
+    expect(() =>
+      engine.runtimeEvent({ run: 'bs-x-1', kind: 'turn_end', status: 'failed', payload: null }),
+    ).not.toThrow();
   });
 });
 

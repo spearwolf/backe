@@ -33,12 +33,13 @@ import {
 import { m } from './engine.messages.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { acquireInstance, releaseInstance } from './instance.ts';
-import { journaled, journalFailed } from './journal.ts';
+import { journalEvent, journaled, journalFailed } from './journal.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
 import { planTick } from './plan.ts';
 import { reap, reaperMemory } from './reaper.ts';
 import { identityOf, isHeld } from './rules/shared.ts';
-import type { HarnessRuntime, Runtimes } from './runtime/types.ts';
+import type { HarnessRuntime, RuntimeEvent, Runtimes } from './runtime/types.ts';
+import { defaultBackeCommand } from './session.ts';
 import { buildSnapshot, type LoopSnapshot } from './snapshot.ts';
 import { loopWorkdirs } from './workdirs.ts';
 import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from './workflows.ts';
@@ -64,6 +65,12 @@ export type Engine = {
    * Schließen des Runs ist Sache von Regel 2.2 im nächsten Tick. Liefert die Abmeldung.
    */
   onExit(listener: (handle: string) => void): () => void;
+  /**
+   * Schreibt ein Ereignis einer Runtime ins Journal (§2.9.2): Regel `runtime`, der Tick, der
+   * zuletzt gezählt wurde (vor dem ersten der gespeicherte), Run und Issue. Ist der Run unbekannt,
+   * steht seine ID im Payload. Nach `stop` verworfen, ohne Fehler.
+   */
+  runtimeEvent(e: RuntimeEvent): void;
 };
 
 export type EngineInput = {
@@ -75,9 +82,16 @@ export type EngineInput = {
   lock?: LockOptions;
   /** Abhängigkeiten der Sync-Runden (Tests: ohne Hintergrundprozess). */
   sync?: ClaimDeps;
+  /**
+   * Kommando von `backe` für `backe mcp` in den Sessions, erstes Element absolut; Default ist
+   * dieser Prozess (`defaultBackeCommand`).
+   */
+  backeCommand?: string[];
 };
 
-export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock'> & { runtimes?: Runtimes };
+export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock' | 'backeCommand'> & {
+  runtimes?: Runtimes;
+};
 
 /** Ergebnis von `planOnce`: die Aktionen und der Pause-Zustand, gegen den sie geplant wurden. */
 export type PlanResult = { actions: Action[]; paused: LoopSnapshot['paused'] };
@@ -238,12 +252,39 @@ async function recover(deps: EngineDeps): Promise<void> {
   kvDelete(deps.db, RECONSTRUCT_KEY);
 }
 
-/** `heartbeat_at` der Runs, deren Session im Snapshot lebte und die noch auf `running` stehen. */
+/**
+ * `heartbeat_at` der Runs, deren Session im Snapshot lebte und die noch auf `running` stehen:
+ * das letzte Lebenszeichen, das die Runtime kennt (§2.11.2), nie früher als der gespeicherte
+ * Wert; kennt sie keines, die Tick-Zeit.
+ */
 function heartbeat(deps: EngineDeps, live: Set<string>): void {
   const stamp = deps.now().toISOString();
   for (const run of listRuns(deps.db, { status: ['running'] })) {
-    if (live.has(run.id)) updateRun(deps.db, run.id, { heartbeat_at: stamp });
+    if (!live.has(run.id)) continue;
+    const runtime = runtimeOf(deps, run.harness);
+    // `live` enthält nur Runs mit Handle.
+    const activity = runtime?.activity?.(run.handle as string)?.toISOString();
+    if (activity === undefined) updateRun(deps.db, run.id, { heartbeat_at: stamp });
+    else if (activity > run.heartbeat_at) updateRun(deps.db, run.id, { heartbeat_at: activity });
   }
+}
+
+/** Ein Ereignis einer Runtime als ein Journal-Eintrag (§2.9.2). */
+function journalRuntimeEvent(deps: EngineDeps, e: RuntimeEvent): void {
+  const run = listRuns(deps.db).find((r) => r.id === e.run);
+  journalEvent(
+    deps.db,
+    {
+      tick: deps.tick,
+      action: e.kind,
+      rule: 'runtime',
+      ...(run === undefined
+        ? { payload: { run: e.run, payload: e.payload } }
+        : { run_id: run.id, issue_id: run.issue_id, payload: e.payload }),
+    },
+    e.status,
+    deps.now,
+  );
 }
 
 /** Ein Tick nach §2.9.3: Sync, Snapshot, Plan, Aktionen, Heartbeats; jeder zehnte mit Reaper. */
@@ -325,6 +366,12 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
     now,
     tick: Number(kvGet(db, 'tick') ?? 0),
     ...(input.sync === undefined ? {} : { sync: input.sync }),
+    backe: {
+      command: input.backeCommand ?? defaultBackeCommand(),
+      backlog: input.backlog,
+      env: input.env,
+      backeHome: input.homes.backeHome,
+    },
   };
   try {
     await recover(deps);
@@ -337,6 +384,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   const listeners = new Set<() => void>();
   const inflight = new Set<Promise<TickResult>>();
   let stopped = false;
+  let closed = false;
   return {
     deps,
     tick() {
@@ -362,6 +410,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
         await Promise.allSettled([...inflight]);
         failure = await killSessions(deps);
       } finally {
+        closed = true;
         releaseAndClose(db);
       }
       if (failure !== undefined) throw failure;
@@ -376,6 +425,10 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
       };
       listeners.add(off);
       return off;
+    },
+    runtimeEvent(e) {
+      // Bis die Datenbank zu ist, auch während `stop`: Ein `kill` kann noch Ereignisse melden.
+      if (!closed) journalRuntimeEvent(deps, e);
     },
   };
 }

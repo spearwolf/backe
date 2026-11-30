@@ -1,0 +1,173 @@
+/**
+ * Was eine Worker-Session beim Start mitbekommt (`backstube.md §2.11.2`, §2.11.3, §2.12): Env mit
+ * Port-Bereich, `backe mcp` als MCP-Server ihrer Identität, auf Wunsch die Projekt-MCP-Server aus
+ * `.mcp.json` und die Permission-Allowlist.
+ */
+import { isAbsolute, join, resolve } from 'node:path';
+import { z } from 'zod';
+import { type Env, envValue, findOnPath } from '../context/paths.ts';
+import { readConfigText } from '../context/user-config.ts';
+import { BackeError, schemaError } from '../core/errors.ts';
+import type { LoopConfig } from './config.ts';
+import { defaultAllow } from './runtime/allow.ts';
+import type { McpServerSpec, SpawnSpec } from './runtime/types.ts';
+import { m } from './session.messages.ts';
+
+/**
+ * Wie eine Session `backe mcp` startet: das Kommando von `backe` selbst (erstes Element absolut),
+ * der Backlog, die Env der Engine und das aufgelöste `BACKE_HOME`.
+ */
+export type BackeLaunch = { command: string[]; backlog: string; env: Env; backeHome: string };
+
+/**
+ * Beginn des Port-Bereichs einer Identität: `ports.base + k · ports.span`, `k` ist der Index in
+ * `slots`, der Reviewer folgt mit `k = slots.length`; die Merge-Worktrees bekommen den Bereich
+ * dahinter. Eine andere Identität hat keinen Bereich (`validation`).
+ */
+export function portBase(cfg: LoopConfig, identity: string): number {
+  const slot = cfg.slots.indexOf(identity);
+  const k = slot >= 0 ? slot : identity === cfg.reviewer ? cfg.slots.length : undefined;
+  if (k === undefined) throw new BackeError('validation', m.noPortRange(identity));
+  return cfg.ports.base + k * cfg.ports.span;
+}
+
+/** Env einer Session nach §2.12 plus `BACKE_USER`; `slot` ist die Identität der Session. */
+export function sessionEnv(i: {
+  cfg: LoopConfig;
+  slot: string;
+  issue: string;
+  phase: string;
+}): Record<string, string> {
+  return {
+    BACKE_USER: i.slot,
+    BACKE_LOOP: '1',
+    BACKE_LOOP_ISSUE: i.issue,
+    BACKE_LOOP_PHASE: i.phase,
+    BACKE_LOOP_SLOT: i.slot,
+    BACKE_LOOP_PORT_BASE: String(portBase(i.cfg, i.slot)),
+  };
+}
+
+/**
+ * `backe mcp` für den Backlog, signiert als `slot` (§2.11.3). `BACKE_HOME` geht nur mit, wenn die
+ * Env der Engine es setzt, dann absolut: Die Session läuft in einem anderen Verzeichnis.
+ */
+export function backeMcpServer(i: {
+  backeCommand: string[];
+  backlog: string;
+  slot: string;
+  env: Env;
+  backeHome: string;
+}): McpServerSpec {
+  return {
+    name: 'backe',
+    command: [...i.backeCommand, 'mcp', '--backlog', i.backlog],
+    env: {
+      BACKE_USER: i.slot,
+      ...(envValue(i.env, 'BACKE_HOME') === undefined ? {} : { BACKE_HOME: i.backeHome }),
+    },
+  };
+}
+
+/** Node-Flags, die ein Kindprozess nicht erben soll: Debugger und Watch-Modus. */
+const UNSAFE_EXEC_ARG = /^--(inspect|debug|watch)/;
+/** Davon die Formen, deren Wert als eigenes Argument folgt. */
+const UNSAFE_WITH_VALUE = new Set(['--inspect-port', '--debug-port', '--watch-path']);
+
+type Proc = { execPath: string; execArgv: readonly string[]; argv: readonly string[] };
+
+/**
+ * Das Kommando, mit dem dieser Prozess als `backe` lief: `node`, seine Flags ohne Debugger und
+ * Watch-Modus, das Skript absolut gegen `cwd` (Default `process.cwd`).
+ */
+export function defaultBackeCommand(proc: Proc & { cwd?: () => string } = process): string[] {
+  const flags: string[] = [];
+  for (let i = 0; i < proc.execArgv.length; i++) {
+    const arg = proc.execArgv[i] as string;
+    if (!UNSAFE_EXEC_ARG.test(arg)) flags.push(arg);
+    else if (UNSAFE_WITH_VALUE.has(arg)) i++;
+  }
+  const script = proc.argv[1];
+  const cwd = proc.cwd ?? (() => process.cwd());
+  return [proc.execPath, ...flags, ...(script === undefined ? [] : [resolve(cwd(), script)])];
+}
+
+/** Ein Eintrag aus `.mcp.json`; HTTP- und SSE-Einträge tragen `url` statt `command`. */
+const EntrySchema = z.object({
+  type: z.string().optional(),
+  command: z.string().min(1).optional(),
+  args: z.array(z.string()).default([]),
+  env: z.record(z.string(), z.string()).default({}),
+});
+
+const McpJsonSchema = z.object({ mcpServers: z.record(z.string(), EntrySchema).default({}) });
+
+/**
+ * ACP verlangt ein absolutes Kommando: ohne Pfad über den `PATH` der Engine, relativ gegen `cwd`.
+ * Ein unauflösbarer Name bleibt, wie er ist; dann meldet der Agent den Fehler.
+ */
+async function absoluteCommand(command: string, cwd: string, env: Env): Promise<string> {
+  if (isAbsolute(command)) return command;
+  if (command.includes('/')) return resolve(cwd, command);
+  return (await findOnPath(env, command)) ?? command;
+}
+
+/**
+ * Die stdio-Einträge aus `<cwd>/.mcp.json` (`mcpServers.<name>.{command,args,env}`), in ihrer
+ * Reihenfolge. HTTP- und SSE-Einträge bleiben dem Harness, ein Eintrag `backe` gehört
+ * `backe mcp`. Ohne Datei keine; Syntax- und Schemafehler als `validation`.
+ */
+export async function projectMcpServers(cwd: string, env: Env): Promise<McpServerSpec[]> {
+  const file = join(cwd, '.mcp.json');
+  const text = await readConfigText(file);
+  if (text === undefined) return [];
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    throw new BackeError('validation', m.mcpJsonSyntax(file, (error as Error).message));
+  }
+  const parsed = McpJsonSchema.safeParse(raw);
+  if (!parsed.success) throw schemaError(file, parsed.error);
+  const servers: McpServerSpec[] = [];
+  for (const [name, entry] of Object.entries(parsed.data.mcpServers)) {
+    if (name === 'backe' || entry.command === undefined) continue;
+    if (entry.type !== undefined && entry.type !== 'stdio') continue;
+    const command = await absoluteCommand(entry.command, cwd, env);
+    servers.push({ name, command: [command, ...entry.args], env: entry.env });
+  }
+  return servers;
+}
+
+/**
+ * Env, MCP-Server und Allowlist eines Starts. Die Allowlist ist `harnesses.<h>.allow`, sonst die
+ * Vorgabe mit den `verify`-Kommandos des Haupt-Repos; in `scratch` und ohne Repo ohne diese.
+ * Projekt-Server nur mit `harnesses.<h>.project_mcp`, nach `backe mcp`.
+ */
+export async function sessionParts(i: {
+  cfg: LoopConfig;
+  backe: BackeLaunch;
+  slot: string;
+  issue: string;
+  phase: string;
+  harness: string;
+  cwd: string;
+  repo?: string;
+  scratch: boolean;
+}): Promise<Pick<SpawnSpec, 'env' | 'mcpServers' | 'allow'>> {
+  const harness = i.cfg.harnesses[i.harness];
+  const verify = i.repo === undefined || i.scratch ? [] : (i.cfg.repos[i.repo]?.verify ?? []);
+  const backe = backeMcpServer({
+    backeCommand: i.backe.command,
+    backlog: i.backe.backlog,
+    slot: i.slot,
+    env: i.backe.env,
+    backeHome: i.backe.backeHome,
+  });
+  const project = harness?.project_mcp === true ? await projectMcpServers(i.cwd, i.backe.env) : [];
+  return {
+    env: sessionEnv({ cfg: i.cfg, slot: i.slot, issue: i.issue, phase: i.phase }),
+    mcpServers: [backe, ...project],
+    allow: harness?.allow ?? defaultAllow(verify),
+  };
+}

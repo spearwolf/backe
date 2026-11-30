@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
@@ -9,6 +11,7 @@ import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action } from './actions.ts';
+import { LoopConfigSchema } from './config.ts';
 import {
   insertMergeJob,
   insertOrder,
@@ -24,6 +27,7 @@ import {
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
 import { planTick } from './plan.ts';
+import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { buildSnapshot } from './snapshot.ts';
 import { backstubeView } from './workflows.ts';
@@ -450,6 +454,89 @@ describe('start_phase', () => {
       'backstube.attempts': 1,
     });
     expect(statuses('start_phase')).toEqual(['started', 'failed']);
+  });
+
+  describe('session setup', () => {
+    /** Config mit `harnesses.fake` aus `fake` und dem Repo `webapp` mit `verify`. */
+    function cfgWith(fake: Record<string, unknown>) {
+      return LoopConfigSchema.parse({
+        human: f.cfg.human,
+        harness: 'fake',
+        slots: ['bs-w1'],
+        harnesses: { fake: { runtime: 'acp', command: ['fake'], ...fake } },
+        repos: { webapp: { verify: ['pnpm test'] } },
+      });
+    }
+
+    /** Ein Arbeitsverzeichnis mit `.mcp.json` und ein `prepare`, das es mit `webapp` liefert. */
+    async function workdir(mcpJson: string) {
+      const cwd = join(f.b.homes.home, 'wt');
+      await mkdir(cwd, { recursive: true });
+      await writeFile(join(cwd, '.mcp.json'), mcpJson);
+      return {
+        cwd,
+        workdirs: {
+          prepare: async () => ({ cwd, addDirs: ['/extra'], repo: 'webapp' }),
+          cleanup: async () => {},
+          traces: async () => ({ dirs: new Set<string>(), branches: new Set<string>() }),
+        },
+      };
+    }
+
+    const PROJECT = JSON.stringify({ mcpServers: { db: { command: '/opt/db' } } });
+
+    test('env, backe mcp as the slot, the allow of the harness and the addDirs of prepare', async () => {
+      await heldIssue();
+      const { cwd, workdirs } = await workdir(PROJECT);
+      const d = deps({ cfg: cfgWith({ allow: ['read', 'execute:make *'] }), workdirs });
+
+      await runAll(await plan(d), d);
+
+      const spec = f.runtime.spawned[0];
+      expect(spec?.cwd).toBe(cwd);
+      expect(spec?.addDirs).toEqual(['/extra']);
+      expect(spec?.allow).toEqual(['read', 'execute:make *']);
+      expect(spec?.env).toMatchObject({ BACKE_USER: 'bs-w1', BACKE_LOOP_PORT_BASE: '41000' });
+      // Ohne `project_mcp` nur `backe mcp`; die Test-Env setzt `BACKE_HOME`.
+      expect(spec?.mcpServers).toEqual([
+        {
+          name: 'backe',
+          command: [...d.backe.command, 'mcp', '--backlog', d.backe.backlog],
+          env: { BACKE_USER: 'bs-w1', BACKE_HOME: f.b.homes.backeHome },
+        },
+      ]);
+    });
+
+    test('without allow the default with verify of the main repo; project servers with project_mcp', async () => {
+      await heldIssue();
+      const { workdirs } = await workdir(PROJECT);
+      const d = deps({ cfg: cfgWith({ project_mcp: true }), workdirs });
+
+      await runAll(await plan(d), d);
+
+      const spec = f.runtime.spawned[0];
+      expect(spec?.allow).toEqual(defaultAllow(['pnpm test']));
+      expect(spec?.mcpServers.map((s) => [s.name, s.command])).toEqual([
+        ['backe', [...d.backe.command, 'mcp', '--backlog', d.backe.backlog]],
+        ['db', ['/opt/db']],
+      ]);
+    });
+
+    test('a broken .mcp.json fails the start like a failing spawn', async () => {
+      const id = await heldIssue();
+      const { workdirs } = await workdir('{ broken');
+      const d = deps({ cfg: cfgWith({ project_mcp: true }), workdirs });
+
+      await runAll(await plan(d), d);
+
+      expect(f.runtime.spawned).toEqual([]);
+      expect(listRuns(f.db)[0]).toMatchObject({ status: 'failed', handle: null });
+      expect((await seen('backstube', id)).props).toMatchObject({
+        'backstube.status': 'failed',
+        'backstube.attempts': 1,
+      });
+      expect(statuses('start_phase')).toEqual(['started', 'failed']);
+    });
   });
 
   test('a crash after insertRun and before spawn restarts after an engine restart, attempts unchanged', async () => {
