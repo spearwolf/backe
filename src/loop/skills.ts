@@ -13,7 +13,7 @@ import { isNotFound } from './fs-errors.ts';
 import { m } from './skills.messages.ts';
 
 /** Skills, die jeder Harness der Backstube braucht; spätere Module ergänzen die Liste. */
-export const LOOP_SKILLS: readonly string[] = ['backstube-worker'];
+export const LOOP_SKILLS: readonly string[] = ['backstube-worker', 'backstube-clarify'];
 
 export type SkillStatus = 'ok' | 'missing' | 'outdated';
 

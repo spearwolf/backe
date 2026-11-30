@@ -4,7 +4,7 @@ import { phaseTransitions, startPrompt } from './prompt.ts';
 import { BUILTIN_WORKFLOWS } from './workflows.ts';
 
 const EXPECTED =
-  'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `build`, next phase `review`, state after `review`. Skills for this phase: `a`, `b`. Load the skill `backstube-worker`.';
+  'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `build`, next phase `review`, state after `review`, human `spw`. Skills for this phase: `a`, `b`. Load the skill `backstube-worker`.';
 
 const prompt = (workflow: keyof typeof BUILTIN_WORKFLOWS, phase: string, skills: string[] = []) =>
   startPrompt({
@@ -13,6 +13,7 @@ const prompt = (workflow: keyof typeof BUILTIN_WORKFLOWS, phase: string, skills:
     mode: BUILTIN_WORKFLOWS[workflow].cwd,
     phase,
     skills,
+    human: 'spw',
     ...phaseTransitions(BUILTIN_WORKFLOWS[workflow], phase),
   });
 
@@ -33,25 +34,43 @@ test('startPrompt ohne Skills schreibt none, ohne Folgephase none, ohne state_af
       mode: 'scratch',
       phase: 'p',
       skills: [],
+      human: 'spw',
       next: undefined,
       stateAfter: undefined,
     }),
   ).toBe(
-    'Backstube worker. Issue `bk-1`, workflow `w`, mode `scratch`, phase `p`, next phase none, state after unchanged. Skills for this phase: none. Load the skill `backstube-worker`.',
+    'Backstube worker. Issue `bk-1`, workflow `w`, mode `scratch`, phase `p`, next phase none, state after unchanged, human `spw`. Skills for this phase: none. Load the skill `backstube-worker`.',
   );
+});
+
+test('start prompt names the human (backstube.md §2.8)', () => {
+  const text = startPrompt({
+    issue: 'bk-1',
+    workflow: 'w',
+    mode: 'scratch',
+    phase: 'p',
+    skills: [],
+    human: 'ada',
+    next: 'q',
+    stateAfter: 'review',
+    onChanges: 'p0',
+  });
+  expect(text).toContain('state after `review`, human `ada`, on changes: phase `p0`');
 });
 
 describe('the built-in workflows', () => {
   test('direct: build goes to review, review names merge and the way back on changes', () => {
-    expect(prompt('direct', 'build')).toContain(', next phase `review`, state after `review`.');
+    expect(prompt('direct', 'build')).toContain(
+      ', next phase `review`, state after `review`, human `spw`.',
+    );
     expect(prompt('direct', 'review')).toBe(
-      'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `review`, next phase `merge`, state after unchanged, on changes: phase `build`, state `in_progress`. Skills for this phase: none. Load the skill `backstube-worker`.',
+      'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `review`, next phase `merge`, state after unchanged, human `spw`, on changes: phase `build`, state `in_progress`. Skills for this phase: none. Load the skill `backstube-worker`.',
     );
   });
 
   test('direct: integrate goes back to the reviewer phase before merge and ends in review', () => {
     expect(prompt('direct', 'integrate')).toBe(
-      'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `integrate`, next phase `review`, state after `review`. Skills for this phase: none. Load the skill `backstube-worker`.',
+      'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `integrate`, next phase `review`, state after `review`, human `spw`. Skills for this phase: none. Load the skill `backstube-worker`.',
     );
   });
 
@@ -62,17 +81,18 @@ describe('the built-in workflows', () => {
       mode: 'worktree',
       phase: 'review',
       skills: [],
+      human: 'spw',
       ...phaseTransitions(BUILTIN_WORKFLOWS.direct, 'review'),
       afterIntegrate: { feedback: 'integrate-2.json', since: 'abc1234' },
     });
     expect(text).toBe(
-      'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `review`, next phase `merge`, state after unchanged, on changes: phase `build`, state `in_progress`, after integrate: feedback `integrate-2.json`, diff since `abc1234`. Skills for this phase: none. Load the skill `backstube-worker`.',
+      'Backstube worker. Issue `bk-1`, workflow `direct`, mode `worktree`, phase `review`, next phase `merge`, state after unchanged, human `spw`, on changes: phase `build`, state `in_progress`, after integrate: feedback `integrate-2.json`, diff since `abc1234`. Skills for this phase: none. Load the skill `backstube-worker`.',
     );
   });
 
   test('task: run is the last phase and ends in done', () => {
     expect(prompt('task', 'run')).toContain(
-      'workflow `task`, mode `repo`, phase `run`, next phase none, state after `done`.',
+      'workflow `task`, mode `repo`, phase `run`, next phase none, state after `done`, human `spw`.',
     );
     expect(prompt('task', 'run')).not.toContain('on changes');
   });

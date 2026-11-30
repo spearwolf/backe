@@ -287,7 +287,9 @@ describe('start_phase', () => {
     expect(spec?.prompt).toContain(`Issue \`${id}\``);
     // Die Übergänge kommen aus dem Workflow (`backstube.md §2.8`).
     // Ohne Repo läuft `task` im Scratch-Verzeichnis, und der Prompt sagt das.
-    expect(spec?.prompt).toMatch(/mode `scratch`, phase `run`, next phase \S+, state after \S+\./);
+    expect(spec?.prompt).toMatch(
+      /mode `scratch`, phase `run`, next phase \S+, state after \S+, human \S+\./,
+    );
     const props = (await seen('backstube', id)).props;
     expect(props).toMatchObject({
       'backstube.status': 'running',
@@ -1418,7 +1420,7 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
     });
     const [spawned] = mf.runtime.spawned;
     expect(spawned?.prompt).toContain(
-      'phase `integrate`, next phase `review`, state after `review`.',
+      'phase `integrate`, next phase `review`, state after `review`, human `spw`.',
     );
     expect(spawned?.cwd).toBe(mf.worktree);
     const subjects = await subjectsSince(backlogBefore);

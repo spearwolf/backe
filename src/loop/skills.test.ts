@@ -43,7 +43,16 @@ describe('the packaged skills', () => {
   });
 
   test('the worker contract is backstube-worker, the prompt loads it by that name', () => {
-    expect(LOOP_SKILLS).toEqual(['backstube-worker']);
+    expect(LOOP_SKILLS).toEqual(['backstube-worker', 'backstube-clarify']);
+  });
+
+  test.each(LOOP_SKILLS)('every loop skill ships in the package: %s', async (name) => {
+    const text = await readFile(join(pkg, name, 'SKILL.md'), 'utf8');
+    expect(text.length).toBeGreaterThan(0);
+    const manifest = JSON.parse(await readFile(join(pkg, '..', 'package.json'), 'utf8')) as {
+      files: string[];
+    };
+    expect(manifest.files).toContain('skills');
   });
 });
 

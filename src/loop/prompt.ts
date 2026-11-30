@@ -44,6 +44,8 @@ export function startPrompt(
     mode: WorkflowDef['cwd'];
     phase: string;
     skills: string[];
+    /** `human` der Host-Config: Ihm weist der Worker Entscheidungen zu (`backstube.md §2.10.2`). */
+    human: string;
     /**
      * Nur beim Review nach einer `integrate`-Runde: das Feedback-Objekt der Runde und die Spitze
      * des Issue-Branches vor dem Sync (`kv` `integrate_head:<issue>`, gekürzt).
@@ -62,5 +64,5 @@ export function startPrompt(
     i.afterIntegrate === undefined
       ? ''
       : `, after integrate: feedback ${code(i.afterIntegrate.feedback)}, diff since ${code(i.afterIntegrate.since)}`;
-  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}${changes}${integrated}. Skills for this phase: ${skills}. Load the skill ${code('backstube-worker')}.`;
+  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}, human ${code(i.human)}${changes}${integrated}. Skills for this phase: ${skills}. Load the skill ${code('backstube-worker')}.`;
 }

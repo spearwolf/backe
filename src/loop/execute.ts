@@ -874,6 +874,7 @@ async function startPhase(
         mode,
         phase,
         skills: s.plan.phase.skills,
+        human: deps.cfg.human,
         ...phaseTransitions(workflow, phase),
         ...afterIntegrate(deps, s, run.id),
       }),
