@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { testBacklog } from '../../../test/helpers/git.ts';
+import { LoopConfigSchema } from '../../loop/config.ts';
 import type { EngineInput } from '../../loop/index.ts';
 import { loopPaths } from '../../loop/paths.ts';
 import type { CliIo } from '../io.ts';
@@ -73,10 +74,18 @@ test.each([
   ['start', ['loop', 'start', '--dry-run', '--yes'], 'startOrder'],
   ['run', ['loop', 'run'], 'runService'],
   ['tick', ['loop', 'tick'], 'startEngine'],
-])('loop %s hands the engine an acp runtime and the sink binding', async (_n, argv, fn) => {
+])('loop %s hands the engine an acp runtime factory and the sink binding', async (_n, argv, fn) => {
   await run(await setup(argv));
   const input = inputOf(fn);
-  expect(Object.keys(input?.runtimes ?? {})).toEqual(['acp']);
+  // Eine Fabrik: Die Engine baut die Runtimes aus der Config, mit der sie startet.
+  const factory = input?.runtimes;
+  if (typeof factory !== 'function') throw new Error('runtimes is not a factory');
+  const cfg = LoopConfigSchema.parse({
+    human: 'spw',
+    harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+  });
+  expect(Object.keys(factory(cfg))).toEqual(['acp']);
+  expect(factory(LoopConfigSchema.parse({ human: 'spw' }))).toEqual({});
   expect(typeof input?.onEngine).toBe('function');
 });
 

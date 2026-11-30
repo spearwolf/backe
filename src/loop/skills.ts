@@ -9,7 +9,7 @@ import { writeFileAtomic } from '../context/atomic-write.ts';
 import { packageRoot } from '../context/package-root.ts';
 import { expandPath } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
-import { isNotFound } from '../store/files.ts';
+import { isNotFound } from './fs-errors.ts';
 import { m } from './skills.messages.ts';
 
 /** Skills, die jeder Harness der Backstube braucht; spätere Module ergänzen die Liste. */

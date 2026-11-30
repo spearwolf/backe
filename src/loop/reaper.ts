@@ -10,10 +10,10 @@ import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { State } from '../core/state.ts';
 import { openSnapshot } from '../services/read.ts';
-import { isNotFound } from '../store/files.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { kvKeys, listRuns, type RunRow } from './db/tables.ts';
 import { clearPrepareFailures, type EngineDeps } from './execute.ts';
+import { isNotFound } from './fs-errors.ts';
 import { type JournalEntry, journaled, journalFailed, pruneJournal } from './journal.ts';
 import { errnoText } from './workdirs.ts';
 
