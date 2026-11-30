@@ -291,14 +291,13 @@ describe('start_phase', () => {
     expect(JSON.parse(started[1]?.payload_json ?? '')).toEqual({ run: run?.id, handle: 'fake-1' });
   });
 
-  test('the start props are on the remote before the spawn, so the session reads its own run', async () => {
+  test('the start props are in the working copy of the slot before the spawn, so the session reads its own run', async () => {
     const id = await heldIssue();
     const d = deps();
     let atSpawn: Issue | undefined;
     const runtime: HarnessRuntime = {
       spawn: async (spec) => {
-        const ctx = await f.as(spec.slot);
-        await syncNow(ctx, noSpawn);
+        // Ohne eigenen Sync: `backe mcp` der Session holt unter `sync.mode: manual` nichts.
         atSpawn = await seen(spec.slot, spec.issue);
         return f.runtime.spawn(spec);
       },

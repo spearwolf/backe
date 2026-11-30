@@ -375,11 +375,20 @@ type Start = Target & {
  * die Phase in einem späteren Tick neu, ohne einen Fehlversuch zu buchen. Dasselbe gilt, wenn der
  * Sync den Start-Commit beim Replay in die Konfliktablage legt, statt zu werfen: Steht danach in
  * der Arbeitskopie nicht dieser Run als `backstube.session`, gilt der Start als nicht veröffentlicht.
+ * Danach holt die Arbeitskopie der Identität `slot` den Stand: Gepusht heißt nicht gelesen, und
+ * `backe mcp` der Session holt unter `sync.mode: manual` nie, sonst erst nach `pull_interval`.
+ * Scheitert dieser Sync, gilt dasselbe wie für den Push.
  */
-async function publishStart(deps: EngineDeps, issue: string, run: string): Promise<void> {
+async function publishStart(
+  deps: EngineDeps,
+  issue: string,
+  run: string,
+  slot: string,
+): Promise<void> {
   await syncNow(await deps.as('backstube'), deps.sync);
   const session = backstubeView(await readIssue(deps, issue)).session;
   if (session !== run) throw new BackeError('conflict', m.startNotPublished(issue, run));
+  await syncNow(await deps.as(slot), deps.sync);
 }
 
 /** `kv`-Schlüssel der Fehlschläge von `prepare` in Folge, je Issue und Phase. */
@@ -516,7 +525,7 @@ async function startPhase(
     closeRun(deps, run.id, 'failed');
     throw error;
   }
-  await publishStart(deps, s.issue, run.id);
+  await publishStart(deps, s.issue, run.id, s.slot);
   deps.hooks?.crashPoint?.(a, 'props_written');
   let handle: string;
   try {
