@@ -18,7 +18,6 @@ Stand: Module 1–4 (Engine, Aufträge und Einrichtung, Worker, Merge) sind geba
 
 | Frage                                        | Proposal      | Stand                             |
 | -------------------------------------------- | ------------- | --------------------------------- |
-| Remote Control aus einem Skript starten      | BS §4.1       | wird vorab geprüft                |
 | Sandboxing der Agents                        | BS §4.1       | Vorschlag lokal, Container später |
 | Kontext aus zusätzlichen Verzeichnissen      | BS §4.1       | zu prüfen                         |
 | Vorgabe für `gates.paths`                    | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
@@ -68,3 +67,4 @@ Stand: Module 1–4 (Engine, Aufträge und Einrichtung, Worker, Merge) sind geba
 - `next` mit `--prop`-Filter (BS §4.2)
 - Weitere Harnesses über ACP, Kosten je Issue (BS §4.2)
 - CI als Verify, Container je Worktree, Aufträge ins Backlog (BS §4.2)
+- Rückfrage-Sessions über Remote Control (BS §4.2)
