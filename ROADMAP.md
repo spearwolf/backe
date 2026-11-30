@@ -22,6 +22,7 @@ Stand: Module 1–4 (Engine, Aufträge und Einrichtung, Worker, Merge) sind geba
 | Kontext aus zusätzlichen Verzeichnissen      | BS §4.1       | zu prüfen                         |
 | Vorgabe für `gates.paths`                    | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
 | Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                      |
+| Ablage aus `sources` in der Session          | BS §4.1       | Vorschlag: Start-Prompt           |
 | Modell je Phase                              | BS §4.1       | nach Messung im Betrieb           |
 | Bremse bei systemischen Harness-Fehlern      | BS §4.1       | Vorschlag                         |
 | `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |

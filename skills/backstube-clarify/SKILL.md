@@ -29,8 +29,9 @@ the question as an issue is the job of `backstube-worker` ("Questions").
 
 The layout follows the project harness: `docs/proposals/` with an index, `docs/adr/`,
 `docs/masterplan/`, `ROADMAP.md`. A repo with another layout names it under
-`repos.<name>.sources` in the host config; read it from the context the session was given. With
-no harness only sources 1, 5 and 6 remain.
+`repos.<name>.sources` in the host config, which a session does not see yet. When the layout is
+unknown, look in the repo's context files and README for where proposals, ADRs and the
+masterplan live; if they name nothing, only sources 1, 5 and 6 remain.
 
 The order is a search order, not a precedence rule. When two binding sources (1 to 4) contradict
 each other, do not pick one: escalate.
@@ -60,9 +61,10 @@ These are never decided in advance; each one becomes a question:
   proposal or an ADR already fixes it, the answer is implementation, not a new decision.
 
 When a question escalates because of scope, interfaces and formats, or security, licences and
-costs, additionally set `backstube.merge` to `manual` on the issue (`issue_update` with `props`; in
-a batch `issue.edit` with `from` the current value, `null` if unset). The one who escalates does that: the worker, or the
-triage.
+costs, `backstube.merge` becomes `manual` on the work issue. The worker sets it in its question
+batch (`backstube-worker`, "Questions", item 4); do not write it earlier with a single
+`issue_update`, the batch's `from` would no longer match. Triage sets it on the work issue named
+in `backstube.asked_by` of the question.
 
 ## 4. Record it and object to it
 
@@ -75,9 +77,10 @@ Decided in advance
   Proof: <file and section | ADR number | decision ID>
 ```
 
-In phase `spec` the same entries also go into the spec as a section "Constraints". The review
-checks the proofs. The count of these entries goes to `backstube.predecided` as described in
-`backstube-worker`.
+In phase `spec` the same entries also go into the spec as a section "Constraints" at the start
+of the spec, with a proof per item. The review checks the proofs; as reviewer, a proof that does
+not carry the answer is a finding (verdict changes), not a new issue. The count of the entries
+you decided in this session goes to `backstube.predecided` as `backstube-worker` describes it.
 
-Whoever objects to a decision in advance creates a decision issue with `issue_create` (`props.kind: "decision"`) in
-the project. It is source 1 and holds from the next phase on.
+A human who objects to a decision in advance creates a `kind: decision` in the project. Once it
+is `done` it is source 1 from the next phase on.

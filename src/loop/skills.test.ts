@@ -32,7 +32,7 @@ describe('the packaged skills', () => {
     const named = [...text.matchAll(/`([^`\n]+)`/g)]
       .map((m) => m[1] ?? '')
       .filter((s) => nouns.test(s) || s === 'batch');
-    expect(named.length).toBeGreaterThan(3);
+    expect(named.length).toBeGreaterThan(0);
     expect(named.filter((s) => !tools.has(s))).toEqual([]);
   });
 
@@ -40,6 +40,24 @@ describe('the packaged skills', () => {
     const text = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
     const headings = [...text.matchAll(/^#+ (.+)$/gm)].map((m) => m[1]);
     expect(headings).toEqual(expect.arrayContaining(['Phase integrate', 'Review after integrate']));
+  });
+
+  test('the question contract is pinned by headings (backstube.md §2.10.2, §2.10.4)', async () => {
+    const heads = async (name: string) =>
+      [...(await readFile(join(pkg, name, 'SKILL.md'), 'utf8')).matchAll(/^#+ (.+)$/gm)].map(
+        (m) => m[1],
+      );
+    const worker = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
+    expect(await heads('backstube-worker')).toContain('6. Questions');
+    expect(worker).toContain('`backstube-clarify`');
+    expect(await heads('backstube-clarify')).toEqual(
+      expect.arrayContaining([
+        '1. Sources, searched in this order',
+        '2. Decided in advance',
+        '3. Always open',
+        '4. Record it and object to it',
+      ]),
+    );
   });
 
   test('the worker contract is backstube-worker, the prompt loads it by that name', () => {

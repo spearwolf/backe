@@ -232,7 +232,7 @@ Die Einrichtung (§2.3.2) schreibt die Betriebsparameter des Hosts nach `<BACKE_
       "verify": ["pnpm lint", "pnpm test"],  // Pflicht für Auto-Merge
       "keep": ["node_modules", ".cache"],    // bleibt beim Reset des Merge-Worktrees liegen; Muster wie git clean -e (§2.6.2)
       "add_dirs": [],
-      "sources": {},                         // Ablage des Projekt-Harness, nur falls abweichend (§2.10.4)
+      "sources": {},                         // Ablage des Projekt-Harness, nur falls abweichend (§2.10.4, §4.1)
       "worktrees": null                      // eigener Ort für Worktrees dieses Repos, etwa auf dessen Dateisystem
     }
   },
@@ -386,7 +386,7 @@ Die äußeren Kästen sind die `backe`-States, die inneren die Phasen. Ein Plans
 - **`workflow.strict`:** Alle Übergänge von `superpowers` gehen zum direkten Nachbarn der Hauptlinie und sind damit auch im strikten Modus erlaubt (BK §2.6). Wo ein Workflow springt (`task` von `in_progress` nach `done`, `close` ebenso), schreibt die Backstube im strikten Modus jeden Zwischenschritt als eigenen `issue.move` im selben Batch; auch der Worker-Vertrag tut das (§2.8, Punkt 4).
 - **Worktree:** `superpowers` arbeitet mit `cwd: worktree` (§2.5.3). Spec und Plan liegen dort als Dateien; jede neue Session findet so die Arbeit der vorigen.
 - **Overrides:** Was `using-git-worktrees` und `finishing-a-development-branch` fragen würden, beantworten die Prozessfragen `worktree` und `finish` fest: Der Worktree existiert schon, und gemergt wird ausschließlich über die Merge-Queue (§2.5.6). Eine Regel bleibt ohne Prozessfrage: `brainstorming` reicht nicht von sich aus an `writing-plans` weiter, die Phase endet mit der committeten Spec.
-- **Vorgaben vor dem Brainstorming:** Bevor `brainstorming` die erste Frage stellt, sammelt die `spec`-Session die bindenden Vorgaben für das Issue aus den Quellen nach §2.10.4 und stellt sie als Abschnitt »Vorgaben« mit Verweis je Punkt (Datei und Abschnitt, ADR-Nummer, Entscheidungs-ID) an den Anfang der Spec. `brainstorming` fragt danach nur, was die Vorgaben nicht entscheiden; was eine Quelle ausdrücklich offen lässt, wird eine Rückfrage, keine Vorgabe.
+- **Vorgaben vor dem Brainstorming:** Bevor `brainstorming` die erste Frage stellt, sammelt die `spec`-Session die bindenden Vorgaben für das Issue aus den Quellen nach §2.10.4 und stellt sie als Abschnitt »Vorgaben« (englisch »Constraints«) mit Verweis je Punkt (Datei und Abschnitt, ADR-Nummer, Entscheidungs-ID) an den Anfang der Spec. `brainstorming` fragt danach nur, was die Vorgaben nicht entscheiden; was eine Quelle ausdrücklich offen lässt, wird eine Rückfrage, keine Vorgabe.
 - **Review-Unabhängigkeit:** Der Reviewer ist eine eigene Identität in einer frischen Session, wahlweise mit einem anderen Modell als der Build. Er sieht Spec, Plan und Diff, aber nicht den Verlauf der Build-Session. Er prüft auch die Belege der »Vorgaben« und jeder Vorab-Entscheidung (§2.10.4) und bei Proposal-Bezug, ob das nachgezogene Ist dem Diff entspricht (§2.5.7); ein Beleg, der die Antwort nicht trägt, ist ein Befund wie ein Fehler im Code.
 - **Review-Schleife:** Erreicht `round` den Wert `limits.review_rounds`, eskaliert die Backstube statt eines weiteren Builds (§2.7.4).
 - **Plan-Gate:** Ist das Gate aktiv, stellt die `plan`-Session am Ende die Frage »Plan freigeben?« mit den Optionen Freigeben, Überarbeiten (mit Hinweis) und Abbrechen. Bei einem Plansatz gilt die Freigabe für den ganzen Satz, nicht je Plan. Das Gate ist eine gewöhnliche Entscheidung an den Menschen (§2.10.1, §3.8). Unabhängig davon braucht jeder Plansatz per Default eine Freigabe (`gates.split`, §2.5.5).
@@ -969,7 +969,7 @@ Viele Fragen eines Agents hat das Projekt längst beantwortet: in einer menschli
 5. Spec und Plan im Branch, Kontextdateien und README, Konventionen im Code.
 6. Das Arbeits-Issue samt Kommentaren.
 
-Die Ablage folgt dem Layout des Projekt-Harness (`docs/proposals/` mit Index, `docs/adr/`, `docs/masterplan/`, `ROADMAP.md`); ein Repo mit anderer Ablage nennt sie unter `repos.<name>.sources` (§2.3.5). Fehlt ein Harness, bleiben die Quellen 1, 5 und 6. Die Reihenfolge ist eine Suchreihenfolge, keine Vorrangregel: Widersprechen sich zwei bindende Quellen (1 bis 4), wählt die Vorab-Klärung nicht aus, sie eskaliert.
+Die Ablage folgt dem Layout des Projekt-Harness (`docs/proposals/` mit Index, `docs/adr/`, `docs/masterplan/`, `ROADMAP.md`); ein Repo mit anderer Ablage nennt sie unter `repos.<name>.sources` (§2.3.5); in die Session gelangt diese Angabe noch nicht (§4.1, »`sources` in der Session«). Fehlt ein Harness, bleiben die Quellen 1, 5 und 6. Die Reihenfolge ist eine Suchreihenfolge, keine Vorrangregel: Widersprechen sich zwei bindende Quellen (1 bis 4), wählt die Vorab-Klärung nicht aus, sie eskaliert.
 
 **Vorab entschieden** ist eine Frage nur, wenn die Antwort zwingend aus einer Quelle folgt und sich belegen lässt: Datei und Abschnitt, ADR-Nummer oder Entscheidungs-ID. »Naheliegend« oder »so macht es der Code meistens« reicht nicht. Eine selbst gemeldete Konfidenz des Modells ist als Schwelle schwach; die Regeln hier tragen die Last, die Konfidenz ist höchstens ein zusätzlicher Filter.
 
@@ -983,7 +983,7 @@ Die Ablage folgt dem Layout des Projekt-Harness (`docs/proposals/` mit Index, `d
 
 Eskaliert eine Frage wegen Scope, Schnittstellen und Formaten oder Sicherheit, Lizenzen und Kosten, setzt, wer eskaliert (Worker oder Triage), zusätzlich `backstube.merge: manual` am Arbeits-Issue.
 
-**Festhalten und widersprechen.** Der Worker schreibt jede Vorab-Entscheidung als Block »Vorab entschieden« mit Frage, Antwort und Beleg in den Ergebnis-Kommentar, in der Phase `spec` zusätzlich als »Vorgaben« in die Spec; das Review prüft die Belege (§2.5.2). Wer einer Vorab-Entscheidung widerspricht, legt eine `kind: decision` im Projekt an. Sie ist Quelle 1 und gilt ab der nächsten Phase; ist die Arbeit darauf schon gebaut, setzt `backe loop kick <id> --phase <p>` sie zurück.
+**Festhalten und widersprechen.** Der Worker schreibt jede Vorab-Entscheidung als Block »Vorab entschieden« mit Frage, Antwort und Beleg in den Ergebnis-Kommentar, in der Phase `spec` zusätzlich als »Vorgaben« (englisch »Constraints«) an den Anfang der Spec, mit Beleg je Punkt; das Review prüft die Belege (§2.5.2). Wer einer Vorab-Entscheidung widerspricht, legt eine `kind: decision` im Projekt an. Sie ist Quelle 1 und gilt ab der nächsten Phase; ist die Arbeit darauf schon gebaut, setzt `backe loop kick <id> --phase <p>` sie zurück.
 
 ### 2.11 Harness-Runtime
 
@@ -1247,6 +1247,7 @@ Damit ist `questions.via: "backlog"` der Default und der einzige gebaute Kanal: 
 - **Kontext aus zusätzlichen Verzeichnissen:** Ob und welche Kontextdateien, Skills und MCP-Konfigurationen ein Harness aus `--add-dir` bzw. dem ACP-Gegenstück lädt, ist zu prüfen. Bis dahin gelten weitere Repos nur als lesbarer Code, nicht als Kontext.
 - **Vorgabe für `gates.paths`:** Vorschlag ist eine leere Vorgabe mit der Beispielliste aus §2.3.5 in der Doku, weil sichere Pfade repo-spezifisch sind. Kipp-Punkt: Im Betrieb landet eine Migration oder eine Dependency-Änderung ohne Freigabe im Ziel-Branch.
 - **Startwert für `limits.plan_tasks`:** Vorschlag 15 Tasks je Plan. Kipp-Punkt: Build-Sessions erreichen regelmäßig `phase_timeout_min` oder die Grenze ihres Kontexts, bevor ein Plan fertig ist (dann senken), oder Plansätze zerfallen in Teile, die einzeln nichts Vorzeigbares liefern (dann anheben).
+- **`sources` in der Session:** Die Ablage aus `repos.<name>.sources` (§2.3.5, §2.10.4) erreicht die Session noch nicht, denn der Worker sieht die Host-Config nicht. Vorschlag: Der Start-Prompt (§2.8) nennt sie. Kipp-Punkt: Ein Repo mit anderer Ablage als dem Layout des Projekt-Harness wird mit der Backstube benutzt.
 - **Modell je Phase** (etwa das stärkste Modell für `spec` und `review`, ein schnelleres für `build`): nur Konfiguration, entschieden wird nach Messung im Betrieb.
 - **Bremse bei systemischen Harness-Fehlern.** Fällt ein Harness als Ganzes aus (Start scheitert, Anmeldung abgelaufen, Nutzungslimit erreicht), bucht die Backstube heute Fehlversuch um Fehlversuch auf Issue um Issue, bis jedes eskaliert. Vorschlag: Enden N Sessions eines Harness in Folge, ohne dass ein einziger Prompt-Turn abgeschlossen wurde, pausiert die Backstube den Dispatch (in `kv`, wie `backe loop pause`, §2.6.5) und meldet das (§2.3.4), statt weitere Fehlversuche zu buchen. Kipp-Punkt: Ein Ausfall macht zum ersten Mal mehr als zwei Issues zu Eskalationen.
 
