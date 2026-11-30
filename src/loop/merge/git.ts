@@ -140,25 +140,46 @@ export async function applyIssue(i: {
 }
 
 /**
- * Commit-Message eines Revert-Jobs (backstube.md §2.6.5, »Rückgängig«): die Form von `git revert`
- * mit geraden Anführungszeichen, dazu der Trailer `Backe-Revert`; locale-unabhängig.
+ * Ergebnis von `applyRevert`: wie `Applied`, dazu `unrevertable`, wenn `sha` kein Commit mit genau
+ * einem Elternteil ist (ein Merge-Commit, ein unbekanntes Objekt); dann bleibt der Worktree
+ * unberührt. `reason` ist die erste Zeile von Git bzw. die Zahl der Eltern.
  */
-export function revertMessage(m: { title: string; sha: string; issue: string }): string {
-  return `Revert "${m.title}"\n\nThis reverts commit ${m.sha}.\n\nBacke-Revert: ${m.issue}\n`;
+export type RevertApplied = Applied | { ok: false; unrevertable: string };
+
+/** Eltern von `sha` (`git rev-list --parents -n1`); ein unbekanntes Objekt: die Meldung von Git. */
+export async function commitParents(
+  clone: string,
+  sha: string,
+): Promise<{ parents: string[] } | { error: string }> {
+  const r = await git(['rev-list', '--parents', '-n1', sha, '--'], {
+    cwd: clone,
+    okExitCodes: [128],
+  });
+  if (r.exitCode !== 0) {
+    return { error: r.stderr.split('\n').find((l) => l.trim() !== '') ?? `exit ${r.exitCode}` };
+  }
+  const [, ...parents] = r.stdout.trim().split(' ');
+  return { parents };
 }
 
 /**
  * Macht `sha` im Merge-Worktree rückgängig (backstube.md §2.6.5, »Rückgängig«): `revert
  * --no-commit` und ein Commit mit `message`. Konflikt: Worktree danach sauber. Fehlen die
- * Änderungen von `sha` in der Spitze schon, ist das Ergebnis `empty`, ohne leeren Commit.
+ * Änderungen von `sha` in der Spitze schon, ist das Ergebnis `empty`, ohne leeren Commit. Nur ein
+ * Commit mit genau einem Elternteil lässt sich so rückgängig machen; sonst `unrevertable`.
  */
 export async function applyRevert(i: {
   worktree: string;
   sha: string;
   message: string;
   author: GitAuthor;
-}): Promise<Applied> {
+}): Promise<RevertApplied> {
   const { worktree, author } = i;
+  const parents = await commitParents(worktree, i.sha);
+  if ('error' in parents) return { ok: false, unrevertable: parents.error };
+  if (parents.parents.length !== 1) {
+    return { ok: false, unrevertable: `${parents.parents.length} parents` };
+  }
   const base = await headSha(worktree);
   const r = await git([...identity(author), 'revert', '--no-commit', i.sha], {
     cwd: worktree,

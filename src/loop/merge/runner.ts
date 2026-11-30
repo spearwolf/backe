@@ -37,6 +37,8 @@ import {
   revertedComment,
   revertFailedText,
   revertPushRejectedReason,
+  revertReopenedReason,
+  revertUnrevertableReason,
   revertVerifyReason,
 } from '../backlog-texts.ts';
 import {
@@ -76,9 +78,10 @@ import {
   findTrailer,
   type GitAuthor,
   publish,
-  revertMessage,
+  type RevertApplied,
   targetCheckedOut,
 } from './git.ts';
+import { revertMessage } from './revert-message.ts';
 import { mergeEnv, runVerify, type Timers, type VerifyResult } from './verify.ts';
 import { mergeWorktreePath, prepareIfChanged, resetMergeWorktree } from './worktree.ts';
 
@@ -128,7 +131,9 @@ type Run = {
 export async function runMergeJob(job: MergeJobRow, deps: JobDeps): Promise<JobOutcome> {
   const r = await setup(job, deps);
   if ('hold' in r) {
-    if (job.kind === 'revert') return revertFailed(job, deps, holdText(r.hold), 'conflict');
+    if (job.kind === 'revert') {
+      return revertFailed(job, deps, holdText(r.hold), 'conflict', r.target);
+    }
     return held(job, deps, holdText(r.hold));
   }
   for (;;) {
@@ -138,12 +143,18 @@ export async function runMergeJob(job: MergeJobRow, deps: JobDeps): Promise<JobO
 }
 
 /** Repo, Ziel, Merge-Worktree und Autor; fehlen `verify` oder `default_ref`, ein Hindernis. */
-async function setup(job: MergeJobRow, deps: JobDeps): Promise<Run | { hold: HoldReason }> {
+async function setup(
+  job: MergeJobRow,
+  deps: JobDeps,
+): Promise<Run | { hold: HoldReason; target?: string }> {
   const ctx = await deps.as('backstube');
   const repo = await locateRepo(ctx, job.repo);
   const settings = deps.cfg.repos[job.repo];
   const verify = settings?.verify ?? [];
-  if (verify.length === 0) return { hold: { code: 'verify_missing', detail: { repo: job.repo } } };
+  if (verify.length === 0) {
+    const hold: HoldReason = { code: 'verify_missing', detail: { repo: job.repo } };
+    return repo.defaultRef === undefined ? { hold } : { hold, target: repo.defaultRef };
+  }
   if (repo.defaultRef === undefined) {
     return { hold: { code: 'target_missing', detail: { repo: job.repo } } };
   }
@@ -293,6 +304,7 @@ async function advances(r: Run, baseSha: string, newSha: string): Promise<boolea
 
 type Based =
   | { published: string }
+  | { reopened: string }
   | { checkedOut: string }
   | { base: Base; baseSha: string; recreated: boolean };
 
@@ -313,6 +325,12 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
       const sha = await findTrailer(r.clone, base.ref, trailer, r.id, since);
       if (sha !== undefined) return { published: sha };
     }
+    // Ein Revert gilt einem erledigten Issue; hat der Mensch es inzwischen selbst geöffnet, baut
+    // womöglich schon ein Slot daran, und der Revert nähme ihm den Boden (`backstube.md §2.6.5`).
+    if (revert) {
+      const { state } = await readIssue(deps, r.id);
+      if (state !== 'done') return { reopened: state };
+    }
     if (base.remote === undefined) {
       const at = await targetCheckedOut(r.clone, r.target);
       if (at !== undefined) return { checkedOut: at };
@@ -331,6 +349,7 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     return { base, baseSha, recreated };
   });
   if ('published' in based) return finish(r, based.published, undefined);
+  if ('reopened' in based) return stopRevert(r, revertReopenedReason(based.reopened));
   if ('checkedOut' in based) {
     if (revert) return stopRevert(r, revertCheckedOutReason(r.target, based.checkedOut));
     return held(r.job, deps, mergeCheckedOutText(r.target, based.checkedOut));
@@ -343,6 +362,9 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   if (deps.signal.aborted) return pend(r);
   step(r, 'apply');
   const applied = revert ? await revertApply(r) : await issueApply(r, baseSha);
+  if ('unrevertable' in applied) {
+    return stopRevert(r, revertUnrevertableReason(applied.unrevertable));
+  }
   if ('empty' in applied) {
     if (revert) return stopRevert(r, revertEmptyReason());
     return held(r.job, deps, mergeEmptyBranchText(r.job.branch, r.target));
@@ -470,7 +492,7 @@ function issueApply(r: Run, baseSha: string): Promise<Applied | { empty: true }>
 }
 
 /** Schritt 2 eines Revert-Jobs: `git revert --no-commit <squash>` und der Commit mit Trailer. */
-function revertApply(r: Run): Promise<Applied> {
+function revertApply(r: Run): Promise<RevertApplied> {
   return journal(r, 'git.revert', () =>
     applyRevert({
       worktree: r.worktree,
@@ -598,31 +620,46 @@ async function verifyFailed(r: Run, v: Extract<VerifyResult, { ok: false }>): Pr
  * Batch), schreibt der Batch nichts mehr. `failures` des Issues bleiben. Bei einem Revert-Job ist
  * der Batch der Reopen-Batch (`reopenOps`); das Abräumen löscht dann einen noch stehenden Branch
  * `backstube/<id>`, damit ein späterer Build von einem frischen Branch ausgeht und die
- * Wiederaufnahme nicht den alten Commit findet.
+ * Wiederaufnahme nicht den alten Commit findet, aber nur nach dem eigenen Reopen (`ownReopen`).
  */
 async function finish(r: Run, sha: string, verify: number | undefined): Promise<JobOutcome> {
   const { deps } = r;
   step(r, 'finish', { new_sha: sha });
   const verified = verify === undefined ? {} : { verify };
   const revert = r.job.kind === 'revert';
+  let cleanup = true;
   await journal(
     r,
     'backe.batch',
     async () => {
-      await writeIssue(deps, { issue: r.id }, (issue) =>
-        revert
-          ? reopenOps(issue, revertedComment({ sha, target: r.target, ...verified }))
-          : mergedOps(r, issue, sha, mergedComment({ sha, target: r.target, ...verified })),
-      );
+      await writeIssue(deps, { issue: r.id }, (issue) => {
+        if (!revert) {
+          return mergedOps(r, issue, sha, mergedComment({ sha, target: r.target, ...verified }));
+        }
+        const ops = reopenOps(issue, revertedComment({ sha, target: r.target, ...verified }));
+        cleanup = ops.length > 0 || ownReopen(issue);
+        return ops;
+      });
       return revert ? { reverted: sha } : { merged: sha };
     },
     { new_sha: sha },
   );
-  await journal(r, 'cleanup', async () => ({ branches: await deps.workdirs.cleanup(r.id) }), {
-    issue: r.id,
-  });
+  if (cleanup) {
+    await journal(r, 'cleanup', async () => ({ branches: await deps.workdirs.cleanup(r.id) }), {
+      issue: r.id,
+    });
+  }
   end(r, 'merged', { new_sha: sha });
   return { status: 'merged', newSha: sha };
+}
+
+/**
+ * Steht das Issue so da, wie der eigene Reopen-Batch es hinterlässt (`on_hold` ohne
+ * `backstube.phase`)? Dann war es ein Abbruch nach dem Batch, und das Abräumen holt nach. Sonst hat
+ * der Mensch es geöffnet, und Worktree und Branch gehören womöglich schon einem neuen Build.
+ */
+function ownReopen(issue: Issue): boolean {
+  return issue.state === 'on_hold' && backstubeView(issue).phase === undefined;
 }
 
 /** Der Abschluss-Batch eines Issue-Jobs; steht das Issue schon auf `done`, nichts. */

@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { type MergeFixture, mergeFixture } from '../../test/helpers/loop.ts';
 import { BackeError } from '../core/errors.ts';
 import { listIssueComments } from '../services/comments.ts';
-import { linkIssue, moveIssue, unlinkIssue } from '../services/issues.ts';
+import { editIssue, linkIssue, moveIssue, reopenIssue, unlinkIssue } from '../services/issues.ts';
 import { LoopConfigSchema } from './config.ts';
 import { listFailures, listMergeJobs, type MergeJobRow, updateMergeJob } from './db/tables.ts';
 import { planOnce } from './engine.ts';
@@ -68,6 +68,16 @@ const revertCommits = async (f: MergeFixture, from: string, id: string) =>
   )
     .split('\n')
     .filter((v) => v.trim() === id).length;
+
+/** `main` des Clones bekommt einen Merge-Commit (`--no-ff`) mit `file`, gepusht; liefert ihn. */
+async function mergeCommit(f: MergeFixture, file: string): Promise<string> {
+  await f.git(f.clone, 'checkout', '-q', '-b', `side-${file}`);
+  await f.humanCommit(file);
+  await f.git(f.clone, 'checkout', '-q', 'main');
+  await f.git(f.clone, 'merge', '-q', '--no-ff', '-m', `merge ${file}`, `side-${file}`);
+  await f.git(f.clone, 'push', '-q', 'origin', 'main');
+  return f.git(f.clone, 'rev-parse', 'HEAD');
+}
 
 /**
  * Merged das Issue der Fixture über die Queue; liefert den Squash-Commit. Der Mensch holt `main`
@@ -238,7 +248,127 @@ describe('requestRevert refusals', () => {
   });
 });
 
+describe('requestRevert: only single squash commits', () => {
+  test('a merge strategy other than squash: validation, nothing enqueued', async () => {
+    const f = await mergeFixture();
+    await merged(f);
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(f.paths.config, JSON.stringify({ ...raw, merge: { strategy: 'merge' } }));
+
+    const err = await request(f, f.id).catch((e: unknown) => e);
+
+    expect(err).toMatchObject({ code: 'validation' });
+    expect((err as BackeError).message).toContain('squash');
+    expect(revertJobs(f)).toEqual([]);
+  });
+
+  test('a linked merge commit (two parents): validation naming the commit', async () => {
+    const f = await mergeFixture();
+    await merged(f);
+    const merge = await mergeCommit(f, 'side.txt');
+    const owner = await f.b.context();
+    await unlinkIssue(owner, f.id, 'webapp');
+    await linkIssue(owner, f.id, `webapp@${merge}`);
+    await f.refresh();
+
+    const err = await request(f, f.id).catch((e: unknown) => e);
+
+    expect(err).toMatchObject({ code: 'validation' });
+    expect((err as BackeError).message).toContain(merge);
+    expect((err as BackeError).message).toContain('2 parents');
+    expect(revertJobs(f)).toEqual([]);
+  });
+
+  test('a done dependent without a commit in the target: validation naming it, with a hint', async () => {
+    const f = await mergeFixture();
+    await merged(f);
+    const dep = await f.issue({ title: 'Dep', state: 'backlog', repos: ['webapp'], deps: [f.id] });
+    await moveIssue(await f.b.context(), dep, { to: 'done' });
+    await f.refresh();
+
+    const err = await request(f, f.id, true).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(BackeError);
+    expect(err).toMatchObject({ code: 'validation', details: { dependent: dep } });
+    expect((err as BackeError).message).toContain(dep);
+    expect((err as BackeError).hint).toContain(`backe issue update ${dep} --rm-dep`);
+    expect(revertJobs(f)).toEqual([]);
+  });
+});
+
 describe('revert job', () => {
+  test('a merge commit in branch (not revertable): conflict with a comment, nothing thrown, issue done', async () => {
+    const f = await mergeFixture();
+    await merged(f);
+    await request(f, f.id);
+    const merge = await mergeCommit(f, 'side.txt');
+    const job = revertJobs(f)[0] as MergeJobRow;
+    updateMergeJob(f.db, job.id, { branch: merge });
+    const before = await tipOf(f);
+
+    expect(await run(f, jobRow(f, job.id))).toEqual({ status: 'conflict' });
+
+    expect(await tipOf(f)).toBe(before);
+    expect(await commentsOf(f)).toContain('cannot be reverted as a single change (2 parents)');
+    await f.refresh();
+    expect((await f.read(f.id)).state).toBe('done');
+  });
+
+  test('reopened by the human before the revert ran: conflict with a comment, nothing applied', async () => {
+    const f = await mergeFixture();
+    await merged(f);
+    await request(f, f.id);
+    await reopenIssue(await f.b.context(), f.id);
+    await f.refresh();
+    const before = await tipOf(f);
+
+    expect(await run(f, revertJobs(f)[0] as MergeJobRow)).toEqual({ status: 'conflict' });
+
+    expect(await tipOf(f)).toBe(before);
+    expect(await commentsOf(f)).toContain('no longer done (now backlog)');
+    await f.refresh();
+    expect((await f.read(f.id)).state).toBe('backlog');
+  });
+
+  test('reopened by the human after publishing: the batch writes nothing and the new branch stays', async () => {
+    const f = await mergeFixture();
+    const squash = await merged(f);
+    await request(f, f.id);
+    const job = revertJobs(f)[0] as MergeJobRow;
+    await expect(run(f, job, crashAt('published'))).rejects.toThrow('crash');
+    updateMergeJob(f.db, job.id, { status: 'pending', step: null });
+    await reopenIssue(await f.b.context(), f.id, { to: 'in_progress' });
+    await f.refresh();
+    // Ein Slot baut schon neu: sein Branch darf nicht verschwinden.
+    await f.git(f.clone, 'branch', `backstube/${f.id}`, squash);
+
+    const out = await run(f, jobRow(f, job.id));
+
+    expect(out.status).toBe('merged');
+    await f.refresh();
+    expect((await f.read(f.id)).state).toBe('in_progress');
+    expect(await f.git(f.clone, 'branch', '--list', `backstube/${f.id}`)).not.toBe('');
+  });
+
+  test('own reopen batch written, crash before cleanup: the next run cleans up the leftover branch', async () => {
+    const f = await mergeFixture();
+    const squash = await merged(f);
+    await request(f, f.id);
+    const job = revertJobs(f)[0] as MergeJobRow;
+    await expect(run(f, job, crashAt('published'))).rejects.toThrow('crash');
+    updateMergeJob(f.db, job.id, { status: 'pending', step: null });
+    // Der Stand nach dem eigenen Reopen-Batch: on_hold, ohne backstube.phase.
+    const owner = await f.b.context();
+    await reopenIssue(owner, f.id);
+    await moveIssue(owner, f.id, { to: 'on_hold' });
+    await editIssue(owner, f.id, { unsetProps: ['backstube.phase'] });
+    await f.refresh();
+    await f.git(f.clone, 'branch', `backstube/${f.id}`, squash);
+
+    expect((await run(f, jobRow(f, job.id))).status).toBe('merged');
+
+    expect(await f.git(f.clone, 'branch', '--list', `backstube/${f.id}`)).toBe('');
+  });
   test('conflict: the issue stays done with a comment, status conflict, no failures, no integrate', async () => {
     const f = await mergeFixture({ assignee: 'bs-w1' });
     const squash = await merged(f);

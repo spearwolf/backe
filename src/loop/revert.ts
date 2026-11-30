@@ -16,7 +16,7 @@ import { openStateDb } from './db/open.ts';
 import { insertMergeJob, kvSet, listMergeJobs, OPEN_JOB, RECONSTRUCT_KEY } from './db/tables.ts';
 import { roleContexts } from './engine.ts';
 import { mainRepoRef } from './issue-view.ts';
-import { findTrailer } from './merge/git.ts';
+import { commitParents, findTrailer } from './merge/git.ts';
 import { loopPaths } from './paths.ts';
 import { m } from './revert.messages.ts';
 import { resolveBase } from './worktree.ts';
@@ -45,8 +45,10 @@ type Squash = { issue: string; repo: string; sha: string; clone: string };
  * es ohne `cascade` nur `{ dependents }` und schreibt nichts; mit `cascade` einen Job je Issue,
  * jüngster Merge zuerst (die Abhängigen vor dem Issue, auf dem sie aufbauen).
  *
- * Abgewiesen mit `validation`, bevor etwas geschrieben wird: ein Issue, das nicht `done` ist, ohne
- * Repo, in einem Repo ohne `verify` oder `default_ref`, oder ohne Squash-Commit im Ziel. Der
+ * Abgewiesen mit `validation`, bevor etwas geschrieben wird: `merge.strategy` nicht `squash`, ein
+ * Issue, das nicht `done` ist, ohne Repo, in einem Repo ohne `verify` oder `default_ref`, ohne
+ * Squash-Commit im Ziel oder mit einem Commit, der nicht genau einen Elternteil hat. Scheitert ein
+ * Abhängiger daran, nennt die Meldung ihn. Der
  * Squash-Commit kommt aus `repos` (`<repo>@<sha>`, beim Merge geschrieben), sonst über den Trailer
  * `Backe-Issue` im Ziel-Branch. Ein schon offener Revert-Job eines Issues wird wiederverwendet.
  * Gelesen wird als `backstube`; eine fehlende `state.db` entsteht wie bei `setPaused` samt
@@ -57,6 +59,12 @@ export async function requestRevert(input: RevertInput): Promise<RevertResult> {
   const cfg = await readLoopConfig(paths.config);
   if (cfg === undefined) {
     throw new BackeError('not_found', m.noConfig(input.backlog), { hint: m.noConfigHint });
+  }
+  // Nur ein Squash-Merge ist ein einzelner Commit, den `git revert` ganz zurücknimmt.
+  if (cfg.merge.strategy !== 'squash') {
+    throw new BackeError('validation', m.notSquash(cfg.merge.strategy), {
+      hint: m.notSquashHint,
+    });
   }
   const as = input.as ?? roleContexts(input.homes, input.env, input.backlog);
   const ctx = await as('backstube');
@@ -74,7 +82,19 @@ export async function requestRevert(input: RevertInput): Promise<RevertResult> {
 
   const squashes: Squash[] = [];
   for (const id of dependentsFirst([input.issue, ...dependents], all)) {
-    squashes.push(await squashOf(ctx, cfg.repos, all.get(id) as Issue));
+    try {
+      squashes.push(await squashOf(ctx, cfg.repos, all.get(id) as Issue));
+    } catch (error) {
+      // Ein Abhängiger, der sich nicht rückgängig machen lässt, hält die ganze Kaskade an; die
+      // Meldung nennt ihn, damit der Mensch die Abhängigkeit löst oder ihn von Hand revertiert.
+      if (id === input.issue || !(error instanceof BackeError) || error.code !== 'validation') {
+        throw error;
+      }
+      throw new BackeError('validation', m.dependentBlocked(id, error.message), {
+        hint: m.dependentBlockedHint(id),
+        details: { dependent: id },
+      });
+    }
   }
   const ordered = await newestFirst(squashes);
 
@@ -175,16 +195,26 @@ async function squashOf(
     .map((entry) => parseRepoRef(entry))
     .filter((r) => r.name === name && r.ref !== undefined && COMMIT.test(r.ref))
     .map((r) => r.ref as string);
-  for (const sha of linked) {
-    if (await contains(repo.path, base.ref, sha)) {
-      return { issue: id, repo: name, sha, clone: repo.path };
+  let sha: string | undefined;
+  for (const candidate of linked) {
+    if (await contains(repo.path, base.ref, candidate)) {
+      sha = candidate;
+      break;
     }
   }
-  const found = await findTrailer(repo.path, base.ref, 'Backe-Issue', id);
-  if (found === undefined) {
+  sha ??= await findTrailer(repo.path, base.ref, 'Backe-Issue', id);
+  if (sha === undefined) {
     throw new BackeError('validation', m.noSquash(id, name, repo.defaultRef));
   }
-  return { issue: id, repo: name, sha: found, clone: repo.path };
+  const parents = await commitParents(repo.path, sha);
+  const count = 'parents' in parents ? parents.parents.length : 0;
+  if (count !== 1) {
+    const detail = 'error' in parents ? parents.error : `${count} parents`;
+    throw new BackeError('validation', m.notSingleCommit(id, sha, detail), {
+      hint: m.notSingleCommitHint,
+    });
+  }
+  return { issue: id, repo: name, sha, clone: repo.path };
 }
 
 /**

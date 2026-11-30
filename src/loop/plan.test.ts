@@ -1043,6 +1043,7 @@ describe('counters ignore runs that never started', () => {
 describe('3.3 merge queues', () => {
   const C = 'bck-0000c';
   const D = 'bck-00d01';
+  const E = 'bck-0000e';
   /** Ein Issue in Phase `merge`, gehalten von `bs-w1`, im Repo `repo`. */
   const merging = (
     id: string,
@@ -1307,23 +1308,29 @@ describe('3.3 merge queues', () => {
       },
     ],
     [
-      'a running revert job of a cancelled, skipped or gone issue: abort_job',
+      'a running revert job of a cancelled, reopened (backlog, in_progress), skipped or gone issue: abort_job',
       {
         issues: [
           merging(A, 'webapp', {}, { state: 'cancelled' }),
           merging(B, 'api', { skip: true }, { state: 'done' }),
+          merging(D, 'docs', {}, { state: 'backlog' }),
+          merging(E, 'web', {}, { state: 'in_progress' }),
         ],
         jobs: [
           { ...revertJob(1, A, 'webapp'), status: 'running' },
           { ...revertJob(2, B, 'api'), status: 'running' },
           { ...revertJob(3, C, 'lib'), status: 'running' },
+          { ...revertJob(4, D, 'docs'), status: 'running' },
+          { ...revertJob(5, E, 'web'), status: 'running' },
         ],
-        active: [1, 2, 3],
-        concurrency: 3,
+        active: [1, 2, 3, 4, 5],
+        concurrency: 5,
         expected: [
           { rule: '2.1', kind: 'abort_job', job: 1, issue: A },
           { rule: '2.1', kind: 'abort_job', job: 2, issue: B },
           { rule: '2.1', kind: 'abort_job', job: 3, issue: C },
+          { rule: '2.1', kind: 'abort_job', job: 4, issue: D },
+          { rule: '2.1', kind: 'abort_job', job: 5, issue: E },
         ],
       },
     ],

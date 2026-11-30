@@ -13,6 +13,16 @@ export const m = catalog({
     noTarget: (repo: string) => `Repository ${repo} has no default_ref; there is no target branch`,
     noSquash: (id: string, repo: string, ref: string) =>
       `No commit of issue ${id} found on ${ref} of repository ${repo} (neither in repos nor by its Backe-Issue trailer)`,
+    notSquash: (strategy: string) =>
+      `merge.strategy is ${strategy}; backe loop revert only reverts issues merged with squash`,
+    notSquashHint: 'Revert the commits of the issue by hand',
+    notSingleCommit: (id: string, sha: string, detail: string) =>
+      `Commit ${sha} of issue ${id} is not a single change (${detail}); only squash merges are revertable`,
+    notSingleCommitHint: 'Revert the merge by hand',
+    dependentBlocked: (dep: string, reason: string) =>
+      `The done dependent ${dep} cannot be reverted: ${reason}`,
+    dependentBlockedHint: (dep: string) =>
+      `Remove the dependency from depends_on of ${dep} (\`backe issue update ${dep} --rm-dep <id>\`) or revert ${dep} by hand`,
   },
   de: {
     noConfig: (backlog: string) =>
@@ -28,5 +38,15 @@ export const m = catalog({
       `Das Repo ${repo} hat keinen default_ref und damit keinen Ziel-Branch`,
     noSquash: (id: string, repo: string, ref: string) =>
       `Kein Commit des Issues ${id} auf ${ref} im Repo ${repo} gefunden (weder in repos noch über seinen Trailer Backe-Issue)`,
+    notSquash: (strategy: string) =>
+      `merge.strategy ist ${strategy}; backe loop revert macht nur mit squash gemergte Issues rückgängig`,
+    notSquashHint: 'Die Commits des Issues von Hand rückgängig machen',
+    notSingleCommit: (id: string, sha: string, detail: string) =>
+      `Commit ${sha} des Issues ${id} ist keine einzelne Änderung (${detail}); rückgängig machen lassen sich nur Squash-Merges`,
+    notSingleCommitHint: 'Den Merge von Hand rückgängig machen',
+    dependentBlocked: (dep: string, reason: string) =>
+      `Das erledigte abhängige Issue ${dep} lässt sich nicht rückgängig machen: ${reason}`,
+    dependentBlockedHint: (dep: string) =>
+      `Die Abhängigkeit aus depends_on von ${dep} entfernen (\`backe issue update ${dep} --rm-dep <id>\`) oder ${dep} von Hand rückgängig machen`,
   },
 });

@@ -200,3 +200,11 @@ export function revertCheckedOutReason(target: string, path: string): string {
 export function revertPushRejectedReason(attempts: number): string {
   return `publishing was rejected ${attempts} times in a row (limits.push_retries)`;
 }
+
+export function revertReopenedReason(state: string): string {
+  return `the issue is no longer done (now ${state}); it was reopened before the revert ran`;
+}
+
+export function revertUnrevertableReason(detail: string): string {
+  return `the commit cannot be reverted as a single change (${detail}); only squash merges are revertable`;
+}
