@@ -1,7 +1,9 @@
 import fc from 'fast-check';
 import {
   arbPlanCase,
+  decision,
   held,
+  mergeJob,
   planConfig,
   planCtx,
   run,
@@ -10,7 +12,7 @@ import {
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { type MergeJobRow, OPEN_JOB, type RunRow } from './db/tables.ts';
+import { type MergeJobRow, type MergeJobStatus, OPEN_JOB, type RunRow } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
@@ -273,5 +275,135 @@ describe('mode repo property', () => {
       }),
       { numRuns: 500 },
     );
+  });
+});
+
+/**
+ * Merge-Queues (`backstube.md §2.9.3` Punkt 3.3): Issues in Phase `merge` ohne Sessions, je eins
+ * mit einem Job in einer von 2–3 Queues, `verify_concurrency` 1–3, Pause, `backstube.merge:
+ * manual` und Entscheidungen unter `merge_gate:<job>`. Die Eingabe hält ein, was die Engine
+ * garantiert: je Queue höchstens ein laufender Job, insgesamt höchstens `verify_concurrency`.
+ */
+const HALTED = ['blocked', 'on_hold', 'cancelled', 'rejected'] as const;
+const QUEUE_REPOS = ['webapp', 'api', 'lib'];
+
+const arbQueueCase = fc
+  .record({
+    repos: fc.integer({ min: 2, max: 3 }),
+    concurrency: fc.oneof(
+      { weight: 1, arbitrary: fc.constant(1) },
+      { weight: 3, arbitrary: fc.integer({ min: 2, max: 3 }) },
+    ),
+    paused: fc.oneof(
+      { weight: 6, arbitrary: fc.constant({ all: false, repos: [] as string[] }) },
+      { weight: 1, arbitrary: fc.constant({ all: true, repos: [] as string[] }) },
+      {
+        weight: 1,
+        arbitrary: fc.subarray(QUEUE_REPOS, { minLength: 1 }).map((repos) => ({
+          all: false,
+          repos,
+        })),
+      },
+    ),
+    jobs: fc.array(
+      fc.record({
+        repo: fc.integer({ min: 0, max: 2 }),
+        status: fc.oneof(
+          { weight: 6, arbitrary: fc.constant<MergeJobStatus>('pending') },
+          { weight: 1, arbitrary: fc.constant<MergeJobStatus>('running') },
+          { weight: 2, arbitrary: fc.constant<MergeJobStatus>('gated') },
+        ),
+        /** Läuft der Strang noch? Ohne stellt Regel 2.9 den Job zurück. */
+        live: fc.integer({ min: 0, max: 4 }).map((n) => n !== 0),
+        state: fc.oneof(
+          { weight: 6, arbitrary: fc.constant<string>('review') },
+          { weight: 1, arbitrary: fc.constant<string>('in_progress') },
+          { weight: 1, arbitrary: fc.constantFrom<string>(...HALTED) },
+        ),
+        skip: fc.integer({ min: 0, max: 9 }).map((n) => n === 0),
+        gone: fc.integer({ min: 0, max: 9 }).map((n) => n === 0),
+        manual: fc.integer({ min: 0, max: 3 }).map((n) => n === 0),
+        gate: fc.option(fc.constantFrom<'open' | 'merge' | 'hold'>('open', 'merge', 'hold'), {
+          nil: undefined,
+        }),
+      }),
+      { minLength: 1, maxLength: 10 },
+    ),
+  })
+  .map(({ repos, concurrency, paused, jobs: specs }) => {
+    const cfg = planConfig({ limits: { verify_concurrency: concurrency } });
+    const issues: Issue[] = [];
+    const mergeJobs: MergeJobRow[] = [];
+    const activeJobs: number[] = [];
+    const gates: Record<number, Issue> = {};
+    const runningIn = new Set<string>();
+    specs.forEach((spec, n) => {
+      const id = `bck-q${String(n).padStart(4, '0')}`;
+      const repo = QUEUE_REPOS[spec.repo % repos] as string;
+      let status = spec.status;
+      if (status === 'running' && (runningIn.has(repo) || runningIn.size >= concurrency)) {
+        status = 'pending';
+      }
+      if (status === 'running') runningIn.add(repo);
+      const job = n + 1;
+      mergeJobs.push(mergeJob(job, id, status, { repo }));
+      if (status === 'running' && spec.live) activeJobs.push(job);
+      if (spec.gate !== undefined)
+        gates[job] = decision(`bck-d${String(n).padStart(4, '0')}`, id, spec.gate);
+      if (spec.gone) return;
+      const bs: Record<string, string | boolean> = { phase: 'merge', repo };
+      if (spec.manual) bs.merge = 'manual';
+      if (spec.skip) bs.skip = true;
+      issues.push(held(id, bs, { state: spec.state as Issue['state'] }));
+    });
+    return { cfg, snapshot: snapshot({ issues, mergeJobs, activeJobs, gates, paused }) };
+  });
+
+describe('merge queue properties (backstube.md §2.9.3 Punkt 3.3, §2.12)', () => {
+  test('semaphor, one job per queue, no start for halted issues, FIFO among eligible jobs', () => {
+    let multi = 0;
+    fc.assert(
+      fc.property(arbQueueCase, ({ snapshot: s, cfg }) => {
+        const actions = planTick(s, planCtx(cfg));
+        const jobOf = (id: number) => s.mergeJobs.find((j) => j.id === id) as MergeJobRow;
+        const queue = (j: MergeJobRow) => `${j.repo} ${j.target}`;
+        const started = actions.flatMap((a) => (a.kind === 'start_job' ? [jobOf(a.job)] : []));
+        if (started.length >= 2) multi += 1;
+        const busy = s.mergeJobs.filter((j) => j.status === 'running' || s.activeJobs.has(j.id));
+
+        expect(busy.length + started.length).toBeLessThanOrEqual(cfg.limits.verify_concurrency);
+
+        const perQueue = new Map<string, number>();
+        for (const j of [...busy, ...started]) {
+          perQueue.set(queue(j), (perQueue.get(queue(j)) ?? 0) + 1);
+        }
+        for (const n of perQueue.values()) expect(n).toBeLessThanOrEqual(1);
+
+        const eligible = (j: MergeJobRow) => {
+          const issue = s.issues.get(j.issue_id);
+          return (
+            issue !== undefined &&
+            !(HALTED as readonly string[]).includes(issue.state) &&
+            !backstubeView(issue).skip
+          );
+        };
+        const ungated = actions.flatMap((a) => (a.kind === 'ungate_job' ? [jobOf(a.job)] : []));
+        for (const j of started) {
+          expect(j.status).toBe('pending');
+          expect(eligible(j)).toBe(true);
+          expect(s.paused.all || s.paused.repos.includes(j.repo)).toBe(false);
+          // FIFO: kein älterer startbarer Job derselben Queue wartet, keiner kehrt gerade zurück.
+          const older = s.mergeJobs.filter(
+            (o) => queue(o) === queue(j) && o.id < j.id && o.status === 'pending' && eligible(o),
+          );
+          expect(older).toEqual([]);
+          expect(ungated.filter((o) => queue(o) === queue(j) && o.id < j.id)).toEqual([]);
+        }
+      }),
+      { numRuns: 2000 },
+    );
+    // Gegen eine leere Aussage: Mehrere Starts in einem Tick müssen oft vorkommen (beobachtet
+    // 175–195 von 2000 Fällen; die Grenze liegt weit darunter, damit kein Seed sie reißt).
+    expect(multi).toBeGreaterThan(100);
   });
 });

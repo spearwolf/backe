@@ -37,7 +37,8 @@ function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
  *   Bei `backstube.merge: manual` ohne Freigabe für genau diesen Job folgt die Frage (`gate_job`),
  *   sonst der Start, solange laufende Jobs aller Queues plus Starts dieses Ticks unter
  *   `limits.verify_concurrency` bleiben. Plant eine frühere Regel schon etwas für sein Issue,
- *   wartet die Queue bis zum nächsten Tick, statt ihn zu überholen.
+ *   wartet die Queue bis zum nächsten Tick, statt ihn zu überholen; ebenso, wenn dieser Tick einen
+ *   älteren Job zurück auf `pending` stellt.
  */
 export const mergeQueues: Rule = (s, p) => {
   const out: Action[] = [];
@@ -53,6 +54,8 @@ export const mergeQueues: Rule = (s, p) => {
     if (s.paused.all || s.paused.repos.includes(repo)) continue;
     if (jobs.some((j) => occupies(s, j))) continue;
     const free = (issue: string) => !p.touched.has(issue) && !mine.has(issue);
+    /** Der älteste Job, den dieser Tick zurück auf `pending` stellt. */
+    let ungated: number | undefined;
 
     for (const j of jobs) {
       if (j.status !== 'gated' || !s.issues.has(j.issue_id) || !free(j.issue_id)) continue;
@@ -65,12 +68,16 @@ export const mergeQueues: Rule = (s, p) => {
         out.push({ ...base, kind: 'drop_job', reason });
       } else {
         out.push({ ...base, kind: 'ungate_job' });
+        ungated ??= j.id;
       }
       mine.add(j.issue_id);
     }
 
     const head = jobs.find((j) => j.status === 'pending' && eligible(s, j));
     if (head === undefined || !free(head.issue_id)) continue;
+    // Ein älterer Job kehrt gerade zurück in die Queue: Er ist im nächsten Durchlauf der Kopf
+    // (`ungate_job` lässt gleich weiterticken), ein jüngerer überholt ihn nicht.
+    if (ungated !== undefined && ungated < head.id) continue;
     const base = { rule: '3.3', job: head.id, issue: head.issue_id } as const;
     const manual = backstubeView(s.issues.get(head.issue_id) as Issue).merge === 'manual';
     if (manual && approvalOf(s.gates.get(head.id)) !== 'approved') {

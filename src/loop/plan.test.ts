@@ -1207,6 +1207,28 @@ describe('3.3 merge queues', () => {
       },
     ],
     [
+      'an approved older job goes back to pending: the younger one does not overtake it',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' }), merging(B, 'webapp')],
+        jobs: [job(5, A, 'webapp', 'gated'), job(7, B, 'webapp')],
+        gates: { 5: decision(D, A, 'merge') },
+        concurrency: 2,
+        expected: [{ rule: '3.3', kind: 'ungate_job', job: 5, issue: A }],
+      },
+    ],
+    [
+      'an approved job younger than the head: both, ungate and the head start',
+      {
+        issues: [merging(A, 'webapp'), merging(B, 'webapp', { merge: 'manual' })],
+        jobs: [job(5, A, 'webapp'), job(7, B, 'webapp', 'gated')],
+        gates: { 7: decision(D, B, 'merge') },
+        expected: [
+          { rule: '3.3', kind: 'ungate_job', job: 7, issue: B },
+          { rule: '3.3', kind: 'start_job', job: 5, issue: A },
+        ],
+      },
+    ],
+    [
       'a gated job with an open question frees its queue: the next job starts',
       {
         issues: [merging(A, 'webapp', {}, { state: 'blocked' }), merging(B, 'webapp')],

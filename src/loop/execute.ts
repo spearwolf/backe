@@ -337,7 +337,8 @@ async function startJob(
  * Der Strang eines Jobs. Sein Ende entfernt ihn aus `activeJobs` und `jobs.running` und ruft
  * `jobs.ended`. Wirft der Runner unerwartet, steht der Fehler im Journal (Regel 3.3), der Job geht
  * zurück auf `pending`, und nichts wird geweckt: Ein Job, der jedes Mal wirft, liefe sonst ohne
- * Pause im Kreis; er wartet bis zum nächsten regulären Tick. Der Fehler geht nicht weiter.
+ * Pause im Kreis; er wartet bis zum nächsten regulären Tick. Kein Fehler verlässt den Strang: Er
+ * liefe als unbehandelte Ablehnung ins Leere und beendete den Prozess.
  */
 function launchJob(deps: EngineDeps, job: MergeJobRow): void {
   const abort = new AbortController();
@@ -348,25 +349,38 @@ function launchJob(deps: EngineDeps, job: MergeJobRow): void {
       await runMergeJob(job, { ...deps, signal: abort.signal });
     } catch (error) {
       regular = false;
-      journalFailed(
-        deps.db,
-        {
-          tick: deps.tick,
-          issue_id: job.issue_id,
-          action: 'merge_job',
-          rule: '3.3',
-          payload: { job: job.id },
-        },
-        error,
-        deps.now,
-      );
-      updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now());
+      try {
+        journalFailed(
+          deps.db,
+          {
+            tick: deps.tick,
+            issue_id: job.issue_id,
+            action: 'merge_job',
+            rule: '3.3',
+            payload: { job: job.id },
+          },
+          error,
+          deps.now,
+        );
+        updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now());
+      } catch {
+        // Scheitert schon das Buchen, bleibt der Job auf `running`; Regel 2.9 stellt ihn zurück,
+        // sobald er nicht mehr in `activeJobs` steht.
+      }
     } finally {
       deps.activeJobs.delete(job.id);
       deps.jobs.running.delete(job.id);
     }
-    if (regular) for (const listener of [...deps.jobs.ended]) listener();
+    if (!regular) return;
+    for (const listener of [...deps.jobs.ended]) {
+      try {
+        listener();
+      } catch {
+        // Ein Weckruf, der wirft, hält weder den Job noch die übrigen Listener auf.
+      }
+    }
   })();
+  done.catch(() => {});
   deps.jobs.running.set(job.id, { abort, done });
 }
 

@@ -33,7 +33,7 @@ import {
 } from './db/tables.ts';
 import { m } from './engine.messages.ts';
 import { backgroundJobs, type EngineDeps, executeAction } from './execute.ts';
-import { acquireInstance, releaseInstance } from './instance.ts';
+import { acquireInstance, instanceStatus, releaseInstance } from './instance.ts';
 import { journalEvent, journaled, journalFailed } from './journal.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
 import { planTick } from './plan.ts';
@@ -119,7 +119,7 @@ export type EngineInput = {
   onEngine?: (engine: Engine) => void;
 };
 
-export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock' | 'backeCommand'> & {
+export type PlanInput = Omit<EngineInput, 'runtimes' | 'backeCommand'> & {
   runtimes?: Runtimes;
 };
 
@@ -506,6 +506,11 @@ export async function planOnce(input: PlanInput): Promise<PlanResult> {
     if (db.reconstruct) {
       await reconstructRuns({ db: db.db, cfg, workflows, as, tick, now });
     }
+    // Läuft eine Instanz, gehören ihre Jobs auf `running` lebenden Strängen; sonst zeigte der Plan
+    // für jeden ein `requeue_job` nach Regel 2.9, das die Instanz nie ausführt.
+    const activeJobs = instanceStatus(db.db, input.lock).running
+      ? new Set(listMergeJobs(db.db, { status: ['running'] }).map((j) => j.id))
+      : new Set<number>();
     const snapshot = await buildSnapshot(
       {
         db: db.db,
@@ -513,7 +518,7 @@ export async function planOnce(input: PlanInput): Promise<PlanResult> {
         runtimes: input.runtimes ?? {},
         as,
         instanceStartedAt: at.toISOString(),
-        activeJobs: new Set(),
+        activeJobs,
       },
       tick,
     );

@@ -787,6 +787,23 @@ describe('merge jobs in the background (backstube.md §2.9.3 Punkt 3.3)', () => 
     expect(mf.job()).toMatchObject({ status: 'merged' });
   });
 
+  test('a throwing end listener neither rejects the job strand nor stops the other listeners', async () => {
+    await merging();
+    const engine = await start();
+    const after = vi.fn();
+    engine.onJobEnd(() => {
+      throw new Error('listener broke');
+    });
+    engine.onJobEnd(after);
+
+    await engine.tick();
+    await engine.jobs();
+
+    // Eine unbehandelte Ablehnung ließe den Lauf scheitern (Vitest meldet sie als Fehler).
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(mf.job()).toMatchObject({ status: 'merged' });
+  });
+
   test('tickOnce waits for the merge job it started instead of aborting it', async () => {
     await merging();
     const engine = await start();
@@ -977,6 +994,26 @@ describe('runtime events', () => {
 });
 
 describe('planOnce', () => {
+  test('against a live instance its running merge jobs count as active: no 2.9 requeue', async () => {
+    await syncNow(await f.b.context(), noSpawn);
+    const engine = await start();
+    insertMergeJob(f.db, {
+      issue_id: 'bk-x',
+      repo: 'r',
+      target: 'default',
+      branch: 'b',
+      status: 'running',
+    });
+    const input = { homes: f.b.homes, env: f.b.env, backlog: 'acme', now, sync: noSpawn, lock };
+    const requeues = async () =>
+      (await planOnce(input)).actions.filter((a) => a.kind === 'requeue_job');
+
+    expect(await requeues()).toEqual([]);
+
+    await stop(engine);
+    expect(await requeues()).toEqual([{ rule: '2.9', kind: 'requeue_job', job: 1 }]);
+  });
+
   test('plans without instance and without creating a missing state.db', async () => {
     const id = await heldIssue();
     await loseStateDb();
