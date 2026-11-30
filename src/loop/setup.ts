@@ -23,7 +23,7 @@ import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { detectRepo, type RepoDetection } from './repo-detect.ts';
 import { m } from './setup.messages.ts';
-import { installSkill, skillsDirPath, staleSkills } from './skills.ts';
+import { offerSkills, skillsDirPath } from './skills.ts';
 
 export type SetupAsk = {
   verify(repo: string, detected: RepoDetection): Promise<string[]>;
@@ -277,24 +277,11 @@ async function setupSkills(
     );
     return;
   }
-  const { missing, outdated } = await staleSkills(dir);
-  const stale = [...missing, ...outdated];
-  if (stale.length === 0) {
-    emit('skills', 'skipped', m.skillsCurrent(dir));
-    return;
-  }
-  const names = stale.join(', ');
-  // Eine abweichende Fassung kann ein Hand-Edit sein: Die Frage sagt, dass sie ersetzt wird.
-  const question =
-    outdated.length === 0
-      ? m.skillsConfirm(names, dir)
-      : m.skillsReplace(outdated.join(', '), missing.join(', '), dir);
-  if (!(await ask.confirm(question))) {
-    emit('skills', 'warn', m.skillsDeclined(names));
-    return;
-  }
-  for (const name of stale) await installSkill(dir, name);
-  emit('skills', 'done', m.skillsInstalled(names, dir));
+  const offer = await offerSkills(dir, (question) => ask.confirm(question));
+  const names = [...offer.missing, ...offer.outdated].join(', ');
+  if (names === '') emit('skills', 'skipped', m.skillsCurrent(dir));
+  else if (offer.installed) emit('skills', 'done', m.skillsInstalled(names, dir));
+  else emit('skills', 'warn', m.skillsDeclined(names));
 }
 
 /** Ungepushte Commits der Arbeitskopie und ihr Remote, wie `backe sync status` sie zählt. */

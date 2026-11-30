@@ -4,7 +4,7 @@ import type { Issue } from '../core/schemas.ts';
 import { holdText } from './backlog-texts.ts';
 import { type LoopConfig, LoopConfigSchema } from './config.ts';
 import type { OrderRow } from './db/tables.ts';
-import { buildPreview, repoObstacle } from './preview.ts';
+import { buildPreview, type LocalRepo, repoObstacle } from './preview.ts';
 import { resolveWorkflows } from './workflows.ts';
 
 const ctx = {
@@ -44,9 +44,9 @@ type Spec = Partial<Issue> & { id: string };
 const inSprint = (...issues: Spec[]) =>
   snap({ sprints: ['w47'], issues: issues.map((i) => ({ sprints: ['w47'], ...i })) });
 
-const local = new Map([
-  ['web', '/work/web'],
-  ['bare', '/work/bare'],
+const local = new Map<string, LocalRepo>([
+  ['web', { path: '/work/web', defaultRef: 'main' }],
+  ['bare', { path: '/work/bare', defaultRef: 'main' }],
 ]);
 
 function preview(
@@ -54,7 +54,7 @@ function preview(
   opts: {
     cfg?: LoopConfig;
     order?: OrderRow;
-    local?: Map<string, string>;
+    local?: Map<string, LocalRepo>;
     paused?: { all: boolean; repos: string[] };
   } = {},
 ) {
@@ -290,9 +290,10 @@ describe('obstacles', () => {
   };
   const direct = config({ workflow: 'direct' });
   const task = config({ workflow: 'task' });
-  const none = new Map<string, string>();
+  const none = new Map<string, LocalRepo>();
+  const noRef = new Map<string, LocalRepo>([['web', { path: '/work/web' }]]);
 
-  it.each<[string, Spec, LoopConfig, Map<string, string>, string | undefined, string?]>([
+  it.each<[string, Spec, LoopConfig, Map<string, LocalRepo>, string | undefined, string?]>([
     [
       'unknown workflow',
       { id: I(1), props: { 'backstube.workflow': 'x' } },
@@ -333,6 +334,15 @@ describe('obstacles', () => {
       'bare',
     ],
     ['direct with local repo and verify', { id: I(1), repos: ['web'] }, direct, local, undefined],
+    [
+      'worktree workflow on a repo without default_ref',
+      { id: I(1), repos: ['web'] },
+      direct,
+      noRef,
+      'target_missing',
+      'web',
+    ],
+    ['repo mode needs no default_ref', { id: I(1), repos: ['web'] }, task, noRef, undefined],
     ['optional repo absent', { id: I(1) }, task, local, undefined],
     ['optional repo not local', { id: I(1), repos: ['web'] }, task, none, 'repo_not_local', 'web'],
     ['no merge phase needs no verify', { id: I(1), repos: ['bare'] }, task, local, undefined],

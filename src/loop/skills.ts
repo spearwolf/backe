@@ -9,6 +9,7 @@ import { writeFileAtomic } from '../context/atomic-write.ts';
 import { packageRoot } from '../context/package-root.ts';
 import { expandPath } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
+import { isNotFound } from '../store/files.ts';
 import { m } from './skills.messages.ts';
 
 /** Skills, die jeder Harness der Backstube braucht; spätere Module ergänzen die Liste. */
@@ -31,9 +32,6 @@ export function skillsDirPath(raw: string, home: string): string {
   return expandPath(raw, { home, base: home });
 }
 
-const enoent = (error: unknown): boolean =>
-  (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
-
 /**
  * `missing` ohne `<skillsDir>/<name>/SKILL.md`, `outdated`, wenn sie nicht byte-gleich mit der
  * Paketfassung ist, sonst `ok`. Weitere Dateien des Skills vergleicht die Prüfung nicht; die
@@ -48,7 +46,7 @@ export async function skillStatus(
   try {
     installed = await readFile(join(skillsDir, name, 'SKILL.md'));
   } catch (error) {
-    if (enoent(error)) return 'missing';
+    if (isNotFound(error)) return 'missing';
     throw error;
   }
   const packaged = await readFile(join(from, name, 'SKILL.md'));
@@ -67,6 +65,31 @@ export async function staleSkills(
     else if (status === 'outdated') outdated.push(name);
   }
   return { missing, outdated };
+}
+
+/** Was `offerSkills` vorfand und ob die Skills danach aktuell liegen. */
+export type SkillOffer = { missing: string[]; outdated: string[]; installed: boolean };
+
+/**
+ * Bietet die fehlenden und veralteten Skills aus `LOOP_SKILLS` in `skillsDir` an: Gibt es welche
+ * und stimmt `confirm` zu, werden sie installiert (`installed`). Ohne `confirm` oder ohne
+ * Fehlendes wird nicht gefragt. Eine abweichende Fassung kann ein Hand-Edit sein: Die Frage sagt
+ * dann, dass sie ersetzt wird. Einrichtung und `backe loop doctor --fix` teilen diesen Ablauf.
+ */
+export async function offerSkills(
+  skillsDir: string,
+  confirm: ((question: string) => Promise<boolean>) | undefined,
+): Promise<SkillOffer> {
+  const { missing, outdated } = await staleSkills(skillsDir);
+  const stale = [...missing, ...outdated];
+  if (stale.length === 0 || confirm === undefined) return { missing, outdated, installed: false };
+  const question =
+    outdated.length === 0
+      ? m.skillsConfirm(stale.join(', '), skillsDir)
+      : m.skillsReplace(outdated.join(', '), missing.join(', '), skillsDir);
+  if (!(await confirm(question))) return { missing, outdated, installed: false };
+  for (const name of stale) await installSkill(skillsDir, name);
+  return { missing, outdated, installed: true };
 }
 
 /**

@@ -10,6 +10,7 @@ import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { State } from '../core/state.ts';
 import { openSnapshot } from '../services/read.ts';
+import { isNotFound } from '../store/files.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { kvKeys, listRuns, type RunRow } from './db/tables.ts';
 import { clearPrepareFailures, type EngineDeps } from './execute.ts';
@@ -83,7 +84,7 @@ async function quietly<T>(
 async function step(
   deps: EngineDeps,
   entry: Omit<JournalEntry, 'tick' | 'rule'>,
-  fn: () => Promise<void>,
+  fn: () => Promise<unknown>,
 ): Promise<void> {
   try {
     await journaled(deps.db, { ...entry, tick: deps.tick, rule: 'reaper' }, fn, { now: deps.now });
@@ -242,8 +243,12 @@ async function cleanWorkdirs(deps: EngineDeps): Promise<void> {
   for (const { id, keepBranch } of due) {
     if (used.has(id)) continue;
     deps.reaper.cleaned.add(`${id}:${keepBranch}`);
-    await step(deps, { action: 'cleanup', issue_id: id, payload: { issue: id, keepBranch } }, () =>
-      deps.workdirs.cleanup(id, { keepBranch }),
+    // Im `succeeded` steht jeder gelöschte Branch mit seinem Commit: wiederherstellbar per
+    // `git branch <branch> <sha>`, solange der Commit nicht aufgeräumt ist.
+    await step(
+      deps,
+      { action: 'cleanup', issue_id: id, payload: { issue: id, keepBranch } },
+      async () => ({ branches: await deps.workdirs.cleanup(id, { keepBranch }) }),
     );
   }
 }
@@ -259,7 +264,7 @@ async function pruneLogs(deps: EngineDeps): Promise<void> {
         if ((await stat(file)).mtimeMs < cutoff) await rm(file, { force: true });
       } catch (error) {
         // Inzwischen fort (etwa von Hand gelöscht): nichts zu tun, die übrigen gehen weiter.
-        if (missing(error)) continue;
+        if (isNotFound(error)) continue;
         throw fsError(file, error);
       }
     }
@@ -273,12 +278,10 @@ async function logFiles(dir: string): Promise<string[]> {
       .filter((d) => d.isFile())
       .map((d) => d.name);
   } catch (error) {
-    if (missing(error)) return [];
+    if (isNotFound(error)) return [];
     throw fsError(dir, error);
   }
 }
-
-const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
 
 const fsError = (path: string, error: unknown): BackeError =>
   new BackeError('unexpected', `${path}: ${errnoText(error)}`);

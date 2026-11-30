@@ -56,12 +56,10 @@ test('Remote zwei Commits weiter als der ausgecheckte lokale main: Worktree auf 
   const localBefore = await revParse(clone, 'main');
 
   const base = await resolveBase(clone, repoOf(normalizeRepoUrl(remote)));
-  expect(base).toEqual({ ref: 'refs/remotes/origin/main', remote: 'origin' });
+  expect(base).toEqual({ ref: 'refs/remotes/origin/main' });
 
   const path = join(tmp, 'wt', 'bk-1');
-  expect(await ensureWorktree({ clone, path, branch: 'backstube/bk-1', base })).toEqual({
-    created: true,
-  });
+  await ensureWorktree({ clone, path, branch: 'backstube/bk-1', base });
   expect(await revParse(path, 'HEAD')).toBe(tip);
   expect(await revParse(clone, 'main')).toBe(localBefore);
   expect((await g(clone, 'branch', '--show-current')).stdout.trim()).toBe('main');
@@ -77,10 +75,10 @@ test('mehrere passende Remotes: origin gewinnt, sonst der erste', async () => {
   const { clone, remote } = await withRemote();
   await g(clone, 'remote', 'add', 'aaa', remote);
   const repo = repoOf(normalizeRepoUrl(remote));
-  expect((await resolveBase(clone, repo)).remote).toBe('origin');
+  expect((await resolveBase(clone, repo)).ref).toBe('refs/remotes/origin/main');
   await g(clone, 'remote', 'rename', 'origin', 'zzz');
   await g(clone, 'fetch', '-q', 'aaa');
-  expect((await resolveBase(clone, repo)).remote).toBe('aaa');
+  expect((await resolveBase(clone, repo)).ref).toBe('refs/remotes/aaa/main');
 });
 
 test('ohne Remote und mit fremder oder unlesbarer Remote-URL: refs/heads/<ref>, kein Fetch', async () => {
@@ -103,11 +101,11 @@ test('Fetch scheitert: BackeError unexpected, kein Worktree', async () => {
   expect(existsSync(join(tmp, 'wt'))).toBe(false);
 });
 
-test('zweiter ensureWorktree auf denselben Pfad: created false, kein neuer Branch', async () => {
+test('zweiter ensureWorktree auf denselben Pfad erkennt ihn wieder, kein neuer Branch', async () => {
   const { tmp, clone } = await newClone();
   const input = { clone, path: join(tmp, 'wt', 'bk-1'), branch: 'backstube/bk-1', base: MAIN };
-  expect((await ensureWorktree(input)).created).toBe(true);
-  expect((await ensureWorktree(input)).created).toBe(false);
+  await ensureWorktree(input);
+  await ensureWorktree(input);
   const branches = (await g(clone, 'branch', '--list', 'backstube/*')).stdout.trim().split('\n');
   expect(branches).toHaveLength(1);
 });
@@ -120,7 +118,7 @@ test('Branch da, Verzeichnis fehlt: Worktree aus bestehendem Branch, Basis ignor
   const work = await commit(path, 'work');
   await rm(path, { recursive: true, force: true }); // Registrierung bleibt verwaist
   await commit(clone, 'later');
-  expect(await ensureWorktree(input)).toEqual({ created: true });
+  await ensureWorktree(input);
   expect(await revParse(path, 'HEAD')).toBe(work);
 });
 
@@ -151,15 +149,20 @@ test('removeWorktree mit und ohne branch; Fehlendes ist kein Fehler', async () =
   await ensureWorktree({ clone, path: p2, branch: 'backstube/two', base: MAIN });
   await writeFile(join(p1, 'dirty'), 'x'); // --force räumt auch Unsauberes ab
 
-  await removeWorktree({ clone, path: p1 });
+  expect(await removeWorktree({ clone, path: p1 })).toBeUndefined();
   expect(existsSync(p1)).toBe(false);
   expect((await g(clone, 'branch', '--list', 'backstube/one')).stdout).not.toBe('');
 
-  await removeWorktree({ clone, path: p2, branch: 'backstube/two' });
+  const tip = await revParse(clone, 'backstube/two');
+  // Der gelöschte Branch samt Commit: Damit lässt er sich wiederherstellen.
+  expect(await removeWorktree({ clone, path: p2, branch: 'backstube/two' })).toEqual({
+    branch: 'backstube/two',
+    sha: tip,
+  });
   expect(existsSync(p2)).toBe(false);
   expect((await g(clone, 'branch', '--list', 'backstube/two')).stdout).toBe('');
 
-  await removeWorktree({ clone, path: p2, branch: 'backstube/two' });
+  expect(await removeWorktree({ clone, path: p2, branch: 'backstube/two' })).toBeUndefined();
   expect((await g(clone, 'worktree', 'list', '--porcelain')).stdout).not.toContain('wt/');
 });
 

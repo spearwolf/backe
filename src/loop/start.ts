@@ -43,7 +43,7 @@ import {
   withdrawOrder,
 } from './orders.ts';
 import { loopPaths } from './paths.ts';
-import { buildPreview, type Preview } from './preview.ts';
+import { buildPreview, type LocalRepo, type Preview } from './preview.ts';
 import { runLoop } from './run-loop.ts';
 import { missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 import { readPaused } from './snapshot.ts';
@@ -160,11 +160,12 @@ function orderRepos(p: Preview): string[] {
 async function localPaths(
   ctx: ResolvedContext,
   repos: readonly string[],
-): Promise<Map<string, string>> {
-  const local = new Map<string, string>();
+): Promise<Map<string, LocalRepo>> {
+  const local = new Map<string, LocalRepo>();
   for (const name of repos) {
     try {
-      local.set(name, (await locateRepo(ctx, name)).path);
+      const { path, defaultRef } = await locateRepo(ctx, name);
+      local.set(name, defaultRef === undefined ? { path } : { path, defaultRef });
     } catch (error) {
       if (!noLocalPath(error)) throw error;
     }

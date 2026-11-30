@@ -15,6 +15,7 @@ import type { Issue } from '../core/schemas.ts';
 import { linkIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
+import { isMissing } from '../store/files.ts';
 import type { LoopConfig, WorkflowDef } from './config.ts';
 import type { LoopPaths } from './paths.ts';
 import { repoObstacle } from './preview.ts';
@@ -22,11 +23,15 @@ import { m } from './workdirs.messages.ts';
 import { type Hold, type HoldReason, mainRepoRef } from './workflows.ts';
 import {
   branchExists,
+  type DeletedBranch,
   ensureWorktree,
   issueBranches,
   removeWorktree,
   resolveBase,
 } from './worktree.ts';
+
+/** Ein Branch, den `cleanup` gelöscht hat: Repo, Name und der Commit, auf dem er stand. */
+export type CleanedBranch = { repo: string } & DeletedBranch;
 
 /** Was eine Session zum Start braucht; `repo` ist der Name des Haupt-Repos, sofern es eines gibt. */
 export type Prepared = { cwd: string; addDirs: string[]; repo?: string };
@@ -35,9 +40,10 @@ export interface Workdirs {
   prepare(input: { issue: Issue; workflow: WorkflowDef }): Promise<Prepared | Hold>;
   /**
    * Entfernt die Worktrees des Issues in jedem Repo, in dem es einen gibt, samt Branch (außer mit
-   * `keepBranch`), und sein Scratch-Verzeichnis. Was fehlt, ist kein Fehler.
+   * `keepBranch`), und sein Scratch-Verzeichnis. Was fehlt, ist kein Fehler. Liefert die
+   * gelöschten Branches samt Commit, damit das Journal sie wiederherstellbar festhält.
    */
-  cleanup(issueId: string, opts?: { keepBranch: boolean }): Promise<void>;
+  cleanup(issueId: string, opts?: { keepBranch: boolean }): Promise<CleanedBranch[]>;
   /**
    * Spuren für den Reaper (`backstube.md §2.9.4`): `dirs` sind die IDs mit Scratch-Verzeichnis
    * oder Worktree-Verzeichnis unter einer Worktree-Wurzel, `branches` die mit Branch
@@ -102,12 +108,6 @@ async function located(ctx: ResolvedContext, name: string): Promise<Located | un
     if (noLocalPath(error)) return undefined;
     throw error;
   }
-}
-
-/** Fehlt der Pfad (oder ein Teil davon)? Wie `isMissing` aus `store/files.ts`. */
-function isMissing(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 /** Code eines Dateisystemfehlers, ohne Code dessen Meldung (auch für den Reaper). */
@@ -340,7 +340,7 @@ export function loopWorkdirs(deps: WorkdirDeps): Workdirs {
       const ref = workflow.repo === 'none' ? undefined : mainRepoRef(issue);
       const name = ref === undefined ? undefined : repoName(ref);
       const main = name === undefined ? undefined : await located(ctx, name);
-      const local = new Map(main === undefined ? [] : [[main.name, main.path]]);
+      const local = new Map(main === undefined ? [] : [[main.name, main]]);
       const obstacle = repoObstacle(issue, workflow, deps.cfg, local);
       if (obstacle !== undefined) return { hold: obstacle };
       // Ohne Hindernis fehlt das Haupt-Repo nur, wenn das Issue keines hat oder braucht.
@@ -367,6 +367,7 @@ export function loopWorkdirs(deps: WorkdirDeps): Workdirs {
       const { snapshot } = await openSnapshot(ctx);
       for (const name of repoNames(snapshot.issues.get(issueId)?.data)) names.add(name);
       const branch = issueBranch(issueId);
+      const deleted: CleanedBranch[] = [];
       for (const name of names) {
         const repo = await located(ctx, name);
         if (repo === undefined) continue;
@@ -374,9 +375,15 @@ export function loopWorkdirs(deps: WorkdirDeps): Workdirs {
         // Nur wo es etwas gibt: Die übrigen Repos des Issues sind Clones des Menschen.
         const dropBranch = !opts.keepBranch && (await branchExists(repo.path, branch));
         if (!(await isDirectory(path)) && !dropBranch) continue;
-        await removeWorktree({ clone: repo.path, path, ...(dropBranch ? { branch } : {}) });
+        const gone = await removeWorktree({
+          clone: repo.path,
+          path,
+          ...(dropBranch ? { branch } : {}),
+        });
+        if (gone !== undefined) deleted.push({ repo: name, ...gone });
       }
       await rm(join(deps.paths.scratch, issueId), { recursive: true, force: true });
+      return deleted;
     },
 
     async traces() {

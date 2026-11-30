@@ -6,8 +6,8 @@ import { git } from '../git/exec.ts';
 import { gitRemotes } from '../git/query.ts';
 import { m } from './worktree.messages.ts';
 
-/** Basis eines neuen Issue-Branches; `remote` ist gesetzt, wenn `ref` aus einem Fetch stammt. */
-export type Base = { ref: string; remote?: string };
+/** Basis eines neuen Issue-Branches: der volle Ref, von dem er abzweigt. */
+export type Base = { ref: string };
 
 /** Normalisiert, ohne an einer unlesbaren Remote-URL zu scheitern: die passt dann eben nicht. */
 function tryNormalize(url: string): string | undefined {
@@ -36,7 +36,7 @@ export async function resolveBase(
   // Explizite Refspec statt der konfigurierten: ein verengtes oder fehlendes `remote.<name>.fetch`
   // ließe die Basis sonst veraltet stehen.
   await git(['fetch', remote.name, `+refs/heads/${repo.defaultRef}:${ref}`], { cwd: clone });
-  return { ref, remote: remote.name };
+  return { ref };
 }
 
 /** Pfade und Branches der bei `clone` registrierten Worktrees (`git worktree list --porcelain`). */
@@ -94,14 +94,14 @@ export async function ensureWorktree(input: {
   path: string;
   branch: string;
   base: Base;
-}): Promise<{ created: boolean }> {
+}): Promise<void> {
   const { clone, branch, base } = input;
   const path = resolve(input.path);
   const real = await realOrUndefined(path);
   if (real !== undefined) {
     for (const wt of await registeredWorktrees(clone)) {
       if (wt.branch === `refs/heads/${branch}` && (await realOrUndefined(wt.path)) === real) {
-        return { created: false };
+        return;
       }
     }
     throw new BackeError('unexpected', m.pathOccupied(path, branch));
@@ -114,18 +114,21 @@ export async function ensureWorktree(input: {
   } else {
     await git(['worktree', 'add', '--no-track', '-b', branch, path, base.ref], { cwd: clone });
   }
-  return { created: true };
 }
+
+/** Ein gelöschter Branch und der Commit, auf dem er stand: Damit lässt er sich wiederherstellen. */
+export type DeletedBranch = { branch: string; sha: string };
 
 /**
  * Entfernt den Worktree samt Änderungen, räumt die Registrierung auf und löscht, wenn `branch`
- * gesetzt ist, den Branch. Ein schon fehlender Worktree oder Branch ist kein Fehler.
+ * gesetzt ist, den Branch. Ein schon fehlender Worktree oder Branch ist kein Fehler. Liefert den
+ * gelöschten Branch samt Commit, sonst `undefined`.
  */
 export async function removeWorktree(input: {
   clone: string;
   path: string;
   branch?: string;
-}): Promise<void> {
+}): Promise<DeletedBranch | undefined> {
   const { clone, branch } = input;
   const path = resolve(input.path);
   const isRegistered = async (): Promise<boolean> => {
@@ -145,7 +148,10 @@ export async function removeWorktree(input: {
   }
   await git(['worktree', 'prune'], { cwd: clone });
   if (await isRegistered()) throw new BackeError('unexpected', m.stillRegistered(path));
-  if (branch !== undefined && (await branchExists(clone, branch))) {
-    await git(['branch', '-D', branch], { cwd: clone });
-  }
+  if (branch === undefined || !(await branchExists(clone, branch))) return undefined;
+  const { stdout } = await git(['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], {
+    cwd: clone,
+  });
+  await git(['branch', '-D', branch], { cwd: clone });
+  return { branch, sha: stdout.trim() };
 }

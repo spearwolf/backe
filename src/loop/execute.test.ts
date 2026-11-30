@@ -120,7 +120,7 @@ describe('start_phase', () => {
         prepare: async () => {
           throw new BackeError('unexpected', 'git fetch failed');
         },
-        cleanup: async () => {},
+        cleanup: async () => [],
         traces: async () => ({ dirs: new Set(), branches: new Set() }),
       },
     });
@@ -509,7 +509,7 @@ describe('start_phase', () => {
         cwd,
         workdirs: {
           prepare: async () => ({ cwd, addDirs: ['/extra'], repo: 'webapp' }),
-          cleanup: async () => {},
+          cleanup: async () => [],
           traces: async () => ({ dirs: new Set<string>(), branches: new Set<string>() }),
         },
       };
@@ -1049,7 +1049,7 @@ describe('claim in mode repo', () => {
     const d = deps({
       workdirs: {
         prepare: async () => ({ cwd: '/x', addDirs: [], repo: 'webapp' }),
-        cleanup: async () => {},
+        cleanup: async () => [],
         traces: async () => ({ dirs: new Set(), branches: new Set() }),
       },
     });

@@ -29,6 +29,14 @@ export function isMissing(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
+/**
+ * Fehlt genau dieser Pfad (`ENOENT`)? Enger als `isMissing`: Ist ein Vorfahr eine Datei
+ * (`ENOTDIR`), ist das ein Fehler, den der Aufrufer meldet.
+ */
+export function isNotFound(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
 /** Macht aus einem unerwarteten Dateisystemfehler eine `unexpected`-Meldung `<pfad>: <code>`. */
 export function fsFailure(path: string, error: unknown): BackeError {
   if (error instanceof BackeError) return error;

@@ -22,7 +22,7 @@ import { m } from './doctor.messages.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { loopRoles } from './setup.ts';
-import { installSkill, LOOP_SKILLS, skillsDirPath, staleSkills } from './skills.ts';
+import { LOOP_SKILLS, offerSkills, skillsDirPath } from './skills.ts';
 
 export type LoopDoctorInput = {
   ctx: ResolvedContext;
@@ -208,19 +208,13 @@ async function checkSkills(
       out.push(check(id, 'warn', message(error), hint ?? m.skillsNoDirHint(name)));
       continue;
     }
-    const { missing, outdated } = await staleSkills(dir);
+    const { missing, outdated, installed } = await offerSkills(dir, confirm);
     const stale = [...missing, ...outdated];
     if (stale.length === 0) {
       out.push(check(id, 'ok', m.skillsOk(LOOP_SKILLS.length, dir)));
       continue;
     }
-    // Eine abweichende Fassung kann ein Hand-Edit sein: Die Frage sagt, dass sie ersetzt wird.
-    const question =
-      outdated.length === 0
-        ? m.skillsConfirm(stale.join(', '), dir)
-        : m.skillsReplace(outdated.join(', '), missing.join(', '), dir);
-    if (confirm !== undefined && (await confirm(question))) {
-      for (const skill of stale) await installSkill(dir, skill);
+    if (installed) {
       out.push(check(id, 'ok', m.skillsInstalled(stale.join(', '), dir)));
       continue;
     }

@@ -502,8 +502,12 @@ describe('cleanup', () => {
     await mkdir(join(f.paths.scratch, id), { recursive: true });
     await syncNow(await f.as('backstube'), noSpawn);
 
-    await wd.cleanup(id, { keepBranch });
+    const tip = await git(['rev-parse', `backstube/${id}`], { cwd: clone });
+    const deleted = await wd.cleanup(id, { keepBranch });
 
+    expect(deleted).toEqual(
+      kept ? [] : [{ repo: 'web', branch: `backstube/${id}`, sha: tip.stdout.trim() }],
+    );
     expect(existsSync(r.cwd)).toBe(false);
     expect(existsSync(join(f.paths.scratch, id))).toBe(false);
     expect(await hasBranch(clone, `backstube/${id}`)).toBe(kept);
@@ -515,8 +519,8 @@ describe('cleanup', () => {
     const id = issue.id as string;
     const wd = workdirs();
     await wd.prepare({ issue, workflow: direct });
-    await wd.cleanup(id);
-    await wd.cleanup(id);
+    expect(await wd.cleanup(id)).toHaveLength(1);
+    expect(await wd.cleanup(id)).toEqual([]);
     expect(await hasBranch(clone, `backstube/${id}`)).toBe(false);
   });
 

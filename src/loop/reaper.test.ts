@@ -343,6 +343,15 @@ describe('worktrees', () => {
     expect(cleanups.map((e) => e.issue_id).sort()).toEqual(
       [ids.done, ids.cancelled, ids.rejected].sort(),
     );
+    // Nur der Branch von `done` geht, und das Journal hält ihn samt Commit fest.
+    const payloads = Object.fromEntries(
+      cleanups.map((e) => [e.issue_id, JSON.parse(e.payload_json ?? '{}')]),
+    );
+    expect(payloads[ids.done]).toEqual({
+      branches: [{ repo: 'web', branch: `backstube/${ids.done}`, sha: expect.any(String) }],
+    });
+    expect(payloads[ids.done].branches[0].sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(payloads[ids.cancelled]).toEqual({ branches: [] });
 
     // Ein zweiter Lauf hat nichts zu tun, solange der Sprint offen ist.
     await reap(d);

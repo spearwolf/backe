@@ -11,9 +11,6 @@ export const m = catalog({
     skillsOutdated: (names: string, dir: string) =>
       `differs from the package version in ${dir}: ${names}`,
     skillsInstalled: (names: string, dir: string) => `installed ${names} into ${dir}`,
-    skillsConfirm: (names: string, dir: string) => `Install the skills ${names} into ${dir}?`,
-    skillsReplace: (outdated: string, missing: string, dir: string) =>
-      `Replace ${outdated} in ${dir}? It differs from the packaged version, a hand edit there is lost${missing === '' ? '' : `; also install ${missing}`}`,
     skillsNoDir: 'no skills_dir; the skills of the Backstube cannot be checked',
     skillsNoDirHint: (name: string) =>
       `Set harnesses.${name}.skills_dir to the user skill directory of the harness (Claude Code: ~/.claude/skills), then run backe loop doctor --fix`,
@@ -80,9 +77,6 @@ export const m = catalog({
     skillsOutdated: (names: string, dir: string) =>
       `weicht in ${dir} von der Paketfassung ab: ${names}`,
     skillsInstalled: (names: string, dir: string) => `${names} nach ${dir} installiert`,
-    skillsConfirm: (names: string, dir: string) => `Die Skills ${names} nach ${dir} installieren?`,
-    skillsReplace: (outdated: string, missing: string, dir: string) =>
-      `${outdated} in ${dir} ersetzen? Die Fassung weicht vom Paket ab, ein Hand-Edit dort geht verloren${missing === '' ? '' : `; dazu ${missing} installieren`}`,
     skillsNoDir: 'kein skills_dir; die Skills der Backstube lassen sich nicht prüfen',
     skillsNoDirHint: (name: string) =>
       `harnesses.${name}.skills_dir auf das User-Skill-Verzeichnis des Harness setzen (Claude Code: ~/.claude/skills), danach backe loop doctor --fix ausführen`,

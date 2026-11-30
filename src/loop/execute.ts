@@ -30,6 +30,7 @@ import {
 } from './backlog-texts.ts';
 import type { WorkflowDef } from './config.ts';
 import {
+  getRun,
   insertMergeJob,
   insertRun,
   kvDelete,
@@ -134,7 +135,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'restart':
       return startPhase({ ...a, resetAttempts: false, bumpRound: false, replaces: a.run }, a, deps);
     case 'kill':
-      await runtimeFor(deps, harnessOf(deps, a.issue, a.run)).kill(a.handle);
+      await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       return closeAndBook(deps, a, a.runStatus);
     case 'close_run':
       return closeAndBook(deps, a, a.runStatus);
@@ -145,7 +146,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
         'backstube.status': 'failed',
       });
     case 'stall':
-      await runtimeFor(deps, harnessOf(deps, a.issue, a.run)).kill(a.handle);
+      await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       closeRun(deps, a.run, 'stalled');
       return writeProps(deps, a, {
         'backstube.attempts': a.attempts,
@@ -165,7 +166,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return enqueueMerge(a, deps);
     case 'hold': {
       const held = await hold(deps, a, a.reason);
-      if (a.run !== undefined) closeReplaced(deps, a.issue, a.run);
+      if (a.run !== undefined) closeReplaced(deps, a.run);
       return held;
     }
     default: {
@@ -324,8 +325,8 @@ async function enqueueMerge(
 
 // --- Runs -------------------------------------------------------------------------------------
 
-function harnessOf(deps: EngineDeps, issue: string, run: string): string | null {
-  return listRuns(deps.db, { issues: [issue] }).find((r) => r.id === run)?.harness ?? null;
+function harnessOf(deps: EngineDeps, run: string): string | null {
+  return getRun(deps.db, run)?.harness ?? null;
 }
 
 function runtimeFor(deps: EngineDeps, harness: string | null): HarnessRuntime {
@@ -343,9 +344,8 @@ function closeRun(deps: EngineDeps, run: string, status: RunStatus): void {
  * Schließt den Run, den ein Neustart oder `hold` ablöst, als `killed`, sofern er noch auf `running`
  * steht; ein Run, den Regel 2.1 schon beendet hat, behält sein Ende.
  */
-function closeReplaced(deps: EngineDeps, issue: string, run: string): void {
-  const row = listRuns(deps.db, { issues: [issue] }).find((r) => r.id === run);
-  if (row?.status === 'running') closeRun(deps, run, 'killed');
+function closeReplaced(deps: EngineDeps, run: string): void {
+  if (getRun(deps.db, run)?.status === 'running') closeRun(deps, run, 'killed');
 }
 
 async function closeAndBook(
@@ -496,7 +496,7 @@ async function startPhase(
   const prepared = await prepareCounted(deps, s, issue, workflow);
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));
-    if (s.replaces !== undefined) closeReplaced(deps, s.issue, s.replaces);
+    if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
     return held;
   }
   const runtime = runtimeFor(deps, s.plan.harness);
@@ -513,7 +513,7 @@ async function startPhase(
     started_at: stamp,
     heartbeat_at: stamp,
   });
-  if (s.replaces !== undefined) closeReplaced(deps, s.issue, s.replaces);
+  if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
   deps.hooks?.crashPoint?.(a, 'run_inserted');
   try {
     await writeIssue(deps, s, (current) =>
