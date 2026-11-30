@@ -12,7 +12,7 @@ sonst.
 
 Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
 
-Stand: Module 1–3 (Engine, Aufträge und Einrichtung, Worker) sind gebaut, dazu aus Modul 4 die Notbremse `backe loop pause|resume`, die den Dispatch anhält (für die Merge-Queue folgt sie mit Modul 4), und der Tab Loop in `backe ui`; als Nächstes kommt Modul 4 (Merge) nach BS §6.
+Stand: Module 1–4 (Engine, Aufträge und Einrichtung, Worker, Merge) sind gebaut, dazu der Tab Loop in `backe ui`; als Nächstes kommt Modul 5 (Rückfragen) nach BS §6.
 
 ## Offene Entscheidungen
 
@@ -63,6 +63,7 @@ Stand: Module 1–3 (Engine, Aufträge und Einrichtung, Worker) sind gebaut, daz
 - Lokalen Hub auf ein später ergänztes Remote umhängen (BK §4.2)
 - Zugriff auf die UI von anderen Rechnern mit echter Authentifizierung (UI §4.3)
 - Weitere Steuerung im Tab Loop: `kick`, `revert` (UI §4.3)
+- `backe loop kick`: Phase von Hand starten oder zurücksetzen (BS §2.13)
 - `next` mit `--prop`-Filter (BS §4.2)
 - Weitere Harnesses über ACP, Kosten je Issue (BS §4.2)
 - CI als Verify, Container je Worktree, Aufträge ins Backlog (BS §4.2)
