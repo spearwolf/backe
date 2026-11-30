@@ -10,6 +10,7 @@ import {
   heldCandidates,
   identityOf,
   orderOf,
+  repoModeBusy,
   restartableRun,
   settledInView,
 } from './shared.ts';
@@ -46,7 +47,7 @@ function unspawnedStreak(s: LoopSnapshot, issueId: string): number {
  * sobald das Issue wieder bei einem Slot ist (`overruledRun`). Scheitert der Start dieser Instanz so oft in Folge,
  * wie `limits.attempts` erlaubt (etwa weil der Push der Start-Props dauerhaft scheitert), bucht die
  * Regel statt des Neustarts einen Fehlversuch; Regel 2.4 und 3.1 übernehmen, und am Ende erfährt
- * es der Mensch. Ein `hold` schließt den alten Run. Ist die Identität belegt, wartet der Neustart auf einen späteren Tick; einen
+ * es der Mensch. Ein `hold` schließt den alten Run. Ist die Identität belegt oder im Modus `repo` das Repo (`repoModeBusy`), wartet der Neustart auf einen späteren Tick; einen
  * Absturz bucht Regel 2.3 dafür nie. Eine Merge-Phase hat keine Session, dort heißt Neustart: den
  * Job wieder einstellen. Zeigt die Arbeitskopie der Identität schon einen Abschluss, fehlt nur
  * dessen Sync: Das erledigt 2.3. Ein Neustart ist neue Arbeit: Hält die Notbremse den Dispatch für
@@ -82,7 +83,9 @@ export const restart: Rule = (s, p) => {
       continue;
     }
     const slot = identityOf(plan, issue, p.cfg);
-    if (busy.has(slot)) continue;
+    if (busy.has(slot) || repoModeBusy(s, issue, { ...p, planned: [...p.planned, ...out] })) {
+      continue;
+    }
     busy.add(slot);
     out.push({ rule: '2.8', kind: 'restart', issue: id, run: stale.id, slot, plan });
   }

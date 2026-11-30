@@ -48,7 +48,7 @@ import { type JournalEntry, journaled, Skipped } from './journal.ts';
 import type { LoopPaths } from './paths.ts';
 import { spawnEnv, startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
-import { repoModeBusy, startFlags } from './rules/shared.ts';
+import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
 import type { Prepared, Workdirs } from './workdirs.ts';
@@ -689,9 +689,10 @@ async function startAfterClaim(
     return { rule: '3.2', kind: 'hold', issue: issue.id, reason: holdText(plan.hold) };
   }
   if (plan.phase.role !== 'slot') return undefined;
-  const snapshot = await buildSnapshot(deps, deps.tick);
-  if (repoModeBusy(snapshot, issue, { cfg: deps.cfg, workflows: deps.workflows, planned: [] })) {
-    return undefined;
+  if (cloneRepoOf(issue, order, deps.cfg, deps.workflows) !== undefined) {
+    const snapshot = await buildSnapshot(deps, deps.tick);
+    const ctx = { cfg: deps.cfg, workflows: deps.workflows, planned: [] };
+    if (repoModeBusy(snapshot, issue, ctx)) return undefined;
   }
   const runs = listRuns(deps.db, { issues: [issue.id] });
   return {

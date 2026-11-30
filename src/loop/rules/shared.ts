@@ -228,15 +228,15 @@ export function dispatchPaused(s: LoopSnapshot, issue: Issue, p: PlanContext): b
  * Das Repo, dessen Clone die Session des Issues direkt nutzt: der Workflow des Issues hat
  * `cwd: repo` und ein Haupt-Repo (`backstube.md §2.5.3`, Modus `repo`). Sonst `undefined`.
  */
-function cloneRepoOf(
-  s: LoopSnapshot,
+export function cloneRepoOf(
   issue: Issue,
-  p: Pick<PlanContext, 'cfg' | 'workflows'>,
+  order: OrderRow | undefined,
+  cfg: LoopConfig,
+  workflows: Map<string, WorkflowDef>,
 ): string | undefined {
-  const order = orderOf(s, issue.id as string);
-  const workflow = pickWorkflow(backstubeView(issue), order, p.cfg).workflow;
-  if (p.workflows.get(workflow)?.cwd !== 'repo') return undefined;
-  return repoOf(issue, order, p.cfg, p.workflows);
+  const workflow = pickWorkflow(backstubeView(issue), order, cfg).workflow;
+  if (workflows.get(workflow)?.cwd !== 'repo') return undefined;
+  return repoOf(issue, order, cfg, workflows);
 }
 
 /**
@@ -251,16 +251,30 @@ export function repoModeBusy(
   issue: Issue,
   p: Pick<PlanContext, 'cfg' | 'workflows' | 'planned'>,
 ): boolean {
-  const repo = cloneRepoOf(s, issue, p);
+  const repo = cloneRepoOf(issue, orderOf(s, issue.id as string), p.cfg, p.workflows);
   if (repo === undefined) return false;
   const others = new Set(sessions(s).map((r) => r.issue_id));
   for (const a of p.planned) {
     if (a.kind === 'start_phase' || a.kind === 'restart') others.add(a.issue);
   }
-  others.delete(issue.id as string);
+  const own = issue.id as string;
+  others.delete(own);
+  // Ein Issue mit Neustart in Aussicht (Regel 2.8) belegt den Clone schon, auch wenn der Neustart
+  // wartet (belegte Identität, Pause). Damit zwei solche Issues nicht aufeinander warten, zählt
+  // das mit der kleineren ID; sein Neustart wartet dann auf eine lebende Session, nicht umgekehrt.
+  for (const [id, other] of s.issues) {
+    const pending =
+      id < own &&
+      isHeld(other, p.cfg) &&
+      !backstubeView(other).skip &&
+      backstubeView(other).status === 'running' &&
+      restartableRun(s, id) !== undefined;
+    if (pending) others.add(id);
+  }
   for (const id of others) {
     const other = s.issues.get(id);
-    if (other !== undefined && cloneRepoOf(s, other, p) === repo) return true;
+    if (other === undefined) continue;
+    if (cloneRepoOf(other, orderOf(s, id), p.cfg, p.workflows) === repo) return true;
   }
   return false;
 }

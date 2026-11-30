@@ -5,6 +5,7 @@ import {
   planConfig,
   planCtx,
   run,
+  STALE,
   snapshot,
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
@@ -180,7 +181,9 @@ const arbRepoModeCase = fc
     issues: fc.array(
       fc.record({
         repo: fc.integer({ min: 0, max: 2 }),
-        live: fc.boolean(),
+        mode: fc.constantFrom('idle', 'live', 'stale'),
+        /** Die Identität ist von einer anderen Session belegt: ein Neustart wartet. */
+        slotBusy: fc.boolean(),
         withRepo: fc.integer({ min: 0, max: 7 }).map((n) => n !== 0),
       }),
       { minLength: 2, maxLength: 3 },
@@ -193,21 +196,37 @@ const arbRepoModeCase = fc
     const withSession = new Set<string>();
     const issues: Issue[] = [];
     const runs: RunRow[] = [];
+    const live: string[] = [];
     specs.forEach((spec, n) => {
       const repo = `repo${spec.repo % repos}`;
       const id = ids[n] as string;
-      const lives = spec.live && !withSession.has(repo);
+      const slot = slots[n] as string;
+      const lives = spec.mode === 'live' && !withSession.has(repo);
+      const stale = spec.mode === 'stale';
       if (lives) withSession.add(repo);
       const props: Record<string, string> = {
         workflow: 'task',
         ...(spec.withRepo ? { repo } : {}),
       };
       issues.push(
-        held(id, lives ? { ...props, status: 'running' } : props, { assignee: slots[n] as string }),
+        held(id, lives || stale ? { ...props, status: 'running' } : props, { assignee: slot }),
       );
-      if (lives) runs.push(run(id, { phase: 'run', slot: slots[n] as string }));
+      if (lives) {
+        const row = run(id, { phase: 'run', slot });
+        runs.push(row);
+        live.push(row.id);
+      }
+      // Ein Run einer früheren Instanz: seine Session lebt nicht mehr, Regel 2.8 startet neu.
+      if (stale) runs.push(run(id, { phase: 'run', slot, started_at: STALE }));
+      if (stale && spec.slotBusy) {
+        const filler = `bck-0000${'xyz'[n]}`;
+        issues.push(held(filler, { workflow: 'direct', status: 'running' }, { assignee: 'spw' }));
+        const row = run(filler, { phase: 'build', slot });
+        runs.push(row);
+        live.push(row.id);
+      }
     });
-    return { snapshot: snapshot({ issues, runs }), cfg };
+    return { snapshot: snapshot({ issues, runs, live }), cfg };
   });
 
 describe('mode repo property', () => {
