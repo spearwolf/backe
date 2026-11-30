@@ -38,8 +38,9 @@ type Started = {
   record: string;
 };
 
-async function start(script: FakeScript): Promise<Started> {
-  const dir = await tempDir();
+/** Startet den Fake; mit `dir` teilen sich mehrere Starts Skript und Record. */
+async function start(script: FakeScript, dir?: string): Promise<Started> {
+  dir ??= await tempDir();
   const { command, record } = fakeAgentCommand(script, dir);
   const [bin, ...args] = command as [string, ...string[]];
   const child = spawn(bin, args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -225,6 +226,29 @@ createInterface({ input: process.stdin }).on('line', (l) => {
   const call = (await readRecord(record)).find((r) => r.method === 'mcp/call');
   expect(call?.params).toEqual({ server: 'echo', tool: 'echo', args: { text: 'hallo' } });
   expect(JSON.stringify(call?.result)).toContain('echo: hallo m1');
+});
+
+test('sessions: der n-te Start liest sessions[n], ohne Eintrag gelten turns; start steht im Record', async () => {
+  const dir = await tempDir();
+  const script: FakeScript = {
+    turns: [{ stopReason: 'cancelled' }],
+    sessions: [[{ exit: 'mid_turn' }], [{ stopReason: 'end_turn' }]],
+  };
+  const answers: unknown[] = [];
+  for (let n = 0; n < 3; n++) {
+    const { peer, child, exited } = await start(script, dir);
+    await init(peer);
+    const { sessionId } = await newSession(peer);
+    answers.push(
+      await peer.request('session/prompt', { sessionId, prompt: [] }).catch(() => 'died'),
+    );
+    child.stdin.end();
+    await exited;
+  }
+  expect(answers).toEqual(['died', { stopReason: 'end_turn' }, { stopReason: 'cancelled' }]);
+  const starts = (await readRecord(join(dir, 'record.ndjson'))).filter((r) => r.method === 'start');
+  expect(starts.map((r) => (r.params as { n: number }).n)).toEqual([0, 1, 2]);
+  expect(starts.every((r) => Number.isInteger((r.params as { pid: number }).pid))).toBe(true);
 });
 
 test("child: 'sleep' startet sleep in der Gruppe des Fake und schreibt die PID", async () => {

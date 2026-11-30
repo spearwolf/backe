@@ -2,7 +2,7 @@
  * Skriptgesteuerter ACP-Agent als echter Kindprozess. Aufruf: `node fake-acp-agent.ts <script.json>
  * <record.ndjson>`. Spricht dieselben Formen wie der Claude-Code-Adapter (`backstube.md §3.23`);
  * jede eingehende Nachricht und jede eigene Anfrage landet samt Ergebnis als eine JSON-Zeile im
- * Record. Nur erasable TypeScript-Syntax, damit Node die Datei direkt ausführt.
+ * Record, davor ein `start` mit Nummer und PID des Prozesses. Nur erasable TypeScript-Syntax, damit Node die Datei direkt ausführt.
  */
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, openSync, readFileSync, writeSync } from 'node:fs';
@@ -20,6 +20,25 @@ const record = (method: string, params: unknown, result?: unknown): void => {
     `${JSON.stringify({ method, params, ...(result === undefined ? {} : { result }) })}\n`,
   );
 };
+
+/** Der wievielte Start mit diesem Record: die Zahl der `start`-Einträge darin. */
+function startNumber(): number {
+  let text: string;
+  try {
+    text = readFileSync(recordFile, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  return text
+    .split('\n')
+    .filter((line) => line !== '' && (JSON.parse(line) as { method?: unknown }).method === 'start')
+    .length;
+}
+
+const started = startNumber();
+record('start', { n: started, pid: process.pid });
+const turns: FakeTurn[] = script.sessions?.[started] ?? script.turns;
 
 type McpServerSpec = {
   name: string;
@@ -145,7 +164,7 @@ async function runPrompt(raw: unknown): Promise<unknown> {
   const params = raw as { sessionId: string };
   // Vor jeder Aktion protokolliert: `mid_turn` beendet den Prozess, bevor eine Antwort existiert.
   record('session/prompt', params);
-  const t: FakeTurn = script.turns[turn] ?? {};
+  const t: FakeTurn = turns[turn] ?? {};
   const callNo = turn++;
   const { sessionId } = params;
   if (t.ignoreSigterm) {

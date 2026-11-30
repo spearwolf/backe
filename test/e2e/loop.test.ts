@@ -7,28 +7,40 @@
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { resolveHomes } from '../../src/context/paths.ts';
+import { git } from '../../src/git/exec.ts';
 import { type LoopConfig, readLoopConfig } from '../../src/loop/config.ts';
 import { openStateDb } from '../../src/loop/db/open.ts';
 import {
   insertMergeJob,
   insertOrder,
   kvSet,
+  listMergeJobs,
   listOrders,
+  listRuns,
+  type RunRow,
   updateMergeJob,
 } from '../../src/loop/db/tables.ts';
-import { roleContexts, type TickResult } from '../../src/loop/engine.ts';
+import {
+  type Engine,
+  type EngineInput,
+  roleContexts,
+  startEngine,
+  type TickResult,
+} from '../../src/loop/engine.ts';
 import { journalSkip } from '../../src/loop/journal.ts';
 import { loopPaths } from '../../src/loop/paths.ts';
+import { engineRuntimes } from '../../src/loop/runtimes.ts';
 import type { SetupStep } from '../../src/loop/setup.ts';
 import { type StartUi, startOrder } from '../../src/loop/start.ts';
 import { editIssue } from '../../src/services/issues.ts';
+import { type FakeScript, type FakeTurn, fakeAgentCommand, readRecord } from '../helpers/acp.ts';
 import { tempDir } from '../helpers/backlog.ts';
-import { type TestBacklog, testBacklog } from '../helpers/git.ts';
+import { bareRemote, type TestBacklog, testBacklog } from '../helpers/git.ts';
 import { FakeRuntime } from '../helpers/loop-runtime.ts';
 import { fakeWatcher } from '../helpers/watch.ts';
-import { cli, normalize, transcript } from './cli.ts';
+import { CLI, cli, normalize, transcript } from './cli.ts';
 
 const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
 
@@ -606,4 +618,343 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
   expect(checks.map((c) => c.id)).toEqual(
     expect.arrayContaining(['loop.config', 'loop.identities', 'loop.props', 'loop.db']),
   );
+});
+
+// --- Worker mit der Runtime `acp` (backstube.md §6, Modul 3) ----------------------------------
+
+const COMMITTER = {
+  GIT_AUTHOR_NAME: 'T',
+  GIT_AUTHOR_EMAIL: 't@example.invalid',
+  GIT_COMMITTER_NAME: 'T',
+  GIT_COMMITTER_EMAIL: 't@example.invalid',
+};
+
+/**
+ * Code-Repo `app`: Clone unter `<home>/code/app` mit einem Commit und Bare-Remote `origin`, über
+ * das CLI im Backlog mit `default_ref: main` registriert und mit lokalem Pfad in der User-Config.
+ */
+async function codeRepo(s: Setup): Promise<void> {
+  const clone = join(s.b.homes.home, 'code', 'app');
+  const g = (...args: string[]) => git(args, { cwd: clone, env: COMMITTER });
+  await mkdir(clone, { recursive: true });
+  await g('init', '-q', '-b', 'main');
+  await writeFile(join(clone, 'README'), 'r\n');
+  await g('add', 'README');
+  await g('commit', '-q', '-m', 'init');
+  const remote = await bareRemote();
+  await g('remote', 'add', 'origin', remote);
+  await g('push', '-q', 'origin', 'main');
+  expect((await cli(['repo', 'add', remote, '--name', 'app', '--ref', 'main'], s)).code).toBe(0);
+  expect((await cli(['config', 'set', `repos.${remote}`, clone], s)).code).toBe(0);
+}
+
+/** Ein `direct`-Issue mit Repo `app` im Sprint-Auftrag `s1`; die Rollen sehen es nach dem Sync. */
+async function directIssue(s: Setup): Promise<string> {
+  expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
+  const created = await cli(
+    [
+      'new',
+      '-t',
+      'Bake',
+      '--state',
+      'todo',
+      '--sprint',
+      's1',
+      '--repo',
+      'app',
+      '--prop',
+      'backstube.workflow=direct',
+    ],
+    s,
+  );
+  expect(created.code).toBe(0);
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    insertOrder(db, { kind: 'sprint', ref: 's1' });
+  } finally {
+    db.close();
+  }
+  expect((await cli(['sync'], s)).code).toBe(0);
+  return created.stdout.trim();
+}
+
+/**
+ * Der Abschluss-Batch nach `skills/backstube-worker/SKILL.md` Punkt 4 als Turn des Fake, über
+ * `backe mcp` der Session: Kommentar, `backstube.phase` weiter, `backstube.status` auf `done` und,
+ * wenn die Phase den State ändert, der Move. Die `from`-Werte sind die, die `issue_get` zeigte.
+ */
+function finish(
+  id: string,
+  phase: { from: string | null; to: string },
+  move?: { from: string; to: string },
+): FakeTurn {
+  const ops: object[] = [
+    { op: 'comment.add', id, body: `Phase done, next ${phase.to} (fake-acp-agent)` },
+    {
+      op: 'issue.edit',
+      id,
+      props: { 'backstube.phase': phase, 'backstube.status': { from: 'running', to: 'done' } },
+    },
+    ...(move === undefined ? [] : [{ op: 'issue.move', id, ...move }]),
+  ];
+  return { mcp: [{ server: 'backe', tool: 'batch', args: { ops } }] };
+}
+
+/** Config mit Harness `fake` auf der Runtime `acp` und Repo `app`; liefert den Record des Fake. */
+async function writeAcpConfig(s: Setup, script: FakeScript): Promise<string> {
+  const { command, record } = fakeAgentCommand(script, await tempDir());
+  await mkdir(dirname(s.paths.config), { recursive: true });
+  const raw = {
+    human: 'spw',
+    harness: 'fake',
+    harnesses: { fake: { runtime: 'acp', command } },
+    slots: ['bs-w1'],
+    repos: { app: { verify: ['true'] } },
+  };
+  await writeFile(s.paths.config, JSON.stringify(raw, null, 2));
+  return record;
+}
+
+type Worker = {
+  engine: Engine;
+  /** Erfüllt sich, sobald die Session mit diesem Handle beendet ist (auch schon vorher). */
+  exited(handle: string): Promise<void>;
+  /** Tickt, bis `done` etwas liefert; nach `max` Ticks ohne Treffer scheitert es mit den Aktionen. */
+  tickUntil<T>(done: () => T | undefined, max?: number): Promise<T>;
+};
+
+/**
+ * Die Engine im Testprozess mit den Runtimes der CLI (`engineRuntimes`, wie `backe loop tick` und
+ * `run`), `backe mcp` der Sessions ist das gebaute CLI. Getickt wird ausdrücklich: `backe loop
+ * tick` beendet mit seinem Prozess auch die Session (`engine.stop`), bevor ihr Turn durch ist, und
+ * `backe loop run` endet nur auf ein Signal. Gewartet wird auf Ereignisse statt auf Fristen: auf das
+ * Ende einer Session (`onExit`) und auf den Stand der `state.db` nach einem Tick, mit fester
+ * Höchstzahl an Ticks.
+ */
+async function worker(s: Setup): Promise<Worker> {
+  const input: Omit<EngineInput, 'runtimes'> = {
+    homes: s.b.homes,
+    env: s.env,
+    backlog: 'acme',
+    lock: { bootTime: 0 },
+    sync: { sleep: async () => {}, spawn: () => {} },
+    backeCommand: [process.execPath, CLI],
+  };
+  const engine = await startEngine({ ...input, ...(await engineRuntimes(input)) });
+  const ended = new Set<string>();
+  const waiting = new Map<string, () => void>();
+  engine.onExit((handle) => {
+    ended.add(handle);
+    waiting.get(handle)?.();
+  });
+  return {
+    engine,
+    exited: (handle) =>
+      ended.has(handle)
+        ? Promise.resolve()
+        : new Promise((resolve) => waiting.set(handle, resolve)),
+    async tickUntil(done, max = 6) {
+      const seen: TickResult[] = [];
+      for (let i = 0; i < max; i++) {
+        seen.push(await engine.tick());
+        const hit = done();
+        if (hit !== undefined) return hit;
+      }
+      throw new Error(`not reached in ${max} ticks: ${JSON.stringify(seen.map((t) => t.actions))}`);
+    },
+  };
+}
+
+/** Der laufende Run der Phase mit Handle, ohne die in `except`. */
+const runningRun =
+  (w: Worker, phase: string, except: string[] = []) =>
+  (): (RunRow & { handle: string }) | undefined =>
+    listRuns(w.engine.deps.db, { status: ['running'] }).find(
+      (r): r is RunRow & { handle: string } =>
+        r.phase === phase && r.handle !== null && !except.includes(r.id),
+    );
+
+/** Lebt noch ein Prozess der Gruppe? `kill(-pgid, 0)` scheitert mit `ESRCH`, sobald sie leer ist. */
+function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+/** PGID aus einem Handle `acp:<pgid>:<started_ms>`. */
+const pgidOf = (handle: string): number => Number(handle.split(':')[1]);
+
+/** Die Zeilen von `backe loop log <id>` in zeitlicher Reihenfolge, Spalten getrennt. */
+async function logRows(s: Setup, id: string): Promise<string[][]> {
+  const log = await cli(['loop', 'log', id, '--limit', '200'], s);
+  expect(log.code).toBe(0);
+  return normalize(log.stdout, s.names)
+    .trimEnd()
+    .split('\n')
+    .map((line) => line.split(/\s{2,}/))
+    .reverse();
+}
+
+/** Das Issue, wie der Mensch es nach einer Sync-Runde sieht (Modus `manual`). */
+async function shown(s: Setup, id: string): Promise<Record<string, unknown>> {
+  const r = await cli(['show', id, '--sync', '--format', 'json'], s);
+  expect(r.code).toBe(0);
+  return JSON.parse(r.stdout);
+}
+
+function runsOf(s: Setup, id: string): RunRow[] {
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    return listRuns(db, { issues: [id] });
+  } finally {
+    db.close();
+  }
+}
+
+test('a direct issue runs with the acp fake through build and review until its merge job is pending', async () => {
+  const s = await setup();
+  await codeRepo(s);
+  const id = await directIssue(s);
+  const record = await writeAcpConfig(s, {
+    turns: [],
+    sessions: [
+      [finish(id, { from: null, to: 'review' }, { from: 'in_progress', to: 'review' })],
+      [finish(id, { from: 'review', to: 'merge' })],
+    ],
+  });
+  // Der Agent erbt die Env dieses Prozesses (ohne `BACKE_*`); sein `HOME` bleibt im Testverzeichnis.
+  vi.stubEnv('HOME', s.env.HOME);
+  const w = await worker(s);
+  let build: RunRow & { handle: string };
+  let review: RunRow & { handle: string };
+  let job: ReturnType<typeof listMergeJobs>[number];
+  try {
+    build = await w.tickUntil(runningRun(w, 'build'));
+    await w.exited(build.handle);
+    review = await w.tickUntil(runningRun(w, 'review'));
+    await w.exited(review.handle);
+    job = await w.tickUntil(() => listMergeJobs(w.engine.deps.db, { issues: [id] })[0]);
+  } finally {
+    await w.engine.stop();
+    vi.unstubAllEnvs();
+  }
+
+  const worktree = join(s.paths.worktrees, 'app', id);
+  expect([build.slot, build.cwd]).toEqual(['bs-w1', worktree]);
+  expect([review.slot, review.cwd]).toEqual(['bs-review', worktree]);
+  const branch = await git(['branch', '--show-current'], { cwd: worktree });
+  expect(branch.stdout.trim()).toBe(`backstube/${id}`);
+  expect(job).toMatchObject({
+    issue_id: id,
+    kind: 'issue',
+    repo: 'app',
+    target: 'default',
+    branch: `backstube/${id}`,
+    status: 'pending',
+  });
+
+  const issue = await shown(s, id);
+  expect(issue).toMatchObject({ state: 'review' });
+  expect(issue.repos).toContain(`app@backstube/${id}`);
+  expect(issue.props).toMatchObject({ 'backstube.phase': 'merge', 'backstube.status': 'done' });
+
+  // Je Session ein Start im Worktree, `backe mcp` als ihre Identität, und der Batch ging durch.
+  const rec = await readRecord(record);
+  const sessions = rec.filter((r) => r.method === 'session/new' && r.result !== undefined);
+  expect(sessions.map((r) => (r.params as { cwd: string }).cwd)).toEqual([worktree, worktree]);
+  type NewParams = { mcpServers: { name: string; env: { name: string; value: string }[] }[] };
+  expect(
+    sessions.map(
+      (r) =>
+        (r.params as NewParams).mcpServers
+          .find((server) => server.name === 'backe')
+          ?.env.find((e) => e.name === 'BACKE_USER')?.value,
+    ),
+  ).toEqual(['bs-w1', 'bs-review']);
+  const prompts = rec
+    .filter((r) => r.method === 'session/prompt' && r.result === undefined)
+    .map((r) => (r.params as { prompt: { text: string }[] }).prompt[0]?.text);
+  expect(prompts).toEqual([
+    expect.stringContaining('phase `build`, next phase `review`, state after `review`.'),
+    expect.stringContaining(
+      'phase `review`, next phase `merge`, state after unchanged, on changes: phase `build`',
+    ),
+  ]);
+  const calls = rec.filter((r) => r.method === 'mcp/call');
+  expect(calls).toHaveLength(2);
+  for (const call of calls) expect(call.result).not.toMatchObject({ isError: true });
+
+  const rows = await logRows(s, id);
+  const starts = rows.filter((r) => r[1] === 'start_phase' && r[3] === 'succeeded');
+  expect(starts.map((r) => r[2])).toEqual(['3.2', '3.1']);
+  expect(rows.filter((r) => r[1] === 'session' && r[2] === 'runtime')).toHaveLength(2);
+  expect(rows).toContainEqual(expect.arrayContaining(['enqueue_merge', '3.1', 'succeeded']));
+
+  // Kein Prozess des Fake lebt mehr, auch kein `backe mcp` aus seiner Gruppe.
+  const pids = rec
+    .filter((r) => r.method === 'start')
+    .map((r) => (r.params as { pid: number }).pid);
+  expect(pids).toEqual([build.handle, review.handle].map(pgidOf));
+  expect(pids.filter(groupAlive)).toEqual([]);
+});
+
+test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the same worktree', async () => {
+  const s = await setup();
+  await codeRepo(s);
+  const id = await directIssue(s);
+  const record = await writeAcpConfig(s, {
+    turns: [],
+    sessions: [
+      [{ exit: 'mid_turn' }],
+      [finish(id, { from: null, to: 'review' }, { from: 'in_progress', to: 'review' })],
+    ],
+  });
+  vi.stubEnv('HOME', s.env.HOME);
+  const w = await worker(s);
+  let first: RunRow & { handle: string };
+  let again: RunRow & { handle: string };
+  try {
+    first = await w.tickUntil(runningRun(w, 'build'));
+    await w.exited(first.handle);
+    again = await w.tickUntil(runningRun(w, 'build', [first.id]));
+    await w.exited(again.handle);
+    // Bis der Abschluss aus der Arbeitskopie des Slots gepusht und der Run geschlossen ist.
+    const closed = again.id;
+    await w.tickUntil(() =>
+      listRuns(w.engine.deps.db, { issues: [id] }).find(
+        (r) => r.id === closed && r.status !== 'running',
+      ),
+    );
+  } finally {
+    await w.engine.stop();
+    vi.unstubAllEnvs();
+  }
+
+  const worktree = join(s.paths.worktrees, 'app', id);
+  expect([first.cwd, again.cwd]).toEqual([worktree, worktree]);
+  expect(runsOf(s, id).find((r) => r.id === first.id)?.status).toBe('failed');
+  const rec = await readRecord(record);
+  expect(
+    rec
+      .filter((r) => r.method === 'session/new' && r.result !== undefined)
+      .map((r) => (r.params as { cwd: string }).cwd),
+  ).toEqual([worktree, worktree]);
+
+  const rows = await logRows(s, id);
+  const crash = rows.findIndex((r) => r[1] === 'book_crash' && r[2] === '2.3');
+  const restart = rows.findIndex((r) => r[1] === 'start_phase' && r[2] === '3.1');
+  expect(crash).toBeGreaterThanOrEqual(0);
+  expect(restart).toBeGreaterThan(crash);
+  const issue = await shown(s, id);
+  expect(issue.props).toMatchObject({ 'backstube.attempts': 1, 'backstube.status': 'done' });
+
+  const pids = rec
+    .filter((r) => r.method === 'start')
+    .map((r) => (r.params as { pid: number }).pid);
+  expect(pids).toEqual([first.handle, again.handle].map(pgidOf));
+  expect(pids.filter(groupAlive)).toEqual([]);
 });

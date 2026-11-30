@@ -37,6 +37,12 @@ export type FakeTurn = {
 
 export type FakeScript = {
   turns: FakeTurn[];
+  /**
+   * Turns je Start des Fake: Der `n`-te Prozess mit diesem Record (gezählt an den `start`-Einträgen)
+   * liest `sessions[n]`; fehlt der Eintrag, gelten `turns`. So spielt ein Kommando mehrere
+   * Sessions nacheinander, etwa einen Absturz und den Neustart.
+   */
+  sessions?: FakeTurn[][];
   capabilities?: { additionalDirectories?: boolean };
 };
 
