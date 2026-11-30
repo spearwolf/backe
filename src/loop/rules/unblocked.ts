@@ -33,7 +33,14 @@ export const unblocked: Rule = (s, p) => {
       escalation &&
       (escalatedFailurePending(s, id) ||
         escalationReasons(issue, s, p.cfg, p.workflows).some((r) => r !== 'attempts'));
-    out.push({ rule: '2.5', kind: 'resume', issue: id, resetAttempts: escalation, resetRound });
+    out.push({
+      rule: '2.5',
+      kind: 'resume',
+      issue: id,
+      resetAttempts: escalation,
+      resetRound,
+      clearWaiting: backstubeView(issue).status === 'waiting',
+    });
   }
   return out;
 };

@@ -85,9 +85,11 @@ export const budget: Rule = (s, p) => {
     const [reason] = escalationReasons(effective, s, p.cfg, p.workflows);
     if (reason === undefined) continue;
     const view = backstubeView(effective);
+    const order = orderOf(s, id)?.id;
+    const orderField = order === undefined ? {} : { order };
     if (reason === 'attempts' || reason === 'review_rounds') {
       const count = reason === 'attempts' ? view.attempts : view.round + 1;
-      out.push({ rule: '2.4', kind: 'escalate', issue: id, reason, count });
+      out.push({ rule: '2.4', kind: 'escalate', issue: id, reason, count, ...orderField });
       continue;
     }
     // Die Zeile, an der der Grund erkannt wurde; `count` ist ihre gescheiterte Runde.
@@ -102,6 +104,7 @@ export const budget: Rule = (s, p) => {
       count: failure.round,
       fingerprint: failure.fingerprint,
       failure: failure.id,
+      ...orderField,
     });
   }
   return out;

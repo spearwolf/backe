@@ -119,6 +119,9 @@ test('a fresh backlog gets roles, properties, repos, harness and notify in one c
   const written = await readLoopConfig(configFile());
   expect(written).toEqual(config);
   expect(config.human).toBe('spw');
+  // Rückfragen laufen nur über das Backlog (`backstube.md §3.31`): die Einrichtung schreibt `questions` nicht.
+  expect(config.questions).toEqual({ via: 'backlog', as: 'bs-ask' });
+  expect(await readFile(configFile(), 'utf8')).not.toMatch(/questions|remote-control/);
   expect(config.harnesses['claude-acp']).toEqual({ runtime: 'acp', command: ACP, mode: 'default' });
   expect(config.notify).toEqual({ command: NTFY });
   expect(config.repos.webapp).toMatchObject({

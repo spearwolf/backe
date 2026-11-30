@@ -33,6 +33,7 @@ import {
   checkExpect,
   editProps,
   hold,
+  type Props,
   readIssue,
   type Target,
   writeIssue,
@@ -75,13 +76,21 @@ import {
   type JobPoint,
   runMergeJob,
 } from './merge/runner.ts';
+import { m as notifyText } from './notify.messages.ts';
+import type { Notice, Notifier } from './notify.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
 import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { type BackeLaunch, sessionParts } from './session.ts';
-import { buildSnapshot, FAILURE_ESCALATED_PREFIX, type SnapshotDeps } from './snapshot.ts';
+import {
+  ASK_SEEN_PREFIX,
+  buildSnapshot,
+  FAILURE_ESCALATED_PREFIX,
+  parseAskSeen,
+  type SnapshotDeps,
+} from './snapshot.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -132,6 +141,8 @@ export type EngineDeps = SnapshotDeps & {
   };
   /** Abhängigkeiten der Sync-Runden von Claim und Slot-Sync. */
   sync?: ClaimDeps;
+  /** Meldungen an den Menschen (`backstube.md §2.3.4`); wirft nie. */
+  notify: Notifier;
   /** Wie die Sessions `backe mcp` starten (`backstube.md §2.11.3`). */
   backe: BackeLaunch;
 };
@@ -196,15 +207,32 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'stall':
       await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       closeRun(deps, a.run, 'stalled');
-      return writeProps(deps, a, {
+      await writeProps(deps, a, {
         'backstube.attempts': a.attempts,
         'backstube.status': 'stalled',
       });
+      await tell(deps, async () => ({
+        event: 'stalled',
+        rule: a.rule,
+        issue: a.issue,
+        ...(a.order === undefined ? {} : { order: a.order }),
+        text: notifyText.stalled(
+          a.issue,
+          await titleOrId(deps, a.issue),
+          getRun(deps.db, a.run)?.phase ?? '',
+        ),
+      }));
+      return undefined;
     case 'sync_slot':
       await syncNow(await deps.as(a.slot), deps.sync);
       return undefined;
     case 'escalate':
       return escalate(a, deps);
+    case 'announce_questions':
+      return announceQuestions(a, deps);
+    case 'forget_questions':
+      kvDelete(deps.db, `${ASK_SEEN_PREFIX}${a.issue}`);
+      return undefined;
     case 'start_integrate':
       return startIntegrate(a, deps);
     case 'resume':
@@ -286,7 +314,9 @@ async function escalate(
   const limit = limitOf(deps, a.reason);
   const attachments =
     a.failure === undefined ? undefined : failureAttachments(deps, a.issue, a.failure);
+  let title = '';
   const refs = await writeIssue(deps, a, (issue) => {
+    title = issue.title;
     const decision: OpOf<'issue.create'> = {
       op: 'issue.create',
       ref: '$e1',
@@ -318,7 +348,59 @@ async function escalate(
   if (a.failure !== undefined) {
     kvSet(deps.db, `${FAILURE_ESCALATED_PREFIX}${a.failure}`, refs.$e1 ?? '');
   }
+  await tell(deps, async () => ({
+    event: 'escalated',
+    rule: a.rule,
+    issue: a.issue,
+    ...(a.order === undefined ? {} : { order: a.order }),
+    text: notifyText.escalated(a.issue, title, a.reason),
+  }));
   return { decision: refs.$e1 };
+}
+
+/**
+ * Regel 2.12 (`backstube.md §2.9.3`): `ask_seen` fortschreiben, dann (bei `notify`) `question`
+ * melden, mit den Entscheidungen, die die letzte Meldung noch nicht abdeckte. `ask_seen` steht
+ * auch, wenn die Meldung scheitert: Sie wird nicht wiederholt (§2.3.4).
+ */
+async function announceQuestions(
+  a: Extract<Action, { kind: 'announce_questions' }>,
+  deps: EngineDeps,
+): Promise<undefined> {
+  const key = `${ASK_SEEN_PREFIX}${a.issue}`;
+  const earlier = parseAskSeen(kvGet(deps.db, key));
+  kvSet(deps.db, key, JSON.stringify(a.decisions));
+  if (!a.notify) return undefined;
+  const fresh = a.decisions.filter((id) => !earlier.includes(id));
+  await tell(deps, async () => ({
+    event: 'question',
+    rule: a.rule,
+    issue: a.issue,
+    ...(a.order === undefined ? {} : { order: a.order }),
+    text: notifyText.question(a.issue, await titleOrId(deps, a.issue), fresh),
+  }));
+  return undefined;
+}
+
+/**
+ * Der Titel für eine Meldung; lässt er sich nicht lesen, steht die ID da, denn jede Meldung geht
+ * hinaus und steht im Journal (`backstube.md §2.3.4`).
+ */
+async function titleOrId(deps: EngineDeps, id: string): Promise<string> {
+  try {
+    return (await readIssue(deps, id)).title;
+  } catch {
+    return id;
+  }
+}
+
+/** Meldet dem Menschen; was auch schiefgeht, die Aktion bleibt, wie sie ist (§2.3.4). */
+async function tell(deps: EngineDeps, notice: () => Promise<Notice>): Promise<void> {
+  try {
+    await deps.notify(await notice());
+  } catch {
+    // Der Notifier journalt seine Fehler selbst; ein Wurf hält die Schleife nie auf.
+  }
 }
 
 // --- integrate --------------------------------------------------------------------------------
@@ -401,7 +483,10 @@ async function startIntegrate(
   return 'held' in r ? r : { ...r, feedback: name };
 }
 
-/** Fortsetzen (Regel 2.5); nach einer beantworteten Eskalation mit den Zählern im selben Batch. */
+/**
+ * Fortsetzen (Regel 2.5); nach einer beantworteten Eskalation mit den Zählern im selben Batch, bei
+ * `waiting` mit dem Entfernen von `backstube.status`.
+ */
 async function resume(
   a: Extract<Action, { kind: 'resume' }>,
   deps: EngineDeps,
@@ -413,6 +498,7 @@ async function resume(
       ...editProps(issue, {
         ...(a.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(a.resetRound ? { 'backstube.round': 0 } : {}),
+        ...(a.clearWaiting ? { 'backstube.status': null } : {}),
       }),
     ];
   });
@@ -553,11 +639,15 @@ function closeReplaced(deps: EngineDeps, run: string): void {
 
 async function closeAndBook(
   deps: EngineDeps,
-  a: Target & { run: string; attempts?: number },
+  a: Target & { run: string; attempts?: number; failWaiting?: true },
   status: RunStatus,
 ): Promise<undefined> {
   closeRun(deps, a.run, status);
-  if (a.attempts !== undefined) await writeProps(deps, a, { 'backstube.attempts': a.attempts });
+  const props: Props = {
+    ...(a.attempts === undefined ? {} : { 'backstube.attempts': a.attempts }),
+    ...(a.failWaiting === true ? { 'backstube.status': 'failed' } : {}),
+  };
+  if (Object.keys(props).length > 0) await writeProps(deps, a, props);
   return undefined;
 }
 
@@ -796,6 +886,7 @@ async function startPhase(
         mode,
         phase,
         skills: s.plan.phase.skills,
+        human: deps.cfg.human,
         ...phaseTransitions(workflow, phase),
         ...afterIntegrate(deps, s, run.id),
       }),

@@ -38,6 +38,7 @@ import {
 } from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
+import type { Notice } from './notify.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
@@ -286,7 +287,9 @@ describe('start_phase', () => {
     expect(spec?.prompt).toContain(`Issue \`${id}\``);
     // Die Übergänge kommen aus dem Workflow (`backstube.md §2.8`).
     // Ohne Repo läuft `task` im Scratch-Verzeichnis, und der Prompt sagt das.
-    expect(spec?.prompt).toMatch(/mode `scratch`, phase `run`, next phase \S+, state after \S+\./);
+    expect(spec?.prompt).toMatch(
+      /mode `scratch`, phase `run`, next phase \S+, state after \S+, human \S+\./,
+    );
     const props = (await seen('backstube', id)).props;
     expect(props).toMatchObject({
       'backstube.status': 'running',
@@ -994,7 +997,7 @@ describe('claim', () => {
     expect((await seen('bs-w1', other)).assignee).toBe('bs-w1');
   });
 
-  test('a resumed own issue that waits is not started inline', async () => {
+  test('a self-resumed own issue on waiting restarts its phase and the slot claims nothing', async () => {
     await createSprint(await f.b.context(), { slug: 's1' });
     const id = await f.issue({
       title: 'waiting',
@@ -1006,14 +1009,14 @@ describe('claim', () => {
     f.order('sprint', 's1');
     const d = deps();
     const actions = await plan(d);
-    expect(actions).toMatchObject([{ rule: '3.2', kind: 'claim', slot: 'bs-w1' }]);
+    expect(actions).toMatchObject([{ rule: '3.1', kind: 'start_phase', issue: id, slot: 'bs-w1' }]);
 
     await runAll(actions, d);
 
-    expect(statuses('claim')).toEqual(['started', 'succeeded']);
-    expect(statuses('start_phase')).toEqual([]);
-    expect(f.runtime.spawned).toEqual([]);
-    expect(backstubeView(await seen('backstube', id)).status).toBe('waiting');
+    expect(statuses('claim')).toEqual([]);
+    expect(statuses('start_phase')).toEqual(['started', 'succeeded']);
+    expect(f.runtime.spawned).toHaveLength(1);
+    expect(backstubeView(await seen('backstube', id)).status).toBe('running');
   });
 
   test('a project order claims; excluded issues are passed over', async () => {
@@ -1119,6 +1122,183 @@ describe('escalate', () => {
     expect(comments.at(-1)?.body).toContain('failed 2 times');
     const done = journal().find((e) => e.action === 'escalate' && e.status === 'succeeded');
     expect(JSON.parse(done?.payload_json ?? '')).toEqual({ decision: decisionId });
+  });
+
+  describe('notification', () => {
+    const recording = () => {
+      const notices: Notice[] = [];
+      return { notices, notify: async (n: Notice) => void notices.push(n) };
+    };
+
+    test('escalate notifies escalated once after the batch', async () => {
+      const id = await heldIssue();
+      const r = recording();
+
+      await executeAction(
+        { rule: '2.4', kind: 'escalate', issue: id, reason: 'attempts', count: 2, order: 5 },
+        deps({ notify: r.notify }),
+      );
+
+      expect((await seen('backstube', id)).state).toBe('blocked');
+      expect(r.notices).toEqual([
+        { event: 'escalated', rule: '2.4', issue: id, order: 5, text: expect.stringContaining(id) },
+      ]);
+    });
+
+    test('an escalate whose batch fails notifies nothing', async () => {
+      const id = await heldIssue();
+      const r = recording();
+
+      const ok = await executeAction(
+        {
+          rule: '2.4',
+          kind: 'escalate',
+          issue: id,
+          reason: 'attempts',
+          count: 2,
+          expect: { state: 'blocked', attempts: 0, round: 0 },
+        },
+        deps({ notify: r.notify }),
+      );
+
+      expect(ok).toBe(false);
+      expect(r.notices).toEqual([]);
+    });
+
+    test('a failing notify does not fail the action', async () => {
+      const id = await heldIssue();
+      const d = deps({
+        notify: async () => {
+          throw new Error('boom');
+        },
+      });
+
+      const ok = await executeAction(
+        { rule: '2.4', kind: 'escalate', issue: id, reason: 'attempts', count: 2 },
+        d,
+      );
+
+      expect(ok).toBe(true);
+      expect((await seen('backstube', id)).state).toBe('blocked');
+    });
+  });
+
+  describe('announce_questions (backstube.md §2.9.3 Punkt 2.12)', () => {
+    const recording = () => {
+      const notices: Notice[] = [];
+      return { notices, notify: async (n: Notice) => void notices.push(n) };
+    };
+    const D1 = 'bck-00d1';
+    const D2 = 'bck-00d2';
+
+    test('announce_questions writes ask_seen and notifies question with the issue and its decisions', async () => {
+      const id = await heldIssue();
+      const r = recording();
+
+      const ok = await executeAction(
+        {
+          rule: '2.12',
+          kind: 'announce_questions',
+          issue: id,
+          decisions: [D1, D2],
+          notify: true,
+          order: 3,
+          expect: { state: 'in_progress', attempts: 0, round: 0 },
+        },
+        deps({ notify: r.notify }),
+      );
+
+      expect(ok).toBe(true);
+      expect(JSON.parse(kvGet(f.db, `ask_seen:${id}`) as string)).toEqual([D1, D2]);
+      expect(r.notices).toEqual([
+        {
+          event: 'question',
+          rule: '2.12',
+          issue: id,
+          order: 3,
+          text: expect.stringContaining(id),
+        },
+      ]);
+      expect(r.notices[0]?.text).toContain('held');
+      expect(r.notices[0]?.text).toContain(`${D1}, ${D2}`);
+      expect(statuses('announce_questions')).toEqual(['started', 'succeeded']);
+      expect(journal().find((e) => e.action === 'announce_questions')?.rule).toBe('2.12');
+    });
+
+    test('the notice names only the decisions the last announcement did not cover', async () => {
+      const id = await heldIssue();
+      kvSet(f.db, `ask_seen:${id}`, JSON.stringify([D1]));
+      const r = recording();
+
+      await executeAction(
+        { rule: '2.12', kind: 'announce_questions', issue: id, decisions: [D1, D2], notify: true },
+        deps({ notify: r.notify }),
+      );
+
+      expect(r.notices[0]?.text).toContain(D2);
+      expect(r.notices[0]?.text).not.toContain(D1);
+    });
+
+    test('announce_questions without notify writes ask_seen only', async () => {
+      const id = await heldIssue();
+      const r = recording();
+
+      await executeAction(
+        { rule: '2.12', kind: 'announce_questions', issue: id, decisions: [D1], notify: false },
+        deps({ notify: r.notify }),
+      );
+
+      expect(JSON.parse(kvGet(f.db, `ask_seen:${id}`) as string)).toEqual([D1]);
+      expect(r.notices).toEqual([]);
+    });
+
+    test('a question whose title cannot be read still sends the notice with the issue ID', async () => {
+      const id = await heldIssue();
+      const r = recording();
+      let reads = 0;
+      const ok = await executeAction(
+        { rule: '2.12', kind: 'announce_questions', issue: id, decisions: [D1], notify: true },
+        deps({
+          as: async (role) => {
+            // Der einzige Zugriff dieser Aktion ist das Lesen des Titels.
+            if (++reads === 1) throw new BackeError('not_found', 'gone');
+            return f.as(role);
+          },
+          notify: r.notify,
+        }),
+      );
+
+      expect(ok).toBe(true);
+      expect(r.notices).toMatchObject([{ event: 'question', issue: id }]);
+      expect(r.notices[0]?.text).toContain(id);
+    });
+
+    test('ask_seen is written even when notify fails', async () => {
+      const id = await heldIssue();
+      const d = deps({
+        notify: async () => {
+          throw new Error('boom');
+        },
+      });
+
+      const ok = await executeAction(
+        { rule: '2.12', kind: 'announce_questions', issue: id, decisions: [D1], notify: true },
+        d,
+      );
+
+      expect(ok).toBe(true);
+      expect(JSON.parse(kvGet(f.db, `ask_seen:${id}`) as string)).toEqual([D1]);
+    });
+
+    test('forget_questions deletes ask_seen', async () => {
+      const id = await heldIssue();
+      kvSet(f.db, `ask_seen:${id}`, JSON.stringify([D1]));
+
+      await executeAction({ rule: '2.12', kind: 'forget_questions', issue: id }, deps());
+
+      expect(kvGet(f.db, `ask_seen:${id}`)).toBeUndefined();
+      expect(statuses('forget_questions')).toEqual(['started', 'succeeded']);
+    });
   });
 
   test('review_rounds names the round limit in the comment', async () => {
@@ -1261,7 +1441,7 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
     });
     const [spawned] = mf.runtime.spawned;
     expect(spawned?.prompt).toContain(
-      'phase `integrate`, next phase `review`, state after `review`.',
+      'phase `integrate`, next phase `review`, state after `review`, human `spw`.',
     );
     expect(spawned?.cwd).toBe(mf.worktree);
     const subjects = await subjectsSince(backlogBefore);
@@ -1543,7 +1723,14 @@ describe('resume', () => {
     await syncNow(await f.as('backstube'), noSpawn);
 
     await executeAction(
-      { rule: '2.5', kind: 'resume', issue: id, resetAttempts: false, resetRound: false },
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: false,
+        resetRound: false,
+        clearWaiting: false,
+      },
       deps(),
     );
 
@@ -1557,13 +1744,73 @@ describe('resume', () => {
     await syncNow(await f.as('backstube'), noSpawn);
 
     await executeAction(
-      { rule: '2.5', kind: 'resume', issue: id, resetAttempts: true, resetRound: true },
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: true,
+        resetRound: true,
+        clearWaiting: false,
+      },
       deps(),
     );
 
     const issue = await seen('backstube', id);
     expect(issue.state).toBe('in_progress');
     expect(issue.props).toMatchObject({ 'backstube.attempts': 0, 'backstube.round': 0 });
+  });
+});
+
+describe('resume after waiting', () => {
+  test('resume with clearWaiting removes backstube.status in the resume batch', async () => {
+    const owner = await f.b.context();
+    const blocker = await f.issue({ title: 'decision' });
+    const id = await heldIssue(['backstube.status=waiting', 'backstube.phase=build']);
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [blocker] });
+    await moveIssue(owner, blocker, { to: 'done', force: true });
+    await syncNow(owner, noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction(
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: true,
+        resetRound: false,
+        clearWaiting: true,
+      },
+      deps(),
+    );
+
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('in_progress');
+    expect(backstubeView(issue).status).toBeUndefined();
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build' });
+  });
+
+  test('close_run with failWaiting writes status failed and attempts', async () => {
+    const id = await heldIssue(['backstube.status=waiting', 'backstube.phase=build']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const r = runRow(id, { handle: 'gone' });
+
+    await executeAction(
+      {
+        rule: '2.2',
+        kind: 'close_run',
+        issue: id,
+        run: r.id,
+        runStatus: 'failed',
+        attempts: 1,
+        failWaiting: true,
+      },
+      deps(),
+    );
+
+    expect(runOf(r.id)).toMatchObject({ status: 'failed' });
+    const view = backstubeView(await seen('backstube', id));
+    expect(view.status).toBe('failed');
+    expect(view.attempts).toBe(1);
   });
 });
 
@@ -1655,6 +1902,107 @@ describe('run bookkeeping', () => {
       'backstube.status': 'stalled',
       'backstube.attempts': 1,
     });
+  });
+
+  test('stall notifies stalled with issue, order and phase', async () => {
+    const id = await heldIssue(['backstube.status=running']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle = await f.runtime.spawn({
+      run: 'y',
+      issue: id,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'worktree',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+    const r = runRow(id, { handle });
+    const notices: Notice[] = [];
+
+    await executeAction(
+      { rule: '2.7', kind: 'stall', issue: id, run: r.id, handle, attempts: 1, order: 2 },
+      deps({ notify: async (n) => void notices.push(n) }),
+    );
+
+    expect(notices).toMatchObject([{ event: 'stalled', rule: '2.7', issue: id, order: 2 }]);
+    expect(notices[0]?.text).toContain(id);
+  });
+
+  test('a stall whose title cannot be read still sends the notice with the issue ID as title', async () => {
+    const id = await heldIssue(['backstube.status=running']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle = await f.runtime.spawn({
+      run: 'y',
+      issue: id,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'worktree',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+    const r = runRow(id, { handle });
+    // Der letzte Zugriff als `backstube` ist das Lesen des Titels für die Meldung.
+    let calls = 0;
+    const probe = deps({
+      as: async (role) => {
+        calls++;
+        return f.as(role);
+      },
+    });
+    const notify = vi.fn(async () => {});
+    await executeAction(
+      { rule: '2.7', kind: 'stall', issue: id, run: r.id, handle, attempts: 1 },
+      { ...probe, notify },
+    );
+    expect(notify).toHaveBeenCalledOnce();
+    const total = calls;
+
+    const id2 = await heldIssue(['backstube.status=running']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle2 = await f.runtime.spawn({
+      run: 'z',
+      issue: id2,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'worktree',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+    const r2 = runRow(id2, { handle: handle2 });
+    let n = 0;
+    const failing = vi.fn(async () => {});
+    const ok = await executeAction(
+      { rule: '2.7', kind: 'stall', issue: id2, run: r2.id, handle: handle2, attempts: 1 },
+      deps({
+        as: async (role) => {
+          if (++n === total) throw new BackeError('not_found', 'gone');
+          return f.as(role);
+        },
+        notify: failing,
+      }),
+    );
+
+    expect(ok).toBe(true);
+    expect(failing).toHaveBeenCalledOnce();
+    expect(failing).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'stalled', issue: id2, text: expect.stringContaining(id2) }),
+    );
+    expect((await seen('backstube', id2)).props).toMatchObject({ 'backstube.status': 'stalled' });
   });
 
   test('a kill without a known runtime fails in the journal and does not throw', async () => {

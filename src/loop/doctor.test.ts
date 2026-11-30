@@ -146,6 +146,8 @@ test('a complete setup reports ok for every check and no failure', async () => {
     'loop.notify',
   ]);
   expect(doctorFailure(checks)).toBeUndefined();
+  // Rückfragen nur über das Backlog (`backstube.md §3.31`): keine Prüfung auf tmux oder Remote Control.
+  expect(checks.map((c) => c.id).filter((id) => /tmux|remote|ask|question/i.test(id))).toEqual([]);
 });
 
 describe('loop.config', () => {
@@ -632,6 +634,13 @@ describe('loop.skills', () => {
     expect(c.detail).toContain(skill);
   });
 
+  test('doctor reports a missing clarify skill', async () => {
+    await rm(join(skillsDir(), 'backstube-clarify'), { recursive: true });
+    const c = await one('loop.skills.claude-acp');
+    expect(c).toMatchObject({ status: 'warn', hint: 'backe loop doctor --fix' });
+    expect(c.detail).toContain('backstube-clarify');
+  });
+
   test('a skill that differs from the package warns as outdated', async () => {
     await writeFile(join(skillsDir(), skill, 'SKILL.md'), 'old\n');
     const c = await one('loop.skills.claude-acp');
@@ -741,6 +750,12 @@ describe('--fix', () => {
       expect.objectContaining({ status: 'ok' }),
     ]);
     expect(await skillStatus(skillsDir(), skill)).toBe('ok');
+  });
+
+  test('doctor --fix installs all loop skills', async () => {
+    await rm(skillsDir(), { recursive: true });
+    await fix(async () => true);
+    for (const name of LOOP_SKILLS) expect(await skillStatus(skillsDir(), name)).toBe('ok');
   });
 
   test('declined, the skills stay as they are and the check warns', async () => {

@@ -29,7 +29,7 @@ import { createSprint } from '../../src/services/sprints.ts';
 import { syncNow } from '../../src/services/sync.ts';
 import { cli } from '../e2e/cli.ts';
 import { tempDir } from '../helpers/backlog.ts';
-import { type LoopFixture, loopFixture } from '../helpers/loop.ts';
+import { addCodeRepo, type LoopFixture, loopFixture } from '../helpers/loop.ts';
 import type { FakeStep } from '../helpers/loop-runtime.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
@@ -373,8 +373,11 @@ describe('crashes and escalation', () => {
       props: { kind: 'decision' },
     });
 
-    // Der nächste Tick pusht die Eskalation; solange die Entscheidung offen ist, geschieht nichts.
-    expect(labels(await tick(engine))).toEqual(['3.2 claim']);
+    // Der nächste Tick pusht die Eskalation und merkt sie in `ask_seen` vor, ohne zu melden
+    // (§2.7.4: Eskalationen melden sich als `escalated`); solange sie offen ist, geschieht sonst nichts.
+    const t5 = await tick(engine);
+    expect(labels(t5)).toEqual(['2.12 announce_questions', '3.2 claim']);
+    expect(t5.actions[0]).toMatchObject({ notify: false });
     const human = await f.b.context();
     await syncNow(human, noSpawn);
     await addComment(human, decision, 'Go on, the flaky runner is fixed.');
@@ -392,6 +395,7 @@ describe('crashes and escalation', () => {
     // Ohne die Rücksetzung eskalierte Regel 2.4 hier erneut; so startet Regel 3.1 die Phase neu.
     const rest = await runThrough(engine, id);
     expect(rest.map(label)).toEqual([
+      '2.12 forget_questions',
       '3.1 start_phase',
       '2.3 sync_slot',
       '2.2 close_run',
@@ -801,5 +805,233 @@ describe('two processes on the same backlog', () => {
     await stop(engine);
     expect(instanceStatus(f.db).running).toBe(false);
     expect(f.runtime.spawned).toEqual([]);
+  });
+});
+
+// --- Rückfragen -------------------------------------------------------------------------------
+
+describe('questions through the backlog', () => {
+  const NOTIFY = join(process.cwd(), 'test/fixtures/notify-capture.sh');
+  const COMMITTER = {
+    GIT_AUTHOR_NAME: 'T',
+    GIT_AUTHOR_EMAIL: 't@example.invalid',
+    GIT_COMMITTER_NAME: 'T',
+    GIT_COMMITTER_EMAIL: 't@example.invalid',
+  };
+  let remote: string;
+  let captured: string;
+  /** Das Issue, dessen erste `build`-Session fragt, statt zu bauen. */
+  let asker: string;
+
+  /**
+   * Eine Phase von `direct` als Abschluss-Batch (`backstube.md §2.8` Punkt 4): Kommentar, Phase
+   * und Status, bei `move` auch der State-Move. Ein Commit in der Arbeitskopie gehört zu `build`.
+   */
+  async function finishDirect(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> {
+    if (spec.phase === 'build') {
+      await writeFile(join(spec.cwd, `${spec.issue}.txt`), `${spec.issue}\n`);
+      await git(['add', `${spec.issue}.txt`], { cwd: spec.cwd, env: COMMITTER });
+      await git(['commit', '-q', '-m', `build ${spec.issue}`], { cwd: spec.cwd, env: COMMITTER });
+    }
+    await syncNow(ctx, noSpawn);
+    const { snapshot } = await openSnapshot(ctx);
+    const issue = snapshot.issues.get(spec.issue)?.data as Issue;
+    const next = spec.phase === 'build' ? 'review' : 'merge';
+    const ops: object[] = [
+      { op: 'comment.add', id: spec.issue, body: `Phase ${spec.phase} done (fake).` },
+      {
+        op: 'issue.edit',
+        id: spec.issue,
+        props: {
+          'backstube.phase': { from: issue.props?.['backstube.phase'] ?? null, to: next },
+          'backstube.status': { from: issue.props?.['backstube.status'] ?? null, to: 'done' },
+        },
+      },
+    ];
+    if (spec.phase === 'build') {
+      ops.push({ op: 'issue.move', id: spec.issue, from: issue.state, to: 'review' });
+    }
+    await runBatch(ctx, `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`);
+  }
+
+  /** Das Batch aus `skills/backstube-worker/SKILL.md` »6. Questions« mit zwei Entscheidungen. */
+  async function ask(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> {
+    await syncNow(ctx, noSpawn);
+    const { snapshot } = await openSnapshot(ctx);
+    const issue = snapshot.issues.get(spec.issue)?.data as Issue;
+    const decision = (ref: string, title: string) => ({
+      op: 'issue.create',
+      ref,
+      title,
+      body: `${title}\n\nProposal: the first option.`,
+      assignee: f.cfg.human,
+      props: { kind: 'decision', 'backstube.asked_by': spec.issue },
+      ...((issue.projects ?? []).length > 0 ? { projects: issue.projects } : {}),
+      ...((issue.sprints ?? []).length > 0 ? { sprints: issue.sprints } : {}),
+    });
+    const ops = [
+      { op: 'comment.add', id: spec.issue, body: 'Two questions before I can build.' },
+      decision('$q1', 'Which storage?'),
+      decision('$q2', 'Which name?'),
+      {
+        op: 'issue.move',
+        id: spec.issue,
+        from: issue.state,
+        to: 'blocked',
+        blocked_by: ['$q1', '$q2'],
+      },
+      {
+        op: 'issue.edit',
+        id: spec.issue,
+        props: {
+          'backstube.status': { from: issue.props?.['backstube.status'] ?? null, to: 'waiting' },
+        },
+      },
+    ];
+    await runBatch(ctx, `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`);
+  }
+
+  /** `direct`-Issues in Sprint `s1` als Auftrag; `slots` Slots, der erste Issue fragt einmal. */
+  async function directFixture(count: number, slots: string[]): Promise<string[]> {
+    let asked = false;
+    captured = join(await tempDir(), 'notify.txt');
+    f = await loopFixture({
+      slots,
+      remote: false,
+      config: {
+        repos: { webapp: { verify: ['true'] } },
+        notify: { command: [NOTIFY, captured], events: ['question'] },
+      },
+      script: (spec) => {
+        if (spec.phase === 'build' && spec.issue === asker && !asked) {
+          asked = true;
+          return { kind: 'finish', write: ask };
+        }
+        return { kind: 'finish', write: finishDirect };
+      },
+    });
+    ({ remote } = (await addCodeRepo(f, 'webapp')) as { remote: string });
+    const owner = await f.b.context();
+    await createSprint(owner, { slug: 's1' });
+    const ids: string[] = [];
+    for (let i = 1; i <= count; i++) {
+      ids.push(
+        await f.issue({
+          title: `bake ${i}`,
+          state: 'todo',
+          sprints: ['s1'],
+          repos: ['webapp'],
+          props: ['backstube.workflow=direct'],
+        }),
+      );
+    }
+    await syncNow(owner, noSpawn);
+    f.order('sprint', 's1');
+    asker = ids[0] as string;
+    return ids;
+  }
+
+  /** Ein Tick, danach sind Sessions und Merge-Jobs durch. */
+  async function round(engine: Engine): Promise<Action[]> {
+    const t = await tick(engine);
+    await engine.jobs();
+    await f.runtime.settle();
+    return t.actions;
+  }
+
+  const notices = (engine: Engine) =>
+    journal(engine).filter((e) => e.action === 'notify' && e.status === 'succeeded');
+
+  /** Der Mensch beantwortet eine Entscheidung wie in `backe.md §2.25`: Kommentar, Wahl, `done`. */
+  async function answer(id: string): Promise<void> {
+    const human = await f.b.context();
+    await syncNow(human, noSpawn);
+    await addComment(human, id, 'Take the first option.');
+    await editIssue(human, id, { props: ['decision.chosen=first'] });
+    await moveIssue(human, id, { to: 'done', force: true });
+    await syncNow(human, noSpawn);
+  }
+
+  const landed = async (id: string): Promise<boolean> => {
+    const { stdout } = await git(['ls-tree', '--name-only', 'main'], { cwd: remote });
+    return stdout.split('\n').includes(`${id}.txt`);
+  };
+
+  test('a question blocks only its issue; the answers resume it into the target branch', async () => {
+    const [a, b] = (await directFixture(2, ['bs-w1', 'bs-w2'])) as [string, string];
+    const engine = await start();
+
+    const seenActions: Action[] = [];
+    for (let i = 0; i < 20; i++) {
+      seenActions.push(...(await round(engine)));
+      if ((await landed(b)) && (await seen('backstube', a)).state === 'blocked') break;
+    }
+    expect(await landed(b)).toBe(true);
+    expect(await landed(a)).toBe(false);
+    expect((await seen('backstube', b)).state).toBe('done');
+    const blocked = await seen('backstube', a);
+    const buildSession = f.runtime.spawned.find((s) => s.issue === a) as SpawnSpec;
+    expect(blocked).toMatchObject({ state: 'blocked', assignee: buildSession.slot });
+    expect(backstubeView(blocked)).toMatchObject({ status: 'waiting', attempts: 0 });
+    const decisions = blocked.blocked_by as string[];
+    expect(decisions).toHaveLength(2);
+    for (const id of decisions) {
+      expect(await seen('backstube', id)).toMatchObject({
+        assignee: 'spw',
+        props: { kind: 'decision', 'backstube.asked_by': a },
+        sprints: ['s1'],
+      });
+    }
+
+    // Genau eine Meldung `question`, mit beiden Entscheidungen.
+    expect(notices(engine)).toHaveLength(1);
+    const text = await readFile(captured, 'utf8');
+    for (const id of [a, ...decisions]) expect(text).toContain(id);
+    expect(text).toContain(`EVENT=question\nISSUE=${a}\n`);
+    const spawnedBefore = f.runtime.spawned.length;
+
+    // Die erste Antwort genügt nicht: Das Issue bleibt blockiert, nichts startet.
+    await answer(decisions[0] as string);
+    for (let i = 0; i < 3; i++) {
+      const actions = await round(engine);
+      expect(actions.filter((x) => 'issue' in x && x.issue === a)).toEqual([]);
+    }
+    expect((await seen('backstube', a)).state).toBe('blocked');
+    expect(f.runtime.spawned).toHaveLength(spawnedBefore);
+    expect(notices(engine)).toHaveLength(1);
+
+    // Die zweite Antwort setzt das Issue fort: `build` startet erneut im selben Slot und Worktree.
+    await answer(decisions[1] as string);
+    const resumed: Action[] = [];
+    for (let i = 0; i < 20 && !(await landed(a)); i++) resumed.push(...(await round(engine)));
+    expect(resumed.map(label)).toEqual(expect.arrayContaining(['2.5 resume', '3.1 start_phase']));
+    expect(resumed.find((x) => x.kind === 'resume')).toMatchObject({ resetAttempts: false });
+    const again = f.runtime.spawned.filter((s) => s.issue === a && s.phase === 'build');
+    expect(again).toHaveLength(2);
+    expect(again[1]).toMatchObject({ slot: buildSession.slot, cwd: buildSession.cwd });
+    expect(await landed(a)).toBe(true);
+    expect((await seen('backstube', a)).state).toBe('done');
+    expect(backstubeView(await seen('backstube', a))).toMatchObject({ attempts: 0 });
+    expect(notices(engine)).toHaveLength(1);
+    expect(seenActions.map(label)).toContain('2.12 announce_questions');
+  });
+
+  test('a restart of the Backstube does not announce the same bundle again', async () => {
+    const [a] = (await directFixture(1, ['bs-w1'])) as [string];
+    const first = await start();
+    for (let i = 0; i < 10 && (await seen('backstube', a)).state !== 'blocked'; i++) {
+      await round(first);
+    }
+    await round(first);
+    expect(notices(first)).toHaveLength(1);
+    await stop(first);
+
+    clock += 60_000;
+    const second = await start();
+    const later: Action[] = [];
+    for (let i = 0; i < 3; i++) later.push(...(await round(second)));
+    expect(later.map((x) => x.kind)).not.toContain('announce_questions');
+    expect(notices(second)).toHaveLength(1);
+    expect(f.runtime.spawned.filter((s) => s.issue === a)).toHaveLength(1);
   });
 });

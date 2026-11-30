@@ -63,8 +63,18 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       runStatus: RunStatus;
       /** Neuer Stand von `backstube.attempts`, wenn der Run gescheitert ist. */
       attempts?: number;
+      /** Regel 2.2: `waiting` auf einem Issue, das nicht `blocked` ist; schreibt `backstube.status: failed`. */
+      failWaiting?: true;
     }
-  | { kind: 'close_run'; issue: string; run: string; runStatus: RunStatus; attempts?: number }
+  | {
+      kind: 'close_run';
+      issue: string;
+      run: string;
+      runStatus: RunStatus;
+      attempts?: number;
+      /** Wie bei `kill`. */
+      failWaiting?: true;
+    }
   | { kind: 'book_crash'; issue: string; run?: string; attempts: number }
   | { kind: 'sync_slot'; issue: string; slot: string }
   | {
@@ -77,9 +87,26 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       fingerprint?: string;
       /** Die anstehende Zeile in `failures`, die als eskaliert markiert wird (`backstube.md §2.7.4`). */
       failure?: number;
+      /** Auftrag der Meldung `escalated` (`backstube.md §2.3.4`), falls das Issue in einem Umfang liegt. */
+      order?: number;
     }
-  | { kind: 'resume'; issue: string; resetAttempts: boolean; resetRound: boolean }
-  | { kind: 'stall'; issue: string; run: string; handle: string; attempts: number }
+  | {
+      kind: 'resume';
+      issue: string;
+      resetAttempts: boolean;
+      resetRound: boolean;
+      /** `backstube.status` stand auf `waiting`: derselbe Batch entfernt es (`backstube.md §2.9.3` Punkt 2.5). */
+      clearWaiting: boolean;
+    }
+  | {
+      kind: 'stall';
+      issue: string;
+      run: string;
+      handle: string;
+      attempts: number;
+      /** Auftrag der Meldung `stalled` (`backstube.md §2.3.4`), falls das Issue in einem Umfang liegt. */
+      order?: number;
+    }
   | { kind: 'restart'; issue: string; run: string; slot: string; plan: StartPlan }
   | { kind: 'requeue_job'; job: number }
   /** Regel 3.3: Merge-Job im Hintergrund starten (`backstube.md §2.6.3`). */
@@ -116,6 +143,21 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       /** Bei Regel 2.8 der alte Run; er wird `killed`, sobald der Hold steht. */
       run?: string;
     }
+  /**
+   * Regel 2.12 (`backstube.md §2.9.3`): ein neues Bündel offener Entscheidungen. `decisions` sind
+   * alle offenen, sortiert (der neue Stand von `ask_seen:<issue>`); `notify`: unter den neuen ist
+   * eine mit `backstube.asked_by`, die Meldung `question` geht hinaus.
+   */
+  | {
+      kind: 'announce_questions';
+      issue: string;
+      decisions: string[];
+      notify: boolean;
+      /** Auftrag der Meldung `question` (`backstube.md §2.3.4`), falls das Issue in einem Umfang liegt. */
+      order?: number;
+    }
+  /** Regel 2.12: das Issue ist nicht mehr `blocked`; `ask_seen:<issue>` fällt weg. */
+  | { kind: 'forget_questions'; issue: string }
   | { kind: 'claim'; slot: string; orders: number[]; exclude: string[] }
 );
 

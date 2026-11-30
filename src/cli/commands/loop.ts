@@ -83,6 +83,10 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: '' };
     case 'hold':
       return { ...base, issue: a.issue, detail: a.reason };
+    case 'announce_questions':
+      return { ...base, issue: a.issue, detail: a.decisions.join(',') };
+    case 'forget_questions':
+      return { ...base, issue: a.issue, detail: '' };
     case 'claim':
       return { ...base, slot: a.slot, detail: `orders ${a.orders.join(',')}` };
   }

@@ -8,7 +8,8 @@ description: The contract of a Backstube worker session. Use when the prompt sta
 The Backstube (`backe loop`) started this session for one phase of one issue. The start prompt
 names the issue, the workflow, the mode of the working directory (`worktree`, `repo` or
 `scratch`), the phase, where the issue goes when the phase is done (next phase, state after,
-and for a review the way back on changes) and the skills for this phase. No human watches the
+and for a review the way back on changes), the skills for this phase and the `human` who gets
+your questions. No human watches the
 session: permission requests are answered by an allowlist, and the result has to land in the
 backlog.
 
@@ -26,8 +27,10 @@ skills, and so does this contract.
   the plan to follow.
 - In phase `integrate`, the newest `integrate-<round>.json` attachment (`attachment_get`): what
   failed, in which files, and which issues landed on the target branch in the meantime.
-- When the issue resumes after a question, read the answers on the issues of its last
-  `blocked_by`.
+- When the issue resumes after a question, read the answers: `issue_list` with
+  `prop: ["backstube.asked_by=<full id of this issue>"]` and `state: ["all"]` finds the
+  decisions you asked (`blocked_by` is gone after the resume). Read each with `issue_get`:
+  comments, `props.decision.chosen`, state.
 
 ## 2. Exactly one phase
 
@@ -70,6 +73,11 @@ the end of this phase.
    - `issue.edit` with `props`: `backstube.phase` to the next phase and `backstube.status` from
      `running` to `done`. Every `from` is the current value from `issue_get`, and `null` when
      the property is not set: in the first phase of a workflow `backstube.phase` usually is not.
+   - `issue.edit` with `props`: `backstube.predecided` `from` the current value (`null` when
+     unset) `to` the old count (0 when unset) plus the number of entries you decided in advance in this session (see
+     `backstube-clarify`); omit it when there are none. Count only entries decided in this
+     session, not those an earlier comment already records: after a question the phase runs
+     again and clarifies again.
    - `issue.move` from the current state, if the phase ends with a state change and the issue is
      not in that state yet. In a strict backlog, move along the main line step by step, one
      `issue.move` per neighbouring state.
@@ -103,12 +111,54 @@ If the phase cannot be finished, write one `batch` with a `comment.add` (the rea
 state of the work) and `issue.edit` with `backstube.status` from `running` to `failed`. No state
 move: whether and how the phase runs again is the Backstube's decision.
 
-If you cannot continue without a human decision, end the phase as `failed` and say in the
-comment what needs deciding.
+A missing human decision is not a failure: it is a question (6.).
 
-## 6. Never
+## 6. Questions
 
-- claim or change any other issue,
+This section overrides every place where a skill would ask the human in a dialog
+(`brainstorming` and the like). Nobody answers in this session: the human answers in the
+backlog, and the Backstube restarts the phase afterwards. Never wait for an answer and never
+ask in the session's output.
+
+1. **Pre-clarify first.** Load the skill `backstube-clarify` and run it on every open question.
+   What it decides in advance you answer yourself: put it in the result comment under "Decided in
+   advance" (question, answer, proof) as that skill describes. What it leaves open continues
+   here.
+2. **Collect.** Gather all questions that block the phase before you ask any; do not ask one at a
+   time. Write each as a decision template as in the skill `backe` ("Decisions and questions"):
+   the question with its alternatives, what triggered it, two or three options with their
+   consequences, your marked proposal, the tipping point (what would make another option the
+   better one), and what you checked and what you assumed. If your proposal rests on a proposal
+   with status `Pre-Proposal` or `Entwurf`, say so there.
+3. **Save the intermediate state.** In mode `worktree`, commit the draft you have (spec, plan,
+   partial work) to the branch. In modes `repo` and `scratch` there is nothing to commit; leave
+   the files. In phase `integrate` never commit an unfinished merge (conflict markers): leave the
+   working directory as it is. The summary of the state goes into the comment of the batch below.
+4. **One batch** with:
+   - `comment.add` on this issue: a short summary of the state of the work, and the block
+     "Decided in advance" if you decided anything in advance;
+   - per question an `issue.create`: `ref` (`$q1`, `$q2`, …), `title`, `body` (the decision
+     template), `assignee` the handle after `human` in the start prompt, `props` with
+     `kind: "decision"` and `backstube.asked_by` the full ID of this issue (never a short ID),
+     and `projects` and `sprints` as this issue has them (`issue_get`);
+   - `issue.move` of this issue from its current state to `blocked` with `blocked_by` the
+     placeholders (`["$q1", "$q2"]`);
+   - `issue.edit` with `props`: `backstube.status` from `running` to `waiting`; when you decided
+     anything in advance in this session, `backstube.predecided` `from` the current value (`null` when
+     unset) `to` the old count (0 when unset) plus the number of entries; if a question escalated for scope,
+     interfaces and formats, or security, licences and costs, also `backstube.merge` from the
+     current value (`null` if unset) to `manual`.
+   - Not `backstube.phase`: the phase stays the same, because it runs again after the answers.
+5. **Stop.** The Backstube ends the session and frees the slot. Do not finish the phase with the
+   batch from 4.: this batch replaces it.
+
+When the issue resumes, section 1 has you read the answers: the comment, `props.decision.chosen`
+and state `done` on each decision. Continue from the intermediate state; do not ask the same
+question again, and ask a new one only if the answers raise it.
+
+## 7. Never
+
+- claim or change any other issue (except creating questions, 6.),
 - create sub-issues yourself (splitting happens only through a manifest),
 - merge, or push to the target branch (only the merge queue does that),
 - skip a phase of your own, or
@@ -128,8 +178,8 @@ the issue branch; conflict markers stay in the working directory for you to reso
 - Three guardrails come before every skill and every other consideration:
   1. Do not delete, weaken or skip tests: no `skip`, no `only`, no commented-out assertions.
   2. In a conflict keep both sides: the change of this issue and the new changes from the target
-     branch. What cannot be combined is a question for a human, not your choice: end the phase
-     as failed (5.) and say in the comment what needs deciding.
+     branch. What cannot be combined is a question for a human, not your choice: ask it as a
+     question (6.).
   3. Stop cleanly when the fix leaves the scope of the issue: end the phase as failed (5.) with
      the reason instead of a half rebuild.
 - Resolve the conflict markers, stage the resolved files by path and commit; the commit

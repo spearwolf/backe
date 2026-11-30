@@ -4,7 +4,7 @@
  * `backstube.md §2.4` schreiben und pushen, zuletzt `config.jsonc` in einem Zug.
  * Was sich nicht erkennen lässt, fragt die injizierte `SetupAsk`; ob ein Terminal da ist,
  * entscheidet der Aufrufer. Die Skills aus `backstube.md §2.14` installiert sie nach Bestätigung;
- * Remote Control kommt mit dem Modul, das es baut.
+ * Rückfrage-Sessions über Remote Control sind späterer Ausbau (`backstube.md §4.2`).
  */
 import { type Env, findOnPath, type Homes } from '../context/paths.ts';
 import { type ResolvedContext, requireWriter, resolveContext } from '../context/resolve.ts';

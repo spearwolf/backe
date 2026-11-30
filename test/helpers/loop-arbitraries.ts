@@ -182,6 +182,8 @@ export type SnapInput = {
   gates?: Record<number, Issue>;
   slotViews?: Issue[];
   blockers?: Issue[];
+  /** Issue-ID → sortierte IDs aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12). */
+  askSeen?: Record<string, string[]>;
   unblockable?: string[];
   /** Pause-Zustand aus `kv` (`backstube.md §2.6.5`); ohne Angabe ist nichts pausiert. */
   paused?: { all?: boolean; repos?: readonly string[] };
@@ -210,6 +212,7 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     escalatedFailures: new Set(i.escalatedFailures ?? []),
     gates: new Map(Object.entries(i.gates ?? {}).map(([k, v]) => [Number(k), v])),
     slotViews: new Map((i.slotViews ?? []).map((x) => [x.id as string, x])),
+    askSeen: new Map(Object.entries(i.askSeen ?? {})),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
   };
 }
@@ -253,13 +256,13 @@ const arbProps = fc.record({
 
 const arbIssueSpec = (roles: string[]) =>
   fc.record({
-    state: mostly<(typeof STATES)[number]>(['in_progress', 'review'], [...STATES]),
+    state: mostly<(typeof STATES)[number]>(['in_progress', 'review', 'blocked'], [...STATES]),
     assignee: optional(mostly(['bs-w1', 'bs-w2'], [...roles, 'spw'])),
     props: arbProps,
     skip: fc.integer({ min: 0, max: 9 }).map((n) => n === 0),
     runs: fc.array(
       fc.record({
-        phase: fc.constantFrom('build', 'review', 'run', 'ask'),
+        phase: fc.constantFrom('build', 'review', 'run'),
         slot: fc.constantFrom(...roles),
         status: fc.constantFrom(...RUN_STATUSES),
         started_at: fc.constantFrom(...TIMES),
@@ -281,7 +284,16 @@ const arbIssueSpec = (roles: string[]) =>
     slotView: optional(fc.constantFrom('running', 'done', 'failed', 'waiting')),
     ordered: fc.boolean(),
     unblockable: fc.boolean(),
-    blocker: optional(fc.record({ done: fc.boolean(), byBackstube: fc.boolean() })),
+    blocker: optional(
+      fc.record({
+        done: fc.boolean(),
+        byBackstube: fc.boolean(),
+        /** Eine Entscheidung an den Menschen, mit oder ohne `backstube.asked_by` (Rückfrage). */
+        decision: fc.constantFrom<'none' | 'plain' | 'asked'>('none', 'plain', 'asked'),
+        /** `ask_seen` des Issues: schon das Ziel gemeldet, ein anderes oder nichts. */
+        seen: fc.constantFrom<'blocker' | 'other' | 'nothing'>('blocker', 'other', 'nothing'),
+      }),
+    ),
     /** Repo per `backstube.repo` (auch mit Ref) oder als erster Eintrag in `repos`. */
     repo: optional(
       fc.record({
@@ -336,6 +348,7 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
       const slotViews: Issue[] = [];
       const blockers: Issue[] = [];
       const unblockable: string[] = [];
+      const askSeen: Record<string, string[]> = {};
       const ordered: string[] = [];
       specs.forEach((spec, n) => {
         const id = ISSUE_IDS[n] as string;
@@ -362,12 +375,24 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           }),
         );
         if (spec.blocker) {
+          const asDecision = spec.blocker.decision !== 'none';
           blockers.push(
             issue(blockerId, {
               state: spec.blocker.done ? 'done' : 'todo',
               creator: spec.blocker.byBackstube ? 'backstube' : 'spw',
+              ...(asDecision
+                ? {
+                    assignee: 'spw',
+                    props: {
+                      kind: 'decision',
+                      ...(spec.blocker.decision === 'asked' ? { 'backstube.asked_by': id } : {}),
+                    },
+                  }
+                : {}),
             }),
           );
+          if (spec.blocker.seen === 'blocker') askSeen[id] = [blockerId];
+          if (spec.blocker.seen === 'other') askSeen[id] = ['bck-gone'];
         }
         let sessionForIssue = false;
         spec.runs.forEach((r, k) => {
@@ -418,6 +443,7 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           slotViews,
           blockers,
           unblockable,
+          askSeen,
           paused,
         }),
       };

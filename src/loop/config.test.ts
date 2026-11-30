@@ -38,7 +38,7 @@ test('a minimal file yields the defaults', async () => {
     reviewer: 'bs-review',
     triage: null,
     triage_targets: { relief_min: 0.3, veto_max: 0.1 },
-    questions: { via: 'remote-control', as: 'bs-ask' },
+    questions: { via: 'backlog', as: 'bs-ask' },
     human: 'spw',
     gates: { plan: false, split: true, sprint: false, paths: [] },
     ports: { base: 41000, span: 100 },
@@ -166,6 +166,28 @@ test('merge.via github-pr is a validation error pointing to backstube.md §2.6.5
   expect(
     (await readLoopConfig(await write('{ "human": "spw", "merge": { "via": "git" } }')))?.merge.via,
   ).toBe('git');
+});
+
+test('questions.via remote-control is a validation error pointing to backstube.md §4.2, in both languages', async () => {
+  const text = '{ "human": "spw", "questions": { "via": "remote-control" } }';
+  setLocale('en');
+  const en = await failure(text);
+  expect(en.code).toBe('validation');
+  expect(en.message).toContain('questions.via');
+  expect(en.message).toContain('remote-control');
+  expect(en.message).toContain('backstube.md §4.2');
+  expect(en.hint).toContain('backlog');
+  setLocale('de');
+  const de = await failure(text);
+  expect(de.code).toBe('validation');
+  expect(de.message).toContain('backstube.md §4.2');
+  expect(de.message).not.toBe(en.message);
+  expect(de.hint).not.toBe(en.hint);
+  setLocale('en');
+  const backlog = await readLoopConfig(
+    await write('{ "human": "spw", "questions": { "via": "backlog" } }'),
+  );
+  expect(backlog?.questions.via).toBe('backlog');
 });
 
 test('merge.strategy rebase is a validation error pointing to backstube.md §4.2, in both languages', async () => {

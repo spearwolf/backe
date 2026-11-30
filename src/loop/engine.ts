@@ -35,6 +35,7 @@ import { m } from './engine.messages.ts';
 import { backgroundJobs, type EngineDeps, executeAction } from './execute.ts';
 import { acquireInstance, instanceStatus, releaseInstance } from './instance.ts';
 import { journalEvent, journaled, journalFailed } from './journal.ts';
+import { createNotifier } from './notify.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
 import { planTick } from './plan.ts';
 import { reap, reaperMemory } from './reaper.ts';
@@ -392,6 +393,12 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
     now,
     tick: Number(kvGet(db, 'tick') ?? 0),
     ...(input.sync === undefined ? {} : { sync: input.sync }),
+    notify: createNotifier({
+      cfg,
+      db,
+      env: input.env,
+      tick: () => deps.tick,
+    }),
     backe: {
       command: input.backeCommand ?? defaultBackeCommand(),
       backlog: input.backlog,
