@@ -73,8 +73,8 @@ the end of this phase.
    - `issue.edit` with `props`: `backstube.phase` to the next phase and `backstube.status` from
      `running` to `done`. Every `from` is the current value from `issue_get`, and `null` when
      the property is not set: in the first phase of a workflow `backstube.phase` usually is not.
-   - `issue.edit` with `props`: `backstube.predecided` from the current value (0 when unset) to
-     that value plus the number of entries you decided in advance in this session (see
+   - `issue.edit` with `props`: `backstube.predecided` `from` the current value (`null` when
+     unset) `to` the old count (0 when unset) plus the number of entries you decided in advance in this session (see
      `backstube-clarify`); omit it when there are none. Count only entries decided in this
      session, not those an earlier comment already records: after a question the phase runs
      again and clarifies again.
@@ -144,8 +144,8 @@ ask in the session's output.
    - `issue.move` of this issue from its current state to `blocked` with `blocked_by` the
      placeholders (`["$q1", "$q2"]`);
    - `issue.edit` with `props`: `backstube.status` from `running` to `waiting`; when you decided
-     anything in advance in this session, `backstube.predecided` from the current value (0 when
-     unset) to that value plus the number of entries; if a question escalated for scope,
+     anything in advance in this session, `backstube.predecided` `from` the current value (`null` when
+     unset) `to` the old count (0 when unset) plus the number of entries; if a question escalated for scope,
      interfaces and formats, or security, licences and costs, also `backstube.merge` from the
      current value (`null` if unset) to `manual`.
    - Not `backstube.phase`: the phase stays the same, because it runs again after the answers.

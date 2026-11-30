@@ -50,6 +50,8 @@ describe('the packaged skills', () => {
     const worker = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
     expect(await heads('backstube-worker')).toContain('6. Questions');
     expect(worker).toContain('`backstube-clarify`');
+    // `from` compares the stored value: an unset property is `null`, never 0.
+    expect(worker).not.toContain('from the current value (0');
     expect(await heads('backstube-clarify')).toEqual(
       expect.arrayContaining([
         '1. Sources, searched in this order',
