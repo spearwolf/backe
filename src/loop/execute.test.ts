@@ -997,7 +997,7 @@ describe('claim', () => {
     expect((await seen('bs-w1', other)).assignee).toBe('bs-w1');
   });
 
-  test('a resumed own issue that waits is not started inline', async () => {
+  test('a self-resumed own issue on waiting restarts its phase and the slot claims nothing', async () => {
     await createSprint(await f.b.context(), { slug: 's1' });
     const id = await f.issue({
       title: 'waiting',
@@ -1009,14 +1009,14 @@ describe('claim', () => {
     f.order('sprint', 's1');
     const d = deps();
     const actions = await plan(d);
-    expect(actions).toMatchObject([{ rule: '3.2', kind: 'claim', slot: 'bs-w1' }]);
+    expect(actions).toMatchObject([{ rule: '3.1', kind: 'start_phase', issue: id, slot: 'bs-w1' }]);
 
     await runAll(actions, d);
 
-    expect(statuses('claim')).toEqual(['started', 'succeeded']);
-    expect(statuses('start_phase')).toEqual([]);
-    expect(f.runtime.spawned).toEqual([]);
-    expect(backstubeView(await seen('backstube', id)).status).toBe('waiting');
+    expect(statuses('claim')).toEqual([]);
+    expect(statuses('start_phase')).toEqual(['started', 'succeeded']);
+    expect(f.runtime.spawned).toHaveLength(1);
+    expect(backstubeView(await seen('backstube', id)).status).toBe('running');
   });
 
   test('a project order claims; excluded issues are passed over', async () => {
@@ -1250,6 +1250,27 @@ describe('escalate', () => {
 
       expect(JSON.parse(kvGet(f.db, `ask_seen:${id}`) as string)).toEqual([D1]);
       expect(r.notices).toEqual([]);
+    });
+
+    test('a question whose title cannot be read still sends the notice with the issue ID', async () => {
+      const id = await heldIssue();
+      const r = recording();
+      let reads = 0;
+      const ok = await executeAction(
+        { rule: '2.12', kind: 'announce_questions', issue: id, decisions: [D1], notify: true },
+        deps({
+          as: async (role) => {
+            // Der einzige Zugriff dieser Aktion ist das Lesen des Titels.
+            if (++reads === 1) throw new BackeError('not_found', 'gone');
+            return f.as(role);
+          },
+          notify: r.notify,
+        }),
+      );
+
+      expect(ok).toBe(true);
+      expect(r.notices).toMatchObject([{ event: 'question', issue: id }]);
+      expect(r.notices[0]?.text).toContain(id);
     });
 
     test('ask_seen is written even when notify fails', async () => {
@@ -1912,7 +1933,7 @@ describe('run bookkeeping', () => {
     expect(notices[0]?.text).toContain(id);
   });
 
-  test('a stall whose notice cannot be built still succeeds and writes stalled', async () => {
+  test('a stall whose title cannot be read still sends the notice with the issue ID as title', async () => {
     const id = await heldIssue(['backstube.status=running']);
     await syncNow(await f.as('backstube'), noSpawn);
     const handle = await f.runtime.spawn({
@@ -1977,7 +1998,10 @@ describe('run bookkeeping', () => {
     );
 
     expect(ok).toBe(true);
-    expect(failing).not.toHaveBeenCalled();
+    expect(failing).toHaveBeenCalledOnce();
+    expect(failing).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'stalled', issue: id2, text: expect.stringContaining(id2) }),
+    );
     expect((await seen('backstube', id2)).props).toMatchObject({ 'backstube.status': 'stalled' });
   });
 

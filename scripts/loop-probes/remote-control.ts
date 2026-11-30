@@ -46,6 +46,12 @@ if (arg === '--kill') {
   if (tmuxHas()) tmux('kill-session', '-t', TARGET);
   if (existsSync(STATE)) {
     const { dir } = JSON.parse(readFileSync(STATE, 'utf8')) as { dir: string };
+    if (typeof dir !== 'string' || !dir.startsWith(join(tmpdir(), 'backe-probe-'))) {
+      console.error(
+        `verweigert: ${String(dir)} liegt nicht unter ${join(tmpdir(), 'backe-probe-')}*`,
+      );
+      process.exit(1);
+    }
     rmSync(dir, { recursive: true, force: true });
     rmSync(STATE, { force: true });
     console.log(`beendet, gelöscht: ${dir}`);

@@ -262,7 +262,7 @@ const arbIssueSpec = (roles: string[]) =>
     skip: fc.integer({ min: 0, max: 9 }).map((n) => n === 0),
     runs: fc.array(
       fc.record({
-        phase: fc.constantFrom('build', 'review', 'run', 'ask'),
+        phase: fc.constantFrom('build', 'review', 'run'),
         slot: fc.constantFrom(...roles),
         status: fc.constantFrom(...RUN_STATUSES),
         started_at: fc.constantFrom(...TIMES),

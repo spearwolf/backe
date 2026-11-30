@@ -218,7 +218,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
         ...(a.order === undefined ? {} : { order: a.order }),
         text: notifyText.stalled(
           a.issue,
-          (await readIssue(deps, a.issue)).title,
+          await titleOrId(deps, a.issue),
           getRun(deps.db, a.run)?.phase ?? '',
         ),
       }));
@@ -377,9 +377,21 @@ async function announceQuestions(
     rule: a.rule,
     issue: a.issue,
     ...(a.order === undefined ? {} : { order: a.order }),
-    text: notifyText.question(a.issue, (await readIssue(deps, a.issue)).title, fresh),
+    text: notifyText.question(a.issue, await titleOrId(deps, a.issue), fresh),
   }));
   return undefined;
+}
+
+/**
+ * Der Titel für eine Meldung; lässt er sich nicht lesen, steht die ID da, denn jede Meldung geht
+ * hinaus und steht im Journal (`backstube.md §2.3.4`).
+ */
+async function titleOrId(deps: EngineDeps, id: string): Promise<string> {
+  try {
+    return (await readIssue(deps, id)).title;
+  } catch {
+    return id;
+  }
 }
 
 /** Meldet dem Menschen; was auch schiefgeht, die Aktion bleibt, wie sie ist (§2.3.4). */
