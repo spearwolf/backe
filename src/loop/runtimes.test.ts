@@ -14,6 +14,7 @@ const spec = (issue: string, slot = 'bs-w1'): SpawnSpec => ({
   harness: 'claude-acp',
   prompt: '',
   cwd: '/',
+  mode: 'worktree',
   addDirs: [],
   env: {},
   mcpServers: [],

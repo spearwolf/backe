@@ -2,6 +2,9 @@
 
 export type McpServerSpec = { name: string; command: string[]; env: Record<string, string> };
 
+/** Arbeitsverzeichnis einer Session (`backstube.md §2.5.3`), wie im Start-Prompt. */
+export type SessionMode = 'worktree' | 'repo' | 'scratch';
+
 /** Alles, was eine Runtime zum Starten einer Worker-Session braucht. */
 export type SpawnSpec = {
   run: string;
@@ -11,6 +14,8 @@ export type SpawnSpec = {
   harness: string;
   prompt: string;
   cwd: string;
+  /** Im Modus `repo` arbeitet die Session im Clone des Menschen; die Allowlist sperrt dort mehr. */
+  mode: SessionMode;
   addDirs: string[];
   env: Record<string, string>;
   mcpServers: McpServerSpec[];

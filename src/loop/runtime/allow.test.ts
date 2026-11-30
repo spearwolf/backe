@@ -1,15 +1,21 @@
 import { answer, DENY, decide, defaultAllow, type PermissionView, viewOf } from './allow.ts';
+import type { SessionMode } from './types.ts';
 
 const cwd = '/work/wt';
 const addDir = '/work/other';
-const input = (allow: readonly string[]) => ({ allow, cwd, addDirs: [addDir] });
-const defaults = defaultAllow(['pnpm test']);
+const input = (allow: readonly string[], mode: SessionMode = 'worktree') => ({
+  allow,
+  cwd,
+  addDirs: [addDir],
+  mode,
+});
+const defaults = defaultAllow(['pnpm test'], 'worktree');
 const ok = { allow: true } as const;
 const no = (reason: 'denylist' | 'not_listed' | 'outside_workdir') => ({ allow: false, reason });
 
 describe('defaultAllow', () => {
   it('liefert die Vorgabe samt verify-Kommandos', () => {
-    expect(defaultAllow(['pnpm test'])).toEqual([
+    expect(defaultAllow(['pnpm test'], 'worktree')).toEqual([
       'read',
       'search',
       'edit',
@@ -19,7 +25,39 @@ describe('defaultAllow', () => {
       'execute:pnpm test',
       'execute:pnpm test *',
     ]);
-    expect(defaultAllow([])).toHaveLength(6);
+    expect(defaultAllow([], 'worktree')).toHaveLength(6);
+  });
+  it('zerlegt Kommandos mit Operatoren in ihre Teile, in Normalform und ohne Dubletten', () => {
+    expect(
+      defaultAllow(['pnpm lint && pnpm test', 'CI=1  pnpm test', 'pnpm i; make'], 'scratch').slice(
+        6,
+      ),
+    ).toEqual([
+      'execute:pnpm lint',
+      'execute:pnpm lint *',
+      'execute:pnpm test',
+      'execute:pnpm test *',
+      'execute:pnpm i',
+      'execute:pnpm i *',
+      'execute:make',
+      'execute:make *',
+    ]);
+  });
+  it('im Modus repo nur lesendes git statt git *', () => {
+    const repo = defaultAllow([], 'repo');
+    expect(repo).not.toContain('execute:git *');
+    expect(repo).toEqual(
+      expect.arrayContaining([
+        'edit',
+        'execute:git status*',
+        'execute:git diff*',
+        'execute:git log*',
+        'execute:git show*',
+        'execute:git rev-parse*',
+        'execute:git ls-files*',
+        'execute:git blame*',
+      ]),
+    );
   });
   it('DENY sperrt sudo, Branch-Wechsel, Push und Verzeichnis-Optionen', () => {
     expect(DENY.map((r) => r.program)).toContain('sudo');
@@ -243,6 +281,139 @@ describe('decide', () => {
 
   it('die Sperrliste schlägt auch execute:*', () => {
     expect(decide(exec('git push'), input(['execute:*']))).toEqual(no('denylist'));
+  });
+});
+
+describe('decide: Sperren in jedem Modus', () => {
+  const exec = (command: string): PermissionView => ({ kind: 'execute', command, paths: [] });
+  const all = input(['execute:*']);
+
+  it.each<[string, string, boolean]>([
+    // Stash und Remotes teilt der Worktree mit dem Clone.
+    ['git stash', 'git stash', false],
+    ['git stash push', 'git stash push -m x', false],
+    ['git stash pop', 'git stash pop', false],
+    ['git stash list', 'git stash list', true],
+    ['git stash show', 'git stash show -p', true],
+    ['git remote', 'git remote', true],
+    ['git remote -v', 'git remote -v', true],
+    ['git remote show', 'git remote show origin', true],
+    ['git remote get-url', 'git remote get-url origin', true],
+    ['git remote add', 'git remote add x /tmp/x', false],
+    ['git remote set-url', 'git remote set-url origin /tmp/x', false],
+    ['git remote remove', 'git remote remove origin', false],
+    // Subkommandos, die Programme aus ihren Argumenten starten.
+    ['rebase -x', 'git rebase -x make main', false],
+    ['rebase --exec', 'git rebase --exec=make main', false],
+    ['rebase gebündelt -ix', 'git rebase -ix make main', false],
+    ['rebase ohne exec', 'git rebase main', true],
+    ['submodule foreach', 'git submodule foreach make', false],
+    ['submodule --quiet foreach', 'git submodule --quiet foreach make', false],
+    ['submodule status', 'git submodule status', true],
+    ['bisect run', 'git bisect run make', false],
+    ['bisect good', 'git bisect good', true],
+    ['difftool -x', 'git difftool -x meld', false],
+    ['difftool --extcmd', 'git difftool --extcmd=meld', false],
+    ['filter-branch', 'git filter-branch --tree-filter x', false],
+    ['filter-repo', 'git filter-repo --path x', false],
+    // `-c` mit Schlüsseln, die ein Programm starten.
+    ['-c core.pager', 'git -c core.pager=sh log', false],
+    ['-c core.sshCommand', 'git -c core.sshCommand=x log', false],
+    ['-c core.fsmonitor', 'git -c core.fsmonitor=x status', false],
+    ['-c core.editor', 'git -c core.editor=x commit', false],
+    ['-c sequence.editor', 'git -c sequence.editor=x rebase -i main', false],
+    ['-c diff.external', 'git -c diff.external=x diff', false],
+    ['-c *.textconv', 'git -c diff.bin.textconv=x diff', false],
+    ['-c pager.log', 'git -c pager.log=x log', false],
+    ['--config-env core.pager', 'git --config-env=core.pager=P log', false],
+    ['-c core.askPass', 'git -c core.askPass=x log', false],
+    ['-c filter', 'git -c filter.x.smudge=y checkout', false],
+    ['-c color.ui', 'git -c color.ui=never log', true],
+  ])('%s', (_n, command, allowed) => {
+    expect(decide(exec(command), all)).toEqual(allowed ? ok : no('denylist'));
+  });
+});
+
+describe('decide: Modus repo', () => {
+  const exec = (command: string): PermissionView => ({ kind: 'execute', command, paths: [] });
+  const writes = [
+    'commit -m x',
+    'add .',
+    'reset --hard',
+    'restore x',
+    'checkout x',
+    'switch x',
+    'clean -fd',
+    'stash list',
+    'merge x',
+    'rebase main',
+    'cherry-pick abc',
+    'revert abc',
+    'am x.patch',
+    'apply x.patch',
+    'rm x',
+    'mv x y',
+    'tag v1',
+    'worktree list',
+    'pull',
+    'fetch',
+    'push',
+    'branch new',
+    'branch -d x',
+    'branch -u origin/x',
+    'branch --set-upstream-to=origin/x',
+  ];
+
+  it.each(writes)('git %s ist im Modus repo gesperrt, auch unter execute:*', (sub) => {
+    expect(decide(exec(`git ${sub}`), input(['execute:*'], 'repo'))).toEqual(no('denylist'));
+  });
+
+  it.each([
+    'commit -m x',
+    'add .',
+    'reset --hard',
+    'rebase main',
+    'tag v1',
+    'branch new',
+    'fetch',
+    'stash list',
+  ])('git %s bleibt im Modus worktree unter execute:git * erlaubt', (sub) => {
+    expect(decide(exec(`git ${sub}`), input(['execute:git *']))).toEqual(ok);
+  });
+
+  it.each<[string, string, boolean | 'not_listed']>([
+    ['git status', 'git status --short', true],
+    ['git diff', 'git diff HEAD', true],
+    ['git log', 'git log -1', true],
+    ['git show', 'git show HEAD', true],
+    ['git rev-parse', 'git rev-parse HEAD', true],
+    ['git ls-files', 'git ls-files', true],
+    ['git blame', 'git blame x', true],
+    ['git grep steht nicht in der Vorgabe', 'git grep x', 'not_listed'],
+    ['git commit', 'git commit -m x', false],
+    ['git branch listet', 'git branch', 'not_listed'],
+  ])('Vorgabe im Modus repo: %s', (_n, command, expected) => {
+    const decision = decide(exec(command), input(defaultAllow([], 'repo'), 'repo'));
+    expect(decision).toEqual(
+      expected === true ? ok : expected === false ? no('denylist') : no('not_listed'),
+    );
+  });
+
+  it.each([
+    'git branch',
+    'git branch -a',
+    'git branch -vv',
+    'git branch --show-current',
+    "git branch --list 'feat*'",
+    'git branch --contains HEAD',
+    'git branch --merged main',
+  ])('%s listet und bleibt im Modus repo erlaubt', (command) => {
+    expect(decide(exec(command), input(['execute:git *'], 'repo'))).toEqual(ok);
+  });
+
+  it('edit bleibt im Modus repo in der Vorgabe', () => {
+    const view: PermissionView = { kind: 'edit', paths: ['/work/wt/a.ts'] };
+    expect(decide(view, input(defaultAllow([], 'repo'), 'repo'))).toEqual(ok);
   });
 });
 

@@ -146,6 +146,7 @@ describe('buildSnapshot', () => {
       harness: 'fake',
       prompt: '',
       cwd: '/x',
+      mode: 'worktree',
       addDirs: [],
       env: {},
       mcpServers: [],

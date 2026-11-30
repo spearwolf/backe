@@ -15,7 +15,7 @@ import pkg from '../../../package.json' with { type: 'json' };
 import { lockHolderLive } from '../../context/lock.ts';
 import type { PhaseStatus } from '../issue-view.ts';
 import { m } from './acp.messages.ts';
-import { answer, decide, viewOf } from './allow.ts';
+import { answer, decide, isRecord, viewOf } from './allow.ts';
 import { RpcPeer } from './jsonrpc.ts';
 import type { HarnessRuntime, RuntimeEvent, SpawnSpec } from './types.ts';
 
@@ -74,9 +74,6 @@ type Session = {
 };
 
 type Option = { optionId: string; kind: string };
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const isOption = (v: unknown): v is Option =>
   isRecord(v) && typeof v.optionId === 'string' && typeof v.kind === 'string';
@@ -320,6 +317,7 @@ export class AcpRuntime implements HarnessRuntime {
       allow: s.spec.allow,
       cwd: s.spec.cwd,
       addDirs: s.spec.addDirs,
+      mode: s.spec.mode,
     });
     if (!decision.allow) {
       this.report({

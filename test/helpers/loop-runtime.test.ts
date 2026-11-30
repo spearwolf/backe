@@ -11,6 +11,7 @@ const spec = (slot = 'bs-w1'): SpawnSpec => ({
   harness: 'fake',
   prompt: 'p',
   cwd: '/x',
+  mode: 'worktree',
   addDirs: [],
   env: {},
   mcpServers: [],

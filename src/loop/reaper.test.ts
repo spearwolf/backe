@@ -40,6 +40,7 @@ const spec = (run: string): SpawnSpec => ({
   harness: 'fake',
   prompt: '',
   cwd: '/x',
+  mode: 'worktree',
   addDirs: [],
   env: {},
   mcpServers: [],

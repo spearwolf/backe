@@ -48,12 +48,17 @@ the end of this phase.
   is committed with `git commit -F <file>`; remove the file afterwards with `git clean -f <file>`.
   The message file is never committed. No heredoc and no `$(…)` in any command.
 - Never `git push`, never switch or create branches, never use `git -C`, `--git-dir` or
-  `--work-tree`, never touch the target branch.
-- In mode `repo` the session works in the human's own clone: no commits and no branch switches
-  at all. In mode `scratch` there is no repo to commit to.
-- Run shell commands one at a time where you can. A rejected permission is final for that
-  command: do not retry it in another form. If it blocks the phase, end the phase as failed (5.)
-  and name the command in the comment.
+  `--work-tree`, never touch the target branch. Never `git stash` and never change remotes:
+  stash and remotes belong to the clone and are shared by every session.
+- In mode `repo` the session works in the human's own clone: git is read-only there (`status`,
+  `diff`, `log`, `show`, `rev-parse`, `ls-files`, `blame`). No commits, no staging, no branch
+  switches, no resets. Edit files and leave the changes uncommitted. In mode `scratch` there is
+  no repo to commit to.
+- Run plain commands, one at a time: no pipes, no `&&` or `;` chains and no `cd … &&`. The
+  session already runs in the right directory. If a compound command is rejected, run its parts
+  as separate plain commands; that is the one allowed re-form. Any other rejected permission is
+  final for that command: do not retry it in another form. If it blocks the phase, end the phase
+  as failed (5.) and name the command in the comment.
 
 ## 4. Finish with one batch
 

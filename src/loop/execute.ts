@@ -531,6 +531,8 @@ async function startPhase(
   deps.hooks?.crashPoint?.(a, 'props_written');
   let handle: string;
   try {
+    // Ohne Haupt-Repo legt `prepare` ein Scratch-Verzeichnis an, auch bei `cwd: repo`.
+    const mode = prepared.repo === undefined ? 'scratch' : workflow.cwd;
     // Hier statt vor der Run-Zeile: Eine kaputte `.mcp.json` bucht dann einen Fehlversuch und
     // eskaliert nach `limits.attempts`, statt jeden Tick still zu scheitern.
     const parts = await sessionParts({
@@ -542,7 +544,7 @@ async function startPhase(
       harness: s.plan.harness,
       cwd: prepared.cwd,
       ...(prepared.repo === undefined ? {} : { repo: prepared.repo }),
-      scratch: workflow.cwd === 'scratch',
+      mode,
     });
     handle = await runtime.spawn({
       run: run.id,
@@ -553,13 +555,13 @@ async function startPhase(
       prompt: startPrompt({
         issue: s.issue,
         workflow: s.plan.workflow,
-        // Ohne Haupt-Repo legt `prepare` ein Scratch-Verzeichnis an, auch bei `cwd: repo`.
-        mode: prepared.repo === undefined ? 'scratch' : workflow.cwd,
+        mode,
         phase,
         skills: s.plan.phase.skills,
         ...phaseTransitions(workflow, phase),
       }),
       cwd: prepared.cwd,
+      mode,
       addDirs: prepared.addDirs,
       ...parts,
     });

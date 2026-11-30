@@ -251,7 +251,7 @@ describe('sessionParts', () => {
       harness: 'listed',
       cwd: dir,
       repo: 'webapp',
-      scratch: false,
+      mode: 'worktree',
     });
     expect(parts.allow).toEqual(['read']);
     expect(parts.mcpServers).toEqual([
@@ -277,7 +277,7 @@ describe('sessionParts', () => {
       harness: 'none',
       cwd: dir,
       repo: 'webapp',
-      scratch: false,
+      mode: 'worktree',
     });
     expect(parts.allow).toEqual([]);
   });
@@ -288,7 +288,7 @@ describe('sessionParts', () => {
       backe: { ...backe, env: { BACKE_HOME: 'rel' } },
       harness: 'plain',
       cwd: dir,
-      scratch: false,
+      mode: 'worktree',
     });
     expect(parts.env.BACKE_HOME).toBe('/h');
     expect(parts.mcpServers[0]?.env.BACKE_HOME).toBe('/h');
@@ -300,32 +300,51 @@ describe('sessionParts', () => {
       harness: 'plain',
       cwd: dir,
       repo: 'webapp',
-      scratch: false,
+      mode: 'worktree',
     });
-    expect(parts.allow).toEqual(defaultAllow(['pnpm test']));
+    expect(parts.allow).toEqual(defaultAllow(['pnpm test'], 'worktree'));
+  });
+
+  test('the default also lists prepare.run, a compound command as its parts, and in repo read-only git', async () => {
+    const prepared = LoopConfigSchema.parse({
+      human: 'spw',
+      harnesses: { plain: { runtime: 'acp', command: ['agent'] } },
+      repos: {
+        webapp: { verify: ['pnpm lint && pnpm test'], prepare: { run: ['pnpm install'] } },
+      },
+    });
+    const at = (mode: 'worktree' | 'repo') =>
+      sessionParts({ ...base, cfg: prepared, harness: 'plain', cwd: dir, repo: 'webapp', mode });
+    const commands = ['execute:pnpm lint', 'execute:pnpm test', 'execute:pnpm install'];
+    expect((await at('worktree')).allow).toEqual(
+      expect.arrayContaining(['execute:git *', ...commands]),
+    );
+    const repo = (await at('repo')).allow;
+    expect(repo).toEqual(expect.arrayContaining(['edit', 'execute:git status*', ...commands]));
+    expect(repo).not.toContain('execute:git *');
   });
 
   test('in scratch, without a repo or with an unknown repo the default without verify', async () => {
     for (const where of [
-      { repo: 'webapp', scratch: true },
-      { scratch: false },
-      { repo: 'unknown', scratch: false },
+      { repo: 'webapp', mode: 'scratch' as const },
+      { mode: 'worktree' as const },
+      { repo: 'unknown', mode: 'worktree' as const },
     ]) {
       const parts = await sessionParts({ ...base, harness: 'plain', cwd: dir, ...where });
-      expect(parts.allow).toEqual(defaultAllow([]));
+      expect(parts.allow).toEqual(defaultAllow([], where.mode));
     }
   });
 
   test('project servers follow backe mcp only with project_mcp', async () => {
     await mcpJson({ mcpServers: { db: { command: '/opt/db' } } });
-    const parts = await sessionParts({ ...base, harness: 'project', cwd: dir, scratch: false });
+    const parts = await sessionParts({ ...base, harness: 'project', cwd: dir, mode: 'worktree' });
     expect(parts.mcpServers.map((s) => s.name)).toEqual(['backe', 'db']);
   });
 
   test('an unknown harness gets the default allow and no project servers', async () => {
     await mcpJson({ mcpServers: { db: { command: '/opt/db' } } });
-    const parts = await sessionParts({ ...base, harness: 'gone', cwd: dir, scratch: false });
-    expect(parts.allow).toEqual(defaultAllow([]));
+    const parts = await sessionParts({ ...base, harness: 'gone', cwd: dir, mode: 'worktree' });
+    expect(parts.allow).toEqual(defaultAllow([], 'worktree'));
     expect(parts.mcpServers.map((s) => s.name)).toEqual(['backe']);
   });
 });

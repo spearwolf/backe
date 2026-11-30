@@ -1,6 +1,7 @@
 /** Permission-Allowlist der Worker (`backstube.md §2.11.2`, Felder nach §3.23). */
 
 import path from 'node:path';
+import type { SessionMode } from './types.ts';
 
 /** Das, was die Allowlist an einer Permission-Anfrage des Agenten sieht. */
 export type PermissionView = {
@@ -10,7 +11,12 @@ export type PermissionView = {
   mcp?: { server: string; tool: string };
 };
 
-export type AllowInput = { allow: readonly string[]; cwd: string; addDirs: readonly string[] };
+export type AllowInput = {
+  allow: readonly string[];
+  cwd: string;
+  addDirs: readonly string[];
+  mode: SessionMode;
+};
 
 export type Decision =
   | { allow: true }
@@ -32,39 +38,137 @@ export type DenyRule = {
   flagged?: { subcommand: string; flags: readonly string[]; valueFlags?: readonly string[] };
   /** Subkommandos, gesperrt, sobald ein Argument einen Doppelpunkt enthält (Refspec, schreibt Refs). */
   refspecs?: readonly string[];
+  /** Subkommando, gesperrt, sobald eines dieser Wörter als Argument steht (`submodule foreach`). */
+  actions?: { subcommand: string; args: readonly string[] };
+  /**
+   * Subkommando, gesperrt, sobald ein Positionsargument steht, außer mit einem der Flags `unless`
+   * (`git branch <name>` legt an, `git branch --list <muster>` listet).
+   */
+  positional?: { subcommand: string; unless: readonly string[]; valueFlags: readonly string[] };
 };
 
-/** Feste Sperrliste: gilt vor jeder Allowlist, damit der Ziel-Branch nie angefasst wird (§2.8 Punkt 3). */
+/** Flags von `git branch`, deren Wert als eigenes Argument folgt; der Wert ist kein Flag. */
+const BRANCH_VALUE_FLAGS = [
+  '--sort',
+  '--format',
+  '--contains',
+  '--no-contains',
+  '--merged',
+  '--no-merged',
+  '--points-at',
+] as const;
+
+/**
+ * Feste Sperrliste: gilt vor jeder Allowlist, damit der Ziel-Branch nie angefasst wird (§2.8
+ * Punkt 3), Zustand des Clones, den alle Worktrees teilen (Stash, Remotes), unverändert bleibt und
+ * kein git-Subkommando ein beliebiges Programm startet.
+ */
 export const DENY: readonly DenyRule[] = [
   { program: 'sudo' },
   { program: 'git', options: ['-C', '--git-dir', '--work-tree'] },
   {
     program: 'git',
-    subcommands: ['push', 'checkout', 'switch', 'update-ref', 'symbolic-ref', 'send-pack'],
+    subcommands: [
+      'push',
+      'checkout',
+      'switch',
+      'update-ref',
+      'symbolic-ref',
+      'send-pack',
+      'filter-branch',
+      'filter-repo',
+    ],
   },
   { program: 'git', guarded: { subcommand: 'worktree', allowedFirstArg: /^list$/ } },
   {
     program: 'git',
     guarded: { subcommand: 'config', allowedFirstArg: /^(get$|list$|--get|--list$|-l$)/ },
   },
+  // Der Stash und die Remotes gehören dem Clone, nicht dem Worktree: Sie teilt jede Session.
+  { program: 'git', guarded: { subcommand: 'stash', allowedFirstArg: /^(list|show)$/ } },
+  {
+    program: 'git',
+    guarded: { subcommand: 'remote', allowedFirstArg: /^(|-v|--verbose|show|get-url)$/ },
+  },
   {
     program: 'git',
     flagged: {
       subcommand: 'branch',
       flags: ['-f', '--force', '-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy'],
-      valueFlags: [
-        '--sort',
-        '--format',
-        '--contains',
-        '--no-contains',
-        '--merged',
-        '--no-merged',
-        '--points-at',
-      ],
+      valueFlags: BRANCH_VALUE_FLAGS,
     },
   },
   { program: 'git', refspecs: ['fetch', 'pull'] },
+  // Subkommandos, die ein Kommando aus ihren Argumenten ausführen.
+  { program: 'git', flagged: { subcommand: 'rebase', flags: ['-x', '--exec'] } },
+  { program: 'git', flagged: { subcommand: 'difftool', flags: ['-x', '--extcmd'] } },
+  { program: 'git', actions: { subcommand: 'submodule', args: ['foreach'] } },
+  { program: 'git', actions: { subcommand: 'bisect', args: ['run'] } },
 ];
+
+/**
+ * Zusätzlich im Modus `repo`: Die Session arbeitet im Clone des Menschen und darf weder seinen
+ * Arbeitsbaum noch seine Historie, Branches oder Remote-Stände ändern. `git branch` bleibt nur
+ * listend erlaubt.
+ */
+export const DENY_REPO: readonly DenyRule[] = [
+  {
+    program: 'git',
+    subcommands: [
+      'commit',
+      'add',
+      'reset',
+      'restore',
+      'checkout',
+      'switch',
+      'clean',
+      'stash',
+      'merge',
+      'rebase',
+      'cherry-pick',
+      'revert',
+      'am',
+      'apply',
+      'rm',
+      'mv',
+      'tag',
+      'worktree',
+      'pull',
+      'fetch',
+      'push',
+    ],
+  },
+  {
+    program: 'git',
+    flagged: {
+      subcommand: 'branch',
+      flags: [
+        '-u',
+        '--set-upstream-to',
+        '--unset-upstream',
+        '--edit-description',
+        '-t',
+        '--track',
+        '--no-track',
+        '--create-reflog',
+      ],
+      valueFlags: BRANCH_VALUE_FLAGS,
+    },
+  },
+  {
+    program: 'git',
+    positional: { subcommand: 'branch', unless: ['-l', '--list'], valueFlags: BRANCH_VALUE_FLAGS },
+  },
+];
+
+/**
+ * `-c`- und `--config-env`-Schlüssel, die sperren: Sie lenken git auf andere Konfigurationen oder
+ * Hooks um oder lassen es ein Programm starten (Editor, Pager, SSH, Askpass, Proxy, Filter,
+ * Diff-Treiber). Für `core.` gilt jeder Schlüssel mit `editor`, `pager`, `ssh` oder `fsmonitor` im
+ * Namen.
+ */
+const DENY_CONFIG_KEY =
+  /^(alias\.|include\.|includeif\.|core\.hookspath$|core\.\w*(editor|pager|ssh|fsmonitor)\w*$|core\.(askpass|gitproxy)$|sequence\.editor$|diff\.external$|pager\.|filter\.|gpg\.program$|credential\.helper$|.*\.textconv$|diff\..*\.command$|(diff|merge)tool\..*\.cmd$)/i;
 
 /** Umgebungsvariablen, die git auf andere Verzeichnisse, Konfigurationen oder Programme umlenken. */
 const DENY_ENV =
@@ -111,7 +215,8 @@ const SAFE_REDIRECT_IN_TOKEN = /^>[ \t]*\/dev\/null(?=\s|$|[;&|])/;
 /** Die einzigen Umleitungen, die erlaubt bleiben; steht am Tokenanfang. */
 const SAFE_REDIRECT = /^(?:[12]?>[ \t]*\/dev\/null|&>[ \t]*\/dev\/null|2>&1)(?=\s|$|[;&|])/;
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
+/** Ein JSON-Objekt (kein Array, nicht `null`); auch für die Antworten des Agenten in `acp.ts`. */
+export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** Ordnet die Felder einer `session/request_permission` zu; wirft nie. */
@@ -343,16 +448,22 @@ function hasFlag(
 
 function violates(rule: DenyRule, tokens: readonly string[]): boolean {
   if (path.basename(tokens[0] ?? '') !== rule.program) return false;
-  if (!rule.options && !rule.subcommands && !rule.guarded && !rule.flagged && !rule.refspecs) {
+  if (
+    !rule.options &&
+    !rule.subcommands &&
+    !rule.guarded &&
+    !rule.flagged &&
+    !rule.refspecs &&
+    !rule.actions &&
+    !rule.positional
+  ) {
     return true;
   }
   const git = parseGit(tokens);
   // Unbekannte globale Optionen können Verzeichnisse oder Programme umlenken: fail-closed.
-  if (
-    git.unknown ||
-    git.configKeys.some((k) => /^(alias\.|include\.|includeif\.|core\.hookspath)/i.test(k))
-  )
+  if (git.unknown || git.configKeys.some((k) => DENY_CONFIG_KEY.test(k.split('=')[0] ?? k))) {
     return true;
+  }
   if (rule.options?.some((o) => git.options.includes(o))) return true;
   if (rule.subcommands?.includes(git.subcommand ?? '')) return true;
   if (rule.guarded && rule.guarded.subcommand === git.subcommand) {
@@ -361,6 +472,17 @@ function violates(rule: DenyRule, tokens: readonly string[]): boolean {
   }
   if (rule.refspecs?.includes(git.subcommand ?? '') && git.args.some((a) => a.includes(':'))) {
     return true;
+  }
+  const { actions, positional: pos } = rule;
+  if (actions && actions.subcommand === git.subcommand) {
+    if (git.args.some((a) => actions.args.includes(a))) return true;
+  }
+  if (pos && pos.subcommand === git.subcommand) {
+    const { unless, valueFlags } = pos;
+    const positional = git.args.some(
+      (a, i) => !a.startsWith('-') && !valueFlags.includes(git.args[i - 1] ?? ''),
+    );
+    if (positional && !hasFlag(git.args, unless)) return true;
   }
   return (
     !!rule.flagged &&
@@ -377,6 +499,7 @@ function isUnder(root: string, target: string): boolean {
 /** Entscheidet über eine Anfrage: erst Sperrliste, dann Pfadregeln, dann die Allowlist. */
 export function decide(view: PermissionView, input: AllowInput): Decision {
   const { allow, cwd, addDirs } = input;
+  const rules = input.mode === 'repo' ? [...DENY, ...DENY_REPO] : DENY;
   const command =
     view.kind === 'execute' && view.command !== undefined ? view.command.trim() : undefined;
   const parsed = command === undefined ? { parts: [], unsafe: true } : parse(command);
@@ -384,7 +507,7 @@ export function decide(view: PermissionView, input: AllowInput): Decision {
   const denied = parsed.parts.some(
     (part) =>
       part.assignments.some((a) => DENY_ENV.test(a)) ||
-      DENY.some((rule) => violates(rule, part.tokens)),
+      rules.some((rule) => violates(rule, part.tokens)),
   );
   if (denied) return { allow: false, reason: 'denylist' };
 
@@ -428,16 +551,33 @@ export function decide(view: PermissionView, input: AllowInput): Decision {
   return allow.includes(view.kind) ? { allow: true } : { allow: false, reason: 'not_listed' };
 }
 
-/** Vorgabe ohne `allow`: dazu je `verify`-Kommando des Haupt-Repos das Kommando selbst und mit Argumenten. */
-export function defaultAllow(verify: readonly string[]): string[] {
+/** Nur lesende git-Subkommandos: die Vorgabe im Clone des Menschen (Modus `repo`). */
+const READ_ONLY_GIT = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame'];
+
+/**
+ * Vorgabe ohne `allow`. Dazu je Kommando aus `commands` (`verify` und `prepare.run` des
+ * Haupt-Repos) jedes Teilkommando in Normalform, so wie `decide` es prüft, als `execute:<teil>`
+ * und `execute:<teil> *`: `pnpm lint && pnpm test` ergibt Muster für `pnpm lint` und `pnpm test`.
+ * Im Modus `repo` statt `execute:git *` nur lesendes git.
+ */
+export function defaultAllow(commands: readonly string[], mode: SessionMode): string[] {
+  const git =
+    mode === 'repo' ? READ_ONLY_GIT.map((sub) => `execute:git ${sub}*`) : ['execute:git *'];
+  const parts = commands.flatMap((c) =>
+    parse(c.trim())
+      .parts.map((part) => part.tokens.join(' '))
+      .filter((part) => part !== ''),
+  );
   return [
-    'read',
-    'search',
-    'edit',
-    'think',
-    'execute:git *',
-    'mcp:backe',
-    ...verify.flatMap((c) => [`execute:${c}`, `execute:${c} *`]),
+    ...new Set([
+      'read',
+      'search',
+      'edit',
+      'think',
+      ...git,
+      'mcp:backe',
+      ...parts.flatMap((part) => [`execute:${part}`, `execute:${part} *`]),
+    ]),
   ];
 }
 

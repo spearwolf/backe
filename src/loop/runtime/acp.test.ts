@@ -110,6 +110,7 @@ async function setup(
     harness: 'fake',
     prompt: 'Start the build phase of bk-1.',
     cwd: dir,
+    mode: 'worktree',
     addDirs: [],
     env: {},
     mcpServers: [],

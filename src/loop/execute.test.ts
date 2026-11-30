@@ -529,6 +529,7 @@ describe('start_phase', () => {
       expect(spec?.addDirs).toEqual(['/extra']);
       // Mit Haupt-Repo läuft `task` im Clone: Modus `repo` (`backstube.md §2.5.3`).
       expect(spec?.prompt).toContain('workflow `task`, mode `repo`, phase `run`');
+      expect(spec?.mode).toBe('repo');
       expect(spec?.allow).toEqual(['read', 'execute:make *']);
       expect(spec?.env).toMatchObject({ BACKE_USER: 'bs-w1', BACKE_LOOP_PORT_BASE: '41000' });
       // Ohne `project_mcp` nur `backe mcp`; die Test-Env setzt `BACKE_HOME`.
@@ -549,7 +550,7 @@ describe('start_phase', () => {
       await runAll(await plan(d), d);
 
       const spec = f.runtime.spawned[0];
-      expect(spec?.allow).toEqual(defaultAllow(['pnpm test']));
+      expect(spec?.allow).toEqual(defaultAllow(['pnpm test'], 'repo'));
       expect(spec?.mcpServers.map((s) => [s.name, s.command])).toEqual([
         ['backe', [...d.backe.command, 'mcp', '--backlog', d.backe.backlog]],
         ['db', ['/opt/db']],
@@ -1173,6 +1174,7 @@ describe('run bookkeeping', () => {
       harness: 'fake',
       prompt: '',
       cwd: '/x',
+      mode: 'worktree',
       addDirs: [],
       env: {},
       mcpServers: [],
@@ -1219,6 +1221,7 @@ describe('run bookkeeping', () => {
       harness: 'fake',
       prompt: '',
       cwd: '/x',
+      mode: 'worktree',
       addDirs: [],
       env: {},
       mcpServers: [],

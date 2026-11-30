@@ -10,7 +10,7 @@ import { readConfigText } from '../context/user-config.ts';
 import { BackeError, schemaError } from '../core/errors.ts';
 import type { LoopConfig } from './config.ts';
 import { defaultAllow } from './runtime/allow.ts';
-import type { McpServerSpec, SpawnSpec } from './runtime/types.ts';
+import type { McpServerSpec, SessionMode, SpawnSpec } from './runtime/types.ts';
 import { m } from './session.messages.ts';
 
 /**
@@ -149,8 +149,8 @@ export async function projectMcpServers(cwd: string, env: Env): Promise<McpServe
 
 /**
  * Env, MCP-Server und Allowlist eines Starts. Die Allowlist ist `harnesses.<h>.allow`, sonst die
- * Vorgabe mit den `verify`-Kommandos des Haupt-Repos; in `scratch` und ohne Repo ohne diese.
- * Projekt-Server nur mit `harnesses.<h>.project_mcp`, nach `backe mcp`.
+ * Vorgabe für `mode` mit den `verify`- und `prepare.run`-Kommandos des Haupt-Repos; in `scratch`
+ * und ohne Repo ohne diese. Projekt-Server nur mit `harnesses.<h>.project_mcp`, nach `backe mcp`.
  */
 export async function sessionParts(i: {
   cfg: LoopConfig;
@@ -161,10 +161,11 @@ export async function sessionParts(i: {
   harness: string;
   cwd: string;
   repo?: string;
-  scratch: boolean;
+  mode: SessionMode;
 }): Promise<Pick<SpawnSpec, 'env' | 'mcpServers' | 'allow'>> {
   const harness = i.cfg.harnesses[i.harness];
-  const verify = i.repo === undefined || i.scratch ? [] : (i.cfg.repos[i.repo]?.verify ?? []);
+  const repo = i.repo === undefined || i.mode === 'scratch' ? undefined : i.cfg.repos[i.repo];
+  const commands = [...(repo?.verify ?? []), ...(repo?.prepare?.run ?? [])];
   const backe = backeMcpServer({
     backeCommand: i.backe.command,
     backlog: i.backe.backlog,
@@ -183,6 +184,6 @@ export async function sessionParts(i: {
       ...(home === undefined ? {} : { backeHome: home }),
     }),
     mcpServers: [backe, ...project],
-    allow: harness?.allow ?? defaultAllow(verify),
+    allow: harness?.allow ?? defaultAllow(commands, i.mode),
   };
 }
