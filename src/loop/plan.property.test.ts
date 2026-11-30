@@ -16,6 +16,7 @@ import type { Action } from './actions.ts';
 import type { MergeJobRow, MergeJobStatus, RunRow } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { planTick } from './plan.ts';
+import { openDecisions } from './rules/questions.ts';
 import { hasOpenMergeJob } from './rules/shared.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 import { resolveStart, resolveWorkflows } from './workflows.ts';
@@ -415,6 +416,43 @@ describe('merge queue properties (backstube.md §2.9.3 Punkt 3.3, §2.12)', () =
     // Gegen eine leere Aussage: Mehrere Starts in einem Tick müssen oft vorkommen (beobachtet
     // 175–195 von 2000 Fällen; die Grenze liegt weit darunter, damit kein Seed sie reißt).
     expect(multi).toBeGreaterThan(100);
+  });
+
+  test('announce_questions only for blocked issues with an open decision outside askSeen', () => {
+    let announced = 0;
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
+        const actions = planTick(snapshot, planCtx(cfg));
+        for (const a of actions) {
+          if (a.kind !== 'announce_questions') continue;
+          announced += 1;
+          const issue = snapshot.issues.get(a.issue) as Issue;
+          expect(issue.state).toBe('blocked');
+          const open = openDecisions(issue, snapshot.blockers, cfg.human)
+            .map((d) => d.id as string)
+            .sort();
+          expect(open.length).toBeGreaterThan(0);
+          expect(a.decisions).toEqual(open);
+          const seen = snapshot.askSeen.get(a.issue) ?? [];
+          expect(open.some((id) => !seen.includes(id))).toBe(true);
+        }
+      }),
+      { numRuns: 1000 },
+    );
+    // Gegen eine leere Aussage: Rückfragen müssen vorkommen.
+    expect(announced).toBeGreaterThan(20);
+  });
+
+  test('at most one announce_questions per issue and tick', () => {
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
+        const per = new Map<string, number>();
+        for (const a of planTick(snapshot, planCtx(cfg))) {
+          if (a.kind === 'announce_questions') per.set(a.issue, (per.get(a.issue) ?? 0) + 1);
+        }
+        for (const n of per.values()) expect(n).toBe(1);
+      }),
+    );
   });
 });
 

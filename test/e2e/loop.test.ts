@@ -1022,9 +1022,11 @@ test('a direct issue runs with the acp fake through build and review until its m
     .filter((r) => r.method === 'session/prompt' && r.result === undefined)
     .map((r) => (r.params as { prompt: { text: string }[] }).prompt[0]?.text);
   expect(prompts).toEqual([
-    expect.stringContaining('phase `build`, next phase `review`, state after `review`.'),
     expect.stringContaining(
-      'phase `review`, next phase `merge`, state after unchanged, on changes: phase `build`',
+      'phase `build`, next phase `review`, state after `review`, human `spw`.',
+    ),
+    expect.stringContaining(
+      'phase `review`, next phase `merge`, state after unchanged, human `spw`, on changes: phase `build`',
     ),
   ]);
   const calls = rec.filter((r) => r.method === 'mcp/call');
