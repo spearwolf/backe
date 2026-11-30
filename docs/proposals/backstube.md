@@ -773,11 +773,11 @@ CREATE TABLE failures (           -- Fingerprint-Historie je Issue (§2.7.2)
   kind          TEXT NOT NULL,    -- conflict | verify_failed
   fingerprint   TEXT NOT NULL,
   merge_job_id  INTEGER REFERENCES merge_jobs(id),
-  feedback      TEXT,             -- Name des Feedback-Anhangs, integrate-<round>.json (§2.7.1); NULL = anstehende Runde
+  feedback      TEXT,             -- Name des Feedback-Anhangs, integrate-<round>.json (§2.7.1)
   created_at    TEXT NOT NULL
 );
 
-CREATE TABLE kv (                 -- Instanz, letzter Tick, Pause-Zustand, Schema-Version, prepare_hash:<repo> (Hash für prepare, §2.6.2), gemeldete hängende Issues (§2.3.3), merge_gate:<job> (Entscheidung der Freigabe, §2.6.5), failure_escalated:<failure-id> (Eskalation, §2.7.4), integrate_head:<issue> (Branch-Spitze vor dem Sync, §2.6.4)
+CREATE TABLE kv (                 -- Instanz, letzter Tick, Pause-Zustand, Schema-Version, Hashes für prepare (§2.6.2), gemeldete hängende Issues (§2.3.3)
   key           TEXT PRIMARY KEY,
   value         TEXT NOT NULL
 );
@@ -795,6 +795,8 @@ CREATE TABLE orders (             -- Aufträge aus backe loop start (§2.3.1); R
   ended_at      TEXT
 );
 ```
+
+`failures.feedback` ohne Wert (`NULL`) ist eine anstehende `integrate`-Runde (§2.7.1). Neben den im Kommentar genannten Einträgen hält `kv` die Schlüssel `prepare_hash:<repo>` (Hash der `when_changed`-Dateien, §2.6.2), `merge_gate:<job>` (Entscheidung der Freigabe, §2.6.5), `failure_escalated:<failure-id>` (eskalierte Zeile in `failures`, §2.7.4) und `integrate_head:<issue>` (Spitze des Issue-Branches vor dem Sync, §2.6.4).
 
 Zeitstempel sind ISO 8601 in UTC. Das Schema trägt eine Version in `kv`; Migrationen laufen beim Start in einer Transaktion. Jede Verbindung wartet bis zu 5 s auf die Schreibsperre, wie `backe` auf `config.lock` (BK §2.15.1).
 
