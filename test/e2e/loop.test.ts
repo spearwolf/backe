@@ -3,7 +3,9 @@
  * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
  * auf der Platte: Der Prozess hat kein Terminal, und die Einrichtung läuft nur mit einem.
  * Deshalb läuft `start` mit Einrichtung im Testprozess, mit Fake-`SetupAsk` und Fake-Runtime;
- * `stop` und `doctor` daneben als echte Prozesse.
+ * `stop` und `doctor` daneben als echte Prozesse. Der Abschnitt zur Runtime `acp` (Abnahme von
+ * Modul 3, backstube.md §6) lässt die Engine im Testprozess laufen, mit dem Fake-ACP-Agent als
+ * echtem Prozess und `backe mcp` aus `dist/cli.js`.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -719,17 +721,16 @@ type Worker = {
   engine: Engine;
   /** Erfüllt sich, sobald die Session mit diesem Handle beendet ist (auch schon vorher). */
   exited(handle: string): Promise<void>;
-  /** Tickt, bis `done` etwas liefert; nach `max` Ticks ohne Treffer scheitert es mit den Aktionen. */
+  /** Tickt, bis `done` etwas liefert; nach `max` Ticks ohne Treffer scheitert es samt Aktionen. */
   tickUntil<T>(done: () => T | undefined, max?: number): Promise<T>;
 };
 
 /**
  * Die Engine im Testprozess mit den Runtimes der CLI (`engineRuntimes`, wie `backe loop tick` und
- * `run`), `backe mcp` der Sessions ist das gebaute CLI. Getickt wird ausdrücklich: `backe loop
- * tick` beendet mit seinem Prozess auch die Session (`engine.stop`), bevor ihr Turn durch ist, und
- * `backe loop run` endet nur auf ein Signal. Gewartet wird auf Ereignisse statt auf Fristen: auf das
- * Ende einer Session (`onExit`) und auf den Stand der `state.db` nach einem Tick, mit fester
- * Höchstzahl an Ticks.
+ * `run`), `backe mcp` der Sessions ist das gebaute CLI. Getickt wird ausdrücklich, damit der Test
+ * nach jedem Tick Runs und Handles in der `state.db` sieht; `backe loop run` endet nur auf ein
+ * Signal. Gewartet wird auf Ereignisse statt auf Fristen: auf das Ende einer Session (`onExit`)
+ * und auf den Stand der `state.db` nach einem Tick, mit fester Höchstzahl an Ticks.
  */
 async function worker(s: Setup): Promise<Worker> {
   const input: Omit<EngineInput, 'runtimes'> = {
@@ -774,7 +775,7 @@ const runningRun =
         r.phase === phase && r.handle !== null && !except.includes(r.id),
     );
 
-/** Lebt noch ein Prozess der Gruppe? `kill(-pgid, 0)` scheitert mit `ESRCH`, sobald sie leer ist. */
+/** Lebt noch ein Prozess der Gruppe? `kill(-pgid, 0)` scheitert mit `ESRCH`, wenn sie leer ist. */
 function groupAlive(pgid: number): boolean {
   try {
     process.kill(-pgid, 0);
@@ -826,20 +827,23 @@ test('a direct issue runs with the acp fake through build and review until its m
       [finish(id, { from: 'review', to: 'merge' })],
     ],
   });
-  // Der Agent erbt die Env dieses Prozesses (ohne `BACKE_*`); sein `HOME` bleibt im Testverzeichnis.
-  vi.stubEnv('HOME', s.env.HOME);
-  const w = await worker(s);
+  let engine: Engine | undefined;
   let build: RunRow & { handle: string };
   let review: RunRow & { handle: string };
   let job: ReturnType<typeof listMergeJobs>[number];
   try {
+    // Der Agent erbt die Env dieses Prozesses (ohne `BACKE_*`); sein `HOME` bleibt im
+    // Testverzeichnis.
+    vi.stubEnv('HOME', s.env.HOME);
+    const w = await worker(s);
+    engine = w.engine;
     build = await w.tickUntil(runningRun(w, 'build'));
     await w.exited(build.handle);
     review = await w.tickUntil(runningRun(w, 'review'));
     await w.exited(review.handle);
     job = await w.tickUntil(() => listMergeJobs(w.engine.deps.db, { issues: [id] })[0]);
   } finally {
-    await w.engine.stop();
+    await engine?.stop();
     vi.unstubAllEnvs();
   }
 
@@ -894,7 +898,10 @@ test('a direct issue runs with the acp fake through build and review until its m
   expect(rows.filter((r) => r[1] === 'session' && r[2] === 'runtime')).toHaveLength(2);
   expect(rows).toContainEqual(expect.arrayContaining(['enqueue_merge', '3.1', 'succeeded']));
 
-  // Kein Prozess des Fake lebt mehr, auch kein `backe mcp` aus seiner Gruppe.
+  // Kein Prozess des Fake lebt mehr, auch kein `backe mcp` aus seiner Gruppe. Die Prüfung ohne
+  // Warten trägt: `exited` kam nach dem `exit` jedes Fake, Node hat ihn da schon abgeräumt, und
+  // seinen `backe mcp` wartet der Fake per `client.close()` bis zu dessen Ende ab, bevor sein Turn
+  // endet. Die Gruppe hat danach kein Mitglied mehr, das sie am Leben hielte.
   const pids = rec
     .filter((r) => r.method === 'start')
     .map((r) => (r.params as { pid: number }).pid);
@@ -913,11 +920,13 @@ test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the
       [finish(id, { from: null, to: 'review' }, { from: 'in_progress', to: 'review' })],
     ],
   });
-  vi.stubEnv('HOME', s.env.HOME);
-  const w = await worker(s);
+  let engine: Engine | undefined;
   let first: RunRow & { handle: string };
   let again: RunRow & { handle: string };
   try {
+    vi.stubEnv('HOME', s.env.HOME);
+    const w = await worker(s);
+    engine = w.engine;
     first = await w.tickUntil(runningRun(w, 'build'));
     await w.exited(first.handle);
     again = await w.tickUntil(runningRun(w, 'build', [first.id]));
@@ -930,7 +939,7 @@ test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the
       ),
     );
   } finally {
-    await w.engine.stop();
+    await engine?.stop();
     vi.unstubAllEnvs();
   }
 
@@ -956,5 +965,6 @@ test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the
     .filter((r) => r.method === 'start')
     .map((r) => (r.params as { pid: number }).pid);
   expect(pids).toEqual([first.handle, again.handle].map(pgidOf));
+  // Wie im ersten Fall nach `exited`; der abgestürzte Fake hatte kein `backe mcp` gestartet.
   expect(pids.filter(groupAlive)).toEqual([]);
 });

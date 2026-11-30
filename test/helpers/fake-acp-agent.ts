@@ -2,7 +2,8 @@
  * Skriptgesteuerter ACP-Agent als echter Kindprozess. Aufruf: `node fake-acp-agent.ts <script.json>
  * <record.ndjson>`. Spricht dieselben Formen wie der Claude-Code-Adapter (`backstube.md §3.23`);
  * jede eingehende Nachricht und jede eigene Anfrage landet samt Ergebnis als eine JSON-Zeile im
- * Record, davor ein `start` mit Nummer und PID des Prozesses. Nur erasable TypeScript-Syntax, damit Node die Datei direkt ausführt.
+ * Record, davor ein `start` mit Nummer und PID des Prozesses. Nur erasable TypeScript-Syntax,
+ * damit Node die Datei direkt ausführt.
  */
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, openSync, readFileSync, writeSync } from 'node:fs';
