@@ -32,6 +32,16 @@ export function portBase(cfg: LoopConfig, identity: string): number {
 }
 
 /**
+ * Port-Basis des Merge-Worktrees von `repo` (`backstube.md §2.12`): `k = slots.length + 1 + i`, `i`
+ * der Index des Repos in `cfg.repos`. Ein Repo ohne Eintrag hat keinen Merge-Worktree (`validation`).
+ */
+export function mergePortBase(cfg: LoopConfig, repo: string): number {
+  const i = Object.keys(cfg.repos).indexOf(repo);
+  if (i < 0) throw new BackeError('validation', m.noMergeWorktree(repo));
+  return cfg.ports.base + (cfg.slots.length + 1 + i) * cfg.ports.span;
+}
+
+/**
  * Env einer Session nach §2.12 plus `BACKE_USER`; `slot` ist die Identität der Session. `backeHome`
  * ist das absolute `BACKE_HOME`, falls die Engine eines gesetzt bekam: Geerbte `BACKE_*` fallen
  * beim Start weg (`agentEnv` in `runtime/acp.ts`).

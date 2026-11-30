@@ -4,11 +4,14 @@ export const m = catalog({
   en: {
     noPortRange: (identity: string) =>
       `'${identity}' is neither a slot nor the reviewer and has no port range`,
+    noMergeWorktree: (repo: string) => `repo '${repo}' has no merge worktree and no port range`,
     mcpJsonSyntax: (file: string, detail: string) => `${file}: invalid JSON: ${detail}`,
   },
   de: {
     noPortRange: (identity: string) =>
       `»${identity}« ist weder ein Slot noch der Reviewer und hat keinen Port-Bereich`,
+    noMergeWorktree: (repo: string) =>
+      `Repo »${repo}« hat keinen Merge-Worktree und keinen Port-Bereich`,
     mcpJsonSyntax: (file: string, detail: string) => `${file}: ungültiges JSON: ${detail}`,
   },
 });

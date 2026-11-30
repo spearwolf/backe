@@ -60,7 +60,16 @@ export type WorkdirDeps = {
   as(role: string): Promise<ResolvedContext>;
 };
 
+/** Was die Pfade der Worktrees brauchen. */
+export type WorktreeDeps = Pick<WorkdirDeps, 'paths' | 'homes' | 'cfg'>;
+
 type Located = Awaited<ReturnType<typeof locateRepo>>;
+
+/**
+ * Verzeichnisname des Merge-Worktrees unter `<worktrees>/<repo>/` (`backstube.md §2.6.2`). Issue-IDs
+ * beginnen nie mit einem Unterstrich; `traces()` und `cleanup` übergehen das Verzeichnis.
+ */
+export const MERGE_DIR = '_merge';
 
 export const issueBranch = (id: string): string => `backstube/${id}`;
 
@@ -68,14 +77,14 @@ export const issueBranch = (id: string): string => `backstube/${id}`;
  * Wurzel der Worktrees eines Repos: `repos.<name>.worktrees`, sonst `cfg.worktrees`, sonst
  * `<loop>/worktrees`. `~` und relative Pfade werden gegen das Verzeichnis der Config aufgelöst.
  */
-function worktreeRoot(deps: WorkdirDeps, repo: string): string {
+export function worktreeRoot(deps: WorktreeDeps, repo: string): string {
   const configured = deps.cfg.repos[repo]?.worktrees ?? deps.cfg.worktrees;
   return configured === undefined || configured === null
     ? deps.paths.worktrees
     : expandPath(configured, { home: deps.homes.home, base: deps.paths.dir });
 }
 
-const worktreePath = (deps: WorkdirDeps, repo: string, id: string): string =>
+export const worktreePath = (deps: WorktreeDeps, repo: string, id: string): string =>
   join(worktreeRoot(deps, repo), repo, id);
 
 /** `local_files` und `add_dirs` eines Repos; ohne Eintrag in `cfg.repos` keine. */
@@ -170,7 +179,10 @@ async function worktreeDirs(deps: WorkdirDeps): Promise<Map<string, string[]>> {
   for (const root of worktreeRoots(deps)) {
     for (const name of await subdirs(root)) {
       if (worktreeRoot(deps, name) !== root) continue;
-      found.set(name, await subdirs(join(root, name)));
+      found.set(
+        name,
+        (await subdirs(join(root, name))).filter((d) => d !== MERGE_DIR),
+      );
     }
   }
   return found;

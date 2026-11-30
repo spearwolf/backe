@@ -7,6 +7,7 @@ import { defaultAllow } from './runtime/allow.ts';
 import {
   backeMcpServer,
   defaultBackeCommand,
+  mergePortBase,
   portBase,
   projectMcpServers,
   sessionEnv,
@@ -346,5 +347,25 @@ describe('sessionParts', () => {
     const parts = await sessionParts({ ...base, harness: 'gone', cwd: dir, mode: 'worktree' });
     expect(parts.allow).toEqual(defaultAllow([], 'worktree'));
     expect(parts.mcpServers.map((s) => s.name)).toEqual(['backe']);
+  });
+});
+
+describe('mergePortBase', () => {
+  const two = LoopConfigSchema.parse({
+    human: 'h',
+    harness: 'fake',
+    harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+    slots: ['a', 'b'],
+    repos: { x: {}, y: {} },
+  });
+
+  it('puts the merge worktrees behind the reviewer, one range per repo', () => {
+    const { base, span } = two.ports;
+    expect(mergePortBase(two, 'x')).toBe(base + 3 * span);
+    expect(mergePortBase(two, 'y')).toBe(base + 4 * span);
+  });
+
+  it('rejects a repo without an entry', () => {
+    expect(() => mergePortBase(two, 'z')).toThrow(BackeError);
   });
 });
