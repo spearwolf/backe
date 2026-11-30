@@ -81,11 +81,19 @@ export type Engine = {
   runtimeEvent(e: RuntimeEvent): void;
 };
 
+/** Baut die Runtimes aus der Config, mit der die Engine startet. */
+export type RuntimeFactory = (cfg: LoopConfig) => Runtimes;
+
 export type EngineInput = {
   homes: Homes;
   env: Env;
   backlog: string;
-  runtimes: Runtimes;
+  /**
+   * Die Runtimes oder ihre Fabrik. Die Fabrik ruft `startEngine` nach dem Lesen der Config: Beim
+   * ersten `start` schreibt erst die Einrichtung `config.jsonc`, und eine Runtime aus einer früher
+   * gelesenen Config hätte keinen Harness.
+   */
+  runtimes: Runtimes | RuntimeFactory;
   now?: () => Date;
   lock?: LockOptions;
   /** Abhängigkeiten der Sync-Runden (Tests: ohne Hintergrundprozess). */
@@ -362,7 +370,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   const deps: EngineDeps = {
     db,
     cfg,
-    runtimes: input.runtimes,
+    runtimes: typeof input.runtimes === 'function' ? input.runtimes(cfg) : input.runtimes,
     as,
     instanceStartedAt: startedAt,
     activeJobs: new Set(),

@@ -741,7 +741,7 @@ async function worker(s: Setup): Promise<Worker> {
     sync: { sleep: async () => {}, spawn: () => {} },
     backeCommand: [process.execPath, CLI],
   };
-  const engine = await startEngine({ ...input, ...(await engineRuntimes(input)) });
+  const engine = await startEngine({ ...input, ...engineRuntimes(input) });
   const ended = new Set<string>();
   const waiting = new Map<string, () => void>();
   engine.onExit((handle) => {
@@ -907,6 +907,47 @@ test('a direct issue runs with the acp fake through build and review until its m
     .map((r) => (r.params as { pid: number }).pid);
   expect(pids).toEqual([build.handle, review.handle].map(pgidOf));
   expect(pids.filter(groupAlive)).toEqual([]);
+});
+
+test('tick as a process starts the build of a direct issue and returns only after its session ended', async () => {
+  const s = await setup();
+  await codeRepo(s);
+  const id = await directIssue(s);
+  const record = await writeAcpConfig(s, {
+    turns: [finish(id, { from: null, to: 'review' }, { from: 'in_progress', to: 'review' })],
+  });
+
+  const tick = await cli(['loop', 'tick', '--format', 'json'], s);
+  expect(tick.code).toBe(0);
+  expect(JSON.parse(tick.stdout).actions).toContainEqual(
+    expect.objectContaining({ rule: '3.2', action: 'claim', slot: 'bs-w1' }),
+  );
+
+  // Die Session lief zu Ende, bevor `tick` zurückkam: Ihr Abschluss-Batch steht in der
+  // Arbeitskopie des Slots (gepusht wird er erst vom Sync des nächsten Ticks), und ihre
+  // Prozessgruppe ist leer. Hätte `tick` nicht gewartet, hätte sein `stop` sie beendet.
+  const slot = await cli(['show', id, '--as', 'bs-w1', '--format', 'json'], s);
+  expect(slot.code).toBe(0);
+  const issue = JSON.parse(slot.stdout);
+  expect(issue).toMatchObject({ state: 'review', assignee: 'bs-w1' });
+  expect(issue.props).toMatchObject({ 'backstube.phase': 'review', 'backstube.status': 'done' });
+  const worktree = join(s.paths.worktrees, 'app', id);
+  const [build, ...others] = runsOf(s, id);
+  expect(others).toEqual([]);
+  expect(build).toMatchObject({ phase: 'build', slot: 'bs-w1', cwd: worktree, status: 'running' });
+  const rec = await readRecord(record);
+  const calls = rec.filter((r) => r.method === 'mcp/call');
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.result).not.toMatchObject({ isError: true });
+  const pids = rec
+    .filter((r) => r.method === 'start')
+    .map((r) => (r.params as { pid: number }).pid);
+  expect(pids).toEqual([pgidOf(build?.handle as string)]);
+  expect(pids.filter(groupAlive)).toEqual([]);
+
+  const rows = await logRows(s, id);
+  expect(rows).toContainEqual(expect.arrayContaining(['start_phase', '3.2', 'succeeded']));
+  expect(rows.filter((r) => r[1] === 'session' && r[2] === 'runtime')).toHaveLength(1);
 });
 
 test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the same worktree', async () => {

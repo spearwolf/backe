@@ -419,7 +419,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
           const { startOrder, holdText, engineRuntimes } = await loadLoop();
           const args = orderArgs(ref, opts);
           const { ctx, input } = await engineInput(env);
-          const runtimes = await engineRuntimes(input);
+          const runtimes = engineRuntimes(input);
           const outcome = await withAbort((signal) =>
             startOrder({
               ...input,
@@ -463,7 +463,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
       async (env) => {
         const { runService, engineRuntimes } = await loadLoop();
         const { input } = await engineInput(env);
-        const runtimes = await engineRuntimes(input);
+        const runtimes = engineRuntimes(input);
         await withAbort((signal) =>
           runService({ ...input, ...runtimes, ui: { showTick: (r) => showTick(env, r) }, signal }),
         );
@@ -543,7 +543,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
       async (env) => {
         const { startEngine, engineRuntimes, tickOnce } = await loadLoop();
         const { input } = await engineInput(env);
-        const engine = await startEngine({ ...input, ...(await engineRuntimes(input)) });
+        const engine = await startEngine({ ...input, ...engineRuntimes(input) });
         // Die Aktionen stehen vor dem Warten auf die Sessions in der Ausgabe, auch wenn Cron
         // `tick` danach abbricht; Ctrl-C beendet die Sessions wie bisher.
         await withAbort((signal) =>

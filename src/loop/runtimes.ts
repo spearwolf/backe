@@ -5,7 +5,7 @@
 import type { Env, Homes } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
 import { openSnapshot } from '../services/read.ts';
-import { type LoopConfig, readLoopConfig } from './config.ts';
+import type { LoopConfig } from './config.ts';
 import { type EngineInput, roleContexts } from './engine.ts';
 import { backstubeView, type PhaseStatus } from './issue-view.ts';
 import { loopPaths } from './paths.ts';
@@ -54,19 +54,18 @@ export function loopRuntimes(input: LoopRuntimesInput): Runtimes {
 }
 
 /**
- * Runtimes samt `onEngine` für `startEngine`/`startOrder`/`runService`: liest die Config selbst
- * (fehlt sie, bleibt es bei keiner Runtime; die Engine meldet dann `noConfig`) und bindet den
- * `report` der Runtimes nach dem Start an `engine.runtimeEvent`. Ereignisse davor werden
- * verworfen; eine Runtime meldet erst nach einem `spawn`, und der kommt nach dem Start.
+ * Runtimes samt `onEngine` für `startEngine`/`startOrder`/`runService`: Die Runtimes kommen als
+ * Fabrik, die `startEngine` mit der Config ruft, mit der die Engine startet; so trägt auch der
+ * erste `start` nach der Einrichtung seinen Harness. `onEngine` bindet den `report` der Runtimes
+ * nach dem Start an `engine.runtimeEvent`. Ereignisse davor werden verworfen; eine Runtime meldet
+ * erst nach einem `spawn`, und der kommt nach dem Start.
  */
-export async function engineRuntimes(
+export function engineRuntimes(
   input: Omit<LoopRuntimesInput, 'cfg' | 'report'>,
-): Promise<Pick<EngineInput, 'runtimes' | 'onEngine'>> {
-  const cfg = await readLoopConfig(loopPaths(input.homes, input.backlog).config);
+): Pick<EngineInput, 'runtimes' | 'onEngine'> {
   let sink: (e: RuntimeEvent) => void = () => {};
-  const runtimes = cfg === undefined ? {} : loopRuntimes({ ...input, cfg, report: (e) => sink(e) });
   return {
-    runtimes,
+    runtimes: (cfg) => loopRuntimes({ ...input, cfg, report: (e) => sink(e) }),
     onEngine(engine) {
       sink = (e) => engine.runtimeEvent(e);
     },
