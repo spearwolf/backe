@@ -204,7 +204,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
         'backstube.attempts': a.attempts,
         'backstube.status': 'stalled',
       });
-      await tell(deps, {
+      await tell(deps, async () => ({
         event: 'stalled',
         rule: a.rule,
         issue: a.issue,
@@ -214,7 +214,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
           (await readIssue(deps, a.issue)).title,
           getRun(deps.db, a.run)?.phase ?? '',
         ),
-      });
+      }));
       return undefined;
     case 'sync_slot':
       await syncNow(await deps.as(a.slot), deps.sync);
@@ -336,20 +336,20 @@ async function escalate(
   if (a.failure !== undefined) {
     kvSet(deps.db, `${FAILURE_ESCALATED_PREFIX}${a.failure}`, refs.$e1 ?? '');
   }
-  await tell(deps, {
+  await tell(deps, async () => ({
     event: 'escalated',
     rule: a.rule,
     issue: a.issue,
     ...(a.order === undefined ? {} : { order: a.order }),
     text: notifyText.escalated(a.issue, title, a.reason),
-  });
+  }));
   return { decision: refs.$e1 };
 }
 
 /** Meldet dem Menschen; was auch schiefgeht, die Aktion bleibt, wie sie ist (§2.3.4). */
-async function tell(deps: EngineDeps, notice: Notice): Promise<void> {
+async function tell(deps: EngineDeps, notice: () => Promise<Notice>): Promise<void> {
   try {
-    await deps.notify(notice);
+    await deps.notify(await notice());
   } catch {
     // Der Notifier journalt seine Fehler selbst; ein Wurf hält die Schleife nie auf.
   }

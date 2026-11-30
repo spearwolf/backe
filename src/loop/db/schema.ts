@@ -10,11 +10,11 @@ export const MIGRATIONS: readonly string[] = [
 CREATE TABLE runs (               -- eine Zeile je Phase eines Issues, die gerade läuft oder lief
   id            TEXT PRIMARY KEY, -- bs-<issue>-<phase>-<n>
   issue_id      TEXT NOT NULL,
-  phase         TEXT NOT NULL,    -- Phase des Workflows; ask bei Rückfrage-Sessions (§2.10.1)
+  phase         TEXT NOT NULL,    -- Phase des Workflows
   slot          TEXT NOT NULL,
   harness       TEXT,             -- NULL bei role: backstube
   cwd           TEXT NOT NULL,
-  handle        TEXT,             -- tmux-Session bzw. Prozessgruppe
+  handle        TEXT,             -- Prozessgruppe des ACP-Agents mit Startzeit (§3.28)
   status        TEXT NOT NULL,    -- running | done | failed | waiting | stalled | killed
   started_at    TEXT NOT NULL,
   heartbeat_at  TEXT NOT NULL,    -- letzter Tick, in dem alive(handle) wahr war

@@ -1746,6 +1746,75 @@ describe('run bookkeeping', () => {
     expect(notices[0]?.text).toContain(id);
   });
 
+  test('a stall whose notice cannot be built still succeeds and writes stalled', async () => {
+    const id = await heldIssue(['backstube.status=running']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle = await f.runtime.spawn({
+      run: 'y',
+      issue: id,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'worktree',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+    const r = runRow(id, { handle });
+    // Der letzte Zugriff als `backstube` ist das Lesen des Titels für die Meldung.
+    let calls = 0;
+    const probe = deps({
+      as: async (role) => {
+        calls++;
+        return f.as(role);
+      },
+    });
+    const notify = vi.fn(async () => {});
+    await executeAction(
+      { rule: '2.7', kind: 'stall', issue: id, run: r.id, handle, attempts: 1 },
+      { ...probe, notify },
+    );
+    expect(notify).toHaveBeenCalledOnce();
+    const total = calls;
+
+    const id2 = await heldIssue(['backstube.status=running']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle2 = await f.runtime.spawn({
+      run: 'z',
+      issue: id2,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'worktree',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+    const r2 = runRow(id2, { handle: handle2 });
+    let n = 0;
+    const failing = vi.fn(async () => {});
+    const ok = await executeAction(
+      { rule: '2.7', kind: 'stall', issue: id2, run: r2.id, handle: handle2, attempts: 1 },
+      deps({
+        as: async (role) => {
+          if (++n === total) throw new BackeError('not_found', 'gone');
+          return f.as(role);
+        },
+        notify: failing,
+      }),
+    );
+
+    expect(ok).toBe(true);
+    expect(failing).not.toHaveBeenCalled();
+    expect((await seen('backstube', id2)).props).toMatchObject({ 'backstube.status': 'stalled' });
+  });
+
   test('a kill without a known runtime fails in the journal and does not throw', async () => {
     const id = await heldIssue();
     const r = runRow(id, { harness: 'unknown', handle: 'h' });
