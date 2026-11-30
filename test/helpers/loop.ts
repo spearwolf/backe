@@ -16,7 +16,7 @@ import {
   type MergeJobRow,
   type OrderKind,
 } from '../../src/loop/db/tables.ts';
-import type { EngineDeps } from '../../src/loop/execute.ts';
+import { backgroundJobs, type EngineDeps } from '../../src/loop/execute.ts';
 import { type LoopPaths, loopPaths } from '../../src/loop/paths.ts';
 import { reaperMemory } from '../../src/loop/reaper.ts';
 import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
@@ -126,6 +126,7 @@ export async function loopFixture(
         as,
         instanceStartedAt: '2026-01-01T00:00:00.000Z',
         activeJobs: new Set(),
+        jobs: backgroundJobs(),
         paths,
         workdirs: loopWorkdirs({ paths, homes: b.homes, cfg: used, as }),
         reaper: reaperMemory(),
@@ -244,6 +245,10 @@ export async function mergeFixture(
     remote?: boolean;
     /** Dateien des Commits auf dem Issue-Branch; `{}` lässt den Branch ohne Commit. */
     files?: Record<string, string>;
+    /** Assignee des Issues, etwa ein Slot, damit der Snapshot der Engine es sieht. */
+    assignee?: string;
+    /** Weitere Properties des Issues (`key=value`). */
+    props?: string[];
   } = {},
 ): Promise<MergeFixture> {
   const f = await loopFixture({
@@ -271,7 +276,8 @@ export async function mergeFixture(
     title: 'Add feature',
     state: 'review',
     repos: ['webapp'],
-    props: ['backstube.phase=merge'],
+    props: ['backstube.phase=merge', ...(opts.props ?? [])],
+    ...(opts.assignee === undefined ? {} : { assignee: opts.assignee }),
   });
   await refresh();
   const prepared = await f

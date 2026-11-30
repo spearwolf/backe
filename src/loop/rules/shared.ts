@@ -1,7 +1,7 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, PlanContext } from '../actions.ts';
 import type { LoopConfig, WorkflowDef } from '../config.ts';
-import { OPEN_JOB, type OrderRow, type RunRow } from '../db/tables.ts';
+import { type FailureRow, OPEN_JOB, type OrderRow, type RunRow } from '../db/tables.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import {
   backstubeView,
@@ -194,8 +194,31 @@ export function busyIdentities(s: LoopSnapshot, planned: readonly Action[]): Set
   return busy;
 }
 
+/**
+ * Hat das Issue einen Merge-Job, der läuft oder laufen wird? Ein Job, dessen Ausführungsstrang
+ * noch lebt, zählt auch mit einem Endstand: Er schreibt das Issue womöglich gerade fertig.
+ */
 export function hasOpenMergeJob(s: LoopSnapshot, issueId: string): boolean {
-  return s.mergeJobs.some((j) => j.issue_id === issueId && OPEN_JOB.includes(j.status));
+  return s.mergeJobs.some(
+    (j) => j.issue_id === issueId && (OPEN_JOB.includes(j.status) || s.activeJobs.has(j.id)),
+  );
+}
+
+/**
+ * Die anstehende `integrate`-Runde eines Issues (`backstube.md §2.7.1`): die jüngste Zeile in
+ * `failures` ohne `feedback`, die zum jüngsten Merge-Job des Issues gehört. Eine Zeile eines
+ * älteren Jobs ist überholt.
+ */
+export function pendingFailure(s: LoopSnapshot, issueId: string): FailureRow | undefined {
+  let job: number | undefined;
+  for (const j of s.mergeJobs) if (j.issue_id === issueId && (job ?? -1) < j.id) job = j.id;
+  if (job === undefined) return undefined;
+  let found: FailureRow | undefined;
+  for (const f of s.failures) {
+    if (f.issue_id !== issueId || f.feedback !== null || f.merge_job_id !== job) continue;
+    if (found === undefined || f.id > found.id) found = f;
+  }
+  return found;
 }
 
 /**

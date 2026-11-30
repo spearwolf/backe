@@ -26,7 +26,16 @@ import {
   mergeHeldText,
   mergePushRejectedText,
 } from '../backlog-texts.ts';
-import { editProps, hold, issueIn, readIssue, writeIssue } from '../backlog-writes.ts';
+import {
+  checkExpect,
+  editProps,
+  hold,
+  issueIn,
+  readIssue,
+  type Target,
+  type WriteDeps,
+  writeIssue,
+} from '../backlog-writes.ts';
 import {
   insertFailure,
   kvDelete,
@@ -65,13 +74,10 @@ export type JobOutcome = {
   newSha?: string;
 };
 
+/** `hooks.jobPoint` (aus `EngineDeps`): Wirft er, bricht der Job an `p` ab wie bei einem Absturz. */
 export type JobDeps = EngineDeps & {
   /** Bricht den Job ab: Er endet auf `pending` und veröffentlicht nichts mehr. */
   signal: AbortSignal;
-  hooks?: EngineDeps['hooks'] & {
-    /** Testhaken; wirft er, bricht der Job an `p` ab wie bei einem Absturz. */
-    jobPoint?: (job: number, p: JobPoint) => void | Promise<void>;
-  };
   /** Zeitgeber für Verify und `prepare`; Tests geben eigene. */
   timers?: Timers;
 };
@@ -197,6 +203,7 @@ async function held(
   deps: JobDeps,
   reason: string,
   status: MergeJobStatus = 'pending',
+  write: () => Promise<unknown> = () => hold(deps, { issue: job.issue_id }, reason),
 ): Promise<JobOutcome> {
   await journaled(
     deps.db,
@@ -207,7 +214,7 @@ async function held(
       rule: '3.3',
       payload: { job: job.id, reason },
     },
-    () => hold(deps, { issue: job.issue_id }, reason),
+    write,
     { now: deps.now },
   );
   settle(job, deps, status);
@@ -358,16 +365,18 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
       // Eine offene Frage zu diesem Job wird nicht ein zweites Mal gestellt.
       if (approval === 'pending') return { paths, pending: asked };
       if (approval === 'declined') return { paths, declined: asked };
-      return { paths, decision: await askMergeApproval(deps, r.job, r.id, paths) };
+      return { paths, decision: await askMergeApproval(deps, r.job, { issue: r.id }, paths) };
     });
     if ('pending' in gate) {
       end(r, 'gated');
       return { status: 'gated' };
     }
     if ('declined' in gate) {
-      // Abgelehnt (`backstube.md §2.6.5`): Zuordnung weg, Job zurück, Issue auf `on_hold`.
-      kvDelete(deps.db, `${MERGE_GATE_PREFIX}${r.job.id}`);
-      return held(r.job, deps, mergeHeldText(r.id, gate.declined as string));
+      // Abgelehnt (`backstube.md §2.6.5`): Issue auf `on_hold`, Zuordnung weg, Job zurück.
+      const reason = mergeHeldText(r.id, gate.declined as string);
+      return held(r.job, deps, reason, 'pending', () =>
+        dropApproval(deps, r.job.id, { issue: r.id }, reason),
+      );
     }
     if ('decision' in gate) return { status: 'gated' };
   }
@@ -531,40 +540,93 @@ async function finish(r: Run, sha: string, verify: number | undefined): Promise<
 
 // --- Freigabe ------------------------------------------------------------------------------------
 
+/** States, in denen ein Issue schon angehalten ist; eine abgelehnte Freigabe hält es nicht erneut an. */
+const STOPPED = ['on_hold', 'cancelled', 'rejected'];
+
+/**
+ * Die offene Frage »Mergen?« eines Issues, falls eine steht: `kind: decision`,
+ * `backstube.asked_by: <issue>`, Titel `mergeApprovalTitle`, noch nicht entschieden. Bei mehreren
+ * die kleinste ID.
+ */
+async function openApproval(deps: WriteDeps, issue: string): Promise<string | undefined> {
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  const open: string[] = [];
+  for (const [id, stored] of snapshot.issues) {
+    const d = stored.data;
+    const asked =
+      d.props?.kind === 'decision' &&
+      d.props['backstube.asked_by'] === issue &&
+      d.title === mergeApprovalTitle(issue);
+    if (asked && approvalOf(d) === 'pending') open.push(id);
+  }
+  return open.sort()[0];
+}
+
 /**
  * Stellt die Frage »Mergen?« (`backstube.md §2.6.5`, Freigabe je Job) in einem Batch als
  * `backstube`: `backstube.merge: manual`, die Entscheidung an den Menschen (`manual`, wenn keine
  * Pfade das Gate auslösten) und `blocked` mit `blocked_by` darauf. Danach `merge_gate:<job>` und
- * der Job auf `gated`. Liefert die ID der Entscheidung.
+ * der Job auf `gated`. Steht schon eine offene Frage des Issues, gilt sie für diesen Job, und
+ * nichts wird geschrieben: Ein Abbruch zwischen Batch und Zuordnung fragte sonst ein zweites Mal.
+ * Liefert die ID der Entscheidung.
  */
 export async function askMergeApproval(
   deps: Pick<EngineDeps, 'as' | 'cfg' | 'db' | 'now'>,
   job: MergeJobRow,
-  issue: string,
+  target: Target,
   paths: string[],
 ): Promise<string> {
-  const refs = await writeIssue(deps, { issue }, (current) => {
-    const decision: OpOf<'issue.create'> = {
-      op: 'issue.create',
-      ref: '$d1',
-      title: mergeApprovalTitle(issue),
-      body: mergeApprovalBody({ issue, paths, manual: paths.length === 0 }),
-      assignee: deps.cfg.human,
-      props: { kind: 'decision', 'backstube.asked_by': issue },
-    };
-    if ((current.projects ?? []).length > 0) decision.projects = current.projects;
-    if ((current.sprints ?? []).length > 0) decision.sprints = current.sprints;
-    return [
-      ...editProps(current, { 'backstube.merge': 'manual' }),
-      decision,
-      { op: 'issue.move', id: issue, from: current.state, to: 'blocked', blocked_by: ['$d1'] },
-    ];
-  });
-  const id = refs.$d1 as string;
-  // Erst die Frage, dann die Zuordnung: Bricht es dazwischen ab, fehlt `merge_gate:<job>`, und der
-  // nächste Lauf fragt erneut; die erste Entscheidung bleibt dann offen stehen, bis der Mensch sie
-  // beantwortet oder abbricht. Umgekehrt zeigte die Zuordnung auf eine Frage, die es nie gab.
+  const { issue } = target;
+  let id = await openApproval(deps, issue);
+  if (id !== undefined) checkExpect(await readIssue(deps, issue), target.expect);
+  else {
+    const refs = await writeIssue(deps, target, (current) => {
+      const decision: OpOf<'issue.create'> = {
+        op: 'issue.create',
+        ref: '$d1',
+        title: mergeApprovalTitle(issue),
+        body: mergeApprovalBody({ issue, paths, manual: paths.length === 0 }),
+        assignee: deps.cfg.human,
+        props: { kind: 'decision', 'backstube.asked_by': issue },
+      };
+      if ((current.projects ?? []).length > 0) decision.projects = current.projects;
+      if ((current.sprints ?? []).length > 0) decision.sprints = current.sprints;
+      return [
+        ...editProps(current, { 'backstube.merge': 'manual' }),
+        decision,
+        { op: 'issue.move', id: issue, from: current.state, to: 'blocked', blocked_by: ['$d1'] },
+      ];
+    });
+    id = refs.$d1 as string;
+  }
+  // Erst die Frage, dann die Zuordnung: Umgekehrt zeigte sie auf eine Frage, die es nie gab.
   kvSet(deps.db, `${MERGE_GATE_PREFIX}${job.id}`, id);
   updateMergeJob(deps.db, job.id, { status: 'gated', step: null }, deps.now());
   return id;
+}
+
+/**
+ * Abgelehnte Freigabe (`backstube.md §2.6.5`): das Issue mit `reason` als Kommentar auf `on_hold`
+ * (steht es schon angehalten, abgebrochen oder abgelehnt da, bleibt es unberührt), danach
+ * `merge_gate:<job>` weg und der Job zurück auf `pending`. Setzt der Mensch das Issue fort, fragt
+ * die Queue wegen `backstube.merge: manual` erneut. Bricht es nach dem Hold ab, findet der nächste
+ * Tick die abgelehnte Zuordnung noch und räumt nur noch auf. Runner und `drop_job` teilen es.
+ */
+export async function dropApproval(
+  deps: Pick<EngineDeps, 'as' | 'db' | 'now'>,
+  job: number,
+  target: Target,
+  reason: string,
+): Promise<{ held: string }> {
+  await writeIssue(deps, target, (issue) =>
+    STOPPED.includes(issue.state)
+      ? []
+      : [
+          { op: 'issue.move', id: target.issue, from: issue.state, to: 'on_hold' },
+          { op: 'comment.add', id: target.issue, body: reason },
+        ],
+  );
+  kvDelete(deps.db, `${MERGE_GATE_PREFIX}${job}`);
+  updateMergeJob(deps.db, job, { status: 'pending', step: null }, deps.now());
+  return { held: reason };
 }

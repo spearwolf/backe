@@ -10,7 +10,7 @@ import {
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { OPEN_JOB, type RunRow } from './db/tables.ts';
+import { type MergeJobRow, OPEN_JOB, type RunRow } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
@@ -157,6 +157,32 @@ describe('planTick properties', () => {
         }
       }),
       PAUSE_RUNS,
+    );
+  });
+
+  test('never more running jobs plus start_job than verify_concurrency, per queue one job', () => {
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot: s, cfg }) => {
+        const started = planTick(s, planCtx(cfg)).flatMap((a) =>
+          a.kind === 'start_job' ? [a.job] : [],
+        );
+        const queue = (id: number) => {
+          const job = s.mergeJobs.find((j) => j.id === id) as MergeJobRow;
+          return `${job.repo} ${job.target}`;
+        };
+        // Ein Job belegt Queue und Semaphor vom Start bis zum Ende (`backstube.md §2.12`).
+        const busy = s.mergeJobs.filter((j) => j.status === 'running' || s.activeJobs.has(j.id));
+        if (started.length > 0) {
+          expect(busy.length + started.length).toBeLessThanOrEqual(cfg.limits.verify_concurrency);
+        }
+        const perQueue = new Map<string, number>();
+        for (const j of busy) perQueue.set(queue(j.id), (perQueue.get(queue(j.id)) ?? 0) + 1);
+        for (const id of started) {
+          expect(perQueue.get(queue(id)) ?? 0).toBe(0);
+          perQueue.set(queue(id), 1);
+          expect(s.mergeJobs.find((j) => j.id === id)?.status).toBe('pending');
+        }
+      }),
     );
   });
 

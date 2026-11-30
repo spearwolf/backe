@@ -1,21 +1,28 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import {
+  type LoopFixture,
+  loopFixture,
+  type MergeFixture,
+  mergeFixture,
+} from '../../test/helpers/loop.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { listIssueComments } from '../services/comments.ts';
-import { editIssue, moveIssue } from '../services/issues.ts';
+import { editIssue, moveIssue, resumeIssue } from '../services/issues.ts';
 import { createProject } from '../services/projects.ts';
 import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action } from './actions.ts';
+import { mergeHeldText } from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
 import {
   insertMergeJob,
   insertOrder,
   insertRun,
+  kvDelete,
   kvGet,
   kvSet,
   listMergeJobs,
@@ -1309,6 +1316,171 @@ describe('merge and slots', () => {
 
     await syncNow(await f.as('backstube'), noSpawn);
     expect(backstubeView(await seen('backstube', id)).status).toBe('done');
+  });
+});
+
+describe('merge queue actions (backstube.md §2.6.5)', () => {
+  let mf: MergeFixture;
+  const gateKey = () => `merge_gate:${mf.jobId}`;
+
+  async function merging(opts: Parameters<typeof mergeFixture>[0] = {}): Promise<void> {
+    mf = await mergeFixture({ assignee: 'bs-w1', props: ['backstube.merge=manual'], ...opts });
+    f = mf;
+  }
+
+  const gate = (): Action => ({
+    rule: '3.3',
+    kind: 'gate_job',
+    job: mf.jobId,
+    issue: mf.id,
+    paths: [],
+  });
+
+  const decisions = async () => {
+    const { snapshot } = await openSnapshot(await mf.as('backstube'));
+    return [...snapshot.issues.values()].filter(
+      (i) => i.data.props?.['backstube.asked_by'] === mf.id,
+    );
+  };
+
+  /** Der Mensch beantwortet die Frage »Mergen?« mit `chosen`. */
+  async function answer(decision: string, chosen: 'merge' | 'hold'): Promise<void> {
+    await mf.refresh();
+    const owner = await mf.b.context();
+    await editIssue(owner, decision, { props: [`decision.chosen=${chosen}`] });
+    await moveIssue(owner, decision, { to: 'done' });
+    await mf.refresh();
+  }
+
+  test('gate_job asks without paths: decision, issue blocked on it, job gated, merge_gate set', async () => {
+    await merging();
+
+    expect(await executeAction(gate(), mf.deps())).toBe(true);
+
+    const decision = kvGet(mf.db, gateKey()) as string;
+    expect(await mf.read(decision)).toMatchObject({
+      title: `Merge ${mf.id}?`,
+      props: { kind: 'decision', 'backstube.asked_by': mf.id },
+    });
+    expect(await mf.read(mf.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
+    expect(mf.job()).toMatchObject({ status: 'gated', step: null });
+  });
+
+  test('gate_job reuses the open question of the issue when merge_gate is missing (crash window)', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const first = kvGet(mf.db, gateKey()) as string;
+    // Abbruch zwischen Batch und `kvSet`: die Frage steht, die Zuordnung fehlt.
+    kvDelete(mf.db, gateKey());
+    updateMergeJob(mf.db, mf.jobId, { status: 'pending' });
+
+    await executeAction(gate(), mf.deps());
+
+    expect(kvGet(mf.db, gateKey())).toBe(first);
+    expect(mf.job()).toMatchObject({ status: 'gated' });
+    expect(await decisions()).toHaveLength(1);
+  });
+
+  test('gate_job asks again once the earlier question is settled', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const first = kvGet(mf.db, gateKey()) as string;
+    await answer(first, 'hold');
+    kvDelete(mf.db, gateKey());
+    updateMergeJob(mf.db, mf.jobId, { status: 'pending' });
+    await resumeIssue(await mf.b.context(), mf.id);
+    await mf.refresh();
+
+    await executeAction(gate(), mf.deps());
+
+    expect(kvGet(mf.db, gateKey())).not.toBe(first);
+    expect(await decisions()).toHaveLength(2);
+  });
+
+  test('ungate_job puts a gated job back to pending and keeps its approval', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const decision = kvGet(mf.db, gateKey());
+
+    await executeAction(
+      { rule: '3.3', kind: 'ungate_job', job: mf.jobId, issue: mf.id },
+      mf.deps(),
+    );
+
+    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
+    expect(kvGet(mf.db, gateKey())).toBe(decision);
+  });
+
+  test('drop_job: issue on_hold with the reason, merge_gate gone, job pending', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const decision = kvGet(mf.db, gateKey()) as string;
+    await answer(decision, 'hold');
+    const reason = mergeHeldText(mf.id, decision);
+
+    await executeAction(
+      { rule: '3.3', kind: 'drop_job', job: mf.jobId, issue: mf.id, reason },
+      mf.deps(),
+    );
+
+    expect((await mf.read(mf.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
+    expect(comments.at(-1)?.body.trim()).toBe(reason);
+    expect(kvGet(mf.db, gateKey())).toBeUndefined();
+    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
+  });
+
+  test('drop_job on an issue the human already put on hold only releases the job', async () => {
+    await merging();
+    await executeAction(gate(), mf.deps());
+    const decision = kvGet(mf.db, gateKey()) as string;
+    await answer(decision, 'hold');
+    await moveIssue(await mf.b.context(), mf.id, { to: 'on_hold' });
+    await mf.refresh();
+    const before = await listIssueComments(await mf.as('backstube'), mf.id);
+
+    await executeAction(
+      { rule: '3.3', kind: 'drop_job', job: mf.jobId, issue: mf.id, reason: 'x' },
+      mf.deps(),
+    );
+
+    expect(await listIssueComments(await mf.as('backstube'), mf.id)).toEqual(before);
+    expect(kvGet(mf.db, gateKey())).toBeUndefined();
+    expect(mf.job()).toMatchObject({ status: 'pending' });
+  });
+
+  test('start_job of a job that is no longer pending, and abort_job of a job that does not run here, skip', async () => {
+    await merging({ props: [] });
+    updateMergeJob(mf.db, mf.jobId, { status: 'gated' });
+    const d = mf.deps();
+
+    await executeAction({ rule: '3.3', kind: 'start_job', job: mf.jobId, issue: mf.id }, d);
+    await executeAction({ rule: '2.1', kind: 'abort_job', job: mf.jobId, issue: mf.id }, d);
+
+    expect(d.activeJobs.size).toBe(0);
+    expect(mf.job()).toMatchObject({ status: 'gated' });
+    const skipped = readJournal(mf.db, { limit: 20 })
+      .events.filter((e) => e.status === 'skipped')
+      .map((e) => e.action)
+      .sort();
+    expect(skipped).toEqual(['abort_job', 'start_job']);
+  });
+
+  test('start_job against an issue that changed since planning starts nothing', async () => {
+    await merging({ props: [] });
+    const d = mf.deps();
+    const a: Action = {
+      rule: '3.3',
+      kind: 'start_job',
+      job: mf.jobId,
+      issue: mf.id,
+      expect: { state: 'in_progress', attempts: 0, round: 0 },
+    };
+
+    expect(await executeAction(a, d)).toBe(false);
+
+    expect(d.activeJobs.size).toBe(0);
+    expect(mf.job()).toMatchObject({ status: 'pending', started_at: null });
   });
 });
 

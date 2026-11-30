@@ -43,15 +43,19 @@ import {
   kvDeletePrefix,
   kvGet,
   kvSet,
+  listMergeJobs,
   listOrders,
   listRuns,
+  type MergeJobRow,
+  type MergeJobStatus,
   type OrderRow,
   type RunStatus,
   updateMergeJob,
   updateRun,
 } from './db/tables.ts';
 import { m } from './execute.messages.ts';
-import { type JournalEntry, journaled, Skipped } from './journal.ts';
+import { type JournalEntry, journaled, journalFailed, Skipped } from './journal.ts';
+import { askMergeApproval, dropApproval, type JobPoint, runMergeJob } from './merge/runner.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
@@ -75,6 +79,20 @@ import {
  */
 export type CrashPoint = 'claimed' | 'run_inserted' | 'props_written';
 
+/**
+ * Die Merge-Jobs, die diese Engine im Hintergrund ausführt (Regel 3.3): je Job der Abbruch und das
+ * Ende seines Strangs. Ihre IDs stehen zugleich in `activeJobs`.
+ */
+export type BackgroundJobs = {
+  running: Map<number, { abort: AbortController; done: Promise<void> }>;
+  /** Wird nach dem regulären Ende jedes Jobs gerufen, etwa der Weckruf der Schleife. */
+  ended: Set<() => void>;
+};
+
+export function backgroundJobs(): BackgroundJobs {
+  return { running: new Map(), ended: new Set() };
+}
+
 export type EngineDeps = SnapshotDeps & {
   paths: LoopPaths;
   workdirs: Workdirs;
@@ -83,8 +101,15 @@ export type EngineDeps = SnapshotDeps & {
   workflows: Map<string, WorkflowDef>;
   now(): Date;
   tick: number;
-  /** Testhaken für simulierte Abstürze: wirft er, bricht die Aktion an `point` ab. */
-  hooks?: { crashPoint?: (a: Action, point: CrashPoint) => void };
+  jobs: BackgroundJobs;
+  /**
+   * Testhaken: wirft `crashPoint`, bricht die Aktion an `point` ab wie bei einem Absturz;
+   * `jobPoint` greift in einen Merge-Job ein (`runMergeJob`).
+   */
+  hooks?: {
+    crashPoint?: (a: Action, point: CrashPoint) => void;
+    jobPoint?: (job: number, p: JobPoint) => void | Promise<void>;
+  };
   /** Abhängigkeiten der Sync-Runden von Claim und Slot-Sync. */
   sync?: ClaimDeps;
   /** Wie die Sessions `backe mcp` starten (`backstube.md §2.11.3`). */
@@ -165,6 +190,30 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'requeue_job':
       updateMergeJob(deps.db, a.job, { status: 'pending', step: null }, deps.now());
       return undefined;
+    case 'start_job':
+      return startJob(a, deps);
+    case 'gate_job': {
+      const job = jobIn(deps, a.job, 'pending');
+      if (job instanceof Skipped) return job;
+      return { decision: await askMergeApproval(deps, job, a, a.paths) };
+    }
+    case 'ungate_job': {
+      const job = jobIn(deps, a.job, 'gated');
+      if (job instanceof Skipped) return job;
+      updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now());
+      return undefined;
+    }
+    case 'drop_job': {
+      const job = jobIn(deps, a.job, 'gated');
+      if (job instanceof Skipped) return job;
+      return dropApproval(deps, job.id, a, a.reason);
+    }
+    case 'abort_job': {
+      const running = deps.jobs.running.get(a.job);
+      if (running === undefined) return new Skipped('not_running');
+      running.abort.abort();
+      return undefined;
+    }
     case 'enqueue_merge':
       return enqueueMerge(a, deps);
     case 'hold': {
@@ -250,6 +299,75 @@ async function enqueueMerge(
     deps.now(),
   );
   return { job: job.id };
+}
+
+// --- Merge-Jobs -------------------------------------------------------------------------------
+
+/**
+ * Der Job, wenn er noch auf `status` steht und hier kein Strang für ihn läuft; sonst ist die
+ * Aktion überholt (`Skipped`), und der nächste Tick bewertet neu.
+ */
+function jobIn(deps: EngineDeps, id: number, status: MergeJobStatus): MergeJobRow | Skipped {
+  const job = listMergeJobs(deps.db).find((j) => j.id === id);
+  if (job === undefined || job.status !== status || deps.activeJobs.has(id)) {
+    return new Skipped('job_changed');
+  }
+  return job;
+}
+
+/**
+ * Startet einen Merge-Job im Hintergrund (`backstube.md §2.6.3`): `running` mit `started_at`, die
+ * ID in `activeJobs`, dann `runMergeJob` ohne `await`; der Tick wartet nicht auf ihn. Steht das
+ * Issue nicht mehr da wie geplant, startet nichts.
+ */
+async function startJob(
+  a: Extract<Action, { kind: 'start_job' }>,
+  deps: EngineDeps,
+): Promise<{ job: number } | Skipped> {
+  const job = jobIn(deps, a.job, 'pending');
+  if (job instanceof Skipped) return job;
+  checkExpect(await readIssue(deps, a.issue), a.expect);
+  const stamp = deps.now().toISOString();
+  updateMergeJob(deps.db, job.id, { status: 'running', step: null, started_at: stamp }, deps.now());
+  launchJob(deps, { ...job, status: 'running', started_at: stamp });
+  return { job: job.id };
+}
+
+/**
+ * Der Strang eines Jobs. Sein Ende entfernt ihn aus `activeJobs` und `jobs.running` und ruft
+ * `jobs.ended`. Wirft der Runner unerwartet, steht der Fehler im Journal (Regel 3.3), der Job geht
+ * zurück auf `pending`, und nichts wird geweckt: Ein Job, der jedes Mal wirft, liefe sonst ohne
+ * Pause im Kreis; er wartet bis zum nächsten regulären Tick. Der Fehler geht nicht weiter.
+ */
+function launchJob(deps: EngineDeps, job: MergeJobRow): void {
+  const abort = new AbortController();
+  deps.activeJobs.add(job.id);
+  const done = (async () => {
+    let regular = true;
+    try {
+      await runMergeJob(job, { ...deps, signal: abort.signal });
+    } catch (error) {
+      regular = false;
+      journalFailed(
+        deps.db,
+        {
+          tick: deps.tick,
+          issue_id: job.issue_id,
+          action: 'merge_job',
+          rule: '3.3',
+          payload: { job: job.id },
+        },
+        error,
+        deps.now,
+      );
+      updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now());
+    } finally {
+      deps.activeJobs.delete(job.id);
+      deps.jobs.running.delete(job.id);
+    }
+    if (regular) for (const listener of [...deps.jobs.ended]) listener();
+  })();
+  deps.jobs.running.set(job.id, { abort, done });
 }
 
 // --- Runs -------------------------------------------------------------------------------------

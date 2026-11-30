@@ -5,6 +5,7 @@ import { continuePhases } from './rules/continue.ts';
 import { crash } from './rules/crash.ts';
 import { humanFirst } from './rules/human-first.ts';
 import { mergeAbandoned } from './rules/merge-abandoned.ts';
+import { mergeQueues } from './rules/merge-queues.ts';
 import { phaseEnded } from './rules/phase-ended.ts';
 import { restart } from './rules/restart.ts';
 import { timeout } from './rules/timeout.ts';
@@ -14,7 +15,7 @@ import { backstubeView } from './workflows.ts';
 
 /**
  * Reconcile und Dispatch aus `backstube.md §2.9.3` in fester Reihenfolge: 2.1, 2.2, 2.8 (geht
- * 2.3 vor), 2.3, 2.4, 2.5, 2.7, 2.9, dann 3.1 und 3.2.
+ * 2.3 vor), 2.3, 2.4, 2.5, 2.7, 2.9, dann 3.1, 3.2 und 3.3.
  */
 export const RULES: readonly Rule[] = [
   humanFirst,
@@ -27,6 +28,7 @@ export const RULES: readonly Rule[] = [
   mergeAbandoned,
   continuePhases,
   claim,
+  mergeQueues,
 ];
 
 /**
@@ -49,6 +51,11 @@ function afterBooking(e: Expect, a: Action): Expect {
     case 'resume':
     case 'restart':
     case 'requeue_job':
+    case 'start_job':
+    case 'gate_job':
+    case 'ungate_job':
+    case 'drop_job':
+    case 'abort_job':
     case 'start_phase':
     case 'enqueue_merge':
     case 'hold':

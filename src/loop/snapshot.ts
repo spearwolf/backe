@@ -13,6 +13,7 @@ import type { LoopConfig } from './config.ts';
 import {
   type FailureRow,
   kvGet,
+  kvKeys,
   listFailures,
   listMergeJobs,
   listOrders,
@@ -21,6 +22,7 @@ import {
   type OrderRow,
   type RunRow,
 } from './db/tables.ts';
+import { MERGE_GATE_PREFIX } from './merge/gates.ts';
 import { roles as loopRoles, viewIdentity } from './rules/shared.ts';
 import type { Runtimes } from './runtime/types.ts';
 
@@ -39,8 +41,18 @@ export type LoopSnapshot = {
   /** IDs der Runs, deren Session lebt. */
   live: Set<string>;
   mergeJobs: MergeJobRow[];
+  /**
+   * IDs der Jobs, deren Ausführungsstrang lebt, festgehalten vor allem anderen: Ein Job, der
+   * während des Snapshots endet, zählt damit noch als laufend, auch wenn `mergeJobs` schon seinen
+   * Endstand und `issues` noch den Stand davor zeigen.
+   */
   activeJobs: Set<number>;
   failures: FailureRow[];
+  /**
+   * Job-ID → Entscheidung »Mergen?« aus `merge_gate:<job>` (`backstube.md §2.6.5`), gelesen aus
+   * der Arbeitskopie von `backstube`; fehlt die Entscheidung dort, fehlt der Eintrag.
+   */
+  gates: Map<number, Issue>;
   /**
    * Issue-ID → das Issue, wie es die Arbeitskopie der Identität seines jüngsten Runs sieht (der
    * Reviewer bei Review-Phasen), ohne Run die seines Assignees; nur für Rollen.
@@ -129,8 +141,20 @@ async function liveRuns(deps: SnapshotDeps, runs: RunRow[]): Promise<Set<string>
   return live;
 }
 
+/** Job-ID → Entscheidung aus `kv` `merge_gate:<job>`, sofern die Entscheidung in `all` steht. */
+function mergeGates(db: DatabaseSync, all: Map<string, Issue>): Map<number, Issue> {
+  const gates = new Map<number, Issue>();
+  for (const key of kvKeys(db, MERGE_GATE_PREFIX)) {
+    const job = Number(key.slice(MERGE_GATE_PREFIX.length));
+    const decision = all.get(kvGet(db, key) ?? '');
+    if (Number.isInteger(job) && decision !== undefined) gates.set(job, decision);
+  }
+  return gates;
+}
+
 export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<LoopSnapshot> {
   const { db, cfg } = deps;
+  const activeJobs = new Set(deps.activeJobs);
   const orders = listOrders(db, { state: ['active', 'stuck'] }).sort((a, b) => a.id - b.id);
   const backstube = await deps.as('backstube');
   const { snapshot } = await openSnapshot(backstube);
@@ -194,8 +218,9 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     runs,
     live: await liveRuns(deps, runs),
     mergeJobs: listMergeJobs(db),
-    activeJobs: deps.activeJobs,
+    activeJobs,
     failures: [...issues.keys()].flatMap((id) => listFailures(db, id)),
+    gates: mergeGates(db, all),
     slotViews,
     paused: readPaused(db),
   };

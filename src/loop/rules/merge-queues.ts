@@ -1,0 +1,88 @@
+import type { Issue } from '../../core/schemas.ts';
+import type { Action, Rule } from '../actions.ts';
+import { mergeHeldText } from '../backlog-texts.ts';
+import type { MergeJobRow } from '../db/tables.ts';
+import { approvalOf } from '../merge/gates.ts';
+import type { LoopSnapshot } from '../snapshot.ts';
+import { backstubeView } from '../workflows.ts';
+
+/** States, in denen die Queue die Jobs eines Issues weder startet noch fragt (Regel 2.1 gilt). */
+const HALTED = ['blocked', 'on_hold', 'cancelled', 'rejected'];
+
+/** Ein Job belegt Queue und Semaphor vom Start bis zum Ende seines Strangs (`backstube.md §2.12`). */
+function occupies(s: LoopSnapshot, j: MergeJobRow): boolean {
+  return j.status === 'running' || s.activeJobs.has(j.id);
+}
+
+/** Darf die Queue diesen Job starten oder für ihn fragen? Sonst wird er übergangen. */
+function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
+  // Revert-Jobs entstehen erst mit `backe loop revert` (`backstube.md §2.6.5`, »Rückgängig«); bis
+  // dahin hielte der Runner jeden an, und die Queue startete ihn Tick für Tick neu.
+  if (j.kind === 'revert') return false;
+  const issue = s.issues.get(j.issue_id);
+  return issue !== undefined && !HALTED.includes(issue.state) && !backstubeView(issue).skip;
+}
+
+/**
+ * Regel 3.3 aus `backstube.md §2.9.3`: Merge-Queues. Eine Queue ist das Paar aus Repo und Ziel,
+ * ihre Reihenfolge die der Job-IDs (§2.6.3). Eine Queue mit laufendem Job oder unter der Notbremse
+ * (alles oder ihr Repo, §2.6.5) bleibt in diesem Tick unberührt. Sonst:
+ *
+ * - Ein Job auf `gated` mit freigegebener Entscheidung geht zurück auf `pending` (`ungate_job`),
+ *   mit abgelehnter wird er fallen gelassen und das Issue angehalten (`drop_job`). Ohne sichtbare
+ *   Entscheidung geht er ebenfalls zurück; die Queue fragt dann erneut. Eine offene Frage hält
+ *   die Queue nicht auf.
+ * - Der älteste `pending` Job, dessen Issue weder blockiert, angehalten, abgebrochen, abgelehnt,
+ *   per `backstube.skip` ausgenommen noch weg ist, ist der Kopf; die übrigen überspringt die Queue.
+ *   Bei `backstube.merge: manual` ohne Freigabe für genau diesen Job folgt die Frage (`gate_job`),
+ *   sonst der Start, solange laufende Jobs aller Queues plus Starts dieses Ticks unter
+ *   `limits.verify_concurrency` bleiben. Plant eine frühere Regel schon etwas für sein Issue,
+ *   wartet die Queue bis zum nächsten Tick, statt ihn zu überholen.
+ */
+export const mergeQueues: Rule = (s, p) => {
+  const out: Action[] = [];
+  const mine = new Set<string>();
+  const queues = new Map<string, MergeJobRow[]>();
+  for (const j of [...s.mergeJobs].sort((a, b) => a.id - b.id)) {
+    const key = `${j.repo}\u0000${j.target}`;
+    queues.set(key, [...(queues.get(key) ?? []), j]);
+  }
+  let occupied = s.mergeJobs.filter((j) => occupies(s, j)).length;
+  for (const jobs of queues.values()) {
+    const repo = (jobs[0] as MergeJobRow).repo;
+    if (s.paused.all || s.paused.repos.includes(repo)) continue;
+    if (jobs.some((j) => occupies(s, j))) continue;
+    const free = (issue: string) => !p.touched.has(issue) && !mine.has(issue);
+
+    for (const j of jobs) {
+      if (j.status !== 'gated' || !s.issues.has(j.issue_id) || !free(j.issue_id)) continue;
+      const decision = s.gates.get(j.id);
+      const approval = approvalOf(decision);
+      if (approval === 'pending') continue;
+      const base = { rule: '3.3', job: j.id, issue: j.issue_id } as const;
+      if (approval === 'declined') {
+        const reason = mergeHeldText(j.issue_id, decision?.id as string);
+        out.push({ ...base, kind: 'drop_job', reason });
+      } else {
+        out.push({ ...base, kind: 'ungate_job' });
+      }
+      mine.add(j.issue_id);
+    }
+
+    const head = jobs.find((j) => j.status === 'pending' && eligible(s, j));
+    if (head === undefined || !free(head.issue_id)) continue;
+    const base = { rule: '3.3', job: head.id, issue: head.issue_id } as const;
+    const manual = backstubeView(s.issues.get(head.issue_id) as Issue).merge === 'manual';
+    if (manual && approvalOf(s.gates.get(head.id)) !== 'approved') {
+      // Die Frage belegt den Semaphor nicht.
+      out.push({ ...base, kind: 'gate_job', paths: [] });
+      mine.add(head.issue_id);
+      continue;
+    }
+    if (occupied >= p.cfg.limits.verify_concurrency) continue;
+    out.push({ ...base, kind: 'start_job' });
+    occupied += 1;
+    mine.add(head.issue_id);
+  }
+  return out;
+};

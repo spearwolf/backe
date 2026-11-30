@@ -198,6 +198,8 @@ async function loop(
 ): Promise<void> {
   await runLoop(engine, {
     signal: input.signal,
+    // Das Ende eines Merge-Jobs weckt die Schleife (`backstube.md §2.9.3`, »Wann ein Tick läuft«).
+    wakeup: (wake) => engine.onJobEnd(wake),
     ...(input.watch === undefined ? {} : { watch: input.watch }),
     until: (result) => {
       input.ui.showTick(result);

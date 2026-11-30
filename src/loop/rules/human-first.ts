@@ -34,9 +34,21 @@ function overruled(issue: Issue, run: RunRow, cfg: LoopConfig): boolean {
  * gehört, auf eine andere Phase gesetzt wurde oder nicht mehr im Snapshot steht, endet als
  * `killed`: eine lebende Session per `kill`, ein toter Run per `close_run`. Einen toten Run, dessen
  * Phase schon abgeschlossen ist, schließt Regel 2.2 mit dem gemeldeten Status.
+ *
+ * Ein laufender Merge-Job eines solchen Issues (angehalten, abgebrochen, abgelehnt, `skip` oder
+ * weg) wird vor dem Veröffentlichen abgebrochen (`abort_job`); der Runner stellt ihn selbst
+ * zurück auf `pending`. Ein Job ohne lebenden Strang ist Sache von Regel 2.9.
  */
 export const humanFirst: Rule = (s, p) => {
   const out: Action[] = [];
+  for (const j of s.mergeJobs) {
+    if (j.status !== 'running' || !s.activeJobs.has(j.id) || p.touched.has(j.issue_id)) continue;
+    const issue = s.issues.get(j.issue_id);
+    if (issue !== undefined && !STOPPED.includes(issue.state) && !backstubeView(issue).skip) {
+      continue;
+    }
+    out.push({ rule: '2.1', kind: 'abort_job', job: j.id, issue: j.issue_id });
+  }
   for (const r of s.runs) {
     if (r.status !== 'running' || p.touched.has(r.issue_id)) continue;
     const issue = s.issues.get(r.issue_id);

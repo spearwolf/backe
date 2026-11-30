@@ -9,6 +9,7 @@ import {
   heldCandidates,
   identityOf,
   orderOf,
+  pendingFailure,
   repoModeBusy,
   startFlags,
 } from './shared.ts';
@@ -18,7 +19,8 @@ import {
  * startet die Phase aus `backstube.phase`: ohne Status die aktuelle, nach `done` die, auf die der
  * Worker schon weitergesetzt hat, nach `failed` oder `stalled` mit Restbudget dieselbe. Eine
  * Phase mit `role: reviewer` läuft als `cfg.reviewer`, sofern der frei ist; jede Identität trägt
- * eine Session (§2.2). Die Merge-Phase stellt einen Job ein, sofern keiner offen ist.
+ * eine Session (§2.2). Die Merge-Phase stellt einen Job ein, sofern keiner offen ist und keine
+ * `integrate`-Runde aus dem jüngsten Job ansteht (`pendingFailure`).
  *
  * Im Modus `repo` startet die Phase nur, wenn kein anderes Issue desselben Repos eine Session hat
  * oder in diesem Tick startet (`repoModeBusy`); sie wartet auf den nächsten Tick.
@@ -41,7 +43,9 @@ export const continuePhases: Rule = (s, p) => {
       continue;
     }
     if (plan.phase.role === 'backstube') {
-      if (!hasOpenMergeJob(s, id)) out.push({ rule: '3.1', kind: 'enqueue_merge', issue: id });
+      // Nach `conflict` oder `verify_failed` steht erst die `integrate`-Runde an (§2.6.4).
+      const queued = hasOpenMergeJob(s, id) || pendingFailure(s, id) !== undefined;
+      if (!queued) out.push({ rule: '3.1', kind: 'enqueue_merge', issue: id });
       continue;
     }
     const slot = identityOf(plan, issue, p.cfg);

@@ -142,5 +142,10 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   }
   const result = LoopConfigSchema.safeParse(value);
   if (!result.success) throw schemaError(path, result.error);
+  // `github-pr` ist Transportmittel für geschützte Branches (`backstube.md §2.6.5`) und noch nicht
+  // gebaut; bis dahin weist das Laden es ab, statt still per `git` zu pushen.
+  if (result.data.merge.via === 'github-pr') {
+    throw new BackeError('validation', m.githubPr(path), { hint: m.githubPrHint });
+  }
   return result.data;
 }

@@ -149,6 +149,25 @@ test('a missing human is a validation error', async () => {
   expect(error.message).toContain('human');
 });
 
+test('merge.via github-pr is a validation error pointing to backstube.md §2.6.5, in both languages', async () => {
+  const text = '{ "human": "spw", "merge": { "via": "github-pr" } }';
+  setLocale('en');
+  const en = await failure(text);
+  expect(en.code).toBe('validation');
+  expect(en.message).toContain('merge.via');
+  expect(en.message).toContain('github-pr');
+  expect(en.message).toContain('backstube.md §2.6.5');
+  setLocale('de');
+  const de = await failure(text);
+  expect(de.code).toBe('validation');
+  expect(de.message).toContain('backstube.md §2.6.5');
+  expect(de.message).not.toBe(en.message);
+  setLocale('en');
+  expect(
+    (await readLoopConfig(await write('{ "human": "spw", "merge": { "via": "git" } }')))?.merge.via,
+  ).toBe('git');
+});
+
 test('a syntax error names file and line', async () => {
   setLocale('en');
   const error = await failure('{\n  "human": \n');
