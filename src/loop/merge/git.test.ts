@@ -160,6 +160,34 @@ test.each(['squash', 'rebase', 'merge'] as const)(
   },
 );
 
+test.each(
+  (['squash', 'rebase', 'merge'] as const).flatMap((strategy) =>
+    (['ancestor', 'cherry-pick'] as const).map((kind) => [strategy, kind] as const),
+  ),
+)('%s: Änderungen schon im Ziel (%s) ergeben empty, keinen Commit', async (strategy, kind) => {
+  const r = await setup();
+  await issueBranch(r, 'backstube/bk-1', [['b']]);
+  if (kind === 'ancestor') await r.g(r.clone, 'merge', '-q', '--ff-only', 'backstube/bk-1');
+  else await r.g(r.clone, 'cherry-pick', 'backstube/bk-1');
+  await commitFile(r.g, r.clone, 'later');
+  await r.g(r.merge, 'checkout', '-q', '--detach', 'main');
+  const before = await revParse(r.merge, 'HEAD');
+  const out = await applyIssue({
+    worktree: r.merge,
+    branch: 'backstube/bk-1',
+    issue: 'bk-1',
+    strategy,
+    message: MSG,
+    author: BS,
+  });
+  expect(out).toEqual({ ok: false, empty: true });
+  expect(await revParse(r.merge, 'HEAD')).toBe(before);
+  expect(await status(r)).toBe('');
+  expect(await r.g(r.merge, 'log', '-1', '--format=%(trailers:key=Backe-Issue,valueonly)')).toBe(
+    '\n',
+  );
+});
+
 test('publish mit Remote: gelingt auf der Spitze, scheitert nach einem parallelen Push', async () => {
   const r = await setup();
   const base = { ref: 'refs/remotes/origin/main', remote: 'origin' };

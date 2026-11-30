@@ -23,6 +23,7 @@ import {
   mergeCheckedOutText,
   mergedComment,
   mergeEmptyBranchText,
+  mergeHeldText,
   mergePushRejectedText,
 } from '../backlog-texts.ts';
 import { editProps, hold, issueIn, readIssue, writeIssue } from '../backlog-writes.ts';
@@ -41,7 +42,7 @@ import { journaled, Skipped } from '../journal.ts';
 import { mergePortBase, ownHome } from '../session.ts';
 import { readPaused } from '../snapshot.ts';
 import { backstubeView, type HoldReason } from '../workflows.ts';
-import { resolveBase } from '../worktree.ts';
+import { branchExists, resolveBase } from '../worktree.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
 import { approvalOf, gatedPaths, MERGE_GATE_PREFIX } from './gates.ts';
 import {
@@ -167,9 +168,17 @@ function journal<T>(r: Run, action: string, fn: () => Promise<T>, payload?: obje
   );
 }
 
-/** Endstand des Jobs ohne laufenden Schritt. */
+/** Endstände eines Versuchs; mit ihnen gilt eine Freigabe (`merge_gate:<job>`) nicht mehr. */
+const SETTLED: readonly MergeJobStatus[] = ['merged', 'conflict', 'verify_failed', 'push_rejected'];
+
+/** Status ohne laufenden Schritt; ein Endstand löscht `merge_gate:<job>` (Freigabe je Job). */
+function settle(job: MergeJobRow, deps: JobDeps, status: MergeJobStatus, p: MergeJobPatch = {}) {
+  updateMergeJob(deps.db, job.id, { status, step: null, ...p }, deps.now());
+  if (SETTLED.includes(status)) kvDelete(deps.db, `${MERGE_GATE_PREFIX}${job.id}`);
+}
+
 function end(r: Run, status: MergeJobStatus, p: MergeJobPatch = {}): void {
-  patch(r.job, r.deps, { status, step: null, ...p });
+  settle(r.job, r.deps, status, p);
 }
 
 /** Abgebrochen oder pausiert: zurück in die Queue, ohne Fehler und ohne Zeile in `failures`. */
@@ -201,7 +210,7 @@ async function held(
     () => hold(deps, { issue: job.issue_id }, reason),
     { now: deps.now },
   );
-  updateMergeJob(deps.db, job.id, { status, step: null }, deps.now());
+  settle(job, deps, status);
   return { status: 'held' };
 }
 
@@ -225,6 +234,37 @@ async function recordFailure(
 
 // --- Ein Versuch ---------------------------------------------------------------------------------
 
+/**
+ * Seit wann ein Commit dieses Jobs im Ziel stehen kann: `base_sha` des letzten Versuchs, ohne ihn
+ * (etwa nach einer rekonstruierten Datenbank) der Abzweigpunkt des Issue-Branches. Ohne Branch
+ * oder gemeinsamen Vorfahren keiner: Dann sucht die Wiederaufnahme nicht, denn über die ganze
+ * Historie fände sie einen älteren Commit desselben Issues (etwa vor einem Revert).
+ */
+async function publishedSince(r: Run, ref: string): Promise<string | undefined> {
+  if (r.lastBase !== null) return r.lastBase;
+  if (!(await branchExists(r.clone, r.job.branch))) return undefined;
+  const fork = await git(['merge-base', ref, `refs/heads/${r.job.branch}`], {
+    cwd: r.clone,
+    okExitCodes: [1],
+  });
+  return fork.exitCode === 0 ? fork.stdout.trim() : undefined;
+}
+
+/**
+ * Ist `newSha` ein echter Nachfolger von `baseSha` mit Änderungen? Sonst schriebe das
+ * Veröffentlichen die Historie des Ziels um (ein umgeschriebener Tip, ohne Remote per
+ * `update-ref`) oder legte einen leeren Commit ab.
+ */
+async function advances(r: Run, baseSha: string, newSha: string): Promise<boolean> {
+  if (newSha === baseSha) return false;
+  const ancestor = await git(['merge-base', '--is-ancestor', baseSha, newSha], {
+    cwd: r.worktree,
+    okExitCodes: [1],
+  });
+  if (ancestor.exitCode !== 0) return false;
+  return (await changedPaths(r.worktree, baseSha, newSha)).length > 0;
+}
+
 type Based =
   | { published: string }
   | { checkedOut: string }
@@ -238,10 +278,9 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   step(r, 'base', { started_at: deps.now().toISOString(), verify_started_at: null });
   const based = await journal(r, 'git.fetch', async (): Promise<Based> => {
     const base = await resolveBase(r.clone, { canonical: r.canonical, defaultRef: r.target });
-    // Nur ein Job, der schon eine Basis hatte, kann veröffentlicht haben; ohne sie fände die
-    // Suche einen älteren Commit desselben Issues (etwa vor einem Revert).
-    if (r.lastBase !== null) {
-      const sha = await findTrailer(r.clone, base.ref, 'Backe-Issue', r.id, r.lastBase);
+    const since = await publishedSince(r, base.ref);
+    if (since !== undefined) {
+      const sha = await findTrailer(r.clone, base.ref, 'Backe-Issue', r.id, since);
       if (sha !== undefined) return { published: sha };
     }
     if (base.remote === undefined) {
@@ -280,7 +319,7 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     if (fork !== '' && (await changedPaths(r.worktree, fork, r.job.branch)).length === 0) {
       return { empty: true as const };
     }
-    return applyIssue({
+    const out = await applyIssue({
       worktree: r.worktree,
       branch: r.job.branch,
       issue: r.id,
@@ -288,6 +327,9 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
       message: `${r.title}\n\nBacke-Issue: ${r.id}\n`,
       author: r.author,
     });
+    // Schon im Ziel enthalten (Cherry-Pick, Merge vor einem Verlust der Datenbank): nichts.
+    if (out.ok && !(await advances(r, baseSha, out.sha))) return { empty: true as const };
+    return out;
   });
   if ('empty' in applied) return held(r.job, deps, mergeEmptyBranchText(r.job.branch, r.target));
   if (!applied.ok) {
@@ -311,9 +353,22 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
       if (paths.length === 0) return { paths };
       const asked = kvGet(deps.db, `${MERGE_GATE_PREFIX}${r.job.id}`);
       const decision = asked === undefined ? undefined : await issueOrUndefined(deps, asked);
-      if (approvalOf(decision) === 'approved') return { paths, approved: asked };
+      const approval = approvalOf(decision);
+      if (approval === 'approved') return { paths, approved: asked };
+      // Eine offene Frage zu diesem Job wird nicht ein zweites Mal gestellt.
+      if (approval === 'pending') return { paths, pending: asked };
+      if (approval === 'declined') return { paths, declined: asked };
       return { paths, decision: await askMergeApproval(deps, r.job, r.id, paths) };
     });
+    if ('pending' in gate) {
+      end(r, 'gated');
+      return { status: 'gated' };
+    }
+    if ('declined' in gate) {
+      // Abgelehnt (`backstube.md §2.6.5`): Zuordnung weg, Job zurück, Issue auf `on_hold`.
+      kvDelete(deps.db, `${MERGE_GATE_PREFIX}${r.job.id}`);
+      return held(r.job, deps, mergeHeldText(r.id, gate.declined as string));
+    }
     if ('decision' in gate) return { status: 'gated' };
   }
 
@@ -345,11 +400,19 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
       const paused = readPaused(deps.db);
       if (paused.all || paused.repos.includes(r.job.repo)) return new Skipped('paused');
       if (deps.signal.aborted) return new Skipped('aborted');
+      // Ohne Remote noch einmal: Ein `checkout` des Menschen während Verify bekäme sonst ein
+      // Ref-Update unter sein Arbeitsverzeichnis (`backstube.md §0.4`).
+      if (base.remote === undefined) {
+        const at = await targetCheckedOut(r.clone, r.target);
+        if (at !== undefined) return { checkedOut: at };
+      }
       return publish({ clone: r.clone, base, target: r.target, baseSha, newSha });
     },
     { base_sha: baseSha, new_sha: newSha },
   );
   if (cas instanceof Skipped) return pend(r);
+  if (typeof cas === 'object')
+    return held(r.job, deps, mergeCheckedOutText(r.target, cas.checkedOut));
   if (cas === 'published') {
     await point(r, 'published');
     return finish(r, newSha, r.verify.length);
@@ -462,7 +525,6 @@ async function finish(r: Run, sha: string, verify: number | undefined): Promise<
   await journal(r, 'cleanup', async () => ({ branches: await deps.workdirs.cleanup(r.id) }), {
     issue: r.id,
   });
-  kvDelete(deps.db, `${MERGE_GATE_PREFIX}${r.job.id}`);
   end(r, 'merged', { new_sha: sha });
   return { status: 'merged', newSha: sha };
 }
@@ -499,6 +561,9 @@ export async function askMergeApproval(
     ];
   });
   const id = refs.$d1 as string;
+  // Erst die Frage, dann die Zuordnung: Bricht es dazwischen ab, fehlt `merge_gate:<job>`, und der
+  // nächste Lauf fragt erneut; die erste Entscheidung bleibt dann offen stehen, bis der Mensch sie
+  // beantwortet oder abbricht. Umgekehrt zeigte die Zuordnung auf eine Frage, die es nie gab.
   kvSet(deps.db, `${MERGE_GATE_PREFIX}${job.id}`, id);
   updateMergeJob(deps.db, job.id, { status: 'gated', step: null }, deps.now());
   return id;

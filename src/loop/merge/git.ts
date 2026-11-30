@@ -8,7 +8,16 @@ export type { Base };
 /** Identität von Autor und Committer der Queue (backstube.md §2.6.3). */
 export type GitAuthor = { name: string; email: string };
 
-export type Applied = { ok: true; sha: string } | { ok: false; conflicts: string[] };
+/**
+ * Ergebnis von `applyIssue`/`applyRevert`: der neue Commit, ein Konflikt oder `empty`, wenn der
+ * Branch nichts mitbringt, was die Spitze des Worktrees nicht schon hat (etwa schon gemergt oder
+ * per Cherry-Pick übernommen). Bei `empty` und bei einem Konflikt steht der Worktree sauber auf
+ * seiner alten Spitze, und es entsteht kein Commit.
+ */
+export type Applied =
+  | { ok: true; sha: string }
+  | { ok: false; conflicts: string[] }
+  | { ok: false; empty: true };
 
 export type CasResult = 'published' | 'rejected';
 
@@ -54,6 +63,12 @@ async function resetClean(worktree: string, sha: string): Promise<void> {
   await git(['reset', '-q', '--hard', sha], { cwd: worktree });
 }
 
+/** Steht im Index nichts, was sich von `HEAD` unterscheidet? */
+async function nothingStaged(worktree: string): Promise<boolean> {
+  const r = await git(['diff', '--cached', '--quiet', 'HEAD'], { cwd: worktree, okExitCodes: [1] });
+  return r.exitCode === 0;
+}
+
 async function commitStaged(
   worktree: string,
   message: string,
@@ -68,7 +83,8 @@ async function commitStaged(
  * `merge` committen mit `message`; `rebase` legt die Commits des Issues einzeln auf die Spitze des
  * Worktrees, ohne den Issue-Branch selbst zu bewegen; ihre Spitze bekommt den Trailer
  * `Backe-Issue: <issue>` (Committer `backstube`, Autor bleibt), damit die Wiederaufnahme sie findet. Ein Konflikt hinterlässt den Worktree sauber
- * auf seiner alten Spitze.
+ * auf seiner alten Spitze. Bringt der Branch nichts Neues mit, ist das Ergebnis `empty`: kein
+ * leerer Squash, kein leerer Merge-Commit und unter `rebase` kein `--amend` der alten Spitze.
  */
 export async function applyIssue(i: {
   worktree: string;
@@ -88,6 +104,8 @@ export async function applyIssue(i: {
     await git(['checkout', '-q', '--detach', branch, '--'], { cwd: worktree });
     const r = await git([...id, 'rebase', '-q', base], { cwd: worktree, okExitCodes: [1] });
     if (r.exitCode === 0) {
+      // Alle Commits schon enthalten: HEAD ist die alte Spitze, die ein `--amend` umschriebe.
+      if ((await headSha(worktree)) === base) return { ok: false, empty: true };
       const tip = (await git(['log', '-1', '--format=%B'], { cwd: worktree })).stdout;
       const trailered = await git(['interpret-trailers', '--trailer', `Backe-Issue: ${i.issue}`], {
         cwd: worktree,
@@ -110,7 +128,12 @@ export async function applyIssue(i: {
       ? ['merge', '--squash', branch]
       : ['merge', '--no-ff', '--no-commit', branch];
   const r = await git([...id, ...args], { cwd: worktree, okExitCodes: [1] });
-  if (r.exitCode === 0) return commitStaged(worktree, i.message, author);
+  if (r.exitCode === 0) {
+    if (!(await nothingStaged(worktree))) return commitStaged(worktree, i.message, author);
+    // Auch ein angefangener Merge ohne Änderung fällt weg (`MERGE_HEAD`).
+    await resetClean(worktree, base);
+    return { ok: false, empty: true };
+  }
   const conflicts = await conflictsOf(worktree, 'git merge');
   await resetClean(worktree, base);
   return { ok: false, conflicts };

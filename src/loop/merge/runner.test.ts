@@ -6,6 +6,7 @@ import { getAttachment } from '../../services/attachments.ts';
 import { listIssueComments } from '../../services/comments.ts';
 import { editIssue, moveIssue, resumeIssue } from '../../services/issues.ts';
 import { openSnapshot } from '../../services/read.ts';
+import { mergeHeldText } from '../backlog-texts.ts';
 import { LoopConfigSchema } from '../config.ts';
 import {
   insertMergeJob,
@@ -137,10 +138,12 @@ describe('runMergeJob', () => {
   test('conflict: status conflict, failures row with round 1 and the conflicting file, nothing published', async () => {
     const f = await mergeFixture();
     const human = await f.humanCommit('feature.txt', 'human\n');
+    kvSet(f.db, `merge_gate:${f.jobId}`, 'bk-old');
 
     const out = await run(f);
 
     expect(out).toEqual({ status: 'conflict' });
+    expect(kvGet(f.db, `merge_gate:${f.jobId}`)).toBeUndefined();
     expect(f.job()).toMatchObject({ status: 'conflict', step: null });
     expect(listFailures(f.db, f.id)).toMatchObject([
       {
@@ -377,6 +380,118 @@ describe('runMergeJob', () => {
     expect(out).toEqual({ status: 'merged', newSha: tip });
     expect(await f.git(f.clone, 'rev-parse', `${tip}^`)).toBe(before);
     expect((await f.read(f.id)).state).toBe('done');
+  });
+
+  test('rebase without a remote, the change already on main: held, the tip of main unchanged', async () => {
+    const f = await mergeFixture({ remote: false, config: { merge: { strategy: 'rebase' } } });
+    // Erst ein anderer Commit: Der Cherry-Pick bekommt so einen eigenen Commit statt der Spitze des Branches.
+    await f.humanCommit('earlier.txt');
+    await f.git(f.clone, 'cherry-pick', `backstube/${f.id}`);
+    await f.git(f.clone, 'checkout', '-q', '--detach');
+    const before = await tipOf(f);
+
+    expect(await run(f)).toEqual({ status: 'held' });
+
+    expect(await tipOf(f)).toBe(before);
+    expect(
+      await f.git(f.clone, 'log', '-1', '--format=%(trailers:key=Backe-Issue,valueonly)', before),
+    ).toBe('');
+    expect((await f.read(f.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await f.as('backstube'), f.id);
+    expect(comments.at(-1)?.body).toContain('has no changes against the target');
+  });
+
+  test('merge strategy, the change already on main: held, no second commit', async () => {
+    const f = await mergeFixture({ config: { merge: { strategy: 'merge' } } });
+    await f.humanCommit('earlier.txt');
+    await f.git(f.clone, 'cherry-pick', `backstube/${f.id}`);
+    await f.git(f.clone, 'push', '-q', 'origin', 'main');
+    const before = await tipOf(f);
+
+    expect(await run(f)).toEqual({ status: 'held' });
+
+    expect(await tipOf(f)).toBe(before);
+    expect((await f.read(f.id)).state).toBe('on_hold');
+    expect(f.job()).toMatchObject({ status: 'pending', step: null });
+  });
+
+  test('a job without base_sha whose commit is already on the target (database lost): finish, exactly one commit', async () => {
+    const f = await mergeFixture();
+    const before = await tipOf(f);
+    await expect(
+      run(
+        f,
+        at('published', () => {
+          throw new Error('crash');
+        }),
+      ),
+    ).rejects.toThrow('crash');
+    const published = await tipOf(f);
+    const fresh = insertMergeJob(f.db, {
+      issue_id: f.id,
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${f.id}`,
+    });
+    expect(fresh.base_sha).toBeNull();
+
+    const out = await runMergeJob(fresh, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
+
+    expect(out).toEqual({ status: 'merged', newSha: published });
+    expect(await f.git(f.remote as string, 'rev-list', '--count', `${before}..main`)).toBe('1');
+    expect((await f.read(f.id)).state).toBe('done');
+  });
+
+  test('without a remote, main checked out during verify: held before publishing', async () => {
+    const f = await mergeFixture({ remote: false });
+    await f.git(f.clone, 'checkout', '-q', '--detach');
+    const before = await tipOf(f);
+
+    const out = await run(
+      f,
+      at('verified', () => f.git(f.clone, 'checkout', '-q', 'main')),
+    );
+
+    expect(out).toEqual({ status: 'held' });
+    expect(await tipOf(f)).toBe(before);
+    expect(await f.git(f.clone, 'status', '--porcelain')).toBe('');
+    expect(f.job()).toMatchObject({ status: 'pending', step: null });
+    expect((await f.read(f.id)).state).toBe('on_hold');
+  });
+
+  test('path gate: an open decision is not asked again; a declined one holds the issue', async () => {
+    const f = await mergeFixture({
+      config: { gates: { paths: ['db/**'] } },
+      files: { 'db/schema.sql': 'create table t;\n' },
+    });
+    expect(await run(f)).toEqual({ status: 'gated' });
+    const decision = kvGet(f.db, `merge_gate:${f.jobId}`) as string;
+    updateMergeJob(f.db, f.jobId, { status: 'pending' });
+
+    expect(await run(f)).toEqual({ status: 'gated' });
+    expect(f.job()).toMatchObject({ status: 'gated', step: null });
+    expect(kvGet(f.db, `merge_gate:${f.jobId}`)).toBe(decision);
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    expect(
+      [...snapshot.issues.values()].filter((i) => i.data.props?.['backstube.asked_by'] === f.id),
+    ).toHaveLength(1);
+
+    await f.refresh();
+    const owner = await f.b.context();
+    await editIssue(owner, decision, { props: ['decision.chosen=hold'] });
+    await moveIssue(owner, decision, { to: 'done' });
+    await f.refresh();
+    updateMergeJob(f.db, f.jobId, { status: 'pending' });
+    const before = await tipOf(f);
+
+    expect(await run(f)).toEqual({ status: 'held' });
+
+    expect(await tipOf(f)).toBe(before);
+    expect(kvGet(f.db, `merge_gate:${f.jobId}`)).toBeUndefined();
+    expect(f.job()).toMatchObject({ status: 'pending', step: null });
+    expect((await f.read(f.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await f.as('backstube'), f.id);
+    expect(comments.at(-1)?.body.trim()).toBe(mergeHeldText(f.id, decision));
   });
 
   test('a branch without changes against the target: on_hold, no commit', async () => {
