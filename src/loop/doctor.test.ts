@@ -20,7 +20,7 @@ import { m } from './doctor.messages.ts';
 import { runLoopDoctor } from './doctor.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
-import { loopRoles } from './setup.ts';
+import { HARNESS_CANDIDATES, loopRoles } from './setup.ts';
 import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
 
 const ROLES = loopRoles(LoopConfigSchema.parse({ human: 'spw' }));
@@ -419,6 +419,61 @@ describe('loop.skills', () => {
       expect(c.status).toBe('warn');
       expect(c.hint).toContain('~');
     }
+  });
+});
+
+describe('loop.session_meta', () => {
+  const adapter = [...(HARNESS_CANDIDATES[0]?.command ?? [])];
+  const KEY =
+    'harnesses.claude-acp.session_meta.claudeCode.options.settings.remoteControlAtStartup';
+  const harness = (over: Json) => ({
+    harnesses: {
+      'claude-acp': { runtime: 'acp', command: adapter, skills_dir: skillsDir(), ...over },
+    },
+  });
+  const fix = (confirm: (message: string) => Promise<boolean>) =>
+    b
+      .context()
+      .then((c) => runLoopDoctor({ ctx: c, homes: b.homes, env: env(), fix: true, confirm }));
+  const stored = async () => JSON.parse(await readFile(configFile(), 'utf8'));
+
+  test('the Claude adapter without remoteControlAtStartup: false warns with the fix hint', async () => {
+    await writeConfig(harness({}));
+    const c = await one('loop.session_meta.claude-acp');
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain(KEY);
+    expect(c.hint).toContain('backe loop doctor --fix');
+  });
+
+  test('with the key the check is ok; another command gets no check', async () => {
+    await writeConfig(
+      harness({
+        session_meta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
+      }),
+    );
+    expect((await one('loop.session_meta.claude-acp')).status).toBe('ok');
+    await writeConfig();
+    expect(byId(await run(), 'loop.session_meta.claude-acp')).toEqual([]);
+  });
+
+  test('--fix sets the key after confirmation and keeps the rest of session_meta', async () => {
+    await writeConfig(harness({ session_meta: { claudeCode: { other: 1 } } }));
+    const confirm = vi.fn(async (_message: string) => true);
+    const checks = await fix(confirm);
+    expect(confirm.mock.calls.map((c) => c[0])).toContainEqual(expect.stringContaining(KEY));
+    expect(byId(checks, 'loop.session_meta.claude-acp')[0]?.status).toBe('ok');
+    expect((await stored()).harnesses['claude-acp'].session_meta).toEqual({
+      claudeCode: { other: 1, options: { settings: { remoteControlAtStartup: false } } },
+    });
+    expect((await one('loop.session_meta.claude-acp')).status).toBe('ok');
+  });
+
+  test('--fix declined leaves the config as it is and warns', async () => {
+    await writeConfig(harness({}));
+    const before = await readFile(configFile(), 'utf8');
+    const checks = await fix(async () => false);
+    expect(byId(checks, 'loop.session_meta.claude-acp')[0]?.status).toBe('warn');
+    expect(await readFile(configFile(), 'utf8')).toBe(before);
   });
 });
 

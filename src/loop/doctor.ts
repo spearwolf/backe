@@ -15,13 +15,14 @@ import type { DoctorCheck } from '../services/doctor.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
+import { updateLoopConfig } from './config-write.ts';
 import { openStateDbReadOnly } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
 import { kvGet } from './db/tables.ts';
 import { m } from './doctor.messages.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
-import { loopRoles } from './setup.ts';
+import { HARNESS_CANDIDATES, loopRoles } from './setup.ts';
 import { LOOP_SKILLS, offerSkills, skillsDirPath } from './skills.ts';
 
 export type LoopDoctorInput = {
@@ -182,6 +183,60 @@ async function checkHarnesses(env: Env, cfg: LoopConfig): Promise<DoctorCheck[]>
   return out;
 }
 
+/** Wo `session_meta` Remote Control für Worker-Sessions von Claude Code abschaltet (§3.23). */
+const REMOTE_CONTROL_KEY = [
+  'session_meta',
+  'claudeCode',
+  'options',
+  'settings',
+  'remoteControlAtStartup',
+] as const;
+
+/** Der Wert unter `path` in `value`, falls jede Stufe ein Objekt ist. */
+function dig(value: unknown, path: readonly string[]): unknown {
+  let at = value;
+  for (const key of path) {
+    if (typeof at !== 'object' || at === null) return undefined;
+    at = (at as Record<string, unknown>)[key];
+  }
+  return at;
+}
+
+/**
+ * `loop.session_meta.<harness>` für Harnesses mit dem Kommando eines bekannten Kandidaten, der
+ * `session_meta` mitbringt (der ACP-Adapter von Claude Code): Fehlt darin
+ * `remoteControlAtStartup: false`, erbt jede Worker-Session Remote Control aus den Settings des
+ * Hosts und erscheint in der App des Menschen (`backstube.md §2.11.2`). Mit `confirm` (`--fix`)
+ * schreibt der Check den Schlüssel nach Bestätigung in `config.jsonc`, ohne den Rest anzufassen.
+ */
+async function checkSessionMeta(
+  file: string,
+  cfg: LoopConfig,
+  confirm: LoopDoctorInput['confirm'],
+): Promise<DoctorCheck[]> {
+  const out: DoctorCheck[] = [];
+  for (const [name, harness] of Object.entries(cfg.harnesses)) {
+    const known = HARNESS_CANDIDATES.find(
+      (c) => c.sessionMeta !== undefined && sameValue([...c.command], harness.command),
+    );
+    if (known === undefined) continue;
+    const id = `loop.session_meta.${name}`;
+    const path = ['harnesses', name, ...REMOTE_CONTROL_KEY];
+    const key = path.join('.');
+    if (dig(harness, REMOTE_CONTROL_KEY) === false) {
+      out.push(check(id, 'ok', m.sessionMetaOk));
+      continue;
+    }
+    if (confirm !== undefined && (await confirm(m.sessionMetaConfirm(key)))) {
+      await updateLoopConfig(file, [{ path, value: false }]);
+      out.push(check(id, 'ok', m.sessionMetaFixed(key)));
+      continue;
+    }
+    out.push(check(id, 'warn', m.sessionMetaMissing(key), m.sessionMetaHint(key)));
+  }
+  return out;
+}
+
 /**
  * `loop.skills.<harness>` je Harness (`backstube.md §2.14`): ob jeder Skill aus `LOOP_SKILLS` in
  * `skills_dir` byte-gleich mit der Paketfassung liegt. Mit `confirm` (`--fix`) fragt der Check je
@@ -338,6 +393,7 @@ export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck
   checks.push(checkDb(paths.stateDb));
   if (cfg !== undefined) {
     checks.push(...(await checkHarnesses(env, cfg)));
+    checks.push(...(await checkSessionMeta(paths.config, cfg, fix ? input.confirm : undefined)));
     checks.push(...(await checkSkills(homes, cfg, fix ? input.confirm : undefined)));
     for (const name of Object.keys(cfg.repos)) checks.push(...(await checkRepo(ctx, cfg, name)));
     checks.push(await checkNotify(env, cfg));

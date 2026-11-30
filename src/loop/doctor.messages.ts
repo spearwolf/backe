@@ -44,6 +44,13 @@ export const m = catalog({
     dbBrokenHint:
       'Move state.db aside; start creates a new one and reconstructs the runs of held issues, the orders are lost',
     dbUnreadable: (error: string) => `state.db cannot be read: ${error}`,
+    sessionMetaOk: 'Remote Control is off in worker sessions',
+    sessionMetaMissing: (key: string) =>
+      `${key} is not false: every worker session inherits Remote Control from the host settings and shows up in the Claude app`,
+    sessionMetaHint: (key: string) => `backe loop doctor --fix, or set ${key} to false`,
+    sessionMetaConfirm: (key: string) =>
+      `Set ${key} to false so that worker sessions start without Remote Control?`,
+    sessionMetaFixed: (key: string) => `${key} set to false`,
     harnessOk: (file: string) => file,
     harnessMissing: (bin: string) => `${bin} not found on PATH`,
     harnessMissingHint: (name: string) =>
@@ -112,6 +119,13 @@ export const m = catalog({
     dbBrokenHint:
       'state.db beiseitelegen; der Start legt eine neue an und rekonstruiert die Runs gehaltener Issues, die Aufträge gehen verloren',
     dbUnreadable: (error: string) => `state.db nicht lesbar: ${error}`,
+    sessionMetaOk: 'Remote Control ist in Worker-Sessions aus',
+    sessionMetaMissing: (key: string) =>
+      `${key} ist nicht false: Jede Worker-Session erbt Remote Control aus den Settings des Hosts und erscheint in der Claude-App`,
+    sessionMetaHint: (key: string) => `backe loop doctor --fix, oder ${key} auf false setzen`,
+    sessionMetaConfirm: (key: string) =>
+      `${key} auf false setzen, damit Worker-Sessions ohne Remote Control starten?`,
+    sessionMetaFixed: (key: string) => `${key} auf false gesetzt`,
     harnessOk: (file: string) => file,
     harnessMissing: (bin: string) => `${bin} nicht auf dem PATH`,
     harnessMissingHint: (name: string) =>
