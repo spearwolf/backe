@@ -43,6 +43,7 @@ Stand: Module 1–4 (Engine, Aufträge und Einrichtung, Worker, Merge) sind geba
 | Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert                                      | BS §4.2       |
 | Integrations-Branch je aufgeteiltem Issue                   | ein Plansatz hinterlässt einen Zwischenstand, der `verify` besteht, aber nicht in den Hauptzweig gehört | BS §4.2       |
 | Gemeinsamer Lock für schwere Tests (`backe loop lock`)      | Worker-Tests und Merge-Verify verdrängen sich, obwohl die Zahl der Slots schon gesenkt ist              | BS §4.2       |
+| `merge.strategy: rebase`                                    | ein Repo braucht die einzelnen Commits eines Issues im Ziel-Branch ohne Merge-Commit                    | BS §4.2       |
 | Regelvorschläge der Triage                                  | unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich             | BS §4.2       |
 | Triage und `backe loop stats`                               | an mehreren Tagen einer Woche erreichen den Menschen mehr als fünf Fragen am Tag                        | BS §6         |
 | Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §6         |

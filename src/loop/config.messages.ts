@@ -7,6 +7,9 @@ export const m = catalog({
     githubPr: (file: string) =>
       `${file}: merge.via "github-pr" is not available yet (backstube.md §2.6.5)`,
     githubPrHint: 'Set merge.via to "git" or remove it',
+    rebaseStrategy: (file: string) =>
+      `${file}: merge.strategy "rebase" is not supported by the merge queue (backstube.md §4.2)`,
+    rebaseStrategyHint: 'Set merge.strategy to "squash" (default) or "merge"',
   },
   de: {
     syntax: (file: string, line: number, code: string) => `${file}:${line}: ${code}`,
@@ -15,5 +18,8 @@ export const m = catalog({
     githubPr: (file: string) =>
       `${file}: merge.via "github-pr" gibt es noch nicht (backstube.md §2.6.5)`,
     githubPrHint: 'merge.via auf "git" setzen oder weglassen',
+    rebaseStrategy: (file: string) =>
+      `${file}: merge.strategy "rebase" kann die Merge-Queue nicht (backstube.md §4.2)`,
+    rebaseStrategyHint: 'merge.strategy auf "squash" (Default) oder "merge" setzen',
   },
 });

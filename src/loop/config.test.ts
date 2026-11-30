@@ -168,6 +168,28 @@ test('merge.via github-pr is a validation error pointing to backstube.md §2.6.5
   ).toBe('git');
 });
 
+test('merge.strategy rebase is a validation error pointing to backstube.md §4.2, in both languages', async () => {
+  const text = '{ "human": "spw", "merge": { "strategy": "rebase" } }';
+  setLocale('en');
+  const en = await failure(text);
+  expect(en.code).toBe('validation');
+  expect(en.message).toContain('merge.strategy');
+  expect(en.message).toContain('rebase');
+  expect(en.message).toContain('backstube.md §4.2');
+  expect(en.hint).toContain('squash');
+  setLocale('de');
+  const de = await failure(text);
+  expect(de.code).toBe('validation');
+  expect(de.message).toContain('backstube.md §4.2');
+  expect(de.message).not.toBe(en.message);
+  expect(de.hint).not.toBe(en.hint);
+  setLocale('en');
+  for (const strategy of ['squash', 'merge']) {
+    const text = `{ "human": "spw", "merge": { "strategy": "${strategy}" } }`;
+    expect((await readLoopConfig(await write(text)))?.merge.strategy).toBe(strategy);
+  }
+});
+
 test('a syntax error names file and line', async () => {
   setLocale('en');
   const error = await failure('{\n  "human": \n');

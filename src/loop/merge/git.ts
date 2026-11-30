@@ -83,9 +83,14 @@ async function commitStaged(
  * Wendet den Issue-Branch im Merge-Worktree an (backstube.md §2.6.3 Schritt 2). `squash` und
  * `merge` committen mit `message`; `rebase` legt die Commits des Issues einzeln auf die Spitze des
  * Worktrees, ohne den Issue-Branch selbst zu bewegen; ihre Spitze bekommt den Trailer
- * `Backe-Issue: <issue>` (Committer `backstube`, Autor bleibt), damit die Wiederaufnahme sie findet. Ein Konflikt hinterlässt den Worktree sauber
- * auf seiner alten Spitze. Bringt der Branch nichts Neues mit, ist das Ergebnis `empty`: kein
- * leerer Squash, kein leerer Merge-Commit und unter `rebase` kein `--amend` der alten Spitze.
+ * `Backe-Issue: <issue>` (Committer `backstube`, Autor bleibt), damit die Wiederaufnahme sie
+ * findet. Ein Konflikt hinterlässt den Worktree sauber auf seiner alten Spitze. Bringt der Branch
+ * nichts Neues mit, ist das Ergebnis `empty`: kein leerer Squash, kein leerer Merge-Commit und
+ * unter `rebase` kein `--amend` der alten Spitze.
+ *
+ * `rebase` ist ein Baustein ohne Nutzer in der Queue: Das Laden der Config weist
+ * `merge.strategy: rebase` ab (`backstube.md §4.2`, »Strategie `rebase`«), solange `integrate` den
+ * Ziel-Branch in den Issue-Branch merged, statt ihn umzusetzen.
  */
 export async function applyIssue(i: {
   worktree: string;

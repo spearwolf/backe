@@ -147,5 +147,11 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   if (result.data.merge.via === 'github-pr') {
     throw new BackeError('validation', m.githubPr(path), { hint: m.githubPrHint });
   }
+  // Unter `rebase` käme ein Issue nie über einen Konflikt hinweg: `integrate` merged den Ziel-Branch
+  // in den Issue-Branch, und das Rebase in der Queue verwirft diesen Merge-Commit wieder
+  // (`backstube.md §4.2`, »Strategie `rebase`«).
+  if (result.data.merge.strategy === 'rebase') {
+    throw new BackeError('validation', m.rebaseStrategy(path), { hint: m.rebaseStrategyHint });
+  }
   return result.data;
 }
