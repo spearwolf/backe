@@ -249,7 +249,8 @@ describe('repo and scratch', () => {
   it('repo: cwd is the clone, nothing linked', async () => {
     const { clone } = await codeRepo('web');
     const issue = await newIssue(['web']);
-    expect(await workdirs().prepare({ issue, workflow: task })).toEqual({
+    // Ohne Eintrag in `cfg.repos`: keine lokalen Dateien, keine weiteren Verzeichnisse.
+    expect(await workdirs(config({ repos: {} })).prepare({ issue, workflow: task })).toEqual({
       cwd: clone,
       addDirs: [],
       repo: 'web',

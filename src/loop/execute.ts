@@ -33,7 +33,9 @@ import {
   insertMergeJob,
   insertRun,
   kvDelete,
-  kvIncr,
+  kvDeletePrefix,
+  kvGet,
+  kvSet,
   listOrders,
   listRuns,
   type OrderRow,
@@ -381,12 +383,28 @@ async function publishStart(deps: EngineDeps, issue: string, run: string): Promi
 const prepareFailuresKey = (issue: string, phase: string): string =>
   `prepare_failures:${issue}:${phase}`;
 
+/** Löscht die Fehlschlag-Zähler von `prepare` eines Issues, aller Phasen (Reaper, Issue erledigt). */
+export function clearPrepareFailures(deps: Pick<EngineDeps, 'db'>, issue: string): void {
+  kvDeletePrefix(deps.db, `prepare_failures:${issue}:`);
+}
+
+/** Wie viele Fehlschläge in Folge und seit wann (ISO). */
+type PrepareFailures = { count: number; first: string };
+
+function readFailures(deps: EngineDeps, key: string): PrepareFailures | undefined {
+  const raw = kvGet(deps.db, key);
+  return raw === undefined ? undefined : (JSON.parse(raw) as PrepareFailures);
+}
+
 /**
  * `workdirs.prepare` mit Zähler (`backstube.md §2.5.3`, Punkt 2): Ein Wurf (etwa ein gescheiterter
- * Fetch) überspringt den Start in diesem Tick; der Zähler in `kv` wächst. Erreicht er
- * `limits.attempts` in Folge, wird daraus der Hold `prepare_failed` mit der letzten Meldung. Jedes
- * andere Ergebnis setzt ihn zurück. `kv` statt Journal: Dort hieße ein `failed` des Starts nicht
- * sicher, dass `prepare` scheiterte (auch Push und Claim scheitern dort), und das Journal wird gekürzt.
+ * Fetch) überspringt den Start in diesem Tick; Zahl und Zeitpunkt des ersten Fehlschlags stehen in
+ * `kv`. Der Hold `prepare_failed` mit der letzten Meldung folgt erst, wenn es mindestens
+ * `limits.attempts` Fehlschläge in Folge sind und der erste mindestens `10 × limits.tick_s`
+ * zurückliegt: Nach einer Änderung im Backlog folgen Ticks unmittelbar aufeinander (`run-loop.ts`),
+ * und eine kurze Netzstörung soll nichts anhalten. Jedes andere Ergebnis setzt den Zähler zurück.
+ * `kv` statt Journal: Dort hieße ein `failed` des Starts nicht sicher, dass `prepare` scheiterte
+ * (auch Push und Claim scheitern dort), und das Journal wird gekürzt.
  */
 async function prepareCounted(
   deps: EngineDeps,
@@ -401,13 +419,22 @@ async function prepareCounted(
     return prepared;
   } catch (error) {
     if (!(error instanceof BackeError)) throw error;
-    const failures = kvIncr(deps.db, key);
-    if (failures < deps.cfg.limits.attempts) throw error;
+    const now = deps.now();
+    const before = readFailures(deps, key);
+    const failures = { count: (before?.count ?? 0) + 1, first: before?.first ?? now.toISOString() };
+    const floorMs = 10 * deps.cfg.limits.tick_s * 1000;
+    const settled =
+      failures.count >= deps.cfg.limits.attempts &&
+      now.getTime() - Date.parse(failures.first) >= floorMs;
+    if (!settled) {
+      kvSet(deps.db, key, JSON.stringify(failures));
+      throw error;
+    }
     kvDelete(deps.db, key);
     return {
       hold: {
         code: 'prepare_failed',
-        detail: { attempts: String(failures), message: error.message },
+        detail: { attempts: String(failures.count), message: error.message },
       },
     };
   }

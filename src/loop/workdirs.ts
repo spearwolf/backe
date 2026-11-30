@@ -4,7 +4,7 @@
  * lokalen Dateien und die zusätzlichen Verzeichnisse. Ein Hindernis ist ein `Hold`; was ein
  * späterer Tick beheben kann (etwa ein gescheiterter Fetch), wirft.
  */
-import type { Stats } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { copyFile, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
 import { expandPath, type Homes } from '../context/paths.ts';
@@ -112,8 +112,7 @@ function isMissing(error: unknown): boolean {
 
 /** Ein unerwarteter Dateisystemfehler als `unexpected`, damit der Tick weiterläuft. */
 function fsFailure(path: string, error: unknown): BackeError {
-  const code = (error as NodeJS.ErrnoException).code ?? String(error);
-  return new BackeError('unexpected', `${path}: ${code}`);
+  return new BackeError('unexpected', `${path}: ${(error as NodeJS.ErrnoException).code}`);
 }
 
 /** Bleibt ein relativer Pfad in seinem Wurzelverzeichnis (rein lexikalisch)? */
@@ -192,6 +191,11 @@ async function realInside(root: string, path: string): Promise<boolean> {
   return real === realRoot || real.startsWith(`${realRoot}${sep}`);
 }
 
+/** Hold für einen `local_files`-Eintrag, der aus dem Worktree hinausführt. */
+const outside = (repo: string, file: string): Hold => ({
+  hold: { code: 'local_file_outside', detail: { repo, file } },
+});
+
 /**
  * Kopiert `files` aus dem Clone in den Worktree, jedes Mal frisch: Die alte Kopie fällt vorher
  * weg, auch wenn die Session sie durch einen Symlink oder ein Verzeichnis ersetzt hat; so schreibt
@@ -209,16 +213,17 @@ async function copyLocalFiles(
     const from = join(clone, rel);
     const to = join(worktree, rel);
     if (!(await isFile(from))) continue;
-    if (!(await realInside(worktree, dirname(to)))) {
-      return { hold: { code: 'local_file_outside', detail: { repo, file: rel } } };
-    }
-    try {
-      await rm(to, { recursive: true, force: true });
-      await mkdir(dirname(to), { recursive: true });
-      await copyFile(from, to);
-    } catch (error) {
-      throw new BackeError('unexpected', m.copyFailed(rel, (error as Error).message));
-    }
+    const failed = (error: unknown) =>
+      new BackeError('unexpected', m.copyFailed(rel, (error as Error).message));
+    // Vor dem Anlegen und noch einmal danach: Dazwischen kann eine Session einen Link gesetzt
+    // haben. `COPYFILE_EXCL` schreibt nie in etwas, das nach dem `rm` dort neu entstand.
+    if (!(await realInside(worktree, dirname(to)))) return outside(repo, rel);
+    await rm(to, { recursive: true, force: true }).catch((e: unknown) => Promise.reject(failed(e)));
+    await mkdir(dirname(to), { recursive: true }).catch((e: unknown) => Promise.reject(failed(e)));
+    if (!(await realInside(worktree, dirname(to)))) return outside(repo, rel);
+    await copyFile(from, to, constants.COPYFILE_EXCL).catch((e: unknown) =>
+      Promise.reject(failed(e)),
+    );
   }
   return undefined;
 }

@@ -131,9 +131,14 @@ describe('start_phase', () => {
   });
 
   /** Workdirs, deren `prepare` nach `script` wirft (`true`) oder an die echten weitergibt. */
-  function flaky(script: boolean[]): EngineDeps {
+  /**
+   * Workdirs, deren `prepare` nach `script` wirft (`true`) oder an die echten weitergibt; die Uhr
+   * steht auf `clock.now`.
+   */
+  function flaky(script: boolean[], clock = { now: Date.parse(T1) }): EngineDeps {
     const real = deps().workdirs;
     return deps({
+      now: () => new Date(clock.now),
       workdirs: {
         ...real,
         prepare: async (input) => {
@@ -148,6 +153,10 @@ describe('start_phase', () => {
     const id = await heldIssue();
     const d = flaky([true, false]);
     await runAll(await plan(d), d);
+    expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toEqual({
+      count: 1,
+      first: T1,
+    });
     await runAll(await plan(d), d);
 
     expect(statuses('start_phase')).toEqual(['started', 'failed', 'started', 'succeeded']);
@@ -156,11 +165,29 @@ describe('start_phase', () => {
     expect(kvGet(f.db, `prepare_failures:${id}:run`)).toBeUndefined();
   });
 
-  test('limits.attempts prepare failures in a row put the issue on hold with the last error', async () => {
+  test('failures within one burst of immediate ticks hold nothing, however many', async () => {
     const id = await heldIssue();
-    const d = flaky([true, true]);
-    await runAll(await plan(d), d);
+    const clock = { now: Date.parse(T1) };
+    const d = flaky([true, true, true], clock);
+    for (let i = 0; i < 3; i++) {
+      await runAll(await plan(d), d);
+      clock.now += 50;
+    }
     expect((await seen('backstube', id)).state).toBe('in_progress');
+    expect(statuses('start_phase').filter((x) => x === 'failed')).toHaveLength(3);
+    expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toEqual({
+      count: 3,
+      first: T1,
+    });
+  });
+
+  test('limits.attempts failures spanning 10 × tick_s put the issue on hold with the last error', async () => {
+    const id = await heldIssue();
+    const clock = { now: Date.parse(T1) };
+    const d = flaky([true, true], clock);
+    await runAll(await plan(d), d);
+    // Genau die Untergrenze von 10 × tick_s (60 s) später.
+    clock.now += 600_000;
     await runAll(await plan(d), d);
 
     expect(statuses('start_phase')).toEqual(['started', 'failed', 'started', 'succeeded']);
@@ -171,6 +198,16 @@ describe('start_phase', () => {
       'Preparing the working directory failed 2 times in a row; last error: git fetch failed',
     );
     expect(kvGet(f.db, `prepare_failures:${id}:run`)).toBeUndefined();
+  });
+
+  test('just under the floor the second failure still holds nothing', async () => {
+    const id = await heldIssue();
+    const clock = { now: Date.parse(T1) };
+    const d = flaky([true, true], clock);
+    await runAll(await plan(d), d);
+    clock.now += 599_999;
+    await runAll(await plan(d), d);
+    expect((await seen('backstube', id)).state).toBe('in_progress');
   });
 
   test('creates the run, writes the props and spawns in scratch as the slot', async () => {

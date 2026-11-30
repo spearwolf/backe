@@ -440,6 +440,20 @@ export function kvDelete(db: DatabaseSync, key: string): void {
   db.prepare('DELETE FROM kv WHERE key = ?').run(key);
 }
 
+/** Schlüssel, die mit `prefix` beginnen (wörtlich, ohne `LIKE`-Muster), sortiert. */
+export function kvKeys(db: DatabaseSync, prefix: string): string[] {
+  return (
+    db
+      .prepare('SELECT key FROM kv WHERE substr(key, 1, length(?)) = ? ORDER BY key')
+      .all(prefix, prefix) as { key: string }[]
+  ).map((r) => r.key);
+}
+
+/** Löscht alle Schlüssel, die mit `prefix` beginnen (ohne `LIKE`-Muster: wörtlich). */
+export function kvDeletePrefix(db: DatabaseSync, prefix: string): void {
+  db.prepare('DELETE FROM kv WHERE substr(key, 1, length(?)) = ?').run(prefix, prefix);
+}
+
 /** Zählt den Wert unter `key` um 1 hoch (fehlend zählt als 0) und liefert ihn. */
 export function kvIncr(db: DatabaseSync, key: string): number {
   const row = db

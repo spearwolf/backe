@@ -11,8 +11,8 @@ import type { Issue } from '../core/schemas.ts';
 import type { State } from '../core/state.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
-import { listRuns, type RunRow } from './db/tables.ts';
-import type { EngineDeps } from './execute.ts';
+import { kvKeys, listRuns, type RunRow } from './db/tables.ts';
+import { clearPrepareFailures, type EngineDeps } from './execute.ts';
 import { type JournalEntry, journaled, journalFailed, pruneJournal } from './journal.ts';
 
 /** States, in denen ein Issue kein Arbeitsverzeichnis mehr braucht. */
@@ -27,6 +27,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Die Grenze hält den Lauf außerdem unabhängig von der Länge der Historie.
  */
 const ENDED_WITHIN_MS = DAY_MS;
+
+/** So lange nach dem Ende eines Runs gilt sein Arbeitsverzeichnis noch als benutzt. */
+const JUST_ENDED_MS = 60_000;
+
+/** Präfix der Fehlschlag-Zähler von `prepare` in `kv` (`execute.ts`). */
+const PREPARE_FAILURES = 'prepare_failures:';
+
+/** Das Issue eines Schlüssels `prepare_failures:<issue>:<phase>`. */
+const failureIssue = (key: string): string =>
+  key.slice(PREPARE_FAILURES.length).split(':')[0] as string;
 
 /** Alter, ab dem ein Session-Log wegfällt; wie beim Journal (`pruneJournal`). */
 const LOG_TTL_MS = 90 * DAY_MS;
@@ -162,8 +172,16 @@ async function inUse(deps: EngineDeps, ids: Set<string>): Promise<Set<string>> {
     // `listRuns` sortiert nach `started_at`: Der letzte je Issue ist der jüngste.
     latest.set(run.issue_id, run);
   }
+  const now = deps.now().getTime();
   for (const [id, run] of latest) {
-    if (used.has(id) || run.handle === null || run.harness === null) continue;
+    if (used.has(id)) continue;
+    // Eben beendet: Die eigene Session gilt für `alive` schon als tot, während ihre Gruppe noch
+    // die Frist nach `SIGTERM` (30 s) hat; die 60 s decken sie ab.
+    if (run.ended_at !== null && now - Date.parse(run.ended_at) < JUST_ENDED_MS) {
+      used.add(id);
+      continue;
+    }
+    if (run.handle === null || run.harness === null) continue;
     const kind = deps.cfg.harnesses[run.harness]?.runtime;
     const runtime = kind === undefined ? undefined : deps.runtimes[kind];
     if (runtime === undefined) continue;
@@ -192,15 +210,27 @@ async function cleanWorkdirs(deps: EngineDeps): Promise<void> {
   if (traces === undefined) return;
   const { dirs, branches } = traces;
   const ids = new Set([...dirs, ...branches]);
+  const counted = new Set(kvKeys(deps.db, PREPARE_FAILURES).map(failureIssue));
   for (const key of deps.reaper.cleaned) {
     if (!ids.has(key.slice(0, key.lastIndexOf(':')))) deps.reaper.cleaned.delete(key);
   }
-  if (ids.size === 0) return;
+  if (ids.size === 0 && counted.size === 0) return;
   const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  // Zähler von `prepare` eines erledigten Issues gelten nicht mehr (`execute.ts`).
+  for (const id of counted) {
+    const state = snapshot.issues.get(id)?.data.state;
+    if (state !== undefined && FINISHED.includes(state)) clearPrepareFailures(deps, id);
+  }
   const due: { id: string; keepBranch: boolean }[] = [];
   for (const id of ids) {
     const issue = snapshot.issues.get(id)?.data;
-    if (issue === undefined || !FINISHED.includes(issue.state)) continue;
+    if (issue === undefined) continue;
+    if (!FINISHED.includes(issue.state)) {
+      // Wieder offen: Ein späteres Ende ist ein neuer Versuch.
+      deps.reaper.cleaned.delete(`${id}:true`);
+      deps.reaper.cleaned.delete(`${id}:false`);
+      continue;
+    }
     const keepBranch = issue.state !== 'done' && !sprintClosed(issue, snapshot);
     if (!dirs.has(id) && (keepBranch || !branches.has(id))) continue;
     if (deps.reaper.cleaned.has(`${id}:${keepBranch}`)) continue;
@@ -222,15 +252,32 @@ async function pruneLogs(deps: EngineDeps): Promise<void> {
   await quietly(deps, 'prune_logs', async () => {
     const dir = deps.paths.logs;
     const cutoff = deps.now().getTime() - LOG_TTL_MS;
-    try {
-      for (const entry of await readdir(dir, { withFileTypes: true })) {
-        if (!entry.isFile()) continue;
-        const file = join(dir, entry.name);
+    for (const name of await logFiles(dir)) {
+      const file = join(dir, name);
+      try {
         if ((await stat(file)).mtimeMs < cutoff) await rm(file, { force: true });
+      } catch (error) {
+        // Inzwischen fort (etwa von Hand gelöscht): nichts zu tun, die übrigen gehen weiter.
+        if (missing(error)) continue;
+        throw fsError(file, error);
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw new BackeError('unexpected', `${dir}: ${(error as NodeJS.ErrnoException).code}`);
     }
   });
 }
+
+/** Dateinamen in `dir`; fehlt es, keine. */
+async function logFiles(dir: string): Promise<string[]> {
+  try {
+    return (await readdir(dir, { withFileTypes: true }))
+      .filter((d) => d.isFile())
+      .map((d) => d.name);
+  } catch (error) {
+    if (missing(error)) return [];
+    throw fsError(dir, error);
+  }
+}
+
+const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
+
+const fsError = (path: string, error: unknown): BackeError =>
+  new BackeError('unexpected', `${path}: ${(error as NodeJS.ErrnoException).code}`);

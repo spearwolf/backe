@@ -5,11 +5,12 @@ import { addCodeRepo, type LoopFixture, loopFixture } from '../../test/helpers/l
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
+import { moveIssue, reopenIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { closeSprint, createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { LoopConfigSchema } from './config.ts';
-import { insertRun, insertStepEvent, type RunRow, updateRun } from './db/tables.ts';
+import { insertRun, insertStepEvent, kvGet, kvSet, type RunRow, updateRun } from './db/tables.ts';
 import { readJournal } from './journal.ts';
 import { reap } from './reaper.ts';
 import type { HarnessRuntime, SpawnSpec } from './runtime/types.ts';
@@ -356,6 +357,19 @@ describe('worktrees', () => {
     // Ohne Sprint bleibt der Branch eines abgebrochenen Issues stehen.
     expect(await hasBranch(clone, ids.rejected)).toBe(true);
   });
+  /** Ein weiteres `done`-Issue mit Worktree, nachdem `doneWithWorktree` das Repo angelegt hat. */
+  async function doneSecond(): Promise<{ id: string; path: string }> {
+    const id = await f.issue({ title: 'done 2', state: 'done', repos: ['web'] });
+    await syncNow(await f.b.context(), noSpawnSync);
+    const backstube = await f.as('backstube');
+    await syncNow(backstube, noSpawnSync);
+    const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { web: { verify: ['true'] } } });
+    const { snapshot } = await openSnapshot(backstube);
+    const issue = snapshot.issues.get(id)?.data as Issue;
+    await f.deps({ cfg }).workdirs.prepare({ issue, workflow: BUILTIN_WORKFLOWS.direct });
+    return { id, path: join(f.paths.worktrees, 'web', id) };
+  }
+
   /** Ein `done`-Issue mit Worktree unter `web`; liefert ID und Pfad. */
   async function doneWithWorktree(): Promise<{ id: string; path: string; clone: string }> {
     const { clone } = await addCodeRepo(f, 'web');
@@ -424,5 +438,85 @@ describe('worktrees', () => {
     // Eine neue Engine versucht es wieder.
     await reap(deps());
     expect(journal().filter((e) => e.action === 'cleanup')).toHaveLength(4);
+  });
+  test('a run that ended less than 60 s ago keeps the worktree (kill grace)', async () => {
+    const { id, path } = await doneWithWorktree();
+    run(id, 'fake-dead', 'done', { ended_at: new Date(NOW.getTime() - 30_000).toISOString() });
+    await reap(deps());
+    expect(existsSync(path)).toBe(true);
+    await reap(f.deps({ now: () => new Date(NOW.getTime() + 31_000) }));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test('a latest run without handle or harness does not hold the worktree', async () => {
+    const { id, path } = await doneWithWorktree();
+    const old = { ended_at: '2026-05-30T00:00:00.000Z' };
+    const first = run(id, 'fake-x', 'done', old);
+    const merge = run(id, 'fake-y', 'done', { ...old, started_at: '2026-05-30T00:00:01.000Z' });
+    // Ohne Handle (nie gespawnt) bzw. ohne Harness (role: backstube) gibt es keine Session.
+    f.db.prepare('UPDATE runs SET harness = NULL WHERE id = ?').run(merge.id);
+    const other = await doneSecond();
+    f.db.prepare('UPDATE runs SET handle = NULL WHERE id = ?').run(first.id);
+    run(other.id, 'fake-z', 'done', old);
+    f.db.prepare('UPDATE runs SET handle = NULL WHERE issue_id = ?').run(other.id);
+    await reap(deps());
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(other.path)).toBe(false);
+  });
+
+  test('cancel, reopen, cancel: the worktree is cleaned again', async () => {
+    const { clone } = await addCodeRepo(f, 'web');
+    const owner = await f.b.context();
+    const id = await f.issue({ title: 'c', state: 'cancelled', repos: ['web'] });
+    await syncNow(owner, noSpawnSync);
+    const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { web: { verify: ['true'] } } });
+    const d = f.deps({ now: () => NOW, cfg });
+    const backstube = await f.as('backstube');
+    const path = join(f.paths.worktrees, 'web', id);
+    const prepare = async () => {
+      const { snapshot } = await openSnapshot(backstube);
+      const issue = snapshot.issues.get(id)?.data as Issue;
+      expect(await d.workdirs.prepare({ issue, workflow: BUILTIN_WORKFLOWS.direct })).toMatchObject(
+        {
+          cwd: path,
+        },
+      );
+      await syncNow(backstube, noSpawnSync);
+    };
+    const move = async (to: string) => {
+      await syncNow(owner, noSpawnSync);
+      if (to === 'todo') await reopenIssue(owner, id, { to });
+      else await moveIssue(owner, id, { to });
+      await syncNow(owner, noSpawnSync);
+      await syncNow(backstube, noSpawnSync);
+    };
+
+    await prepare();
+    await reap(d);
+    expect(existsSync(path)).toBe(false);
+    expect(await hasBranch(clone, id)).toBe(true);
+
+    await move('todo');
+    await reap(d);
+    await prepare();
+    await move('cancelled');
+    await reap(d);
+
+    expect(existsSync(path)).toBe(false);
+    expect(
+      journal().filter((e) => e.action === 'cleanup' && e.status === 'succeeded'),
+    ).toHaveLength(2);
+  });
+
+  test('the prepare failure counts of a finished issue are dropped', async () => {
+    const done = await f.issue({ title: 'd', state: 'done' });
+    const open = await f.issue({ title: 'o', state: 'in_progress' });
+    await syncNow(await f.b.context(), noSpawnSync);
+    const value = JSON.stringify({ count: 1, first: NOW.toISOString() });
+    for (const id of [done, open, 'bk-unknown']) kvSet(f.db, `prepare_failures:${id}:build`, value);
+    await reap(deps());
+    expect(kvGet(f.db, `prepare_failures:${done}:build`)).toBeUndefined();
+    expect(kvGet(f.db, `prepare_failures:${open}:build`)).toBe(value);
+    expect(kvGet(f.db, 'prepare_failures:bk-unknown:build')).toBe(value);
   });
 });
