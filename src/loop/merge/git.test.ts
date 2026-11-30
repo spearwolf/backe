@@ -58,9 +58,11 @@ test('squash: genau ein Commit, Subject = Titel, Trailer, Autor backstube', asyn
   const r = await setup();
   await issueBranch(r, 'backstube/bk-1', [['b'], ['c']]);
   const before = await revParse(r.merge, 'HEAD');
+  const branchTip = await revParse(r.clone, 'backstube/bk-1');
   const out = await applyIssue({
     worktree: r.merge,
     branch: 'backstube/bk-1',
+    issue: 'bk-1',
     strategy: 'squash',
     message: MSG,
     author: BS,
@@ -80,7 +82,7 @@ test('squash: genau ein Commit, Subject = Titel, Trailer, Autor backstube', asyn
       )
     ).trim(),
   ).toBe(`${TITLE}|backstube|backstube@backe.invalid|backstube|bk-1`);
-  // der Issue-Branch bleibt unberührt
+  expect(await revParse(r.clone, 'backstube/bk-1')).toBe(branchTip);
   expect(await status(r)).toBe('');
 });
 
@@ -94,6 +96,7 @@ test('rebase: die Commits liegen einzeln auf der Spitze, der Issue-Branch bleibt
   const out = await applyIssue({
     worktree: r.merge,
     branch: 'backstube/bk-1',
+    issue: 'bk-1',
     strategy: 'rebase',
     message: MSG,
     author: BS,
@@ -116,6 +119,7 @@ test('merge: Merge-Commit mit der Message', async () => {
   const out = await applyIssue({
     worktree: r.merge,
     branch: 'backstube/bk-1',
+    issue: 'bk-1',
     strategy: 'merge',
     message: MSG,
     author: BS,
@@ -144,6 +148,7 @@ test.each(['squash', 'rebase', 'merge'] as const)(
     const out = await applyIssue({
       worktree: r.merge,
       branch: 'backstube/bk-1',
+      issue: 'bk-1',
       strategy,
       message: MSG,
       author: BS,
@@ -163,6 +168,7 @@ test('publish mit Remote: gelingt auf der Spitze, scheitert nach einem parallele
   const first = await applyIssue({
     worktree: r.merge,
     branch: 'backstube/bk-1',
+    issue: 'bk-1',
     strategy: 'squash',
     message: MSG,
     author: BS,
@@ -182,6 +188,7 @@ test('publish mit Remote: nach einem parallelen Push von Hand ist die Spitze weg
   const out = await applyIssue({
     worktree: r.merge,
     branch: 'backstube/bk-1',
+    issue: 'bk-1',
     strategy: 'squash',
     message: MSG,
     author: BS,
@@ -221,6 +228,7 @@ test('publish ohne Remote: update-ref gelingt nur auf baseSha', async () => {
   const out = await applyIssue({
     worktree: r.merge,
     branch: 'backstube/bk-1',
+    issue: 'bk-1',
     strategy: 'squash',
     message: MSG,
     author: BS,
@@ -295,6 +303,7 @@ test('applyRevert macht den Squash-Commit rückgängig', async () => {
   const applied = await applyIssue({
     worktree: r.merge,
     branch: 'backstube/bk-1',
+    issue: 'bk-1',
     strategy: 'squash',
     message: MSG,
     author: BS,
@@ -324,6 +333,7 @@ test('applyRevert: Konflikt hinterlässt den Worktree sauber', async () => {
   const applied = await applyIssue({
     worktree: r.merge,
     branch: 'backstube/bk-1',
+    issue: 'bk-1',
     strategy: 'squash',
     message: MSG,
     author: BS,
@@ -335,4 +345,40 @@ test('applyRevert: Konflikt hinterlässt den Worktree sauber', async () => {
   expect(out).toEqual({ ok: false, conflicts: ['a'] });
   expect(await status(r)).toBe('');
   expect(await revParse(r.merge, 'HEAD')).toBe(head);
+});
+
+test('rebase: die Spitze trägt den Trailer, Autor bleibt, findTrailer und issuesSince finden sie', async () => {
+  const r = await setup();
+  await issueBranch(r, 'backstube/bk-1', [['b'], ['c']]);
+  const start = await revParse(r.clone, 'main');
+  const out = await applyIssue({
+    worktree: r.merge,
+    branch: 'backstube/bk-1',
+    issue: 'bk-1',
+    strategy: 'rebase',
+    message: MSG,
+    author: BS,
+  });
+  const tip = (out as { sha: string }).sha;
+  expect((await r.g(r.merge, 'log', '-1', '--format=%an|%cn|%s', tip)).trim()).toBe(
+    'Human|backstube|c',
+  );
+  await r.g(r.clone, 'update-ref', 'refs/heads/main', tip, start);
+  expect(await findTrailer(r.clone, 'main', 'Backe-Issue', 'bk-1', start)).toBe(tip);
+  expect(await issuesSince(r.clone, start, 'main')).toEqual(['bk-1']);
+});
+
+test('publish ohne Remote: ein anderer Fehler als der CAS-Fehlschlag wirft unexpected', async () => {
+  const r = await setup();
+  const baseSha = await revParse(r.clone, 'main');
+  const err = await publish({
+    clone: r.clone,
+    base: { ref: 'refs/heads/main' },
+    target: 'main',
+    baseSha,
+    newSha: 'e'.repeat(40),
+  }).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(BackeError);
+  expect((err as BackeError).code).toBe('unexpected');
+  expect(await revParse(r.clone, 'main')).toBe(baseSha);
 });

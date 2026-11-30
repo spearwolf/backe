@@ -66,12 +66,15 @@ async function commitStaged(
 /**
  * Wendet den Issue-Branch im Merge-Worktree an (backstube.md §2.6.3 Schritt 2). `squash` und
  * `merge` committen mit `message`; `rebase` legt die Commits des Issues einzeln auf die Spitze des
- * Worktrees, ohne den Issue-Branch selbst zu bewegen. Ein Konflikt hinterlässt den Worktree sauber
+ * Worktrees, ohne den Issue-Branch selbst zu bewegen; ihre Spitze bekommt den Trailer
+ * `Backe-Issue: <issue>` (Committer `backstube`, Autor bleibt), damit die Wiederaufnahme sie findet. Ein Konflikt hinterlässt den Worktree sauber
  * auf seiner alten Spitze.
  */
 export async function applyIssue(i: {
   worktree: string;
   branch: string;
+  /** ID des Issues; bei `rebase` der Wert des Trailers `Backe-Issue` an der Spitze. */
+  issue: string;
   strategy: 'squash' | 'rebase' | 'merge';
   message: string;
   author: GitAuthor;
@@ -82,9 +85,20 @@ export async function applyIssue(i: {
 
   if (i.strategy === 'rebase') {
     // Detached auf die Branch-Spitze, dann die Commits auf `base` umsetzen: der Branch-Ref bleibt.
-    await git(['checkout', '-q', '--detach', branch], { cwd: worktree });
+    await git(['checkout', '-q', '--detach', branch, '--'], { cwd: worktree });
     const r = await git([...id, 'rebase', '-q', base], { cwd: worktree, okExitCodes: [1] });
-    if (r.exitCode === 0) return { ok: true, sha: await headSha(worktree) };
+    if (r.exitCode === 0) {
+      const tip = (await git(['log', '-1', '--format=%B'], { cwd: worktree })).stdout;
+      const trailered = await git(['interpret-trailers', '--trailer', `Backe-Issue: ${i.issue}`], {
+        cwd: worktree,
+        input: tip,
+      });
+      await git([...id, 'commit', '--amend', '-q', '-F', '-'], {
+        cwd: worktree,
+        input: trailered.stdout,
+      });
+      return { ok: true, sha: await headSha(worktree) };
+    }
     const conflicts = await conflictsOf(worktree, 'git rebase');
     await git(['rebase', '--abort'], { cwd: worktree });
     await resetClean(worktree, base);
@@ -138,6 +152,9 @@ export async function changedPaths(
 /** Ablehnungen des Remotes bei einem Push ohne Force: Non-Fast-Forward und veraltete Spitze. */
 const PUSH_REJECTED = /non-fast-forward|fetch first|stale info|\[rejected\]/;
 
+/** `update-ref` mit altem Wert, der nicht mehr stimmt: der CAS-Fehlschlag. */
+const REF_MISMATCH = /is at \S+ but expected/;
+
 /**
  * Veröffentlicht `newSha` als Compare-and-Swap (backstube.md §2.6.3 Schritt 5). Mit Remote ein Push
  * ohne Force, ohne Remote `update-ref` mit erwartetem alten Stand `baseSha`. Eine Ablehnung ist
@@ -157,7 +174,12 @@ export async function publish(i: {
       cwd: i.clone,
       okExitCodes: [128],
     });
-    return r.exitCode === 0 ? 'published' : 'rejected';
+    if (r.exitCode === 0) return 'published';
+    if (REF_MISMATCH.test(r.stderr)) return 'rejected';
+    const firstLine = r.stderr.split('\n').find((l) => l.trim() !== '') ?? '';
+    throw new BackeError('unexpected', m.updateRefFailed(i.target, firstLine), {
+      details: { exitCode: r.exitCode, stderr: r.stderr },
+    });
   }
   const r = await git(['push', '-q', remote, `${i.newSha}:${ref}`], {
     cwd: i.clone,
@@ -190,6 +212,7 @@ async function trailerLog(
       ...extra,
       `--format=%x01%H%x00%(trailers:key=${trailer},valueonly,separator=%x00)`,
       range,
+      '--',
     ],
     { cwd: clone },
   );
