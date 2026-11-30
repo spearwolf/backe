@@ -24,7 +24,7 @@ export const FOLLOW_UP_PROMPT =
   'Finish the phase according to the backstube-worker contract, or report failed.';
 
 /** Frist zwischen `SIGTERM` und `SIGKILL` (§2.9.4). */
-const GRACE_MS = 30_000;
+export const GRACE_MS = 30_000;
 
 /** Wie oft `drain` nachsieht, ob eine Gruppe vor dem Ende ihrer Frist leer ist. */
 const DRAIN_CHECK_MS = 200;
@@ -158,7 +158,7 @@ function parseHandle(handle: string): { pgid: number; started: number } | undefi
 }
 
 /** Signal an die ganze Gruppe; eine leere oder fremde Gruppe (ESRCH, EPERM) ist kein Fehler. */
-function signal(pgid: number, sig: NodeJS.Signals): void {
+export function signal(pgid: number, sig: NodeJS.Signals): void {
   try {
     process.kill(-pgid, sig);
   } catch {
