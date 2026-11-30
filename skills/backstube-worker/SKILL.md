@@ -6,7 +6,8 @@ description: The contract of a Backstube worker session. Use when the prompt sta
 # Backstube worker
 
 The Backstube (`backe loop`) started this session for one phase of one issue. The start prompt
-names the issue, the workflow, the phase and the skills for this phase. No human watches the
+names the issue, the workflow, the phase, where the issue goes when the phase is done (next
+phase, state after, and for a review the way back on changes) and the skills for this phase. No human watches the
 session: permission requests are answered by an allowlist, and the result has to land in the
 backlog.
 
@@ -62,17 +63,9 @@ the end of this phase.
      not in that state yet. In a strict backlog, move along the main line step by step, one
      `issue.move` per neighbouring state.
 
-The next phase and the state change come from the workflow:
-
-| Workflow | Phase | Next phase | State after |
-| --- | --- | --- | --- |
-| `direct` | `build` | `review` | `review` |
-| `direct` | `review` | `merge`, or `build` for changes | — |
-| `task` | `run` | — (leave `backstube.phase` as it is) | `done` |
-| any | `integrate` | `review` | — |
-
-If the workflow or the phase is not in this table and nothing in the issue tells you the next
-phase, end the phase as failed and say so in the comment.
+Take the next phase and the state from the start prompt: `next phase none` means leave
+`backstube.phase` as it is, `state after unchanged` means no `issue.move`. The batch for phase
+`build` with next phase `review` and state after `review`:
 
 ```json
 {"ops": [
@@ -83,6 +76,11 @@ phase, end the phase as failed and say so in the comment.
   {"op": "issue.move", "id": "<issue>", "from": "in_progress", "to": "review"}
 ]}
 ```
+
+**Review with changes:** when your verdict as reviewer is that the work needs changes, the
+batch uses the start prompt's `on changes` instead: `backstube.phase` to the phase named there,
+`backstube.status` from `running` to `done`, and `issue.move` to `in_progress`. Put the changes
+you ask for in the comment. Do not write `backstube.round`; the Backstube counts the rounds.
 
 Use the full issue ID in a batch, never a short one. After the batch the session ends.
 

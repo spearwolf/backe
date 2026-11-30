@@ -272,6 +272,8 @@ describe('start_phase', () => {
     expect(spec?.env.BACKE_USER).toBe('bs-w1');
     expect(spec).toMatchObject({ run: run?.id, issue: id, phase: 'run', harness: 'fake' });
     expect(spec?.prompt).toContain(`Issue \`${id}\``);
+    // Die Übergänge kommen aus dem Workflow (`backstube.md §2.8`).
+    expect(spec?.prompt).toMatch(/phase `run`, next phase \S+, state after \S+\./);
     const props = (await seen('backstube', id)).props;
     expect(props).toMatchObject({
       'backstube.status': 'running',

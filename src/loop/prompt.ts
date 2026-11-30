@@ -1,13 +1,48 @@
 /**
  * Start-Prompt einer Worker-Session nach `backstube.md §2.8`. Fest englisch und unabhängig von der
- * Host-Locale, wie die Ausgaben von `backe mcp`; der Vertrag steckt im Skill.
+ * Host-Locale, wie die Ausgaben von `backe mcp`; der Vertrag steckt im Skill. Die Übergänge der
+ * Phase stehen im Prompt, weil der Worker die Workflows der Host-Config nicht sieht.
  */
-export function startPrompt(i: {
-  issue: string;
-  workflow: string;
-  phase: string;
-  skills: string[];
-}): string {
-  const skills = i.skills.length > 0 ? i.skills.map((s) => `\`${s}\``).join(', ') : 'none';
-  return `Backstube worker. Issue \`${i.issue}\`, workflow \`${i.workflow}\`, phase \`${i.phase}\`. Skills for this phase: ${skills}. Load the skill \`backstube-worker\`.`;
+import type { WorkflowDef } from './config.ts';
+import { nextPhase, previousPhase } from './workflows.ts';
+
+/** Was der Worker im Abschluss-Batch schreibt: nächste Phase, State danach, Rücksprung nach »changes«. */
+export type PhaseTransitions = {
+  /** Folgephase im Workflow; `undefined` nach der letzten Phase. */
+  next: string | undefined;
+  /** `state_after` der Phase; `undefined` heißt: der State bleibt. */
+  stateAfter: string | undefined;
+  /** Nur bei `role: reviewer` mit Vorgänger: die Phase, in die »changes« zurückführt. */
+  onChanges?: string;
+};
+
+/** Übergänge der Phase `phase` in `wf` (`backstube.md §2.5.1`, §2.5.2). */
+export function phaseTransitions(wf: WorkflowDef, phase: string): PhaseTransitions {
+  const def = wf.phases.find((p) => p.name === phase);
+  const back = def?.role === 'reviewer' ? previousPhase(wf, phase)?.name : undefined;
+  return {
+    next: nextPhase(wf, phase)?.name,
+    stateAfter: def?.state_after,
+    ...(back === undefined ? {} : { onChanges: back }),
+  };
+}
+
+const code = (s: string) => `\`${s}\``;
+
+export function startPrompt(
+  i: {
+    issue: string;
+    workflow: string;
+    phase: string;
+    skills: string[];
+  } & PhaseTransitions,
+): string {
+  const skills = i.skills.length > 0 ? i.skills.map(code).join(', ') : 'none';
+  const next = i.next === undefined ? 'none' : code(i.next);
+  const state = i.stateAfter === undefined ? 'unchanged' : code(i.stateAfter);
+  const changes =
+    i.onChanges === undefined
+      ? ''
+      : `, on changes: phase ${code(i.onChanges)}, state ${code('in_progress')}`;
+  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}${changes}. Skills for this phase: ${skills}. Load the skill ${code('backstube-worker')}.`;
 }

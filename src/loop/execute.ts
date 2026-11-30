@@ -46,7 +46,7 @@ import {
 import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, Skipped } from './journal.ts';
 import type { LoopPaths } from './paths.ts';
-import { startPrompt } from './prompt.ts';
+import { phaseTransitions, startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
 import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
@@ -544,6 +544,7 @@ async function startPhase(
         workflow: s.plan.workflow,
         phase,
         skills: s.plan.phase.skills,
+        ...phaseTransitions(workflow, phase),
       }),
       cwd: prepared.cwd,
       addDirs: prepared.addDirs,
