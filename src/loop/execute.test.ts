@@ -363,6 +363,36 @@ describe('start_phase', () => {
     });
   });
 
+  test('a failing sync of the slot after a successful push spawns nothing; the run waits for 2.8', async () => {
+    const id = await heldIssue();
+    const d = deps();
+    const actions = await plan(d);
+    // Nur die Arbeitskopie des Slots ist nicht erreichbar; `publishStart` fragt sie als Letztes an.
+    const slotDown = deps({
+      as: async (role) => {
+        if (role === 'bs-w1') throw new BackeError('unexpected', 'slot offline');
+        return f.as(role);
+      },
+    });
+
+    await runAll(actions, slotDown);
+
+    expect(f.runtime.spawned).toEqual([]);
+    const failed = journal().filter((e) => e.action === 'start_phase');
+    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
+    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
+      error: { code: 'unexpected', message: 'slot offline' },
+    });
+    const [orphan] = listRuns(f.db);
+    expect(orphan).toMatchObject({ status: 'running', handle: null });
+    // Der Push davor ging durch: `backstube` sieht den Start, ohne Fehlversuch.
+    expect(backstubeView(await seen('backstube', id))).toMatchObject({
+      status: 'running',
+      attempts: 0,
+      session: orphan?.id,
+    });
+  });
+
   test('start props dropped by a replay conflict spawn nothing; the run waits for 2.8', async () => {
     const id = await heldIssue();
     const d = deps();

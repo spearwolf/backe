@@ -127,18 +127,21 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * `backe loop tick` (`backstube.md §2.13`): genau ein Durchlauf, danach warten, bis jede Session
- * dieser Instanz geendet hat, längstens bis `started_at + limits.phase_timeout_min` ihres Runs.
- * Ist diese Grenze für eine Session erreicht oder bricht `signal` ab, stoppt die Engine wie sonst
- * und beendet, was noch läuft. Sonst endete mit dem Prozess auch die Session, die der Durchlauf
- * gerade gestartet hat, und ein Cron-Aufruf startete sie jedes Mal neu (Regel 2.8). Während des
- * Wartens läuft kein weiterer Tick: Die beendeten Runs schließt der nächste `tick` oder `run`.
+ * dieser Instanz geendet hat. Sonst endete mit dem Prozess auch die Session, die der Durchlauf
+ * gerade gestartet hat, und ein Cron-Aufruf startete sie jedes Mal neu (Regel 2.8, ohne
+ * Fehlversuch). Erreicht eine Session `started_at + limits.phase_timeout_min`, folgt genau dann
+ * ein weiterer Tick: Regel 2.7 bucht den Timeout und beendet genau diese Session, die übrigen
+ * laufen weiter. Sonst läuft während des Wartens kein Tick; die beendeten Runs schließt der
+ * nächste `tick` oder `run`. `onPass` bekommt das Ergebnis des Durchlaufs vor dem Warten. Bricht
+ * `signal` ab, stoppt die Engine wie sonst und beendet, was noch läuft.
  */
 export async function tickOnce(
   engine: Engine,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; onPass?: (result: TickResult) => void } = {},
 ): Promise<TickResult> {
   try {
     const result = await engine.tick();
+    opts.onPass?.(result);
     await awaitSessions(engine, opts.signal);
     return result;
   } finally {
@@ -146,10 +149,33 @@ export async function tickOnce(
   }
 }
 
-/** Wartet auf das Ende der eigenen Sessions laufender Runs; Ereignisse statt Abfragen. */
+/** Eigene Sessions laufender Runs, die noch leben, samt Frist nach `limits.phase_timeout_min`. */
+async function liveSessions(
+  engine: Engine,
+  ended: Set<string>,
+): Promise<{ handle: string; deadline: number }[]> {
+  const { deps } = engine;
+  const own = new Set(
+    (await Promise.all(Object.values(deps.runtimes).map((r) => r?.list() ?? []))).flat(),
+  );
+  const limitMs = deps.cfg.limits.phase_timeout_min * 60_000;
+  return listRuns(deps.db, { status: ['running'] }).flatMap((run) =>
+    run.handle !== null && own.has(run.handle) && !ended.has(run.handle)
+      ? [{ handle: run.handle, deadline: Date.parse(run.started_at) + limitMs }]
+      : [],
+  );
+}
+
+/**
+ * Wartet auf das Ende der eigenen Sessions; Ereignisse statt Abfragen. Ist eine Frist erreicht,
+ * tickt es einmal (Regel 2.7) und wartet auf die übrigen, auch auf Sessions, die dieser Tick
+ * startet: Jede hat ihre eigene Frist. Lebt eine Session nach dem Tick zu ihrer Frist noch (eine
+ * Phase, die Regel 2.7 nicht beendet), endet das Warten, und `stop` beendet den Rest.
+ */
 async function awaitSessions(engine: Engine, signal: AbortSignal | undefined): Promise<void> {
   const { deps } = engine;
   const ended = new Set<string>();
+  const ticked = new Set<string>();
   let wake: (() => void) | undefined;
   // Vor `list()` angemeldet: Ein Ende dazwischen ginge sonst verloren.
   const off = engine.onExit((handle) => {
@@ -157,21 +183,19 @@ async function awaitSessions(engine: Engine, signal: AbortSignal | undefined): P
     wake?.();
   });
   try {
-    const own = new Set(
-      (await Promise.all(Object.values(deps.runtimes).map((r) => r?.list() ?? []))).flat(),
-    );
-    const limitMs = deps.cfg.limits.phase_timeout_min * 60_000;
-    const waiting = listRuns(deps.db, { status: ['running'] }).flatMap((run) =>
-      run.handle !== null && own.has(run.handle)
-        ? [{ handle: run.handle, deadline: Date.parse(run.started_at) + limitMs }]
-        : [],
-    );
     for (;;) {
-      const open = waiting.filter((w) => !ended.has(w.handle));
-      if (open.length === 0 || signal?.aborted === true) return;
+      if (signal?.aborted === true) return;
+      const open = await liveSessions(engine, ended);
+      if (open.length === 0) return;
       const now = deps.now().getTime();
-      const next = Math.min(...open.map((w) => w.deadline));
-      if (next <= now) return;
+      const due = open.filter((s) => s.deadline <= now);
+      if (due.length > 0) {
+        if (due.some((s) => ticked.has(s.handle))) return;
+        for (const s of due) ticked.add(s.handle);
+        await engine.tick();
+        continue;
+      }
+      const next = Math.min(...open.map((s) => s.deadline));
       await new Promise<void>((resolve) => {
         const timer = setTimeout(done, Math.min(next - now, MAX_TIMER_MS));
         signal?.addEventListener('abort', done);

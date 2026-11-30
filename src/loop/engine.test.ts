@@ -31,9 +31,12 @@ const advance = (ms: number) => {
   clock += ms;
 };
 
-async function fixture(script?: (spec: SpawnSpec) => FakeStep): Promise<void> {
+async function fixture(
+  script?: (spec: SpawnSpec) => FakeStep,
+  slots: string[] = ['bs-w1'],
+): Promise<void> {
   f = await loopFixture({
-    slots: ['bs-w1'],
+    slots,
     script: script ?? (() => ({ kind: 'hang' })),
   });
 }
@@ -357,14 +360,21 @@ describe('tickOnce (backe loop tick)', () => {
     await heldIssue();
     const engine = await start();
     let returned = false;
-    const done = tickOnce(engine).then((r) => {
+    let passed: (r: TickResult) => void = () => {};
+    const pass = new Promise<TickResult>((resolve) => {
+      passed = resolve;
+    });
+    const done = tickOnce(engine, { onPass: passed }).then((r) => {
       returned = true;
       return r;
     });
     await started;
+    // `onPass` kommt vor dem Warten; die Session lebt noch, `tickOnce` wartet.
+    expect((await pass).actions).toHaveLength(1);
     expect(returned).toBe(false);
     release();
     const result = await done;
+    expect(result).toBe(await pass);
     expect(result.actions.map((a) => [a.rule, a.kind])).toEqual([['3.1', 'start_phase']]);
     // Ohne Warten hätte `stop` die lebende Session beendet.
     expect(f.runtime.killed).toEqual([]);
@@ -372,18 +382,89 @@ describe('tickOnce (backe loop tick)', () => {
     expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
   });
 
-  test('past phase_timeout_min since started_at it stops at once and kills the session', async () => {
+  test('at the deadline of one session it ticks once: 2.7 stalls only that one, the younger runs to its end', async () => {
+    const limitMs = f.cfg.limits.phase_timeout_min * 60_000;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const order: string[] = [];
+    // Jeder Run trägt die Zeit vor seinem Spawn: Der erste startet um T0, der zweite eine Stunde
+    // später. Nach dem zweiten Spawn ist die Frist des ersten um, die des zweiten nicht.
+    await fixture(
+      (spec) => {
+        order.push(spec.issue);
+        if (order.length === 1) {
+          advance(60 * 60_000);
+          return { kind: 'hang' };
+        }
+        advance(limitMs - 60 * 60_000 + 60_000);
+        return { kind: 'finish', write: () => gate };
+      },
+      ['bs-w1', 'bs-w2'],
+    );
+    await heldIssue();
+    await f.issue({
+      title: 'held 2',
+      assignee: 'bs-w2',
+      state: 'in_progress',
+      props: [TASK],
+    });
+    await syncNow(await f.b.context(), noSpawn);
+    // Endet die überfällige Session, endet danach auch die jüngere: Sonst wartete der Test
+    // bis zu ihrer Frist.
+    const off = f.runtime.onExit(() => release());
+    const engine = await start();
+    const pass = await tickOnce(engine);
+    off();
+
+    expect(pass.actions.map((a) => [a.rule, a.kind])).toEqual([
+      ['3.1', 'start_phase'],
+      ['3.1', 'start_phase'],
+    ]);
+    const [old = '', young = ''] = order;
+    const runs = listRuns(f.db);
+    const oldRun = runs.find((r) => r.issue_id === old);
+    const youngRun = runs.find((r) => r.issue_id === young);
+    expect(f.runtime.killed).toEqual([oldRun?.handle]);
+    expect([oldRun?.status, youngRun?.status]).toEqual(['stalled', 'running']);
+    expect(
+      readJournal(f.db, { limit: 100 })
+        .events.filter((e) => e.action === 'stall' && e.status === 'succeeded')
+        .map((e) => [e.rule, e.issue_id]),
+    ).toEqual([['2.7', old]]);
+    expect(backstubeView(await seen('backstube', old))).toMatchObject({
+      status: 'stalled',
+      attempts: 1,
+    });
+  });
+
+  test('a session the tick at its deadline cannot end ends the wait; stop kills it', async () => {
     await fixture(() => {
-      // Der Run trägt die Zeit vor dem Spawn; danach liegt die Grenze schon zurück.
       advance(f.cfg.limits.phase_timeout_min * 60_000 + 1);
       return { kind: 'hang' };
     });
     await heldIssue();
-    const engine = await start();
+    // Der Kill von Regel 2.7 scheitert, der Run bleibt `running`; erst der Kill von `stop` wirkt.
+    // Ohne die Sperre tickte `tickOnce` zur selben Frist immer wieder.
+    let kills = 0;
+    const runtime: HarnessRuntime = {
+      spawn: (spec) => f.runtime.spawn(spec),
+      alive: (handle) => f.runtime.alive(handle),
+      kill: async (handle) => {
+        if (kills++ === 0) throw new BackeError('unexpected', 'kill failed');
+        await f.runtime.kill(handle);
+      },
+      link: (handle) => f.runtime.link(handle),
+      list: () => f.runtime.list(),
+      onExit: (listener) => f.runtime.onExit(listener),
+    };
+    const engine = await start({ runtimes: { acp: runtime } });
     await tickOnce(engine);
     const [run] = listRuns(f.db);
-    expect(f.runtime.killed).toEqual([run?.handle]);
     expect(run?.status).toBe('running');
+    expect(f.runtime.killed).toEqual([run?.handle]);
+    expect(kills).toBe(2);
   });
 
   test('an aborted signal stops without waiting and kills the session', async () => {

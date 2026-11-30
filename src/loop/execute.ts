@@ -473,14 +473,14 @@ async function prepareCounted(
 
 /**
  * Startet eine Phase: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Run-Zeile ohne Handle,
- * Props als `backstube`, gepusht und in die Arbeitskopie von `s.slot` geholt (`publishStart`), Env,
- * MCP-Server und Allowlist (`session.ts`), `spawn`, Handle.
+ * Props als `backstube`, gepusht und in die Arbeitskopie von `s.slot` geholt (`publishStart`),
+ * Env, MCP-Server und Allowlist (`session.ts`), `spawn`, Handle.
  * `s.slot` ist die Identität der Session; das Modell der Phase geht nicht mit.
  * Den Harness hält `runs.harness` fest, nicht `backstube.harness`: Die setzt nur der Mensch, und
  * `resolveStart` liest sie zuerst, sie hielte sonst jede spätere Phase fest (`backstube.md §2.4`).
- * Scheitert der Backlog-Write, schließt der Run als `failed`; scheitert der Push, bleibt er ohne
- * Handle für Regel 2.8, ebenso wenn der Sync des Slots scheitert; scheitert `spawn`, schließt er als `failed`, und der Fehlversuch wird
- * gebucht. Ein ersetzter Run schließt erst nach dem neuen `insertRun`: Bräche es dazwischen ab,
+ * Scheitert der Backlog-Write, schließt der Run als `failed`; scheitert der Push oder danach der
+ * Sync des Slots, bleibt er ohne Handle für Regel 2.8; scheitert `spawn`, schließt er als
+ * `failed`, und der Fehlversuch wird gebucht. Ein ersetzter Run schließt erst nach dem neuen `insertRun`: Bräche es dazwischen ab,
  * sähe Regel 2.3 `running` ohne laufenden Run und buchte einen Fehlversuch, den es nicht gab.
  */
 async function startPhase(

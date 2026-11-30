@@ -544,9 +544,11 @@ export function loopCommands(program: Command, rt: Runtime): void {
         const { startEngine, engineRuntimes, tickOnce } = await loadLoop();
         const { input } = await engineInput(env);
         const engine = await startEngine({ ...input, ...(await engineRuntimes(input)) });
-        // Wartet auf das Ende der eben gestarteten Sessions; Ctrl-C beendet sie wie bisher.
-        const result = await withAbort((signal) => tickOnce(engine, { signal }));
-        actionsOut(env, result.actions);
+        // Die Aktionen stehen vor dem Warten auf die Sessions in der Ausgabe, auch wenn Cron
+        // `tick` danach abbricht; Ctrl-C beendet die Sessions wie bisher.
+        await withAbort((signal) =>
+          tickOnce(engine, { signal, onPass: (r) => actionsOut(env, r.actions) }),
+        );
       },
       { statusLine: () => false },
     ),
