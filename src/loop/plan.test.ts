@@ -139,7 +139,11 @@ describe('2.2 phase ended', () => {
   test.each(['done', 'failed', 'waiting'] as const)(
     'status %s with a live session → kill',
     (st) => {
-      const i = held(A, { status: st, phase: 'build' });
+      const i = held(
+        A,
+        { status: st, phase: 'build' },
+        st === 'waiting' ? { state: 'blocked' } : {},
+      );
       const r = run(A);
       expect(forIssue(plan(snapshot({ issues: [i], runs: [r] })), A)).toEqual([
         {
@@ -158,7 +162,11 @@ describe('2.2 phase ended', () => {
   test.each(['done', 'failed', 'waiting'] as const)(
     'status %s with a dead run still on running → close_run',
     (st) => {
-      const i = held(A, { status: st, phase: 'build', attempts: 0 });
+      const i = held(
+        A,
+        { status: st, phase: 'build', attempts: 0 },
+        st === 'waiting' ? { state: 'blocked' } : {},
+      );
       const r = run(A);
       expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
         {
@@ -498,7 +506,14 @@ describe('2.5 unblocked', () => {
       blockers: [issue('bck-0000x', { state: 'done' })],
     });
     expect(forIssue(plan(s), A)).toEqual([
-      { rule: '2.5', kind: 'resume', issue: A, resetAttempts: false, resetRound: false },
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: A,
+        resetAttempts: false,
+        resetRound: false,
+        clearWaiting: false,
+      },
     ]);
   });
 
@@ -532,6 +547,66 @@ describe('2.5 unblocked', () => {
       blockers: [issue('bck-0000x', { state: 'cancelled', creator: 'backstube' })],
     });
     expect(forIssue(plan(s), A)).toMatchObject([{ kind: 'resume', resetAttempts: false }]);
+  });
+
+  test('blocked waiting issue with an open decision gets nothing', () => {
+    const s = snapshot({
+      issues: [blocked({ status: 'waiting', phase: 'build' })],
+      blockers: [issue('bck-0000x', { state: 'todo', creator: 'backstube' })],
+    });
+    expect(forIssue(plan(s), A)).toEqual([]);
+  });
+
+  test('unblockable waiting issue is resumed with clearWaiting', () => {
+    const s = snapshot({
+      issues: [blocked({ status: 'waiting', phase: 'build' })],
+      unblockable: [A],
+      blockers: [issue('bck-0000x', { state: 'done', creator: 'backstube' })],
+    });
+    expect(forIssue(plan(s), A)).toEqual([
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: A,
+        resetAttempts: true,
+        resetRound: false,
+        clearWaiting: true,
+      },
+    ]);
+  });
+
+  test('after resume without status the same phase starts in the same slot without resetAttempts', () => {
+    const i = held(A, { phase: 'build' });
+    const r = run(A, { phase: 'build', status: 'waiting', handle: 'h' });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_phase',
+        slot: 'bs-w1',
+        plan: { phase: { name: 'build' } },
+        resetAttempts: false,
+        bumpRound: false,
+      },
+    ]);
+  });
+
+  test('waiting on an issue that is not blocked closes the run as failed and books an attempt', () => {
+    const i = held(A, { status: 'waiting', phase: 'build', attempts: 0 });
+    const r = run(A);
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r] })), A)).toMatchObject([
+      { rule: '2.2', kind: 'kill', runStatus: 'failed', attempts: 1, failWaiting: true },
+    ]);
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toMatchObject([
+      { rule: '2.2', kind: 'close_run', runStatus: 'failed', attempts: 1, failWaiting: true },
+    ]);
+  });
+
+  test('waiting on a blocked issue closes the run as waiting without a failure', () => {
+    const i = held(A, { status: 'waiting', phase: 'build' }, { state: 'blocked' });
+    const r = run(A);
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+      { rule: '2.2', kind: 'close_run', issue: A, run: r.id, runStatus: 'waiting' },
+    ]);
   });
 
   test('a slot-assigned issue outside every order is resumed', () => {
@@ -804,6 +879,18 @@ describe('3.2 claim', () => {
   test('a slot whose issue is being resumed claims nothing', () => {
     const i = issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: ['bck-0000x'] });
     const actions = plan(snapshot({ issues: [i], unblockable: [A] }));
+    expect(claims(actions).map((c) => c.kind === 'claim' && c.slot)).toEqual(['bs-w2']);
+  });
+
+  test('the resumed slot is not claimed for new work in the same tick', () => {
+    const i = issue(A, {
+      state: 'blocked',
+      assignee: 'bs-w1',
+      blocked_by: ['bck-0000x'],
+      bs: { status: 'waiting', phase: 'build' },
+    });
+    const actions = plan(snapshot({ issues: [i], unblockable: [A] }));
+    expect(kinds(forIssue(actions, A))).toEqual(['resume']);
     expect(claims(actions).map((c) => c.kind === 'claim' && c.slot)).toEqual(['bs-w2']);
   });
 
@@ -1591,7 +1678,14 @@ describe('2.4 and 3.1 circuit breaker (backstube.md §2.7.4)', () => {
         ]),
       };
       expect(forIssue(plan(answered), A)).toEqual([
-        { rule: '2.5', kind: 'resume', issue: A, resetAttempts: true, resetRound: true },
+        {
+          rule: '2.5',
+          kind: 'resume',
+          issue: A,
+          resetAttempts: true,
+          resetRound: true,
+          clearWaiting: false,
+        },
       ]);
     },
   );

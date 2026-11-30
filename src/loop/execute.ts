@@ -33,6 +33,7 @@ import {
   checkExpect,
   editProps,
   hold,
+  type Props,
   readIssue,
   type Target,
   writeIssue,
@@ -435,7 +436,10 @@ async function startIntegrate(
   return 'held' in r ? r : { ...r, feedback: name };
 }
 
-/** Fortsetzen (Regel 2.5); nach einer beantworteten Eskalation mit den Zählern im selben Batch. */
+/**
+ * Fortsetzen (Regel 2.5); nach einer beantworteten Eskalation mit den Zählern im selben Batch, bei
+ * `waiting` mit dem Entfernen von `backstube.status`.
+ */
 async function resume(
   a: Extract<Action, { kind: 'resume' }>,
   deps: EngineDeps,
@@ -447,6 +451,7 @@ async function resume(
       ...editProps(issue, {
         ...(a.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(a.resetRound ? { 'backstube.round': 0 } : {}),
+        ...(a.clearWaiting ? { 'backstube.status': null } : {}),
       }),
     ];
   });
@@ -587,11 +592,15 @@ function closeReplaced(deps: EngineDeps, run: string): void {
 
 async function closeAndBook(
   deps: EngineDeps,
-  a: Target & { run: string; attempts?: number },
+  a: Target & { run: string; attempts?: number; failWaiting?: true },
   status: RunStatus,
 ): Promise<undefined> {
   closeRun(deps, a.run, status);
-  if (a.attempts !== undefined) await writeProps(deps, a, { 'backstube.attempts': a.attempts });
+  const props: Props = {
+    ...(a.attempts === undefined ? {} : { 'backstube.attempts': a.attempts }),
+    ...(a.failWaiting === true ? { 'backstube.status': 'failed' } : {}),
+  };
+  if (Object.keys(props).length > 0) await writeProps(deps, a, props);
   return undefined;
 }
 

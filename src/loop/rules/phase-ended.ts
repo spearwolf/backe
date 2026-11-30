@@ -6,7 +6,8 @@ import { lastRun } from './shared.ts';
  * Regel 2.2 aus `backstube.md §2.9.3`: Phase beendet. Steht `backstube.status` auf `done`,
  * `failed` oder `waiting`, wird jeder Run auf `running` mit diesem Status geschlossen: eine noch
  * lebende Session per `kill`, ein toter Run per `close_run`. Geht 2.8 voraus, damit ein Run einer
- * früheren Instanz, dessen Phase schon abgeschlossen ist, nicht neu startet. Bei `failed` bucht
+ * früheren Instanz, dessen Phase schon abgeschlossen ist, nicht neu startet. `waiting` auf einem
+ * Issue, das nicht `blocked` ist, ist ein Fehlversuch (`failWaiting`, Status `failed`). Bei `failed` bucht
  * die Aktion für den jüngsten Run den Fehlversuch (`attempts + 1`); Regel 2.4 sieht ihn im selben
  * Tick. Ein Run ohne Handle ist nie gestartet (Absturz zwischen Run-Zeile und Backlog-Write): Sein
  * `failed` stammt vom vorigen Run, der schon gebucht ist, darum schließt er ohne Fehlversuch.
@@ -20,11 +21,22 @@ export const phaseEnded: Rule = (s, p) => {
     const view = backstubeView(issue);
     const status = view.status;
     if (status !== 'done' && status !== 'failed' && status !== 'waiting') continue;
+    // `waiting` gilt nur auf `blocked`; sonst fehlt die Antwort, die es auflöst: Fehlversuch.
+    const failWaiting = status === 'waiting' && issue.state !== 'blocked';
+    const runStatus = failWaiting ? 'failed' : status;
     const booked =
-      status === 'failed' && r.handle !== null && lastRun(s, r.issue_id)?.id === r.id
+      (status === 'failed' || failWaiting) &&
+      r.handle !== null &&
+      lastRun(s, r.issue_id)?.id === r.id
         ? { attempts: view.attempts + 1 }
         : {};
-    const base = { rule: '2.2', issue: r.issue_id, run: r.id, runStatus: status } as const;
+    const base = {
+      rule: '2.2',
+      issue: r.issue_id,
+      run: r.id,
+      runStatus,
+      ...(failWaiting ? { failWaiting: true as const } : {}),
+    } as const;
     out.push(
       r.handle !== null && s.live.has(r.id)
         ? { ...base, kind: 'kill', handle: r.handle, ...booked }

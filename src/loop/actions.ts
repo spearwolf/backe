@@ -63,8 +63,18 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       runStatus: RunStatus;
       /** Neuer Stand von `backstube.attempts`, wenn der Run gescheitert ist. */
       attempts?: number;
+      /** Regel 2.2: `waiting` auf einem Issue, das nicht `blocked` ist; schreibt `backstube.status: failed`. */
+      failWaiting?: true;
     }
-  | { kind: 'close_run'; issue: string; run: string; runStatus: RunStatus; attempts?: number }
+  | {
+      kind: 'close_run';
+      issue: string;
+      run: string;
+      runStatus: RunStatus;
+      attempts?: number;
+      /** Wie bei `kill`. */
+      failWaiting?: true;
+    }
   | { kind: 'book_crash'; issue: string; run?: string; attempts: number }
   | { kind: 'sync_slot'; issue: string; slot: string }
   | {
@@ -80,7 +90,14 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       /** Auftrag der Meldung `escalated` (`backstube.md §2.3.4`), falls das Issue in einem Umfang liegt. */
       order?: number;
     }
-  | { kind: 'resume'; issue: string; resetAttempts: boolean; resetRound: boolean }
+  | {
+      kind: 'resume';
+      issue: string;
+      resetAttempts: boolean;
+      resetRound: boolean;
+      /** `backstube.status` stand auf `waiting`: derselbe Batch entfernt es (`backstube.md §2.9.3` Punkt 2.5). */
+      clearWaiting: boolean;
+    }
   | {
       kind: 'stall';
       issue: string;

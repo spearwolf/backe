@@ -43,7 +43,11 @@ function afterBooking(e: Expect, a: Action): Expect {
       return { ...e, status: 'stalled', attempts: a.attempts };
     case 'kill':
     case 'close_run':
-      return a.attempts === undefined ? e : { ...e, attempts: a.attempts };
+      return {
+        ...e,
+        ...(a.attempts === undefined ? {} : { attempts: a.attempts }),
+        ...(a.failWaiting === true ? { status: 'failed' as const } : {}),
+      };
     // Folgt im selben Tick keine Aktion desselben Issues (Regeln überspringen `touched`), oder
     // sie bucht nichts, das eine spätere Aktion vorfände.
     case 'sync_slot':

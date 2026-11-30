@@ -1603,7 +1603,14 @@ describe('resume', () => {
     await syncNow(await f.as('backstube'), noSpawn);
 
     await executeAction(
-      { rule: '2.5', kind: 'resume', issue: id, resetAttempts: false, resetRound: false },
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: false,
+        resetRound: false,
+        clearWaiting: false,
+      },
       deps(),
     );
 
@@ -1617,13 +1624,73 @@ describe('resume', () => {
     await syncNow(await f.as('backstube'), noSpawn);
 
     await executeAction(
-      { rule: '2.5', kind: 'resume', issue: id, resetAttempts: true, resetRound: true },
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: true,
+        resetRound: true,
+        clearWaiting: false,
+      },
       deps(),
     );
 
     const issue = await seen('backstube', id);
     expect(issue.state).toBe('in_progress');
     expect(issue.props).toMatchObject({ 'backstube.attempts': 0, 'backstube.round': 0 });
+  });
+});
+
+describe('resume after waiting', () => {
+  test('resume with clearWaiting removes backstube.status in the resume batch', async () => {
+    const owner = await f.b.context();
+    const blocker = await f.issue({ title: 'decision' });
+    const id = await heldIssue(['backstube.status=waiting', 'backstube.phase=build']);
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [blocker] });
+    await moveIssue(owner, blocker, { to: 'done', force: true });
+    await syncNow(owner, noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction(
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: true,
+        resetRound: false,
+        clearWaiting: true,
+      },
+      deps(),
+    );
+
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('in_progress');
+    expect(backstubeView(issue).status).toBeUndefined();
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build' });
+  });
+
+  test('close_run with failWaiting writes status failed and attempts', async () => {
+    const id = await heldIssue(['backstube.status=waiting', 'backstube.phase=build']);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const r = runRow(id, { handle: 'gone' });
+
+    await executeAction(
+      {
+        rule: '2.2',
+        kind: 'close_run',
+        issue: id,
+        run: r.id,
+        runStatus: 'failed',
+        attempts: 1,
+        failWaiting: true,
+      },
+      deps(),
+    );
+
+    expect(runOf(r.id)).toMatchObject({ status: 'failed' });
+    const view = backstubeView(await seen('backstube', id));
+    expect(view.status).toBe('failed');
+    expect(view.attempts).toBe(1);
   });
 });
 
