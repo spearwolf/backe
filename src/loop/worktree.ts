@@ -4,6 +4,7 @@ import { BackeError } from '../core/errors.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { git } from '../git/exec.ts';
 import { gitRemotes } from '../git/query.ts';
+import { FETCH_TIMEOUT_MS } from '../services/sync.ts';
 import { m } from './worktree.messages.ts';
 
 /**
@@ -49,7 +50,12 @@ export async function resolveBase(
   const ref = `refs/remotes/${remote}/${repo.defaultRef}`;
   // Explizite Refspec statt der konfigurierten: ein verengtes oder fehlendes `remote.<name>.fetch`
   // ließe die Basis sonst veraltet stehen.
-  await git(['fetch', remote, `+refs/heads/${repo.defaultRef}:${ref}`], { cwd: clone });
+  // Mit Frist wie der Sync: Ein Remote, der nicht antwortet, hielte sonst einen Merge-Job ewig auf
+  // `running` und den Semaphor belegt (`backstube.md §2.6.3`, Schritt 1).
+  await git(['fetch', remote, `+refs/heads/${repo.defaultRef}:${ref}`], {
+    cwd: clone,
+    timeoutMs: FETCH_TIMEOUT_MS,
+  });
   return { ref, remote };
 }
 

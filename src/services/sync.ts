@@ -95,8 +95,9 @@ export const foregroundLock = (lock: LockOptions | undefined): LockOptions => ({
 
 const MAX_ROUNDS = 5;
 const BACKOFF_MS = 200;
-const FETCH_TIMEOUT_MS = 60_000;
-const PUSH_TIMEOUT_MS = 120_000;
+/** Frist eines Fetches bzw. Pushes gegen den Remote; auch die Merge-Queue der Backstube nutzt sie. */
+export const FETCH_TIMEOUT_MS = 60_000;
+export const PUSH_TIMEOUT_MS = 120_000;
 
 /** Ein Git-Aufruf ist mit einem Exit-Code gescheitert und hat dabei `pattern` auf stderr gemeldet. */
 function stderrMatches(err: unknown, pattern: RegExp): boolean {

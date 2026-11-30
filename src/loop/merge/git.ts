@@ -1,5 +1,6 @@
 import { BackeError } from '../../core/errors.ts';
 import { git } from '../../git/exec.ts';
+import { PUSH_TIMEOUT_MS } from '../../services/sync.ts';
 import { type Base, registeredWorktrees } from '../worktree.ts';
 import { m } from './git.messages.ts';
 
@@ -239,9 +240,12 @@ export async function publish(i: {
       details: { exitCode: r.exitCode, stderr: r.stderr },
     });
   }
+  // Mit Frist wie der Sync; ein Push, der trotz Timeout ankam, findet die Wiederaufnahme über den
+  // Trailer (Schritt 1).
   const r = await git(['push', '-q', remote, `${i.newSha}:${ref}`], {
     cwd: i.clone,
     okExitCodes: [1, 128],
+    timeoutMs: PUSH_TIMEOUT_MS,
   });
   if (r.exitCode === 0) return 'published';
   if (PUSH_REJECTED.test(r.stderr)) return 'rejected';
