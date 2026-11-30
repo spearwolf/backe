@@ -13,9 +13,10 @@ import {
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { type MergeJobRow, type MergeJobStatus, OPEN_JOB, type RunRow } from './db/tables.ts';
+import type { MergeJobRow, MergeJobStatus, RunRow } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { planTick } from './plan.ts';
+import { hasOpenMergeJob } from './rules/shared.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 import { resolveStart, resolveWorkflows } from './workflows.ts';
 
@@ -115,10 +116,9 @@ describe('planTick properties', () => {
           const start = resolveStart(issue, order, cfg, resolveWorkflows(cfg));
           const reviewer = !('hold' in start) && start.phase.role === 'reviewer';
           if (occ.has(reviewer ? cfg.reviewer : (issue.assignee as string))) continue;
-          // Ein offener Merge-Job läuft für das Issue; die Merge-Queue ist am Zug.
-          if (snapshot.mergeJobs.some((j) => j.issue_id === id && OPEN_JOB.includes(j.status))) {
-            continue;
-          }
+          // Ein offener Merge-Job läuft für das Issue; die Merge-Queue ist am Zug. Offen ist auch
+          // ein Job, dessen Strang noch aktiv ist, obwohl sein Status schon ein Endstand ist.
+          if (hasOpenMergeJob(snapshot, id)) continue;
           expect(actions.some((a) => 'issue' in a && a.issue === id)).toBe(true);
         }
       }),
