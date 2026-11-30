@@ -16,7 +16,7 @@ import { linkIssue, unlinkIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
 import { type LoopConfig, LoopConfigSchema, type WorkflowDef } from './config.ts';
-import { loopWorkdirs, type Prepared } from './workdirs.ts';
+import { errnoText, loopWorkdirs, type Prepared } from './workdirs.ts';
 import { BUILTIN_WORKFLOWS } from './workflows.ts';
 
 const ID = {
@@ -574,4 +574,13 @@ describe('traces', () => {
     const t = await workdirs(config({ repos: {} })).traces();
     expect(t).toEqual({ dirs: new Set(), branches: new Set() });
   });
+});
+
+test.each<[string, unknown, string]>([
+  ['code', Object.assign(new Error('nope'), { code: 'EACCES' }), 'EACCES'],
+  ['message without code', new Error('broken pipe'), 'broken pipe'],
+  ['anything else', 42, '42'],
+  ['undefined', undefined, 'undefined'],
+])('errnoText: %s', (_n, error, text) => {
+  expect(errnoText(error)).toBe(text);
 });

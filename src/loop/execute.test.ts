@@ -14,6 +14,7 @@ import {
   insertOrder,
   insertRun,
   kvGet,
+  kvSet,
   listMergeJobs,
   listRuns,
   type RunRow,
@@ -156,6 +157,7 @@ describe('start_phase', () => {
     expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toEqual({
       count: 1,
       first: T1,
+      last: T1,
     });
     await runAll(await plan(d), d);
 
@@ -178,6 +180,7 @@ describe('start_phase', () => {
     expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toEqual({
       count: 3,
       first: T1,
+      last: new Date(Date.parse(T1) + 100).toISOString(),
     });
   });
 
@@ -198,6 +201,36 @@ describe('start_phase', () => {
       'Preparing the working directory failed 2 times in a row; last error: git fetch failed',
     );
     expect(kvGet(f.db, `prepare_failures:${id}:run`)).toBeUndefined();
+  });
+
+  test('a long gap between two failures starts a new streak instead of holding', async () => {
+    const id = await heldIssue();
+    const clock = { now: Date.parse(T1) };
+    const d = flaky([true, true], clock);
+    await runAll(await plan(d), d);
+    // Rechner zu, Backstube gestoppt: Der nächste Fehler kommt Stunden später.
+    clock.now += 5 * 3_600_000;
+    await runAll(await plan(d), d);
+    expect((await seen('backstube', id)).state).toBe('in_progress');
+    const later = new Date(clock.now).toISOString();
+    expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toEqual({
+      count: 1,
+      first: later,
+      last: later,
+    });
+  });
+
+  test('an unreadable streak counts as none', async () => {
+    const id = await heldIssue();
+    for (const junk of ['{', JSON.stringify({ count: 5 })]) {
+      kvSet(f.db, `prepare_failures:${id}:run`, junk);
+      const d = flaky([true]);
+      await runAll(await plan(d), d);
+      expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toMatchObject({
+        count: 1,
+      });
+    }
+    expect((await seen('backstube', id)).state).toBe('in_progress');
   });
 
   test('just under the floor the second failure still holds nothing', async () => {

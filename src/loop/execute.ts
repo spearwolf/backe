@@ -388,18 +388,27 @@ export function clearPrepareFailures(deps: Pick<EngineDeps, 'db'>, issue: string
   kvDeletePrefix(deps.db, `prepare_failures:${issue}:`);
 }
 
-/** Wie viele Fehlschläge in Folge und seit wann (ISO). */
-type PrepareFailures = { count: number; first: string };
+/** Wie viele Fehlschläge in Folge, seit wann und wann zuletzt (ISO). */
+type PrepareFailures = { count: number; first: string; last: string };
 
+/** Die Serie aus `kv`; ein unlesbarer Wert zählt als keine. */
 function readFailures(deps: EngineDeps, key: string): PrepareFailures | undefined {
   const raw = kvGet(deps.db, key);
-  return raw === undefined ? undefined : (JSON.parse(raw) as PrepareFailures);
+  if (raw === undefined) return undefined;
+  try {
+    const v = JSON.parse(raw) as Partial<PrepareFailures>;
+    return typeof v.count === 'number' && typeof v.first === 'string' && typeof v.last === 'string'
+      ? (v as PrepareFailures)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
  * `workdirs.prepare` mit Zähler (`backstube.md §2.5.3`, Punkt 2): Ein Wurf (etwa ein gescheiterter
- * Fetch) überspringt den Start in diesem Tick; Zahl und Zeitpunkt des ersten Fehlschlags stehen in
- * `kv`. Der Hold `prepare_failed` mit der letzten Meldung folgt erst, wenn es mindestens
+ * Fetch) überspringt den Start in diesem Tick; Zahl, erster und letzter Fehlschlag stehen in `kv`.
+ * Liegen zwischen zwei Fehlschlägen mehr als `10 × limits.tick_s`, beginnt eine neue Serie. Der Hold `prepare_failed` mit der letzten Meldung folgt erst, wenn es mindestens
  * `limits.attempts` Fehlschläge in Folge sind und der erste mindestens `10 × limits.tick_s`
  * zurückliegt: Nach einer Änderung im Backlog folgen Ticks unmittelbar aufeinander (`run-loop.ts`),
  * und eine kurze Netzstörung soll nichts anhalten. Jedes andere Ergebnis setzt den Zähler zurück.
@@ -420,9 +429,18 @@ async function prepareCounted(
   } catch (error) {
     if (!(error instanceof BackeError)) throw error;
     const now = deps.now();
-    const before = readFailures(deps, key);
-    const failures = { count: (before?.count ?? 0) + 1, first: before?.first ?? now.toISOString() };
+    const stamp = now.toISOString();
     const floorMs = 10 * deps.cfg.limits.tick_s * 1000;
+    const read = readFailures(deps, key);
+    // Lag zwischen zwei Fehlern mehr als die Frist (Rechner zu, Backstube gestoppt, Issue
+    // angehalten), ist die Serie unterbrochen: Der neue Fehler beginnt eine eigene.
+    const before =
+      read !== undefined && now.getTime() - Date.parse(read.last) <= floorMs ? read : undefined;
+    const failures: PrepareFailures = {
+      count: (before?.count ?? 0) + 1,
+      first: before?.first ?? stamp,
+      last: stamp,
+    };
     const settled =
       failures.count >= deps.cfg.limits.attempts &&
       now.getTime() - Date.parse(failures.first) >= floorMs;

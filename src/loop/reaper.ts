@@ -14,6 +14,7 @@ import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { kvKeys, listRuns, type RunRow } from './db/tables.ts';
 import { clearPrepareFailures, type EngineDeps } from './execute.ts';
 import { type JournalEntry, journaled, journalFailed, pruneJournal } from './journal.ts';
+import { errnoText } from './workdirs.ts';
 
 /** States, in denen ein Issue kein Arbeitsverzeichnis mehr braucht. */
 const FINISHED: readonly State[] = ['done', 'cancelled', 'rejected'];
@@ -280,4 +281,4 @@ async function logFiles(dir: string): Promise<string[]> {
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
 
 const fsError = (path: string, error: unknown): BackeError =>
-  new BackeError('unexpected', `${path}: ${(error as NodeJS.ErrnoException).code}`);
+  new BackeError('unexpected', `${path}: ${errnoText(error)}`);

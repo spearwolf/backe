@@ -110,9 +110,16 @@ function isMissing(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
+/** Code eines Dateisystemfehlers, ohne Code dessen Meldung (auch für den Reaper). */
+export function errnoText(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code !== undefined) return code;
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** Ein unerwarteter Dateisystemfehler als `unexpected`, damit der Tick weiterläuft. */
 function fsFailure(path: string, error: unknown): BackeError {
-  return new BackeError('unexpected', `${path}: ${(error as NodeJS.ErrnoException).code}`);
+  return new BackeError('unexpected', `${path}: ${errnoText(error)}`);
 }
 
 /** Bleibt ein relativer Pfad in seinem Wurzelverzeichnis (rein lexikalisch)? */
