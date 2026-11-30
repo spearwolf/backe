@@ -6,8 +6,11 @@ import { git } from '../git/exec.ts';
 import { gitRemotes } from '../git/query.ts';
 import { m } from './worktree.messages.ts';
 
-/** Basis eines neuen Issue-Branches: der volle Ref, von dem er abzweigt. */
-export type Base = { ref: string };
+/**
+ * Basis eines neuen Issue-Branches: der volle Ref, von dem er abzweigt. `remote` nennt den Remote,
+ * von dem der Ref frisch geholt wurde; ohne passenden Remote fehlt er (backstube.md §2.6.3 Schritt 5).
+ */
+export type Base = { ref: string; remote?: string };
 
 /** Normalisiert, ohne an einer unlesbaren Remote-URL zu scheitern: die passt dann eben nicht. */
 function tryNormalize(url: string): string | undefined {
@@ -36,11 +39,13 @@ export async function resolveBase(
   // Explizite Refspec statt der konfigurierten: ein verengtes oder fehlendes `remote.<name>.fetch`
   // ließe die Basis sonst veraltet stehen.
   await git(['fetch', remote.name, `+refs/heads/${repo.defaultRef}:${ref}`], { cwd: clone });
-  return { ref };
+  return { ref, remote: remote.name };
 }
 
 /** Pfade und Branches der bei `clone` registrierten Worktrees (`git worktree list --porcelain`). */
-async function registeredWorktrees(clone: string): Promise<{ path: string; branch?: string }[]> {
+export async function registeredWorktrees(
+  clone: string,
+): Promise<{ path: string; branch?: string }[]> {
   const { stdout } = await git(['worktree', 'list', '--porcelain'], { cwd: clone });
   const out: { path: string; branch?: string }[] = [];
   for (const line of stdout.split('\n')) {

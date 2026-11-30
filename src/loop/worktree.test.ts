@@ -56,7 +56,7 @@ test('Remote zwei Commits weiter als der ausgecheckte lokale main: Worktree auf 
   const localBefore = await revParse(clone, 'main');
 
   const base = await resolveBase(clone, repoOf(normalizeRepoUrl(remote)));
-  expect(base).toEqual({ ref: 'refs/remotes/origin/main' });
+  expect(base).toEqual({ ref: 'refs/remotes/origin/main', remote: 'origin' });
 
   const path = join(tmp, 'wt', 'bk-1');
   await ensureWorktree({ clone, path, branch: 'backstube/bk-1', base });

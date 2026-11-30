@@ -1,0 +1,242 @@
+import { BackeError } from '../../core/errors.ts';
+import { git } from '../../git/exec.ts';
+import { type Base, registeredWorktrees } from '../worktree.ts';
+import { m } from './git.messages.ts';
+
+export type { Base };
+
+/** Identität von Autor und Committer der Queue (backstube.md §2.6.3). */
+export type GitAuthor = { name: string; email: string };
+
+export type Applied = { ok: true; sha: string } | { ok: false; conflicts: string[] };
+
+export type CasResult = 'published' | 'rejected';
+
+/**
+ * Identität per `-c` am Aufruf, nie über die Git-Config des Menschen; Signieren aus, weil die
+ * Queue-Commits keinen Schlüssel haben.
+ */
+function identity(author: GitAuthor): string[] {
+  return [
+    '-c',
+    `user.name=${author.name}`,
+    '-c',
+    `user.email=${author.email}`,
+    '-c',
+    'commit.gpgsign=false',
+  ];
+}
+
+async function headSha(worktree: string): Promise<string> {
+  return (await git(['rev-parse', 'HEAD'], { cwd: worktree })).stdout.trim();
+}
+
+/** Dateien mit ungelöstem Konflikt im Index, sortiert. */
+async function conflictedPaths(worktree: string): Promise<string[]> {
+  const { stdout } = await git(['diff', '--name-only', '--diff-filter=U', '-z'], {
+    cwd: worktree,
+  });
+  return stdout
+    .split('\0')
+    .filter((p) => p !== '')
+    .sort();
+}
+
+/** Konfliktdateien nach einem gescheiterten Schritt; ohne sie war es kein Konflikt, sondern ein Fehler. */
+async function conflictsOf(worktree: string, command: string): Promise<string[]> {
+  const conflicts = await conflictedPaths(worktree);
+  if (conflicts.length === 0) throw new BackeError('unexpected', m.noConflictPaths(command));
+  return conflicts;
+}
+
+/** Wirft jeden Rest eines abgebrochenen Schritts weg: Merge-Worktree wieder sauber auf `sha`. */
+async function resetClean(worktree: string, sha: string): Promise<void> {
+  await git(['reset', '-q', '--hard', sha], { cwd: worktree });
+}
+
+async function commitStaged(
+  worktree: string,
+  message: string,
+  author: GitAuthor,
+): Promise<Applied> {
+  await git([...identity(author), 'commit', '-q', '-F', '-'], { cwd: worktree, input: message });
+  return { ok: true, sha: await headSha(worktree) };
+}
+
+/**
+ * Wendet den Issue-Branch im Merge-Worktree an (backstube.md §2.6.3 Schritt 2). `squash` und
+ * `merge` committen mit `message`; `rebase` legt die Commits des Issues einzeln auf die Spitze des
+ * Worktrees, ohne den Issue-Branch selbst zu bewegen. Ein Konflikt hinterlässt den Worktree sauber
+ * auf seiner alten Spitze.
+ */
+export async function applyIssue(i: {
+  worktree: string;
+  branch: string;
+  strategy: 'squash' | 'rebase' | 'merge';
+  message: string;
+  author: GitAuthor;
+}): Promise<Applied> {
+  const { worktree, branch, author } = i;
+  const base = await headSha(worktree);
+  const id = identity(author);
+
+  if (i.strategy === 'rebase') {
+    // Detached auf die Branch-Spitze, dann die Commits auf `base` umsetzen: der Branch-Ref bleibt.
+    await git(['checkout', '-q', '--detach', branch], { cwd: worktree });
+    const r = await git([...id, 'rebase', '-q', base], { cwd: worktree, okExitCodes: [1] });
+    if (r.exitCode === 0) return { ok: true, sha: await headSha(worktree) };
+    const conflicts = await conflictsOf(worktree, 'git rebase');
+    await git(['rebase', '--abort'], { cwd: worktree });
+    await resetClean(worktree, base);
+    return { ok: false, conflicts };
+  }
+
+  const args =
+    i.strategy === 'squash'
+      ? ['merge', '--squash', branch]
+      : ['merge', '--no-ff', '--no-commit', branch];
+  const r = await git([...id, ...args], { cwd: worktree, okExitCodes: [1] });
+  if (r.exitCode === 0) return commitStaged(worktree, i.message, author);
+  const conflicts = await conflictsOf(worktree, 'git merge');
+  await resetClean(worktree, base);
+  return { ok: false, conflicts };
+}
+
+/**
+ * Macht `sha` im Merge-Worktree rückgängig (backstube.md §2.6.5, »Rückgängig«): `revert
+ * --no-commit` und ein Commit mit `message`. Konflikt: Worktree danach sauber.
+ */
+export async function applyRevert(i: {
+  worktree: string;
+  sha: string;
+  message: string;
+  author: GitAuthor;
+}): Promise<Applied> {
+  const { worktree, author } = i;
+  const base = await headSha(worktree);
+  const r = await git([...identity(author), 'revert', '--no-commit', i.sha], {
+    cwd: worktree,
+    okExitCodes: [1],
+  });
+  if (r.exitCode === 0) return commitStaged(worktree, i.message, author);
+  const conflicts = await conflictsOf(worktree, 'git revert');
+  await git(['revert', '--abort'], { cwd: worktree, okExitCodes: [0, 128] });
+  await resetClean(worktree, base);
+  return { ok: false, conflicts };
+}
+
+/** Pfade, die zwischen `base` und `head` geändert sind, in Git-Reihenfolge. */
+export async function changedPaths(
+  worktree: string,
+  base: string,
+  head: string,
+): Promise<string[]> {
+  const { stdout } = await git(['diff', '--name-only', '-z', base, head], { cwd: worktree });
+  return stdout.split('\0').filter((p) => p !== '');
+}
+
+/** Ablehnungen des Remotes bei einem Push ohne Force: Non-Fast-Forward und veraltete Spitze. */
+const PUSH_REJECTED = /non-fast-forward|fetch first|stale info|\[rejected\]/;
+
+/**
+ * Veröffentlicht `newSha` als Compare-and-Swap (backstube.md §2.6.3 Schritt 5). Mit Remote ein Push
+ * ohne Force, ohne Remote `update-ref` mit erwartetem alten Stand `baseSha`. Eine Ablehnung ist
+ * `rejected`; jeder andere Fehler eines Pushes wirft `unexpected`.
+ */
+export async function publish(i: {
+  clone: string;
+  base: Base;
+  target: string;
+  baseSha: string;
+  newSha: string;
+}): Promise<CasResult> {
+  const ref = `refs/heads/${i.target}`;
+  const remote = i.base.remote;
+  if (remote === undefined) {
+    const r = await git(['update-ref', ref, i.newSha, i.baseSha], {
+      cwd: i.clone,
+      okExitCodes: [128],
+    });
+    return r.exitCode === 0 ? 'published' : 'rejected';
+  }
+  const r = await git(['push', '-q', remote, `${i.newSha}:${ref}`], {
+    cwd: i.clone,
+    okExitCodes: [1, 128],
+  });
+  if (r.exitCode === 0) return 'published';
+  if (PUSH_REJECTED.test(r.stderr)) return 'rejected';
+  const firstLine = r.stderr.split('\n').find((l) => l.trim() !== '') ?? '';
+  throw new BackeError('unexpected', m.pushFailed(remote, i.target, firstLine), {
+    details: { exitCode: r.exitCode, stderr: r.stderr },
+  });
+}
+
+/** Pfad des Worktrees, der `refs/heads/<target>` ausgecheckt hat (backstube.md §2.6.3 Schritt 5). */
+export async function targetCheckedOut(clone: string, target: string): Promise<string | undefined> {
+  const wanted = `refs/heads/${target}`;
+  return (await registeredWorktrees(clone)).find((w) => w.branch === wanted)?.path;
+}
+
+/** Trailer-Werte je Commit aus `git log`, Reihenfolge der Ausgabe. */
+async function trailerLog(
+  clone: string,
+  range: string,
+  trailer: string,
+  extra: string[] = [],
+): Promise<{ sha: string; values: string[] }[]> {
+  const { stdout } = await git(
+    [
+      'log',
+      ...extra,
+      `--format=%x01%H%x00%(trailers:key=${trailer},valueonly,separator=%x00)`,
+      range,
+    ],
+    { cwd: clone },
+  );
+  return stdout
+    .split('\x01')
+    .filter((chunk) => chunk !== '')
+    .map((chunk) => {
+      const [sha = '', ...values] = chunk.split('\0');
+      return { sha, values: values.map((v) => v.trim()).filter((v) => v !== '') };
+    });
+}
+
+/**
+ * Neuester Commit auf `ref` (ohne `since` und dessen Vorfahren), der `trailer: id` trägt; dient der
+ * Wiederaufnahme nach einem schon veröffentlichten Job (backstube.md §2.6.3).
+ */
+export async function findTrailer(
+  clone: string,
+  ref: string,
+  trailer: 'Backe-Issue' | 'Backe-Revert',
+  id: string,
+  since?: string,
+): Promise<string | undefined> {
+  const log = await trailerLog(clone, since === undefined ? ref : `${since}..${ref}`, trailer);
+  return log.find((c) => c.values.includes(id))?.sha;
+}
+
+/** IDs aus den `Backe-Issue`-Trailern in `from..to`, älteste zuerst (backstube.md §2.6.4 Punkt 2). */
+export async function issuesSince(clone: string, from: string, to: string): Promise<string[]> {
+  const log = await trailerLog(clone, `${from}..${to}`, 'Backe-Issue', ['--reverse']);
+  return log.flatMap((c) => c.values);
+}
+
+/**
+ * Führt `ref` (Ziel-Branch) in den Worktree des Issues zusammen (backstube.md §2.6.4 Punkt 1).
+ * Anders als bei `applyIssue` bleiben Konfliktmarker im Arbeitsverzeichnis stehen: die Session
+ * der Phase `integrate` löst sie.
+ */
+export async function mergeTargetInto(i: {
+  worktree: string;
+  ref: string;
+  author: GitAuthor;
+}): Promise<{ ok: true } | { ok: false; conflicts: string[] }> {
+  const r = await git([...identity(i.author), 'merge', '--no-edit', i.ref], {
+    cwd: i.worktree,
+    okExitCodes: [1],
+  });
+  if (r.exitCode === 0) return { ok: true };
+  return { ok: false, conflicts: await conflictsOf(i.worktree, 'git merge') };
+}
