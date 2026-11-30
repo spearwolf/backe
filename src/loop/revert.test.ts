@@ -448,6 +448,33 @@ describe('revert job', () => {
     expect(listFailures(f.db, f.id)).toEqual([]);
   });
 
+  test('refused push and repeated unexpected errors end the job with a comment, the issue stays done', async () => {
+    const f = await mergeFixture({ limits: { attempts: 1 } });
+    const squash = await merged(f);
+    await request(f, f.id);
+    const hook = `${f.remote as string}/hooks/pre-receive`;
+    await writeFile(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+    expect(await run(f, revertJobs(f)[0] as MergeJobRow)).toEqual({ status: 'push_rejected' });
+    expect(await commentsOf(f)).toContain(
+      `Reverting ${squash} on main failed: the remote refused the push`,
+    );
+
+    await writeFile(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await request(f, f.id);
+    const broken = revertJobs(f).at(-1) as MergeJobRow;
+    const out = await run(f, broken, crashAt('applied'));
+
+    expect(out).toEqual({ status: 'conflict' });
+    expect(await commentsOf(f)).toContain(
+      'failed 1 times in a row (limits.attempts) with an unexpected error: crash',
+    );
+    expect(jobRow(f, broken.id)).toMatchObject({ status: 'conflict', step: null });
+    await f.refresh();
+    expect((await f.read(f.id)).state).toBe('done');
+    expect(listFailures(f.db, f.id)).toEqual([]);
+  });
+
   test('without a remote, main checked out in the clone: conflict with a comment, nothing published', async () => {
     const f = await mergeFixture({ remote: false });
     await f.git(f.clone, 'checkout', '-q', '--detach');

@@ -4,6 +4,7 @@ import { mergeFixture } from '../../../test/helpers/loop.ts';
 import { failure } from '../../../test/helpers/loop-arbitraries.ts';
 import { locateRepo } from '../../services/repo-local.ts';
 import { insertFailure, kvGet, kvSet, updateMergeJob } from '../db/tables.ts';
+import type { FeedbackObject } from './feedback.ts';
 import { feedbackName, integrateHeadKey, syncIntegrate } from './integrate.ts';
 
 const A = 'bck-0000a';
@@ -56,7 +57,7 @@ describe('syncIntegrate', () => {
     const second = await syncIntegrate(await input());
 
     expect(second).toEqual(first);
-    expect(first.files).toEqual(['feature.txt']);
+    expect((first as FeedbackObject).files).toEqual(['feature.txt']);
     expect(kvGet(f.db, integrateHeadKey(f.id))).toBe('overwritten-only-by-a-fresh-merge');
     expect(await f.git(f.worktree, 'rev-parse', 'HEAD')).toBe(before);
     expect(await readFile(join(f.worktree, 'feature.txt'), 'utf8')).toContain('>>>>>>>');
@@ -64,11 +65,12 @@ describe('syncIntegrate', () => {
     expect(names).toEqual(['integrate-1.json']);
   });
 
-  test('a merge that fails without a conflict is unexpected and leaves no feedback', async () => {
+  test('files the merge would overwrite: nothing merged, they are named, no feedback, integrate_head as before', async () => {
     const f = await mergeFixture({ assignee: 'bs-w1' });
     await f.humanCommit('new.txt', 'target\n');
     // Eine unversionierte Datei, die der Merge überschriebe: `git merge` bricht ohne Konflikt ab.
     await writeFile(join(f.worktree, 'new.txt'), 'local\n');
+    const before = await f.git(f.worktree, 'rev-parse', 'HEAD');
     const row = insertFailure(f.db, {
       issue_id: f.id,
       round: 1,
@@ -78,7 +80,7 @@ describe('syncIntegrate', () => {
     });
     await f.refresh();
 
-    const error = await syncIntegrate({
+    const out = await syncIntegrate({
       deps: f.deps(),
       issue: await f.read(f.id),
       cwd: f.worktree,
@@ -86,10 +88,11 @@ describe('syncIntegrate', () => {
       failure: row,
       round: 1,
       name: 'integrate-1.json',
-    }).catch((e: unknown) => e);
+    });
 
-    expect(error).toMatchObject({ code: 'unexpected' });
-    expect((error as Error).message).toContain(`backstube/${f.id}`);
+    expect(out).toEqual({ overwritten: ['new.txt'], target: 'refs/remotes/origin/main' });
+    expect(await f.git(f.worktree, 'rev-parse', 'HEAD')).toBe(before);
+    expect(kvGet(f.db, integrateHeadKey(f.id))).toBeUndefined();
     expect((await f.read(f.id)).attachments ?? []).toEqual([]);
   });
 

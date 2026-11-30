@@ -17,7 +17,14 @@ import { addAttachment, getAttachment } from '../../services/attachments.ts';
 import { authorOf } from '../../services/env.ts';
 import { openSnapshot } from '../../services/read.ts';
 import type { locateRepo } from '../../services/repo-local.ts';
-import { type FailureRow, kvSet, listFailures, listMergeJobs } from '../db/tables.ts';
+import {
+  type FailureRow,
+  kvDelete,
+  kvGet,
+  kvSet,
+  listFailures,
+  listMergeJobs,
+} from '../db/tables.ts';
 import type { EngineDeps } from '../execute.ts';
 import { issueBranch } from '../workdirs.ts';
 import { resolveBase } from '../worktree.ts';
@@ -82,10 +89,14 @@ async function verifyLog(deps: EngineDeps, issue: string, name: string | null): 
 /**
  * Merged den frisch geholten Ziel-Branch in den Worktree des Issues, baut das Feedback-Objekt und
  * hängt es an (`backstube.md §2.6.4`, §2.7.1). Der Abzweigpunkt für `since` ist der gemeinsame
- * Vorfahr von Issue-Branch und Ziel vor dem Merge. Scheitert `git merge` ohne Konflikt, wirft das
- * `unexpected`; der nächste Tick versucht es neu.
+ * Vorfahr von Issue-Branch und Ziel vor dem Merge. Stehen im Worktree Dateien, die der Merge
+ * überschriebe, merged nichts, und das Ergebnis nennt sie (`overwritten`) samt Ziel-Ref; das Issue
+ * hält dann der Aufrufer an. Scheitert `git merge` sonst ohne Konflikt, wirft das `unexpected`; der
+ * nächste Tick versucht es neu, und der Executor zählt die Fehler (`integrate_errors:<failure-id>`).
  */
-export async function syncIntegrate(i: IntegrateInput): Promise<FeedbackObject> {
+export async function syncIntegrate(
+  i: IntegrateInput,
+): Promise<FeedbackObject | { overwritten: string[]; target: string }> {
   const { deps, failure } = i;
   const id = i.issue.id as string;
   const ctx = await deps.as('backstube');
@@ -98,16 +109,24 @@ export async function syncIntegrate(i: IntegrateInput): Promise<FeedbackObject> 
   const fork = await stdout(['merge-base', tip, base.ref], worktree, [1]);
   let conflicts = await pendingMerge(worktree);
   if (conflicts === undefined) {
+    const before = kvGet(deps.db, integrateHeadKey(id));
     kvSet(deps.db, integrateHeadKey(id), tip);
     const { snapshot } = await openSnapshot(ctx);
     const author = authorOf('backstube', snapshot.users.get('backstube')?.data.name ?? 'backstube');
+    let merged: Awaited<ReturnType<typeof mergeTargetInto>>;
     try {
-      const merged = await mergeTargetInto({ worktree, ref: base.ref, author });
-      conflicts = merged.ok ? [] : merged.conflicts;
+      merged = await mergeTargetInto({ worktree, ref: base.ref, author });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new BackeError('unexpected', m.mergeFailed(issueBranch(id), base.ref, reason));
     }
+    if ('overwritten' in merged) {
+      // Nichts gemerged: Die Spitze vor dem Sync bleibt die der früheren Runde.
+      if (before === undefined) kvDelete(deps.db, integrateHeadKey(id));
+      else kvSet(deps.db, integrateHeadKey(id), before);
+      return { overwritten: merged.overwritten, target: base.ref };
+    }
+    conflicts = merged.ok ? [] : merged.conflicts;
   }
   const since = fork === undefined ? [] : await issuesSince(i.repo.path, fork, base.ref);
 

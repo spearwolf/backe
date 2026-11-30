@@ -29,13 +29,17 @@ import {
   mergeCheckedOutText,
   mergedComment,
   mergeEmptyBranchText,
+  mergeErrorText,
   mergeHeldText,
+  mergePushDeniedText,
   mergePushRejectedText,
   revertCheckedOutReason,
   revertConflictReason,
   revertEmptyReason,
+  revertErrorReason,
   revertedComment,
   revertFailedText,
+  revertPushDeniedReason,
   revertPushRejectedReason,
   revertReopenedReason,
   revertUnrevertableReason,
@@ -129,6 +133,50 @@ type Run = {
  * Queue nicht an.
  */
 export async function runMergeJob(job: MergeJobRow, deps: JobDeps): Promise<JobOutcome> {
+  let out: JobOutcome;
+  try {
+    out = await runJob(job, deps);
+  } catch (error) {
+    return erred(job, deps, error);
+  }
+  kvDelete(deps.db, jobErrorsKey(job.id));
+  return out;
+}
+
+/** `kv`-Schlüssel der unerwarteten Fehler eines Merge-Jobs in Folge (`backstube.md §2.6.3`). */
+export const jobErrorsKey = (job: number): string => `job_errors:${job}`;
+
+/** Erste Zeile eines Fehlers für den Kommentar am Issue. */
+export function errorLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.split('\n').find((l) => l.trim() !== '') ?? text;
+}
+
+/**
+ * Ein unerwarteter Fehler des Jobs (`backstube.md §2.6.3`, »Unerwartete Fehler«): Unter
+ * `limits.attempts` Fehlern in Folge zählt `job_errors:<job>` ihn und wirft weiter; die Engine
+ * bucht ihn und stellt den Job zurück. Der Fehler, der die Grenze erreicht, hält das Issue mit
+ * seiner ersten Zeile an (ein Revert-Job endet über `revertFailed`, sein Issue bleibt `done`), und
+ * der Zähler fällt weg. Ein abgebrochener Job zählt nicht: Sein Fehler kommt vom Abbruch.
+ */
+async function erred(job: MergeJobRow, deps: JobDeps, error: unknown): Promise<JobOutcome> {
+  if (deps.signal.aborted) throw error;
+  const key = jobErrorsKey(job.id);
+  const count = Number(kvGet(deps.db, key) ?? 0) + 1;
+  if (count < deps.cfg.limits.attempts) {
+    kvSet(deps.db, key, String(count));
+    throw error;
+  }
+  const line = errorLine(error);
+  const out =
+    job.kind === 'revert'
+      ? await revertFailed(job, deps, revertErrorReason(count, line), 'conflict')
+      : await held(job, deps, mergeErrorText(count, line));
+  kvDelete(deps.db, key);
+  return out;
+}
+
+async function runJob(job: MergeJobRow, deps: JobDeps): Promise<JobOutcome> {
   const r = await setup(job, deps);
   if ('hold' in r) {
     if (job.kind === 'revert') {
@@ -451,6 +499,11 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     { base_sha: baseSha, new_sha: newSha },
   );
   if (cas instanceof Skipped) return pend(r);
+  if (typeof cas === 'object' && 'denied' in cas) {
+    // Hook, Branch-Protection oder fehlende Rechte: Keine weitere Runde behebt das.
+    if (revert) return stopRevert(r, revertPushDeniedReason(cas.denied), 'push_rejected');
+    return held(r.job, deps, mergePushDeniedText(r.target, cas.denied));
+  }
   if (typeof cas === 'object') {
     if (revert) return stopRevert(r, revertCheckedOutReason(r.target, cas.checkedOut));
     return held(r.job, deps, mergeCheckedOutText(r.target, cas.checkedOut));

@@ -20,7 +20,12 @@ export type Applied =
   | { ok: false; conflicts: string[] }
   | { ok: false; empty: true };
 
-export type CasResult = 'published' | 'rejected';
+/**
+ * Ergebnis von `publish`: veröffentlicht, abgelehnt (der CAS schlug fehl, eine neue Runde ab
+ * Schritt 1 kann gelingen) oder verweigert (`denied`, mit der Zeile von Git): Hook, Branch-Protection
+ * oder fehlende Rechte des Remotes, die keine Wiederholung behebt.
+ */
+export type CasResult = 'published' | 'rejected' | { denied: string };
 
 /**
  * Identität per `-c` am Aufruf, nie über die Git-Config des Menschen; Signieren aus, weil die
@@ -147,10 +152,16 @@ export async function applyIssue(i: {
 
 /**
  * Ergebnis von `applyRevert`: wie `Applied`, dazu `unrevertable`, wenn `sha` kein Commit mit genau
- * einem Elternteil ist (ein Merge-Commit, ein unbekanntes Objekt); dann bleibt der Worktree
- * unberührt. `reason` ist die erste Zeile von Git bzw. die Zahl der Eltern.
+ * einem Elternteil ist (ein Merge-Commit, ein unbekanntes Objekt) oder Git den Revert verweigert
+ * (Exit 128); dann bleibt der Worktree auf seiner Spitze. Der Wert ist die erste Zeile von Git bzw.
+ * die Zahl der Eltern.
  */
 export type RevertApplied = Applied | { ok: false; unrevertable: string };
+
+/** Erste nicht leere Zeile einer Meldung von Git, ohne sie `exit <code>`. */
+function firstLineOf(stderr: string, exitCode: number): string {
+  return stderr.split('\n').find((l) => l.trim() !== '') ?? `exit ${exitCode}`;
+}
 
 /** Eltern von `sha` (`git rev-list --parents -n1`); ein unbekanntes Objekt: die Meldung von Git. */
 export async function commitParents(
@@ -161,9 +172,7 @@ export async function commitParents(
     cwd: clone,
     okExitCodes: [128],
   });
-  if (r.exitCode !== 0) {
-    return { error: r.stderr.split('\n').find((l) => l.trim() !== '') ?? `exit ${r.exitCode}` };
-  }
+  if (r.exitCode !== 0) return { error: firstLineOf(r.stderr, r.exitCode) };
   const [, ...parents] = r.stdout.trim().split(' ');
   return { parents };
 }
@@ -189,8 +198,15 @@ export async function applyRevert(i: {
   const base = await headSha(worktree);
   const r = await git([...identity(author), 'revert', '--no-commit', i.sha], {
     cwd: worktree,
-    okExitCodes: [1],
+    okExitCodes: [1, 128],
   });
+  if (r.exitCode === 128) {
+    // Git verweigert den Revert, ohne etwas anzuwenden (etwa eine unversionierte Datei aus `keep`,
+    // die er überschriebe): wie ein Konflikt ein Ende des Jobs (`backstube.md §2.6.5`).
+    await git(['revert', '--quit'], { cwd: worktree, okExitCodes: [0, 128] });
+    await resetClean(worktree, base);
+    return { ok: false, unrevertable: firstLineOf(r.stderr, r.exitCode) };
+  }
   if (r.exitCode === 0) {
     if (!(await nothingStaged(worktree))) return commitStaged(worktree, i.message, author);
     await git(['revert', '--quit'], { cwd: worktree, okExitCodes: [0, 128] });
@@ -213,8 +229,26 @@ export async function changedPaths(
   return stdout.split('\0').filter((p) => p !== '');
 }
 
-/** Ablehnungen des Remotes bei einem Push ohne Force: Non-Fast-Forward und veraltete Spitze. */
-const PUSH_REJECTED = /non-fast-forward|fetch first|stale info|\[rejected\]/;
+/**
+ * Ablehnungen des Remotes bei einem Push ohne Force: Non-Fast-Forward, veraltete Spitze und ein
+ * Wettlauf zweier Pushes auf dem Remote (`cannot lock ref`), den eine neue Runde löst.
+ */
+const PUSH_REJECTED = /non-fast-forward|fetch first|stale info|\[rejected\]|cannot lock ref/;
+
+/** Verweigerungen: ein Hook oder eine Branch-Protection des Remotes, fehlende Rechte. */
+const PUSH_DENIED = /\[remote rejected\]|permission (?:to \S+ )?denied|returned error: 403/i;
+
+/**
+ * Die Zeile, mit der der Remote einen Push verweigert (`PUSH_DENIED`), sonst `undefined`. Ein
+ * Wettlauf auf dem Remote meldet sich ebenfalls als `[remote rejected]`, ist aber eine Ablehnung.
+ */
+export function pushDenial(stderr: string): string | undefined {
+  if (PUSH_REJECTED.test(stderr)) return undefined;
+  return stderr
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => PUSH_DENIED.test(l));
+}
 
 /** `update-ref` mit altem Wert, der nicht mehr stimmt: der CAS-Fehlschlag. */
 const REF_MISMATCH = /is at \S+ but expected/;
@@ -222,7 +256,7 @@ const REF_MISMATCH = /is at \S+ but expected/;
 /**
  * Veröffentlicht `newSha` als Compare-and-Swap (backstube.md §2.6.3 Schritt 5). Mit Remote ein Push
  * ohne Force, ohne Remote `update-ref` mit erwartetem alten Stand `baseSha`. Eine Ablehnung ist
- * `rejected`; jeder andere Fehler eines Pushes wirft `unexpected`.
+ * `rejected`, eine Verweigerung `denied`; jeder andere Fehler eines Pushes wirft `unexpected`.
  */
 export async function publish(i: {
   clone: string;
@@ -253,6 +287,8 @@ export async function publish(i: {
     timeoutMs: PUSH_TIMEOUT_MS,
   });
   if (r.exitCode === 0) return 'published';
+  const denied = pushDenial(r.stderr);
+  if (denied !== undefined) return { denied };
   if (PUSH_REJECTED.test(r.stderr)) return 'rejected';
   const firstLine = r.stderr.split('\n').find((l) => l.trim() !== '') ?? '';
   throw new BackeError('unexpected', m.pushFailed(remote, i.target, firstLine), {
@@ -316,19 +352,40 @@ export async function issuesSince(clone: string, from: string, to: string): Prom
 /**
  * Führt `ref` (Ziel-Branch) in den Worktree des Issues zusammen (backstube.md §2.6.4 Punkt 1).
  * Anders als bei `applyIssue` bleiben Konfliktmarker im Arbeitsverzeichnis stehen: die Session
- * der Phase `integrate` löst sie.
+ * der Phase `integrate` löst sie. Stehen Dateien im Weg, die der Merge überschriebe, bricht Git
+ * ohne Änderung ab, und das Ergebnis nennt sie (`overwritten`).
  */
 export async function mergeTargetInto(i: {
   worktree: string;
   ref: string;
   author: GitAuthor;
-}): Promise<{ ok: true } | { ok: false; conflicts: string[] }> {
+}): Promise<
+  { ok: true } | { ok: false; conflicts: string[] } | { ok: false; overwritten: string[] }
+> {
   const r = await git([...identity(i.author), 'merge', '--no-edit', i.ref], {
     cwd: i.worktree,
-    okExitCodes: [1],
+    okExitCodes: [1, 2],
   });
   if (r.exitCode === 0) return { ok: true };
+  const overwritten = overwrittenPaths(r.stderr);
+  if (overwritten.length > 0) return { ok: false, overwritten };
   return { ok: false, conflicts: await conflictsOf(i.worktree, 'git merge') };
+}
+
+/**
+ * Pfade, die Git nicht überschreiben will (»would be overwritten by merge«: unversionierte oder
+ * lokal geänderte Dateien), sortiert; Git bricht dann ab, ohne etwas zu ändern. Die Pfade stehen
+ * eingerückt unter der Meldung.
+ */
+function overwrittenPaths(stderr: string): string[] {
+  const out: string[] = [];
+  let listing = false;
+  for (const line of stderr.split('\n')) {
+    if (/would be overwritten by merge:$/.test(line)) listing = true;
+    else if (listing && line.startsWith('\t')) out.push(line.trim());
+    else listing = false;
+  }
+  return out.sort();
 }
 
 /**

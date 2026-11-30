@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type MergeFixture, mergeFixture } from '../../../test/helpers/loop.ts';
 import { getAttachment } from '../../services/attachments.ts';
@@ -249,6 +249,81 @@ describe('runMergeJob', () => {
     const comments = await listIssueComments(await f.as('backstube'), f.id);
     expect(comments.at(-1)?.body).toContain('rejected 1 times');
     expect(listFailures(f.db, f.id)).toEqual([]);
+  });
+
+  test('the remote refuses the push (hook, branch protection): on_hold at once, no retry, the line of git and the hint in the comment', async () => {
+    const f = await mergeFixture({ limits: { push_retries: 3 } });
+    const before = await tipOf(f);
+    await writeFile(
+      join(f.remote as string, 'hooks', 'pre-receive'),
+      '#!/bin/sh\necho "protected branch" >&2\nexit 1\n',
+      { mode: 0o755 },
+    );
+
+    const out = await run(f);
+
+    expect(out).toEqual({ status: 'held' });
+    expect(await tipOf(f)).toBe(before);
+    expect(f.job()).toMatchObject({ status: 'pending', step: null, push_attempts: 0 });
+    expect((await f.read(f.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await f.as('backstube'), f.id);
+    expect(comments.at(-1)?.body).toContain('[remote rejected]');
+    expect(comments.at(-1)?.body).toContain('merge.via: github-pr');
+    expect(journalActions(f).filter((a) => a === '3.3 publish')).toHaveLength(1);
+  });
+
+  test('unexpected errors in a row: rethrown below limits.attempts, then on_hold with the first line; a regular end resets the count', async () => {
+    const f = await mergeFixture({ limits: { attempts: 2 } });
+    const crash = (line: string) => ({
+      hooks: {
+        jobPoint: (_job: number, p: JobPoint) => {
+          if (p === 'applied') throw new Error(`${line}\nsecond line`);
+        },
+      },
+    });
+
+    await expect(run(f, crash('boom 1'))).rejects.toThrow('boom 1');
+    expect(kvGet(f.db, `job_errors:${f.jobId}`)).toBe('1');
+    expect((await f.read(f.id)).state).toBe('review');
+
+    updateMergeJob(f.db, f.jobId, { status: 'pending', step: null });
+    expect(await run(f, crash('boom 2'))).toEqual({ status: 'held' });
+
+    expect(kvGet(f.db, `job_errors:${f.jobId}`)).toBeUndefined();
+    expect(f.job()).toMatchObject({ status: 'pending', step: null });
+    expect((await f.read(f.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await f.as('backstube'), f.id);
+    expect(comments.at(-1)?.body).toContain('failed 2 times in a row');
+    expect(comments.at(-1)?.body).toContain('boom 2');
+    expect(comments.at(-1)?.body).not.toContain('second line');
+
+    // Fortgesetzt beginnt die Zählung neu, und ein regulärer Lauf hinterlässt keinen Zähler.
+    await f.refresh();
+    await resumeIssue(await f.b.context(), f.id);
+    await f.refresh();
+    await expect(run(f, crash('boom 3'))).rejects.toThrow('boom 3');
+    expect(kvGet(f.db, `job_errors:${f.jobId}`)).toBe('1');
+    updateMergeJob(f.db, f.jobId, { status: 'pending', step: null });
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    expect(kvGet(f.db, `job_errors:${f.jobId}`)).toBeUndefined();
+  });
+
+  test('an aborted job that throws does not count toward the limit', async () => {
+    const f = await mergeFixture({ limits: { attempts: 1 } });
+    const ac = new AbortController();
+    const hooks = {
+      hooks: {
+        jobPoint: () => {
+          ac.abort();
+          throw new Error('torn down');
+        },
+      },
+    };
+
+    await expect(run(f, { signal: ac.signal, ...hooks })).rejects.toThrow('torn down');
+
+    expect(kvGet(f.db, `job_errors:${f.jobId}`)).toBeUndefined();
+    expect((await f.read(f.id)).state).toBe('review');
   });
 
   test('path gate: gated with a decision, issue blocked; once approved the next run merges without asking again', async () => {

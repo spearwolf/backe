@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   type LoopFixture,
@@ -1364,6 +1364,79 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
     });
     expect(kvGet(mf.db, `integrate_head:${mf.id}`)).toBe(head);
     expect(mf.runtime.spawned).toHaveLength(2);
+  });
+
+  /** Zeile `conflict` ohne `feedback` und die geplante Aktion `start_integrate` dafür. */
+  async function pendingConflict(): Promise<{ row: number; action: Action }> {
+    updateMergeJob(mf.db, mf.jobId, { status: 'conflict' });
+    const row = insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+      merge_job_id: mf.jobId,
+    });
+    await mf.refresh();
+    const [action] = forIssue(await plan(mf.deps()), mf.id);
+    expect(action).toMatchObject({ kind: 'start_integrate', failure: row.id });
+    return { row: row.id, action: action as Action };
+  }
+
+  test('files in the worktree the merge would overwrite: on_hold naming them, nothing merged, no feedback', async () => {
+    await failedJob();
+    await mf.humanCommit('new.txt', 'main\n');
+    await writeFile(join(mf.worktree, 'new.txt'), 'session leftover\n');
+    kvSet(mf.db, `integrate_head:${mf.id}`, 'earlier');
+    const before = await tip();
+    const { row, action } = await pendingConflict();
+
+    expect(await executeAction(action, mf.deps())).toBe(true);
+
+    expect(await tip()).toBe(before);
+    expect(await readFile(join(mf.worktree, 'new.txt'), 'utf8')).toBe('session leftover\n');
+    expect(kvGet(mf.db, `integrate_head:${mf.id}`)).toBe('earlier');
+    expect(listFailures(mf.db, mf.id).find((f) => f.id === row)?.feedback).toBeNull();
+    const issue = await mf.read(mf.id);
+    expect(issue.state).toBe('on_hold');
+    expect(issue.props?.['backstube.phase']).toBe('merge');
+    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
+    expect(comments.at(-1)?.body).toContain('would overwrite files in its worktree: new.txt');
+    expect(mf.runtime.spawned).toEqual([]);
+  });
+
+  test('unexpected errors of the sync in a row: counted per row, on_hold at limits.attempts with the first line', async () => {
+    await failedJob();
+    const { row, action } = await pendingConflict();
+    const remote = mf.remote as string;
+    await rename(remote, `${remote}.off`);
+
+    expect(await executeAction(action, mf.deps())).toBe(false);
+    expect(kvGet(mf.db, `integrate_errors:${row}`)).toBe('1');
+    expect((await mf.read(mf.id)).state).toBe('review');
+
+    expect(await executeAction(action, mf.deps())).toBe(true);
+
+    expect(kvGet(mf.db, `integrate_errors:${row}`)).toBeUndefined();
+    expect((await mf.read(mf.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
+    expect(comments.at(-1)?.body).toContain('failed 2 times in a row (limits.attempts)');
+    expect(comments.at(-1)?.body).toContain('git fetch');
+    expect(listFailures(mf.db, mf.id).find((f) => f.id === row)?.feedback).toBeNull();
+    expect(mf.runtime.spawned).toEqual([]);
+  });
+
+  test('a successful sync resets the error count of its row', async () => {
+    await failedJob();
+    const { row, action } = await pendingConflict();
+    const remote = mf.remote as string;
+    await rename(remote, `${remote}.off`);
+    expect(await executeAction(action, mf.deps())).toBe(false);
+    await rename(`${remote}.off`, remote);
+
+    expect(await executeAction(action, mf.deps())).toBe(true);
+
+    expect(kvGet(mf.db, `integrate_errors:${row}`)).toBeUndefined();
+    expect(listFailures(mf.db, mf.id).find((f) => f.id === row)?.feedback).toBe('integrate-1.json');
   });
 
   test('a row whose round has begun is skipped', async () => {

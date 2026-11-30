@@ -148,6 +148,38 @@ export function mergePushRejectedText(target: string, attempts: number): string 
 }
 
 /**
+ * Grund für `on_hold`, wenn der Remote den Push verweigert (Hook, Branch-Protection, fehlende
+ * Rechte; `backstube.md §2.6.3`, Schritt 5): Eine Wiederholung behebt das nicht.
+ */
+export function mergePushDeniedText(target: string, line: string): string {
+  return `Publishing to ${target} was refused by the remote (${line}); nothing was merged, and retrying does not help. If branch protection forbids pushes to ${target}, merging through a pull request (merge.via: github-pr) is a later extension (backstube.md §6). Fix the cause, then resume the issue.`;
+}
+
+/**
+ * Grund für `on_hold` nach `limits.attempts` unerwarteten Fehlern eines Merge-Jobs in Folge
+ * (`backstube.md §2.6.3`); `line` ist die erste Zeile des letzten Fehlers.
+ */
+export function mergeErrorText(count: number, line: string): string {
+  return `The merge job failed ${count} times in a row (limits.attempts) with an unexpected error: ${line}. Nothing was merged. Fix the cause, then resume the issue to queue it again.`;
+}
+
+/**
+ * Grund für `on_hold`, wenn der Merge des Ziel-Branches in den Issue-Branch Dateien im Worktree
+ * überschriebe (`backstube.md §2.6.4`, Punkt 1).
+ */
+export function integrateOverwrittenText(branch: string, target: string, files: string[]): string {
+  return `Merging ${target} into ${branch} would overwrite files in its worktree: ${files.join(', ')}. Nothing was merged. Commit, move or remove them, then resume the issue.`;
+}
+
+/**
+ * Grund für `on_hold` nach `limits.attempts` unerwarteten Fehlern beim Vorbereiten einer
+ * `integrate`-Runde in Folge (`backstube.md §2.6.4`); `line` ist die erste Zeile des letzten Fehlers.
+ */
+export function integrateErrorText(count: number, line: string): string {
+  return `Preparing the integrate round failed ${count} times in a row (limits.attempts): ${line}. Fix the cause, then resume the issue.`;
+}
+
+/**
  * Kommentar zum Abschluss eines Merge-Jobs: Commit und Verify-Ergebnis. `verify` fehlt, wenn die
  * Wiederaufnahme einen schon veröffentlichten Commit fand; veröffentlicht wird nur nach grünem Verify.
  */
@@ -199,6 +231,14 @@ export function revertCheckedOutReason(target: string, path: string): string {
 
 export function revertPushRejectedReason(attempts: number): string {
   return `publishing was rejected ${attempts} times in a row (limits.push_retries)`;
+}
+
+export function revertPushDeniedReason(line: string): string {
+  return `the remote refused the push (${line})`;
+}
+
+export function revertErrorReason(count: number, line: string): string {
+  return `it failed ${count} times in a row (limits.attempts) with an unexpected error: ${line}`;
 }
 
 export function revertReopenedReason(state: string): string {

@@ -24,6 +24,8 @@ import {
   escalationComment,
   escalationTitle,
   holdText,
+  integrateErrorText,
+  integrateOverwrittenText,
   integrateWithoutWorktreeText,
   mergeWithoutRepoText,
 } from './backlog-texts.ts';
@@ -66,7 +68,13 @@ import {
   SHORT_SHA,
   syncIntegrate,
 } from './merge/integrate.ts';
-import { askMergeApproval, dropApproval, type JobPoint, runMergeJob } from './merge/runner.ts';
+import {
+  askMergeApproval,
+  dropApproval,
+  errorLine,
+  type JobPoint,
+  runMergeJob,
+} from './merge/runner.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import type { ReaperMemory } from './reaper.ts';
@@ -74,7 +82,7 @@ import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { type BackeLaunch, sessionParts } from './session.ts';
 import { buildSnapshot, FAILURE_ESCALATED_PREFIX, type SnapshotDeps } from './snapshot.ts';
-import type { Prepared, Workdirs } from './workdirs.ts';
+import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
   type Hold,
@@ -358,7 +366,14 @@ async function startIntegrate(
   }
   const round = view.round + 1;
   const name = feedbackName(rows, failure, round);
-  await syncIntegrate({ deps, issue, cwd: prepared.cwd, repo, failure, round, name });
+  const synced = await syncCounted(deps, a, failure.id, () =>
+    syncIntegrate({ deps, issue, cwd: prepared.cwd, repo, failure, round, name }),
+  );
+  if ('held' in synced) return synced;
+  if ('overwritten' in synced) {
+    const branch = issueBranch(a.issue);
+    return hold(deps, a, integrateOverwrittenText(branch, synced.target, synced.overwritten));
+  }
 
   let after: Expect | undefined;
   await writeIssue(deps, a, (current) => {
@@ -462,8 +477,10 @@ async function startJob(
  * Der Strang eines Jobs. Sein Ende entfernt ihn aus `activeJobs` und `jobs.running` und ruft
  * `jobs.ended`. Wirft der Runner unerwartet, steht der Fehler im Journal (Regel 3.3), der Job geht
  * zurück auf `pending`, und nichts wird geweckt: Ein Job, der jedes Mal wirft, liefe sonst ohne
- * Pause im Kreis; er wartet bis zum nächsten regulären Tick. Kein Fehler verlässt den Strang: Er
- * liefe als unbehandelte Ablehnung ins Leere und beendete den Prozess.
+ * Pause im Kreis; er wartet bis zum nächsten regulären Tick. Den Fehler, der `limits.attempts` in
+ * Folge erreicht, wirft der Runner nicht mehr, sondern hält das Issue an (`runMergeJob`). Kein
+ * Fehler verlässt den Strang: Er liefe als unbehandelte Ablehnung ins Leere und beendete den
+ * Prozess.
  */
 function launchJob(deps: EngineDeps, job: MergeJobRow): void {
   const abort = new AbortController();
@@ -578,6 +595,38 @@ async function publishStart(
   const session = backstubeView(await readIssue(deps, issue)).session;
   if (session !== run) throw new BackeError('conflict', m.startNotPublished(issue, run));
   await syncNow(await deps.as(slot), deps.sync);
+}
+
+/** `kv`-Schlüssel der unerwarteten Fehler beim Sync einer `integrate`-Runde in Folge, je Zeile. */
+const integrateErrorsKey = (failure: number): string => `integrate_errors:${failure}`;
+
+/**
+ * `syncIntegrate` mit Zähler (`backstube.md §2.6.4`, Punkt 1): Unter `limits.attempts` Fehlern in
+ * Folge zählt `integrate_errors:<failure-id>` einen Wurf und wirft weiter; der nächste Tick
+ * versucht es neu. Der Fehler, der die Grenze erreicht, hält das Issue mit seiner ersten Zeile an.
+ * Ein Ergebnis setzt den Zähler zurück.
+ */
+async function syncCounted<T extends object>(
+  deps: EngineDeps,
+  a: Target,
+  failure: number,
+  sync: () => Promise<T>,
+): Promise<T | { held: string }> {
+  const key = integrateErrorsKey(failure);
+  try {
+    const out = await sync();
+    kvDelete(deps.db, key);
+    return out;
+  } catch (error) {
+    const count = Number(kvGet(deps.db, key) ?? 0) + 1;
+    if (count < deps.cfg.limits.attempts) {
+      kvSet(deps.db, key, String(count));
+      throw error;
+    }
+    const held = await hold(deps, a, integrateErrorText(count, errorLine(error)));
+    kvDelete(deps.db, key);
+    return held;
+  }
 }
 
 /** `kv`-Schlüssel der Fehlschläge von `prepare` in Folge, je Issue und Phase. */

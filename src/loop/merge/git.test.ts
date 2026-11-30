@@ -12,6 +12,7 @@ import {
   issuesSince,
   mergeTargetInto,
   publish,
+  pushDenial,
   targetCheckedOut,
 } from './git.ts';
 
@@ -430,4 +431,107 @@ test('publish ohne Remote: ein anderer Fehler als der CAS-Fehlschlag wirft unexp
   expect(err).toBeInstanceOf(BackeError);
   expect((err as BackeError).code).toBe('unexpected');
   expect(await revParse(r.clone, 'main')).toBe(baseSha);
+});
+
+test('publish mit Remote: ein Hook des Remotes lehnt ab: denied mit der Zeile von Git, ohne Wiederholung', async () => {
+  const r = await setup();
+  const base = { ref: 'refs/remotes/origin/main', remote: 'origin' };
+  const baseSha = await revParse(r.clone, 'main');
+  await issueBranch(r, 'backstube/bk-1', [['b']]);
+  const out = await applyIssue({
+    worktree: r.merge,
+    branch: 'backstube/bk-1',
+    issue: 'bk-1',
+    strategy: 'squash',
+    message: MSG,
+    author: BS,
+  });
+  // Wie eine Branch-Protection: Der Remote nimmt nichts an.
+  const hook = join(r.remote, 'hooks', 'pre-receive');
+  await writeFile(hook, '#!/bin/sh\necho "protected branch" >&2\nexit 1\n', { mode: 0o755 });
+
+  const cas = await publish({
+    clone: r.clone,
+    base,
+    target: 'main',
+    baseSha,
+    newSha: (out as { sha: string }).sha,
+  });
+
+  expect(cas).toEqual({ denied: expect.stringContaining('[remote rejected]') });
+  expect((await r.g(r.remote, 'rev-parse', 'refs/heads/main')).trim()).toBe(baseSha);
+});
+
+test.each([
+  [
+    'fehlende Rechte (https)',
+    'remote: Permission to o/r.git denied to bot.\nfatal: unable to access',
+  ],
+  ['fehlende Rechte (ssh)', 'git@host: Permission denied (publickey).\nfatal: Could not read'],
+  ['HTTP 403', "fatal: unable to access 'https://h/r.git/': The requested URL returned error: 403"],
+])('pushDenial erkennt %s', (_name, stderr) => {
+  expect(pushDenial(stderr)).toBe(stderr.split('\n')[0]);
+});
+
+test('pushDenial: ein Wettlauf auf dem Remote ist keine Verweigerung', () => {
+  expect(
+    pushDenial(
+      " ! [remote rejected] main -> main (cannot lock ref 'refs/heads/main': is at 1 but expected 2)",
+    ),
+  ).toBeUndefined();
+  expect(pushDenial(' ! [rejected]        main -> main (fetch first)')).toBeUndefined();
+});
+
+test('mergeTargetInto: unversionierte Dateien, die der Merge überschriebe, sind overwritten statt eines Fehlers', async () => {
+  const r = await setup();
+  await issueBranch(r, 'backstube/bk-1', [['own']]);
+  await commitFile(r.g, r.clone, 'new.txt', 'main\n');
+  const wt = join(dirname(r.clone), 'bk-1');
+  await r.g(r.clone, 'worktree', 'add', '-q', wt, 'backstube/bk-1');
+  await writeFile(join(wt, 'new.txt'), 'session leftover\n');
+  const head = await revParse(wt, 'HEAD');
+
+  expect(await mergeTargetInto({ worktree: wt, ref: 'main', author: BS })).toEqual({
+    ok: false,
+    overwritten: ['new.txt'],
+  });
+  expect(await readFile(join(wt, 'new.txt'), 'utf8')).toBe('session leftover\n');
+  expect(await revParse(wt, 'HEAD')).toBe(head);
+
+  // Ohne eigene Commits wäre es ein Fast-Forward; Git meldet dann Exit 1 statt 2.
+  await r.g(r.clone, 'branch', 'backstube/bk-2', `main~1`);
+  const wt2 = join(dirname(r.clone), 'bk-2');
+  await r.g(r.clone, 'worktree', 'add', '-q', wt2, 'backstube/bk-2');
+  await writeFile(join(wt2, 'new.txt'), 'leftover\n');
+  expect(await mergeTargetInto({ worktree: wt2, ref: 'main', author: BS })).toEqual({
+    ok: false,
+    overwritten: ['new.txt'],
+  });
+});
+
+test('applyRevert: Git verweigert den Revert (Exit 128): unrevertable mit der Zeile von Git, Worktree unverändert', async () => {
+  const r = await setup();
+  await issueBranch(r, 'backstube/bk-1', [['b']]);
+  // Der Squash entfernt `a`; sein Revert legte es wieder an, über eine unversionierte Datei.
+  await r.g(r.clone, 'checkout', '-q', 'backstube/bk-1');
+  await r.g(r.clone, 'rm', '-q', 'a');
+  await r.g(r.clone, 'commit', '-q', '-m', 'rm a');
+  await r.g(r.clone, 'checkout', '-q', 'main');
+  const applied = await applyIssue({
+    worktree: r.merge,
+    branch: 'backstube/bk-1',
+    issue: 'bk-1',
+    strategy: 'squash',
+    message: MSG,
+    author: BS,
+  });
+  const squash = (applied as { sha: string }).sha;
+  await writeFile(join(r.merge, 'a'), 'kept cache\n');
+
+  const out = await applyRevert({ worktree: r.merge, sha: squash, message: 'x', author: BS });
+
+  expect(out).toEqual({ ok: false, unrevertable: expect.stringContaining('would be overwritten') });
+  expect(await revParse(r.merge, 'HEAD')).toBe(squash);
+  expect(await readFile(join(r.merge, 'a'), 'utf8')).toBe('kept cache\n');
+  expect(await status(r)).toBe('?? a');
 });
