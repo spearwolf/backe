@@ -14,6 +14,8 @@ import { echoServer, row, tempDir } from './client.ts';
 
 const SESSION = 'bs-ask-probe';
 const TARGET = `=${SESSION}`;
+// capture-pane und display-message brauchen ein Pane-Ziel; `=name` allein löst nur Sessions auf.
+const PANE = `=${SESSION}:`;
 const STATE = join(tmpdir(), 'backe-probe-remote-control.json');
 const WAIT_MS = 120_000;
 const POLL_MS = 2_000;
@@ -117,11 +119,18 @@ tmux(
   mcp,
   '--strict-mcp-config',
   prompt,
+  // Im selben tmux-Aufruf, damit es vor dem Ende eines früh scheiternden claude greift: der Pane bleibt samt Ausgabe stehen.
+  ';',
+  'set-option',
+  '-t',
+  PANE,
+  'remain-on-exit',
+  'on',
 );
 
 const pane = (): string => {
   try {
-    return tmux('capture-pane', '-p', '-J', '-t', TARGET, '-S', '-200');
+    return tmux('capture-pane', '-p', '-J', '-t', PANE, '-S', '-200');
   } catch {
     return '';
   }
@@ -130,12 +139,30 @@ const URL_RE = /https?:\/\/[^\s)]*(?:claude\.ai|anthropic\.com)[^\s)]*/;
 const echoed = (): boolean =>
   existsSync(marker) && readFileSync(marker, 'utf8').includes('PONG-43');
 
+const paneDead = (): string | undefined => {
+  try {
+    const [dead, status] = tmux(
+      'display-message',
+      '-p',
+      '-t',
+      PANE,
+      '#{pane_dead} #{pane_dead_status}',
+    )
+      .trim()
+      .split(' ');
+    return dead === '1' ? `Exit-Status ${status || '?'}` : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 let text = '';
 const started = Date.now();
 while (Date.now() - started < WAIT_MS) {
   await sleep(POLL_MS);
-  text = pane();
-  if (!tmuxHas()) break;
+  const now = pane();
+  if (now.trim() !== '') text = now; // letzte nicht leere Ausgabe behalten
+  if (!tmuxHas() || paneDead() !== undefined) break;
   if (echoed() && URL_RE.test(text)) {
     await sleep(POLL_MS * 2); // die Rückfrage und eine mögliche Permission-Anfrage noch aufs Pane lassen
     text = pane();
@@ -143,7 +170,8 @@ while (Date.now() - started < WAIT_MS) {
   }
 }
 
-const alive = tmuxHas();
+const exited = paneDead();
+const alive = tmuxHas() && exited === undefined;
 const tail = text.split('\n').slice(-60).join('\n');
 const paneFile = join(dir, 'pane.txt');
 writeFileSync(paneFile, tail);
@@ -164,7 +192,7 @@ const rows = [
   row(
     '1 Vertrauen/MCP-Abfrage',
     !alive
-      ? 'Session beendet'
+      ? `Session beendet (${exited ?? 'tmux-Session weg'})`
       : TRUST_RE.test(text)
         ? 'Abfrage im Pane'
         : called
@@ -206,5 +234,5 @@ console.log(`workdir: ${dir}`);
 console.log(
   alive
     ? `tmux-Session ${SESSION} läuft weiter; ansehen: tmux attach -t =${SESSION}; aufräumen: node scripts/loop-probes/remote-control.ts --kill`
-    : `tmux-Session ${SESSION} ist beendet; aufräumen: node scripts/loop-probes/remote-control.ts --kill`,
+    : `tmux-Session ${SESSION} ist beendet (${exited ?? 'weg'}); aufräumen: node scripts/loop-probes/remote-control.ts --kill`,
 );
