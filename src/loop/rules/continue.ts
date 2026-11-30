@@ -9,6 +9,7 @@ import {
   heldCandidates,
   identityOf,
   orderOf,
+  repoModeBusy,
   startFlags,
 } from './shared.ts';
 
@@ -18,6 +19,9 @@ import {
  * Worker schon weitergesetzt hat, nach `failed` oder `stalled` mit Restbudget dieselbe. Eine
  * Phase mit `role: reviewer` läuft als `cfg.reviewer`, sofern der frei ist; jede Identität trägt
  * eine Session (§2.2). Die Merge-Phase stellt einen Job ein, sofern keiner offen ist.
+ *
+ * Im Modus `repo` startet die Phase nur, wenn kein anderes Issue desselben Repos eine Session hat
+ * oder in diesem Tick startet (`repoModeBusy`); sie wartet auf den nächsten Tick.
  *
  * Die Zähler (`resetAttempts`, `bumpRound`) leitet `startFlags` ab. Hält die Notbremse den
  * Dispatch für das Issue an (`dispatchPaused`), plant die Regel dafür nichts.
@@ -41,7 +45,8 @@ export const continuePhases: Rule = (s, p) => {
       continue;
     }
     const slot = identityOf(plan, issue, p.cfg);
-    if (busy.has(slot)) continue;
+    if (busy.has(slot) || repoModeBusy(s, issue, { ...p, planned: [...p.planned, ...out] }))
+      continue;
     busy.add(slot);
     out.push({
       rule: '3.1',

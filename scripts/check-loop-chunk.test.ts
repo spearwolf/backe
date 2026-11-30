@@ -49,3 +49,19 @@ test('node:sqlite in two chunks besides cli.js names both', async () => {
 test('a missing cli.js is a problem', async () => {
   expect(await checkLoopChunk(dir)).toEqual([expect.stringContaining('cli.js')]);
 });
+
+test('ACP runtime code in cli.js is a problem even with node:sqlite in its own chunk', async () => {
+  await writeDist({
+    'cli.js': 'peer.onRequest("session/request_permission", f);\n',
+    'loop-abc.js': SQLITE,
+  });
+  expect(await checkLoopChunk(dir)).toEqual([expect.stringContaining('ACP')]);
+});
+
+test('ACP runtime code in the loop chunk passes', async () => {
+  await writeDist({
+    'cli.js': 'export {};\n',
+    'loop-abc.js': `${SQLITE}peer.onRequest("session/request_permission", f);\n`,
+  });
+  expect(await checkLoopChunk(dir)).toEqual([]);
+});

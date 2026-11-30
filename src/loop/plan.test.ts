@@ -676,6 +676,96 @@ describe('3.1 continue', () => {
   });
 });
 
+describe('3.1 one session per repo in mode repo', () => {
+  const TASK = { workflow: 'task' };
+  const taskIn = (id: string, repo: string, slot: string, extra: Record<string, string> = {}) =>
+    held(id, { ...TASK, repo, ...extra }, { assignee: slot });
+  const startsOf = (actions: Action[]) => actions.filter((a) => a.kind === 'start_phase');
+
+  test('the second task issue of a repo waits while the first has a session', () => {
+    const first = taskIn(A, 'webapp', 'bs-w1', { status: 'running' });
+    const second = taskIn(B, 'webapp', 'bs-w2');
+    const r = run(A, { phase: 'run', slot: 'bs-w1' });
+    const s = snapshot({ issues: [first, second], runs: [r] });
+    expect(forIssue(plan(s, planConfig({ slots: ['bs-w1', 'bs-w2'] })), B)).toEqual([]);
+  });
+
+  test('it starts in the tick after the session has ended', () => {
+    const first = taskIn(A, 'webapp', 'bs-w1', { status: 'done', phase: 'run' });
+    first.state = 'done';
+    const second = taskIn(B, 'webapp', 'bs-w2');
+    const ended = run(A, { phase: 'run', slot: 'bs-w1', status: 'done' });
+    const s = snapshot({ issues: [first, second], runs: [ended] });
+    expect(forIssue(plan(s, planConfig({ slots: ['bs-w1', 'bs-w2'] })), B)).toMatchObject([
+      { rule: '3.1', kind: 'start_phase', slot: 'bs-w2' },
+    ]);
+  });
+
+  test('two task issues of one repo start one per tick, not both', () => {
+    const s = snapshot({
+      issues: [taskIn(A, 'webapp', 'bs-w1'), taskIn(B, 'webapp', 'bs-w2')],
+    });
+    const actions = startsOf(plan(s, planConfig({ slots: ['bs-w1', 'bs-w2'] })));
+    expect(actions).toMatchObject([{ issue: A }]);
+  });
+
+  test('task issues of different repos start in the same tick', () => {
+    const s = snapshot({
+      issues: [taskIn(A, 'webapp', 'bs-w1'), taskIn(B, 'api', 'bs-w2')],
+    });
+    const actions = startsOf(plan(s, planConfig({ slots: ['bs-w1', 'bs-w2'] })));
+    expect(actions.map((a) => 'issue' in a && a.issue)).toEqual([A, B]);
+  });
+
+  const two = planConfig({ slots: ['bs-w1', 'bs-w2'] });
+  const stale = (id: string, slot: string) => run(id, { phase: 'run', slot, started_at: STALE });
+
+  test('a restart (2.8) waits while another issue of the repo has a session', () => {
+    const a = taskIn(A, 'webapp', 'bs-w1', { status: 'running', phase: 'run' });
+    const b = taskIn(B, 'webapp', 'bs-w2', { status: 'running' });
+    const s = snapshot({
+      issues: [a, b],
+      runs: [stale(A, 'bs-w1'), run(B, { phase: 'run', slot: 'bs-w2' })],
+      live: [`bs-${B}-run-1`],
+    });
+    expect(forIssue(plan(s, two), A)).toEqual([]);
+  });
+
+  test('a stale run does not block its own restart', () => {
+    const a = taskIn(A, 'webapp', 'bs-w1', { status: 'running', phase: 'run' });
+    const s = snapshot({ issues: [a], runs: [stale(A, 'bs-w1')], live: [] });
+    expect(forIssue(plan(s, two), A)).toMatchObject([{ rule: '2.8', kind: 'restart' }]);
+  });
+
+  test('a restart waiting for its slot keeps the repo: 3.1 starts no other issue there', () => {
+    const a = taskIn(A, 'webapp', 'bs-w1', { status: 'running', phase: 'run' });
+    const b = taskIn(B, 'webapp', 'bs-w2');
+    const filler = held(
+      'bck-0000f',
+      { workflow: 'direct', status: 'running' },
+      { assignee: 'spw' },
+    );
+    const s = snapshot({
+      issues: [a, b, filler],
+      runs: [stale(A, 'bs-w1'), run('bck-0000f', { slot: 'bs-w1' })],
+      live: ['bs-bck-0000f-build-1'],
+    });
+    const actions = plan(s, two);
+    expect(forIssue(actions, A)).toEqual([]);
+    expect(forIssue(actions, B)).toEqual([]);
+  });
+
+  test('a session in another mode does not occupy the clone', () => {
+    const first = held(A, { workflow: 'direct', repo: 'webapp', status: 'running' });
+    const second = taskIn(B, 'webapp', 'bs-w2');
+    const r = run(A, { phase: 'build', slot: 'bs-w1' });
+    const s = snapshot({ issues: [first, second], runs: [r] });
+    expect(forIssue(plan(s, planConfig({ slots: ['bs-w1', 'bs-w2'] })), B)).toMatchObject([
+      { kind: 'start_phase' },
+    ]);
+  });
+});
+
 describe('3.2 claim', () => {
   test('two free slots and one order → two claims', () => {
     expect(claims(plan(snapshot()))).toEqual([

@@ -6,7 +6,8 @@ import type { PhaseStatus, StartPlan } from './workflows.ts';
 
 /**
  * Aktionen des Planers und die IDs der Regeln aus `backstube.md §2.9.3`, die sie planen. Dieselbe
- * ID steht im Journal (`step_events.rule`); `recovery` und `reaper` stammen von der Engine.
+ * ID steht im Journal (`step_events.rule`); `recovery` und `reaper` stammen von der Engine,
+ * `runtime` von den Ereignissen einer Runtime (§2.9.2).
  */
 export type RuleId =
   | '2.1'
@@ -26,7 +27,8 @@ export type RuleId =
   | '3.3'
   | '3.4'
   | 'recovery'
-  | 'reaper';
+  | 'reaper'
+  | 'runtime';
 
 /**
  * Der Stand des Issues, gegen den eine Aktion geplant wurde (Arbeitskopie von `backstube`, nach

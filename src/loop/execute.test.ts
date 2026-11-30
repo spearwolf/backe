@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
@@ -9,10 +11,13 @@ import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action } from './actions.ts';
+import { LoopConfigSchema } from './config.ts';
 import {
   insertMergeJob,
   insertOrder,
   insertRun,
+  kvGet,
+  kvSet,
   listMergeJobs,
   listRuns,
   type RunRow,
@@ -22,6 +27,7 @@ import {
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
 import { planTick } from './plan.ts';
+import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { buildSnapshot } from './snapshot.ts';
 import { backstubeView } from './workflows.ts';
@@ -107,6 +113,140 @@ function runRow(issue: string, over: Partial<Omit<RunRow, 'id' | 'ended_at'>> = 
 const runOf = (id: string) => listRuns(f.db).find((r) => r.id === id);
 
 describe('start_phase', () => {
+  test('a working directory that throws (e.g. a failing fetch) inserts no run and books nothing', async () => {
+    const id = await heldIssue();
+    const d = deps({
+      workdirs: {
+        prepare: async () => {
+          throw new BackeError('unexpected', 'git fetch failed');
+        },
+        cleanup: async () => [],
+        traces: async () => ({ dirs: new Set(), branches: new Set() }),
+      },
+    });
+    const actions = await plan(d);
+
+    await runAll(actions, d);
+
+    expect(listRuns(f.db)).toEqual([]);
+    expect(statuses('start_phase')).toEqual(['started', 'failed']);
+    expect(backstubeView(await seen('backstube', id))).toMatchObject({ attempts: 0 });
+    expect(backstubeView(await seen('backstube', id)).status).toBeUndefined();
+    expect(f.runtime.spawned).toEqual([]);
+  });
+
+  /** Workdirs, deren `prepare` nach `script` wirft (`true`) oder an die echten weitergibt. */
+  /**
+   * Workdirs, deren `prepare` nach `script` wirft (`true`) oder an die echten weitergibt; die Uhr
+   * steht auf `clock.now`.
+   */
+  function flaky(script: boolean[], clock = { now: Date.parse(T1) }): EngineDeps {
+    const real = deps().workdirs;
+    return deps({
+      now: () => new Date(clock.now),
+      workdirs: {
+        ...real,
+        prepare: async (input) => {
+          if (script.shift() === true) throw new BackeError('unexpected', 'git fetch failed');
+          return real.prepare(input);
+        },
+      },
+    });
+  }
+
+  test('a transient prepare failure followed by success holds nothing and resets the count', async () => {
+    const id = await heldIssue();
+    const d = flaky([true, false]);
+    await runAll(await plan(d), d);
+    expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toEqual({
+      count: 1,
+      first: T1,
+      last: T1,
+    });
+    await runAll(await plan(d), d);
+
+    expect(statuses('start_phase')).toEqual(['started', 'failed', 'started', 'succeeded']);
+    expect((await seen('backstube', id)).state).toBe('in_progress');
+    expect(listRuns(f.db)).toHaveLength(1);
+    expect(kvGet(f.db, `prepare_failures:${id}:run`)).toBeUndefined();
+  });
+
+  test('failures within one burst of immediate ticks hold nothing, however many', async () => {
+    const id = await heldIssue();
+    const clock = { now: Date.parse(T1) };
+    const d = flaky([true, true, true], clock);
+    for (let i = 0; i < 3; i++) {
+      await runAll(await plan(d), d);
+      clock.now += 50;
+    }
+    expect((await seen('backstube', id)).state).toBe('in_progress');
+    expect(statuses('start_phase').filter((x) => x === 'failed')).toHaveLength(3);
+    expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toEqual({
+      count: 3,
+      first: T1,
+      last: new Date(Date.parse(T1) + 100).toISOString(),
+    });
+  });
+
+  test('limits.attempts failures spanning 10 × tick_s put the issue on hold with the last error', async () => {
+    const id = await heldIssue();
+    const clock = { now: Date.parse(T1) };
+    const d = flaky([true, true], clock);
+    await runAll(await plan(d), d);
+    // Genau die Untergrenze von 10 × tick_s (60 s) später.
+    clock.now += 600_000;
+    await runAll(await plan(d), d);
+
+    expect(statuses('start_phase')).toEqual(['started', 'failed', 'started', 'succeeded']);
+    expect(listRuns(f.db)).toEqual([]);
+    expect((await seen('backstube', id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body.trim()).toBe(
+      'Preparing the working directory failed 2 times in a row; last error: git fetch failed',
+    );
+    expect(kvGet(f.db, `prepare_failures:${id}:run`)).toBeUndefined();
+  });
+
+  test('a long gap between two failures starts a new streak instead of holding', async () => {
+    const id = await heldIssue();
+    const clock = { now: Date.parse(T1) };
+    const d = flaky([true, true], clock);
+    await runAll(await plan(d), d);
+    // Rechner zu, Backstube gestoppt: Der nächste Fehler kommt Stunden später.
+    clock.now += 5 * 3_600_000;
+    await runAll(await plan(d), d);
+    expect((await seen('backstube', id)).state).toBe('in_progress');
+    const later = new Date(clock.now).toISOString();
+    expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toEqual({
+      count: 1,
+      first: later,
+      last: later,
+    });
+  });
+
+  test('an unreadable streak counts as none', async () => {
+    const id = await heldIssue();
+    for (const junk of ['{', JSON.stringify({ count: 5 })]) {
+      kvSet(f.db, `prepare_failures:${id}:run`, junk);
+      const d = flaky([true]);
+      await runAll(await plan(d), d);
+      expect(JSON.parse(kvGet(f.db, `prepare_failures:${id}:run`) as string)).toMatchObject({
+        count: 1,
+      });
+    }
+    expect((await seen('backstube', id)).state).toBe('in_progress');
+  });
+
+  test('just under the floor the second failure still holds nothing', async () => {
+    const id = await heldIssue();
+    const clock = { now: Date.parse(T1) };
+    const d = flaky([true, true], clock);
+    await runAll(await plan(d), d);
+    clock.now += 599_999;
+    await runAll(await plan(d), d);
+    expect((await seen('backstube', id)).state).toBe('in_progress');
+  });
+
   test('creates the run, writes the props and spawns in scratch as the slot', async () => {
     const id = await heldIssue();
     const d = deps();
@@ -132,6 +272,9 @@ describe('start_phase', () => {
     expect(spec?.env.BACKE_USER).toBe('bs-w1');
     expect(spec).toMatchObject({ run: run?.id, issue: id, phase: 'run', harness: 'fake' });
     expect(spec?.prompt).toContain(`Issue \`${id}\``);
+    // Die Übergänge kommen aus dem Workflow (`backstube.md §2.8`).
+    // Ohne Repo läuft `task` im Scratch-Verzeichnis, und der Prompt sagt das.
+    expect(spec?.prompt).toMatch(/mode `scratch`, phase `run`, next phase \S+, state after \S+\./);
     const props = (await seen('backstube', id)).props;
     expect(props).toMatchObject({
       'backstube.status': 'running',
@@ -148,14 +291,13 @@ describe('start_phase', () => {
     expect(JSON.parse(started[1]?.payload_json ?? '')).toEqual({ run: run?.id, handle: 'fake-1' });
   });
 
-  test('the start props are on the remote before the spawn, so the session reads its own run', async () => {
+  test('the start props are in the working copy of the slot before the spawn, so the session reads its own run', async () => {
     const id = await heldIssue();
     const d = deps();
     let atSpawn: Issue | undefined;
     const runtime: HarnessRuntime = {
       spawn: async (spec) => {
-        const ctx = await f.as(spec.slot);
-        await syncNow(ctx, noSpawn);
+        // Ohne eigenen Sync: `backe mcp` der Session holt unter `sync.mode: manual` nichts.
         atSpawn = await seen(spec.slot, spec.issue);
         return f.runtime.spawn(spec);
       },
@@ -221,6 +363,36 @@ describe('start_phase', () => {
     });
   });
 
+  test('a failing sync of the slot after a successful push spawns nothing; the run waits for 2.8', async () => {
+    const id = await heldIssue();
+    const d = deps();
+    const actions = await plan(d);
+    // Nur die Arbeitskopie des Slots ist nicht erreichbar; `publishStart` fragt sie als Letztes an.
+    const slotDown = deps({
+      as: async (role) => {
+        if (role === 'bs-w1') throw new BackeError('unexpected', 'slot offline');
+        return f.as(role);
+      },
+    });
+
+    await runAll(actions, slotDown);
+
+    expect(f.runtime.spawned).toEqual([]);
+    const failed = journal().filter((e) => e.action === 'start_phase');
+    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
+    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
+      error: { code: 'unexpected', message: 'slot offline' },
+    });
+    const [orphan] = listRuns(f.db);
+    expect(orphan).toMatchObject({ status: 'running', handle: null });
+    // Der Push davor ging durch: `backstube` sieht den Start, ohne Fehlversuch.
+    expect(backstubeView(await seen('backstube', id))).toMatchObject({
+      status: 'running',
+      attempts: 0,
+      session: orphan?.id,
+    });
+  });
+
   test('start props dropped by a replay conflict spawn nothing; the run waits for 2.8', async () => {
     const id = await heldIssue();
     const d = deps();
@@ -276,7 +448,7 @@ describe('start_phase', () => {
     });
   });
 
-  test('a workflow the workdir cannot serve puts the issue on hold instead', async () => {
+  test('an obstacle of the working directory puts the issue on hold instead', async () => {
     const id = await heldIssue(['backstube.workflow=direct', 'backstube.repo=webapp']);
     const d = deps();
     const actions = await plan(d);
@@ -288,7 +460,7 @@ describe('start_phase', () => {
     expect(listRuns(f.db)).toEqual([]);
     expect((await seen('backstube', id)).state).toBe('on_hold');
     const comments = await listIssueComments(await f.as('backstube'), id);
-    expect(comments.at(-1)?.body).toContain("Unsupported working mode 'worktree'");
+    expect(comments.at(-1)?.body).toContain("Repository 'webapp' has no local path");
   });
 
   test('a failing spawn closes the run as failed and books the crash', async () => {
@@ -314,6 +486,92 @@ describe('start_phase', () => {
       'backstube.attempts': 1,
     });
     expect(statuses('start_phase')).toEqual(['started', 'failed']);
+  });
+
+  describe('session setup', () => {
+    /** Config mit `harnesses.fake` aus `fake` und dem Repo `webapp` mit `verify`. */
+    function cfgWith(fake: Record<string, unknown>) {
+      return LoopConfigSchema.parse({
+        human: f.cfg.human,
+        harness: 'fake',
+        slots: ['bs-w1'],
+        harnesses: { fake: { runtime: 'acp', command: ['fake'], ...fake } },
+        repos: { webapp: { verify: ['pnpm test'] } },
+      });
+    }
+
+    /** Ein Arbeitsverzeichnis mit `.mcp.json` und ein `prepare`, das es mit `webapp` liefert. */
+    async function workdir(mcpJson: string) {
+      const cwd = join(f.b.homes.home, 'wt');
+      await mkdir(cwd, { recursive: true });
+      await writeFile(join(cwd, '.mcp.json'), mcpJson);
+      return {
+        cwd,
+        workdirs: {
+          prepare: async () => ({ cwd, addDirs: ['/extra'], repo: 'webapp' }),
+          cleanup: async () => [],
+          traces: async () => ({ dirs: new Set<string>(), branches: new Set<string>() }),
+        },
+      };
+    }
+
+    const PROJECT = JSON.stringify({ mcpServers: { db: { command: '/opt/db' } } });
+
+    test('env, backe mcp as the slot, the allow of the harness and the addDirs of prepare', async () => {
+      await heldIssue();
+      const { cwd, workdirs } = await workdir(PROJECT);
+      const d = deps({ cfg: cfgWith({ allow: ['read', 'execute:make *'] }), workdirs });
+
+      await runAll(await plan(d), d);
+
+      const spec = f.runtime.spawned[0];
+      expect(spec?.cwd).toBe(cwd);
+      expect(spec?.addDirs).toEqual(['/extra']);
+      // Mit Haupt-Repo läuft `task` im Clone: Modus `repo` (`backstube.md §2.5.3`).
+      expect(spec?.prompt).toContain('workflow `task`, mode `repo`, phase `run`');
+      expect(spec?.mode).toBe('repo');
+      expect(spec?.allow).toEqual(['read', 'execute:make *']);
+      expect(spec?.env).toMatchObject({ BACKE_USER: 'bs-w1', BACKE_LOOP_PORT_BASE: '41000' });
+      // Ohne `project_mcp` nur `backe mcp`; die Test-Env setzt `BACKE_HOME`.
+      expect(spec?.mcpServers).toEqual([
+        {
+          name: 'backe',
+          command: [...d.backe.command, 'mcp', '--backlog', d.backe.backlog],
+          env: { BACKE_USER: 'bs-w1', BACKE_HOME: f.b.homes.backeHome },
+        },
+      ]);
+    });
+
+    test('without allow the default with verify of the main repo; project servers with project_mcp', async () => {
+      await heldIssue();
+      const { workdirs } = await workdir(PROJECT);
+      const d = deps({ cfg: cfgWith({ project_mcp: true }), workdirs });
+
+      await runAll(await plan(d), d);
+
+      const spec = f.runtime.spawned[0];
+      expect(spec?.allow).toEqual(defaultAllow(['pnpm test'], 'repo'));
+      expect(spec?.mcpServers.map((s) => [s.name, s.command])).toEqual([
+        ['backe', [...d.backe.command, 'mcp', '--backlog', d.backe.backlog]],
+        ['db', ['/opt/db']],
+      ]);
+    });
+
+    test('a broken .mcp.json fails the start like a failing spawn', async () => {
+      const id = await heldIssue();
+      const { workdirs } = await workdir('{ broken');
+      const d = deps({ cfg: cfgWith({ project_mcp: true }), workdirs });
+
+      await runAll(await plan(d), d);
+
+      expect(f.runtime.spawned).toEqual([]);
+      expect(listRuns(f.db)[0]).toMatchObject({ status: 'failed', handle: null });
+      expect((await seen('backstube', id)).props).toMatchObject({
+        'backstube.status': 'failed',
+        'backstube.attempts': 1,
+      });
+      expect(statuses('start_phase')).toEqual(['started', 'failed']);
+    });
   });
 
   test('a crash after insertRun and before spawn restarts after an engine restart, attempts unchanged', async () => {
@@ -779,6 +1037,38 @@ describe('claim', () => {
   });
 });
 
+describe('claim in mode repo', () => {
+  test('a repo with a session gets no start after the claim; the issue stays claimed', async () => {
+    f.db.close();
+    f = await loopFixture({ slots: ['bs-w1', 'bs-w2'], script: () => ({ kind: 'hang' }) });
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const props = [TASK, 'backstube.repo=webapp'];
+    const first = await f.issue({ title: 'one', state: 'todo', sprints: ['s1'], props });
+    const second = await f.issue({ title: 'two', state: 'todo', sprints: ['s1'], props });
+    f.order('sprint', 's1');
+    const d = deps({
+      workdirs: {
+        prepare: async () => ({ cwd: '/x', addDirs: [], repo: 'webapp' }),
+        cleanup: async () => [],
+        traces: async () => ({ dirs: new Set(), branches: new Set() }),
+      },
+    });
+
+    await runAll(await plan(d), d);
+
+    // Welches der beiden Issues der Claim zuerst bekommt, entscheidet der Rang, nicht der Test.
+    expect(f.runtime.spawned).toHaveLength(1);
+    expect(f.runtime.spawned[0]?.slot).toBe('bs-w1');
+    const started = f.runtime.spawned[0]?.issue as string;
+    expect([first, second]).toContain(started);
+    expect(statuses('claim')).toEqual(['started', 'succeeded', 'started', 'succeeded']);
+    expect(statuses('start_phase')).toEqual(['started', 'succeeded']);
+    const waiting = await seen('backstube', started === first ? second : first);
+    expect(waiting.assignee).toBe('bs-w2');
+    expect(waiting.state).toBe('in_progress');
+  });
+});
+
 describe('escalate', () => {
   test('creates a decision for the human and blocks the issue on it, assignee unchanged', async () => {
     const owner = await f.b.context();
@@ -884,9 +1174,11 @@ describe('run bookkeeping', () => {
       harness: 'fake',
       prompt: '',
       cwd: '/x',
+      mode: 'worktree',
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     const live = runRow(id, { handle });
     const dead = runRow(id, { handle: 'gone' });
@@ -929,9 +1221,11 @@ describe('run bookkeeping', () => {
       harness: 'fake',
       prompt: '',
       cwd: '/x',
+      mode: 'worktree',
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     const r2 = runRow(stalled, { handle });
     const d = deps();

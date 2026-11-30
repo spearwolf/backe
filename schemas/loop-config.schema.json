@@ -182,6 +182,22 @@
           },
           "project_mcp": {
             "type": "boolean"
+          },
+          "mode": {
+            "default": "default",
+            "type": "string",
+            "minLength": 1
+          },
+          "session_meta": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "skills_dir": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [

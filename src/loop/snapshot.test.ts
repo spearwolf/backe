@@ -146,9 +146,11 @@ describe('buildSnapshot', () => {
       harness: 'fake',
       prompt: '',
       cwd: '/x',
+      mode: 'worktree',
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     const livingRun = run(issue, alive);
     const deadRun = run(issue, 'gone');

@@ -80,7 +80,7 @@ test('repos, harnesses and workflows are parsed with their defaults', async () =
       "notify": { "command": ["ntfy"] }
     }`),
   );
-  expect(config?.harnesses.h).toEqual({ runtime: 'acp', command: ['x'] });
+  expect(config?.harnesses.h).toEqual({ runtime: 'acp', command: ['x'], mode: 'default' });
   expect(config?.repos.webapp).toEqual({
     local_files: [],
     prepare: { run: ['a'], when_changed: [] },
@@ -91,6 +91,41 @@ test('repos, harnesses and workflows are parsed with their defaults', async () =
   });
   expect(config?.workflows.w?.phases[0]).toEqual({ name: 'run', role: 'slot', skills: [] });
   expect(config?.notify).toEqual({ command: ['ntfy'] });
+});
+
+test('harness mode and session_meta pass through; session_meta must be an object', async () => {
+  const meta = { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } };
+  const config = await readLoopConfig(
+    await write(
+      JSON.stringify({
+        human: 'spw',
+        harnesses: { h: { runtime: 'acp', command: ['x'], mode: 'plan', session_meta: meta } },
+      }),
+    ),
+  );
+  expect(config?.harnesses.h).toEqual({
+    runtime: 'acp',
+    command: ['x'],
+    mode: 'plan',
+    session_meta: meta,
+  });
+  const error = await failure(
+    '{ "human": "spw", "harnesses": { "h": { "runtime": "acp", "command": ["x"], "session_meta": 1 } } }',
+  );
+  expect(error.message).toContain('harnesses.h.session_meta');
+});
+
+test('harness skills_dir stays as written, with ~; it must be a string', async () => {
+  const config = await readLoopConfig(
+    await write(
+      '{ "human": "spw", "harnesses": { "h": { "runtime": "acp", "command": ["x"], "skills_dir": "~/.claude/skills" } } }',
+    ),
+  );
+  expect(config?.harnesses.h?.skills_dir).toBe('~/.claude/skills');
+  const error = await failure(
+    '{ "human": "spw", "harnesses": { "h": { "runtime": "acp", "command": ["x"], "skills_dir": 1 } } }',
+  );
+  expect(error.message).toContain('harnesses.h.skills_dir');
 });
 
 test('limits.attempts of 0 is a validation error with the key path', async () => {

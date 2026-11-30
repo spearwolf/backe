@@ -1,0 +1,84 @@
+import { writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+/** Ein Turn des Fake-Agenten; der `n`-te `session/prompt` liest den `n`-ten Eintrag. */
+export type FakeTurn = {
+  /** Anzahl `agent_message_chunk`-Updates vor allem anderen. */
+  updates?: number;
+  /** Permission-Anfragen in dieser Reihenfolge; `mcpServer` landet in `_meta.claudeCode.mcpServer.name`. */
+  permissions?: {
+    kind: string;
+    name?: string;
+    rawInput?: unknown;
+    title?: string;
+    locations?: string[];
+    mcpServer?: string;
+  }[];
+  /** Tool-Aufrufe gegen Server aus `session/new.mcpServers`. */
+  mcp?: { server: string; tool: string; args: object }[];
+  /**
+   * `sleep`: ein `sleep 3600` in der Prozessgruppe des Fake, seine PID steht im Record.
+   * `sleep-inherit`: ebenso, erbt aber stdout des Fake und hält damit die Leitung zum Client offen.
+   * `sleep-escape`: wie `sleep-inherit`, aber in eigener Prozessgruppe.
+   * `sleep-stubborn`: ein `sleep 3600` in der Gruppe, das `SIGTERM` ignoriert und keine Leitung
+   * zum Client hält; die Gruppe überlebt so das Ende des Fake bis zum `SIGKILL`. Seine PID steht
+   * in `childLifeline`, sobald es `SIGTERM` ignoriert; die FIFO bleibt danach nicht offen.
+   */
+  child?: 'sleep' | 'sleep-inherit' | 'sleep-escape' | 'sleep-stubborn' | 'none';
+  /**
+   * FIFO (etwa aus `lifeline`), die das Kind offen hält (`sleep` als stdout, die anderen als
+   * stderr); der Fake schreibt die PID des Kinds hinein. So sieht ein Test dessen Ende als Ereignis.
+   */
+  childLifeline?: string;
+  /** SIGTERM und das Ende von stdin werden ignoriert (für den SIGKILL-Pfad der Runtime). */
+  ignoreSigterm?: boolean;
+  /** `mid_turn`: Prozess endet vor der Antwort auf `session/prompt`; `after_turn`: danach. */
+  exit?: 'after_turn' | 'mid_turn' | 'never';
+  stopReason?: 'end_turn' | 'cancelled';
+};
+
+export type FakeScript = {
+  turns: FakeTurn[];
+  /**
+   * Turns je Start des Fake: Der `n`-te Prozess mit diesem Record (gezählt an den
+   * `start`-Einträgen) liest `sessions[n]`; fehlt der Eintrag, gelten `turns`. So spielt ein
+   * Kommando mehrere Sessions nacheinander, etwa einen Absturz und den Neustart. Die Starts müssen
+   * aufeinander folgen: Zwei gleichzeitige könnten dieselbe Nummer zählen.
+   */
+  sessions?: FakeTurn[][];
+  capabilities?: { additionalDirectories?: boolean };
+};
+
+export type RecordEntry = { method: string; params: unknown; result?: unknown };
+
+const AGENT = join(import.meta.dirname, 'fake-acp-agent.ts');
+
+/**
+ * Schreibt das Skript nach `dir` und liefert das Kommando des Fake-Agenten samt Pfad der
+ * Record-Datei (NDJSON, eine Zeile je Ereignis).
+ */
+export function fakeAgentCommand(
+  script: FakeScript,
+  dir: string,
+): { command: string[]; record: string } {
+  const file = join(dir, 'script.json');
+  const record = join(dir, 'record.ndjson');
+  writeFileSync(file, JSON.stringify(script));
+  return { command: [process.execPath, AGENT, file, record], record };
+}
+
+/** Liest die Record-Datei; eine nie angelegte Datei ist ein leerer Record. */
+export async function readRecord(record: string): Promise<RecordEntry[]> {
+  let text: string;
+  try {
+    text = await readFile(record, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  return text
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line) as RecordEntry);
+}

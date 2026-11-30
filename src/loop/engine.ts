@@ -18,6 +18,7 @@ import type { Action } from './actions.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { openMemoryCopy, openMemoryStateDb, openStateDb, openStateDbReadOnly } from './db/open.ts';
 import {
+  getRun,
   insertRun,
   kvDelete,
   kvGet,
@@ -33,14 +34,15 @@ import {
 import { m } from './engine.messages.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { acquireInstance, releaseInstance } from './instance.ts';
-import { journaled, journalFailed } from './journal.ts';
+import { journalEvent, journaled, journalFailed } from './journal.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
 import { planTick } from './plan.ts';
-import { reap } from './reaper.ts';
+import { reap, reaperMemory } from './reaper.ts';
 import { identityOf, isHeld } from './rules/shared.ts';
-import type { HarnessRuntime, Runtimes } from './runtime/types.ts';
+import type { HarnessRuntime, RuntimeEvent, Runtimes } from './runtime/types.ts';
+import { defaultBackeCommand } from './session.ts';
 import { buildSnapshot, type LoopSnapshot } from './snapshot.ts';
-import { scratchWorkdirs } from './workdirs.ts';
+import { loopWorkdirs } from './workdirs.ts';
 import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
 /**
@@ -50,10 +52,17 @@ import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from 
  */
 export type TickResult = { tick: number; actions: Action[]; again: boolean };
 
+/** `dispatch: false`: Der Tick startet keine Session (Default `true`). */
+export type TickOptions = { dispatch?: boolean };
+
 export type Engine = {
   deps: EngineDeps;
-  /** Ab Beginn von `stop()` tut ein Tick nichts mehr: keine Aktionen, `tick` bleibt stehen. */
-  tick(): Promise<TickResult>;
+  /**
+   * Ab Beginn von `stop()` tut ein Tick nichts mehr: keine Aktionen, `tick` bleibt stehen. Mit
+   * `dispatch: false` plant der Tick wie unter der Notbremse (§2.6.5) ohne die Regeln 3.1, 3.2 und
+   * die Neustarts nach 2.8, nur im Speicher; Reconcile samt 2.3 und 2.7 läuft.
+   */
+  tick(opts?: TickOptions): Promise<TickResult>;
   /**
    * Meldet die Exit-Listener ab, wartet laufende Ticks ab, beendet die lebenden Sessions (ihre
    * Runs bleiben `running`) und gibt die Instanz frei.
@@ -64,20 +73,46 @@ export type Engine = {
    * Schließen des Runs ist Sache von Regel 2.2 im nächsten Tick. Liefert die Abmeldung.
    */
   onExit(listener: (handle: string) => void): () => void;
+  /**
+   * Schreibt ein Ereignis einer Runtime ins Journal (§2.9.2): Regel `runtime`, der Tick, der
+   * zuletzt gezählt wurde (vor dem ersten der gespeicherte), Run und Issue. Ist der Run unbekannt,
+   * steht seine ID im Payload. Nach `stop` verworfen, ohne Fehler.
+   */
+  runtimeEvent(e: RuntimeEvent): void;
 };
+
+/** Baut die Runtimes aus der Config, mit der die Engine startet. */
+export type RuntimeFactory = (cfg: LoopConfig) => Runtimes;
 
 export type EngineInput = {
   homes: Homes;
   env: Env;
   backlog: string;
-  runtimes: Runtimes;
+  /**
+   * Die Runtimes oder ihre Fabrik. Die Fabrik ruft `startEngine` nach dem Lesen der Config: Beim
+   * ersten `start` schreibt erst die Einrichtung `config.jsonc`, und eine Runtime aus einer früher
+   * gelesenen Config hätte keinen Harness.
+   */
+  runtimes: Runtimes | RuntimeFactory;
   now?: () => Date;
   lock?: LockOptions;
   /** Abhängigkeiten der Sync-Runden (Tests: ohne Hintergrundprozess). */
   sync?: ClaimDeps;
+  /**
+   * Kommando von `backe` für `backe mcp` in den Sessions, erstes Element absolut; Default ist
+   * dieser Prozess (`defaultBackeCommand`).
+   */
+  backeCommand?: string[];
+  /**
+   * Wird mit der fertigen Engine gerufen, bevor `startEngine` zurückkehrt: Die Runtimes entstehen
+   * vor der Engine, ihr `report` braucht `engine.runtimeEvent` als nachgereichte Senke.
+   */
+  onEngine?: (engine: Engine) => void;
 };
 
-export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock'> & { runtimes?: Runtimes };
+export type PlanInput = Omit<EngineInput, 'runtimes' | 'lock' | 'backeCommand'> & {
+  runtimes?: Runtimes;
+};
 
 /** Ergebnis von `planOnce`: die Aktionen und der Pause-Zustand, gegen den sie geplant wurden. */
 export type PlanResult = { actions: Action[]; paused: LoopSnapshot['paused'] };
@@ -246,12 +281,33 @@ function heartbeat(deps: EngineDeps, live: Set<string>): void {
   }
 }
 
+/** Ein Ereignis einer Runtime als ein Journal-Eintrag (§2.9.2). */
+function journalRuntimeEvent(deps: EngineDeps, e: RuntimeEvent): void {
+  const run = getRun(deps.db, e.run);
+  journalEvent(
+    deps.db,
+    {
+      tick: deps.tick,
+      action: e.kind,
+      rule: 'runtime',
+      ...(run === undefined
+        ? { payload: { run: e.run, payload: e.payload } }
+        : { run_id: run.id, issue_id: run.issue_id, payload: e.payload }),
+    },
+    e.status,
+    deps.now,
+  );
+}
+
 /** Ein Tick nach §2.9.3: Sync, Snapshot, Plan, Aktionen, Heartbeats; jeder zehnte mit Reaper. */
-async function runTick(deps: EngineDeps): Promise<TickResult> {
+async function runTick(deps: EngineDeps, opts: TickOptions = {}): Promise<TickResult> {
   const tick = kvIncr(deps.db, 'tick');
   deps.tick = tick;
   await syncBackstube(deps);
-  const snapshot = await buildSnapshot(deps, tick);
+  const built = await buildSnapshot(deps, tick);
+  // Ohne Dispatch wie unter der Notbremse, aber nur für diesen Tick: `kv` bleibt unberührt.
+  const snapshot =
+    opts.dispatch === false ? { ...built, paused: { ...built.paused, all: true } } : built;
   const actions = planTick(snapshot, { now: deps.now(), cfg: deps.cfg, workflows: deps.workflows });
   let again = false;
   for (const a of actions) {
@@ -268,14 +324,18 @@ function releaseAndClose(db: DatabaseSync): void {
   db.close();
 }
 
-/** Beendet die lebenden Sessions; die Runs bleiben `running` für Regel 2.8 des nächsten Starts. */
+/**
+ * Beendet die Sessions der laufenden Runs; die Runs bleiben `running` für Regel 2.8 des nächsten
+ * Starts. Ohne Vorab-Prüfung per `alive`: `kill` prüft selbst, und eine Gruppe, deren Agent schon
+ * tot ist, deren Kindprozesse aber leben, gilt für `alive` als beendet und bliebe sonst stehen.
+ */
 async function killSessions(deps: EngineDeps): Promise<unknown> {
   let first: unknown;
   for (const run of listRuns(deps.db, { status: ['running'] })) {
     const runtime = runtimeOf(deps, run.harness);
     if (run.handle === null || runtime === undefined) continue;
     try {
-      if (await runtime.alive(run.handle)) await runtime.kill(run.handle);
+      await runtime.kill(run.handle);
     } catch (error) {
       first ??= error;
     }
@@ -306,19 +366,27 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
     db.close();
     throw error;
   }
+  const as = roleContexts(input.homes, input.env, input.backlog);
   const deps: EngineDeps = {
     db,
     cfg,
-    runtimes: input.runtimes,
-    as: roleContexts(input.homes, input.env, input.backlog),
+    runtimes: typeof input.runtimes === 'function' ? input.runtimes(cfg) : input.runtimes,
+    as,
     instanceStartedAt: startedAt,
     activeJobs: new Set(),
     paths,
-    workdirs: scratchWorkdirs(paths),
+    workdirs: loopWorkdirs({ paths, homes: input.homes, cfg, as }),
+    reaper: reaperMemory(),
     workflows,
     now,
     tick: Number(kvGet(db, 'tick') ?? 0),
     ...(input.sync === undefined ? {} : { sync: input.sync }),
+    backe: {
+      command: input.backeCommand ?? defaultBackeCommand(),
+      backlog: input.backlog,
+      env: input.env,
+      backeHome: input.homes.backeHome,
+    },
   };
   try {
     await recover(deps);
@@ -331,11 +399,12 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   const listeners = new Set<() => void>();
   const inflight = new Set<Promise<TickResult>>();
   let stopped = false;
-  return {
+  let closed = false;
+  const engine: Engine = {
     deps,
-    tick() {
+    tick(opts) {
       if (stopped) return Promise.resolve({ tick: deps.tick, actions: [], again: false });
-      const run = runTick(deps);
+      const run = runTick(deps, opts);
       inflight.add(run);
       run.then(
         () => inflight.delete(run),
@@ -355,7 +424,11 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
         // Ein laufender Tick endet noch auf offener Datenbank; seinen Fehler hat sein Aufrufer.
         await Promise.allSettled([...inflight]);
         failure = await killSessions(deps);
+        // Bis eine Gruppe, die `SIGTERM` ignoriert, nach der Frist `SIGKILL` bekommen hat: Sonst
+        // endete der Prozess (`backe loop tick`) vorher, und sie liefe weiter.
+        await Promise.allSettled(Object.values(deps.runtimes).map((r) => r?.drain?.()));
       } finally {
+        closed = true;
         releaseAndClose(db);
       }
       if (failure !== undefined) throw failure;
@@ -371,7 +444,13 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
       listeners.add(off);
       return off;
     },
+    runtimeEvent(e) {
+      // Bis die Datenbank zu ist, auch während `stop`: Ein `kill` kann noch Ereignisse melden.
+      if (!closed) journalRuntimeEvent(deps, e);
+    },
   };
+  input.onEngine?.(engine);
+  return engine;
 }
 
 /**

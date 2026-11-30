@@ -30,8 +30,13 @@ import {
 } from './backlog-texts.ts';
 import type { WorkflowDef } from './config.ts';
 import {
+  getRun,
   insertMergeJob,
   insertRun,
+  kvDelete,
+  kvDeletePrefix,
+  kvGet,
+  kvSet,
   listOrders,
   listRuns,
   type OrderRow,
@@ -42,12 +47,20 @@ import {
 import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, Skipped } from './journal.ts';
 import type { LoopPaths } from './paths.ts';
-import { spawnEnv, startPrompt } from './prompt.ts';
-import { startFlags } from './rules/shared.ts';
+import { phaseTransitions, startPrompt } from './prompt.ts';
+import type { ReaperMemory } from './reaper.ts';
+import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
-import type { SnapshotDeps } from './snapshot.ts';
-import type { Workdirs } from './workdirs.ts';
-import { backstubeView, mainRepoRef, resolveStart, type StartPlan } from './workflows.ts';
+import { type BackeLaunch, sessionParts } from './session.ts';
+import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
+import type { Prepared, Workdirs } from './workdirs.ts';
+import {
+  backstubeView,
+  type Hold,
+  mainRepoRef,
+  resolveStart,
+  type StartPlan,
+} from './workflows.ts';
 
 /**
  * Stellen, an denen ein Test einen Absturz simuliert: nach dem Push eines Claims (`claimed`), nach
@@ -59,6 +72,8 @@ export type CrashPoint = 'claimed' | 'run_inserted' | 'props_written';
 export type EngineDeps = SnapshotDeps & {
   paths: LoopPaths;
   workdirs: Workdirs;
+  /** Gedächtnis des Reapers für die Lebenszeit dieser Engine. */
+  reaper: ReaperMemory;
   workflows: Map<string, WorkflowDef>;
   now(): Date;
   tick: number;
@@ -66,6 +81,8 @@ export type EngineDeps = SnapshotDeps & {
   hooks?: { crashPoint?: (a: Action, point: CrashPoint) => void };
   /** Abhängigkeiten der Sync-Runden von Claim und Slot-Sync. */
   sync?: ClaimDeps;
+  /** Wie die Sessions `backe mcp` starten (`backstube.md §2.11.3`). */
+  backe: BackeLaunch;
 };
 
 type Props = Record<string, PropValue | null>;
@@ -118,7 +135,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'restart':
       return startPhase({ ...a, resetAttempts: false, bumpRound: false, replaces: a.run }, a, deps);
     case 'kill':
-      await runtimeFor(deps, harnessOf(deps, a.issue, a.run)).kill(a.handle);
+      await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       return closeAndBook(deps, a, a.runStatus);
     case 'close_run':
       return closeAndBook(deps, a, a.runStatus);
@@ -129,7 +146,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
         'backstube.status': 'failed',
       });
     case 'stall':
-      await runtimeFor(deps, harnessOf(deps, a.issue, a.run)).kill(a.handle);
+      await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       closeRun(deps, a.run, 'stalled');
       return writeProps(deps, a, {
         'backstube.attempts': a.attempts,
@@ -149,7 +166,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return enqueueMerge(a, deps);
     case 'hold': {
       const held = await hold(deps, a, a.reason);
-      if (a.run !== undefined) closeReplaced(deps, a.issue, a.run);
+      if (a.run !== undefined) closeReplaced(deps, a.run);
       return held;
     }
     default: {
@@ -308,8 +325,8 @@ async function enqueueMerge(
 
 // --- Runs -------------------------------------------------------------------------------------
 
-function harnessOf(deps: EngineDeps, issue: string, run: string): string | null {
-  return listRuns(deps.db, { issues: [issue] }).find((r) => r.id === run)?.harness ?? null;
+function harnessOf(deps: EngineDeps, run: string): string | null {
+  return getRun(deps.db, run)?.harness ?? null;
 }
 
 function runtimeFor(deps: EngineDeps, harness: string | null): HarnessRuntime {
@@ -327,9 +344,8 @@ function closeRun(deps: EngineDeps, run: string, status: RunStatus): void {
  * Schließt den Run, den ein Neustart oder `hold` ablöst, als `killed`, sofern er noch auf `running`
  * steht; ein Run, den Regel 2.1 schon beendet hat, behält sein Ende.
  */
-function closeReplaced(deps: EngineDeps, issue: string, run: string): void {
-  const row = listRuns(deps.db, { issues: [issue] }).find((r) => r.id === run);
-  if (row?.status === 'running') closeRun(deps, run, 'killed');
+function closeReplaced(deps: EngineDeps, run: string): void {
+  if (getRun(deps.db, run)?.status === 'running') closeRun(deps, run, 'killed');
 }
 
 async function closeAndBook(
@@ -359,22 +375,114 @@ type Start = Target & {
  * die Phase in einem späteren Tick neu, ohne einen Fehlversuch zu buchen. Dasselbe gilt, wenn der
  * Sync den Start-Commit beim Replay in die Konfliktablage legt, statt zu werfen: Steht danach in
  * der Arbeitskopie nicht dieser Run als `backstube.session`, gilt der Start als nicht veröffentlicht.
+ * Danach holt die Arbeitskopie der Identität `slot` den Stand: Gepusht heißt nicht gelesen, und
+ * `backe mcp` der Session holt unter `sync.mode: manual` nie, sonst nur im Hintergrund,
+ * frühestens nach `pull_interval`.
+ * Scheitert dieser Sync, gilt dasselbe wie für den Push.
  */
-async function publishStart(deps: EngineDeps, issue: string, run: string): Promise<void> {
+async function publishStart(
+  deps: EngineDeps,
+  issue: string,
+  run: string,
+  slot: string,
+): Promise<void> {
   await syncNow(await deps.as('backstube'), deps.sync);
   const session = backstubeView(await readIssue(deps, issue)).session;
   if (session !== run) throw new BackeError('conflict', m.startNotPublished(issue, run));
+  await syncNow(await deps.as(slot), deps.sync);
+}
+
+/** `kv`-Schlüssel der Fehlschläge von `prepare` in Folge, je Issue und Phase. */
+const prepareFailuresKey = (issue: string, phase: string): string =>
+  `prepare_failures:${issue}:${phase}`;
+
+/** Löscht die Fehlschlag-Zähler von `prepare` eines Issues, aller Phasen (Reaper, Issue erledigt). */
+export function clearPrepareFailures(deps: Pick<EngineDeps, 'db'>, issue: string): void {
+  kvDeletePrefix(deps.db, `prepare_failures:${issue}:`);
+}
+
+/** Wie viele Fehlschläge in Folge, seit wann und wann zuletzt (ISO). */
+type PrepareFailures = { count: number; first: string; last: string };
+
+/** Die Serie aus `kv`; ein unlesbarer Wert zählt als keine. */
+function readFailures(deps: EngineDeps, key: string): PrepareFailures | undefined {
+  const raw = kvGet(deps.db, key);
+  if (raw === undefined) return undefined;
+  try {
+    const v = JSON.parse(raw) as Partial<PrepareFailures>;
+    return typeof v.count === 'number' && typeof v.first === 'string' && typeof v.last === 'string'
+      ? (v as PrepareFailures)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `workdirs.prepare` mit Zähler (`backstube.md §2.5.3`, Punkt 2): Ein Wurf (etwa ein gescheiterter
+ * Fetch) überspringt den Start in diesem Tick; Zahl, erster und letzter Fehlschlag stehen in `kv`.
+ * Liegen zwischen zwei Fehlschlägen mehr als `10 × limits.tick_s`, beginnt eine neue Serie. Der
+ * Hold `prepare_failed` mit der letzten Meldung folgt erst, wenn es mindestens `limits.attempts`
+ * Fehlschläge in Folge sind und der erste mindestens `10 × limits.tick_s` zurückliegt: Nach einer Änderung im Backlog folgen Ticks unmittelbar aufeinander (`run-loop.ts`),
+ * und eine kurze Netzstörung soll nichts anhalten. Jedes andere Ergebnis setzt den Zähler zurück.
+ * `kv` statt Journal: Dort hieße ein `failed` des Starts nicht sicher, dass `prepare` scheiterte
+ * (auch Push und Claim scheitern dort), und das Journal wird gekürzt.
+ */
+async function prepareCounted(
+  deps: EngineDeps,
+  s: Start,
+  issue: Issue,
+  workflow: WorkflowDef,
+): Promise<Prepared | Hold> {
+  const key = prepareFailuresKey(s.issue, s.plan.phase.name);
+  try {
+    const prepared = await deps.workdirs.prepare({ issue, workflow });
+    kvDelete(deps.db, key);
+    return prepared;
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    const now = deps.now();
+    const stamp = now.toISOString();
+    const floorMs = 10 * deps.cfg.limits.tick_s * 1000;
+    const read = readFailures(deps, key);
+    // Lag zwischen zwei Fehlern mehr als die Frist (Rechner zu, Backstube gestoppt, Issue
+    // angehalten), ist die Serie unterbrochen: Der neue Fehler beginnt eine eigene.
+    const before =
+      read !== undefined && now.getTime() - Date.parse(read.last) <= floorMs ? read : undefined;
+    const failures: PrepareFailures = {
+      count: (before?.count ?? 0) + 1,
+      first: before?.first ?? stamp,
+      last: stamp,
+    };
+    const settled =
+      failures.count >= deps.cfg.limits.attempts &&
+      now.getTime() - Date.parse(failures.first) >= floorMs;
+    if (!settled) {
+      kvSet(deps.db, key, JSON.stringify(failures));
+      throw error;
+    }
+    kvDelete(deps.db, key);
+    return {
+      hold: {
+        code: 'prepare_failed',
+        detail: { attempts: String(failures.count), message: error.message },
+      },
+    };
+  }
 }
 
 /**
  * Startet eine Phase: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Run-Zeile ohne Handle,
- * Props als `backstube` und gepusht, `spawn`, Handle. `s.slot` ist die Identität der Session.
+ * Props als `backstube`, gepusht und in die Arbeitskopie von `s.slot` geholt (`publishStart`),
+ * Env, MCP-Server und Allowlist (`session.ts`), `spawn`, Handle.
+ * `s.slot` ist die Identität der Session; das Modell der Phase geht nicht mit.
  * Den Harness hält `runs.harness` fest, nicht `backstube.harness`: Die setzt nur der Mensch, und
  * `resolveStart` liest sie zuerst, sie hielte sonst jede spätere Phase fest (`backstube.md §2.4`).
- * Scheitert der Backlog-Write, schließt der Run als `failed`; scheitert der Push, bleibt er ohne
- * Handle für Regel 2.8; scheitert `spawn`, schließt er als `failed`, und der Fehlversuch wird
- * gebucht. Ein ersetzter Run schließt erst nach dem neuen `insertRun`: Bräche es dazwischen ab,
- * sähe Regel 2.3 `running` ohne laufenden Run und buchte einen Fehlversuch, den es nicht gab.
+ * Scheitert der Backlog-Write, schließt der Run als `failed`; scheitert der Push oder danach der
+ * Sync des Slots, bleibt er ohne Handle für Regel 2.8; scheitert `spawn`, schließt er als
+ * `failed`, und der Fehlversuch wird gebucht. Ein ersetzter Run schließt erst nach dem neuen
+ * `insertRun`: Bräche es dazwischen ab, sähe Regel 2.3 `running` ohne laufenden Run und buchte
+ * einen Fehlversuch, den es nicht gab.
  */
 async function startPhase(
   s: Start,
@@ -385,10 +493,10 @@ async function startPhase(
   // Überholt, bevor etwas entsteht: keine Run-Zeile, der ersetzte Run bleibt, wie er ist.
   checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
-  const prepared = await deps.workdirs.prepare({ issue, workflow });
+  const prepared = await prepareCounted(deps, s, issue, workflow);
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));
-    if (s.replaces !== undefined) closeReplaced(deps, s.issue, s.replaces);
+    if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
     return held;
   }
   const runtime = runtimeFor(deps, s.plan.harness);
@@ -405,7 +513,7 @@ async function startPhase(
     started_at: stamp,
     heartbeat_at: stamp,
   });
-  if (s.replaces !== undefined) closeReplaced(deps, s.issue, s.replaces);
+  if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
   deps.hooks?.crashPoint?.(a, 'run_inserted');
   try {
     await writeIssue(deps, s, (current) =>
@@ -420,10 +528,25 @@ async function startPhase(
     closeRun(deps, run.id, 'failed');
     throw error;
   }
-  await publishStart(deps, s.issue, run.id);
+  await publishStart(deps, s.issue, run.id, s.slot);
   deps.hooks?.crashPoint?.(a, 'props_written');
   let handle: string;
   try {
+    // Ohne Haupt-Repo legt `prepare` ein Scratch-Verzeichnis an, auch bei `cwd: repo`.
+    const mode = prepared.repo === undefined ? 'scratch' : workflow.cwd;
+    // Hier statt vor der Run-Zeile: Eine kaputte `.mcp.json` bucht dann einen Fehlversuch und
+    // eskaliert nach `limits.attempts`, statt jeden Tick still zu scheitern.
+    const parts = await sessionParts({
+      cfg: deps.cfg,
+      backe: deps.backe,
+      slot: s.slot,
+      issue: s.issue,
+      phase,
+      harness: s.plan.harness,
+      cwd: prepared.cwd,
+      ...(prepared.repo === undefined ? {} : { repo: prepared.repo }),
+      mode,
+    });
     handle = await runtime.spawn({
       run: run.id,
       issue: s.issue,
@@ -433,13 +556,15 @@ async function startPhase(
       prompt: startPrompt({
         issue: s.issue,
         workflow: s.plan.workflow,
+        mode,
         phase,
         skills: s.plan.phase.skills,
+        ...phaseTransitions(workflow, phase),
       }),
       cwd: prepared.cwd,
+      mode,
       addDirs: prepared.addDirs,
-      env: spawnEnv({ slot: s.slot, issue: s.issue, phase }),
-      mcpServers: [],
+      ...parts,
     });
   } catch (error) {
     closeRun(deps, run.id, 'failed');
@@ -484,7 +609,7 @@ async function claim(
     if (hit === undefined) continue;
     deps.hooks?.crashPoint?.(a, 'claimed');
     await syncNow(await deps.as('backstube'), deps.sync);
-    const next = hit.fresh ? startAfterClaim(hit.issue, order, a.slot, deps) : undefined;
+    const next = hit.fresh ? await startAfterClaim(hit.issue, order, a.slot, deps) : undefined;
     return { order: id, issue: hit.issue.id, ...(next === undefined ? {} : { next }) };
   }
   return new Skipped('no_candidate');
@@ -579,18 +704,28 @@ async function issueCandidates(
   return ready.includes(root) ? [root, ...ready.filter((id) => id !== root)] : ready;
 }
 
-/** Was nach einem neuen Claim im selben Tick folgt: der Start als Slot, ein Hold oder nichts. */
-function startAfterClaim(
+/**
+ * Was nach einem neuen Claim im selben Tick folgt: der Start als Slot, ein Hold oder nichts.
+ * Belegt im Modus `repo` schon eine andere Session das Repo, folgt nichts; das Issue bleibt
+ * geclaimt, und Regel 3.1 startet es in einem späteren Tick (`backstube.md §2.5.3`). Die Starts
+ * dieses Ticks stehen schon als Runs in der DB, der frische Snapshot kennt sie.
+ */
+async function startAfterClaim(
   issue: Issue,
   order: OrderRow,
   slot: string,
   deps: EngineDeps,
-): Action | undefined {
+): Promise<Action | undefined> {
   const plan = resolveStart(issue, order, deps.cfg, deps.workflows);
   if ('hold' in plan) {
     return { rule: '3.2', kind: 'hold', issue: issue.id, reason: holdText(plan.hold) };
   }
   if (plan.phase.role !== 'slot') return undefined;
+  if (cloneRepoOf(issue, order, deps.cfg, deps.workflows) !== undefined) {
+    const snapshot = await buildSnapshot(deps, deps.tick);
+    const ctx = { cfg: deps.cfg, workflows: deps.workflows, planned: [] };
+    if (repoModeBusy(snapshot, issue, ctx)) return undefined;
+  }
   const runs = listRuns(deps.db, { issues: [issue.id] });
   return {
     rule: '3.2',

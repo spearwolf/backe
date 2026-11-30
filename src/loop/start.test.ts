@@ -24,7 +24,9 @@ import { readJournal } from './journal.ts';
 import { withdrawOrder } from './orders.ts';
 import { setPaused } from './pause.ts';
 import type { Preview } from './preview.ts';
+import { AcpRuntime } from './runtime/acp.ts';
 import type { SpawnSpec } from './runtime/types.ts';
+import { engineRuntimes } from './runtimes.ts';
 import type { SetupStep } from './setup.ts';
 import { runService, type StartInput, type StartUi, startOrder, stopOrder } from './start.ts';
 
@@ -160,6 +162,31 @@ describe('startOrder: setup', () => {
     expect(orders()).toEqual([['sprint', 'w47', 'active']]);
   });
 
+  test('without config the foreground engine builds its runtimes from the config the setup wrote', async () => {
+    await rm(f.paths.config);
+    let engine: Engine | undefined;
+    // Ein Auftrag ohne Issues, nach Tick 1 zurückgezogen: Der Vordergrund endet ohne Timer.
+    const ui = fakeUi({ onTick: () => withdrawOrder(f.db, SPRINT) });
+    const cli = engineRuntimes({ homes: f.b.homes, env: f.b.env, backlog: 'acme' });
+
+    await startOrder(
+      await input({
+        ui,
+        runtimes: cli.runtimes,
+        onEngine: (e) => {
+          engine = e;
+          cli.onEngine?.(e);
+        },
+      }),
+    );
+
+    expect(ui.log.indexOf('setup:config')).toBeGreaterThanOrEqual(0);
+    const written = await readLoopConfig(f.paths.config);
+    expect(engine?.deps.cfg).toEqual(written);
+    expect(engine?.deps.runtimes.acp).toBeInstanceOf(AcpRuntime);
+    expect(ui.ticks.map((t) => t.tick)).toEqual([1]);
+  });
+
   test('without config and without a terminal it is usage with a hint on backe loop init; nothing is written', async () => {
     setLocale('en');
     try {
@@ -202,10 +229,8 @@ describe('startOrder: setup', () => {
     ]);
     expect(ui.verify).toHaveBeenCalledWith('webapp', { verify: [], local_files: [] });
     expect((await readLoopConfig(f.paths.config))?.repos.webapp).toBeDefined();
-    // Kein `repo_not_local` mehr; bis Modul 3 bleibt der Modus `repo` des Workflows ein Hindernis.
-    expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([
-      ['webapp', { code: 'unsupported_mode', detail: { mode: 'repo' } }],
-    ]);
+    // Kein `repo_not_local` mehr: Der Modus `repo` hat jetzt ein Arbeitsverzeichnis.
+    expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([['webapp', undefined]]);
   });
 
   test('a signal aborted during the setup places no order', async () => {

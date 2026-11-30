@@ -416,13 +416,14 @@ export function loopCommands(program: Command, rt: Runtime): void {
       action(
         rt,
         async (env, ref: string | undefined, opts: StartOpts) => {
-          const { startOrder, holdText } = await loadLoop();
+          const { startOrder, holdText, engineRuntimes } = await loadLoop();
           const args = orderArgs(ref, opts);
           const { ctx, input } = await engineInput(env);
+          const runtimes = engineRuntimes(input);
           const outcome = await withAbort((signal) =>
             startOrder({
               ...input,
-              runtimes: {},
+              ...runtimes,
               ctx,
               args,
               dryRun: opts.dryRun === true,
@@ -460,10 +461,11 @@ export function loopCommands(program: Command, rt: Runtime): void {
     action(
       rt,
       async (env) => {
-        const { runService } = await loadLoop();
+        const { runService, engineRuntimes } = await loadLoop();
         const { input } = await engineInput(env);
+        const runtimes = engineRuntimes(input);
         await withAbort((signal) =>
-          runService({ ...input, runtimes: {}, ui: { showTick: (r) => showTick(env, r) }, signal }),
+          runService({ ...input, ...runtimes, ui: { showTick: (r) => showTick(env, r) }, signal }),
         );
       },
       { statusLine: () => false },
@@ -500,11 +502,14 @@ export function loopCommands(program: Command, rt: Runtime): void {
         async (env, opts: { fix?: boolean }) => {
           const { runLoopDoctor } = await loadLoop();
           const { ctx } = await engineInput(env);
+          // Gefragt wird nur im Terminal; ohne `confirm` lehnt `--fix` mit `usage` ab.
+          const tty = env.io.stdinIsTTY && env.io.isTTY;
           const checks = await runLoopDoctor({
             ctx,
             homes: env.homes,
             env: env.io.env,
             ...(opts.fix === true ? { fix: true } : {}),
+            ...(opts.fix === true && tty ? { confirm: setupAsk(env.io).confirm } : {}),
           });
           emit(
             env,
@@ -536,14 +541,14 @@ export function loopCommands(program: Command, rt: Runtime): void {
     action(
       rt,
       async (env) => {
-        const { startEngine } = await loadLoop();
+        const { startEngine, engineRuntimes, tickOnce } = await loadLoop();
         const { input } = await engineInput(env);
-        const engine = await startEngine({ ...input, runtimes: {} });
-        try {
-          actionsOut(env, (await engine.tick()).actions);
-        } finally {
-          await engine.stop();
-        }
+        const engine = await startEngine({ ...input, ...engineRuntimes(input) });
+        // Die Aktionen stehen vor dem Warten auf die Sessions in der Ausgabe, auch wenn Cron
+        // `tick` danach abbricht; Ctrl-C beendet die Sessions wie bisher.
+        await withAbort((signal) =>
+          tickOnce(engine, { signal, onPass: (r) => actionsOut(env, r.actions) }),
+        );
       },
       { statusLine: () => false },
     ),

@@ -28,7 +28,8 @@ EXPECTED="package/LICENSE
 package/README.md
 package/dist/cli.js
 package/package.json
-package/skills/backe/SKILL.md"
+package/skills/backe/SKILL.md
+package/skills/backstube-worker/SKILL.md"
 LISTING="$(tar -tzf "$TARBALL" | grep -v '/$' | LC_ALL=C sort)"
 # Neben cli.js liegen die Lazy-Chunks von tsdown als `<name>-<hash>.js`, etwa die Backstube
 # (backstube.md §2.14); dass node:sqlite nur dort steht, prüft scripts/check-loop-chunk.ts.

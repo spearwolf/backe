@@ -187,15 +187,29 @@ export function updateRun(db: DatabaseSync, id: string, patch: RunPatch): void {
   update(db, 'runs', ['status', 'handle', 'heartbeat_at', 'ended_at'], id, patch);
 }
 
+/** Die Run-Zeile mit `id`, falls es sie gibt. */
+export function getRun(db: DatabaseSync, id: string): RunRow | undefined {
+  return db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as RunRow | undefined;
+}
+
+/** `endedSince`: nur Runs mit `ended_at` ab diesem Zeitpunkt (ISO). */
 export function listRuns(
   db: DatabaseSync,
-  filter: { issues?: string[]; status?: RunStatus[] } = {},
+  filter: { issues?: string[]; status?: RunStatus[]; endedSince?: string } = {},
 ): RunRow[] {
   const { sql, params } = where([
     ['issue_id', filter.issues],
     ['status', filter.status],
   ]);
-  return db.prepare(`SELECT * FROM runs${sql} ORDER BY started_at, id`).all(...params) as RunRow[];
+  if (filter.endedSince === undefined) {
+    return db
+      .prepare(`SELECT * FROM runs${sql} ORDER BY started_at, id`)
+      .all(...params) as RunRow[];
+  }
+  const ended = `${sql === '' ? ' WHERE' : `${sql} AND`} ended_at >= ?`;
+  return db
+    .prepare(`SELECT * FROM runs${ended} ORDER BY started_at, id`)
+    .all(...params, filter.endedSince) as RunRow[];
 }
 
 // --- step_events ----------------------------------------------------------
@@ -429,6 +443,20 @@ export function kvSet(db: DatabaseSync, key: string, value: string): void {
 
 export function kvDelete(db: DatabaseSync, key: string): void {
   db.prepare('DELETE FROM kv WHERE key = ?').run(key);
+}
+
+/** Schlüssel, die mit `prefix` beginnen (wörtlich, ohne `LIKE`-Muster), sortiert. */
+export function kvKeys(db: DatabaseSync, prefix: string): string[] {
+  return (
+    db
+      .prepare('SELECT key FROM kv WHERE substr(key, 1, length(?)) = ? ORDER BY key')
+      .all(prefix, prefix) as { key: string }[]
+  ).map((r) => r.key);
+}
+
+/** Löscht alle Schlüssel, die mit `prefix` beginnen (ohne `LIKE`-Muster: wörtlich). */
+export function kvDeletePrefix(db: DatabaseSync, prefix: string): void {
+  db.prepare('DELETE FROM kv WHERE substr(key, 1, length(?)) = ?').run(prefix, prefix);
 }
 
 /** Zählt den Wert unter `key` um 1 hoch (fehlend zählt als 0) und liefert ihn. */

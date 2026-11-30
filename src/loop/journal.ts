@@ -131,6 +131,19 @@ export function journalFailed(
   write(db, entry, 'failed', failure(error), now());
 }
 
+/**
+ * Hält ein Ereignis fest, das keine Aktion ist (eine Runtime meldet es zwischen zwei Ticks): ein
+ * einziger Eintrag mit seinem Status, ohne `started` (§2.9.2).
+ */
+export function journalEvent(
+  db: DatabaseSync,
+  entry: JournalEntry,
+  status: Exclude<StepStatus, 'started'>,
+  now: () => Date = () => new Date(),
+): void {
+  write(db, entry, status, entry.payload, now());
+}
+
 /** Seite des Journals, neueste zuerst; `next_before` ist nur gesetzt, wenn es weitere ältere Einträge gibt. */
 export function readJournal(
   db: DatabaseSync,

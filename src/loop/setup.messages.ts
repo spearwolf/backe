@@ -29,6 +29,12 @@ export const m = catalog({
     harnessGiven: (command: string) => `ACP adapter: ${command}`,
     harnessEmpty: 'No command for the ACP adapter given',
     harnessEmptyHint: 'The setup needs the command that starts the ACP adapter of Claude Code',
+    skillsNoDir: (harness: string) =>
+      `No skill directory known for ${harness}; set harnesses.${harness}.skills_dir in the config, then run backe loop doctor --fix`,
+    skillsCurrent: (dir: string) => `The skills in ${dir} are up to date`,
+    skillsDeclined: (names: string) =>
+      `Not installed: ${names}; backe loop doctor --fix installs them later`,
+    skillsInstalled: (names: string, dir: string) => `Installed ${names} into ${dir}`,
     notifyGiven: (command: string) => `Notifications via ${command}`,
     notifyNone: 'No notification command; backe loop doctor will warn',
     setupPushed: 'Pushed the setup commits, so the working copies of the roles can clone them',
@@ -69,6 +75,12 @@ export const m = catalog({
     harnessEmpty: 'Kein Kommando für den ACP-Adapter angegeben',
     harnessEmptyHint:
       'Die Einrichtung braucht das Kommando, das den ACP-Adapter von Claude Code startet',
+    skillsNoDir: (harness: string) =>
+      `Kein Skill-Verzeichnis für ${harness} bekannt; harnesses.${harness}.skills_dir in der Config setzen, danach backe loop doctor --fix ausführen`,
+    skillsCurrent: (dir: string) => `Die Skills in ${dir} sind aktuell`,
+    skillsDeclined: (names: string) =>
+      `Nicht installiert: ${names}; backe loop doctor --fix installiert sie später`,
+    skillsInstalled: (names: string, dir: string) => `${names} nach ${dir} installiert`,
     notifyGiven: (command: string) => `Meldungen über ${command}`,
     notifyNone: 'Kein Kommando für Meldungen; backe loop doctor warnt',
     setupPushed:

@@ -3,32 +3,46 @@
  * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
  * auf der Platte: Der Prozess hat kein Terminal, und die Einrichtung läuft nur mit einem.
  * Deshalb läuft `start` mit Einrichtung im Testprozess, mit Fake-`SetupAsk` und Fake-Runtime;
- * `stop` und `doctor` daneben als echte Prozesse.
+ * `stop` und `doctor` daneben als echte Prozesse. Der Abschnitt zur Runtime `acp` (Abnahme von
+ * Modul 3, backstube.md §6) lässt die Engine im Testprozess laufen, mit dem Fake-ACP-Agent als
+ * echtem Prozess und `backe mcp` aus `dist/cli.js`.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { resolveHomes } from '../../src/context/paths.ts';
+import { git } from '../../src/git/exec.ts';
 import { type LoopConfig, readLoopConfig } from '../../src/loop/config.ts';
 import { openStateDb } from '../../src/loop/db/open.ts';
 import {
   insertMergeJob,
   insertOrder,
   kvSet,
+  listMergeJobs,
   listOrders,
+  listRuns,
+  type RunRow,
   updateMergeJob,
 } from '../../src/loop/db/tables.ts';
-import { roleContexts, type TickResult } from '../../src/loop/engine.ts';
+import {
+  type Engine,
+  type EngineInput,
+  roleContexts,
+  startEngine,
+  type TickResult,
+} from '../../src/loop/engine.ts';
 import { journalSkip } from '../../src/loop/journal.ts';
 import { loopPaths } from '../../src/loop/paths.ts';
+import { engineRuntimes } from '../../src/loop/runtimes.ts';
 import type { SetupStep } from '../../src/loop/setup.ts';
 import { type StartUi, startOrder } from '../../src/loop/start.ts';
 import { editIssue } from '../../src/services/issues.ts';
+import { type FakeScript, type FakeTurn, fakeAgentCommand, readRecord } from '../helpers/acp.ts';
 import { tempDir } from '../helpers/backlog.ts';
-import { type TestBacklog, testBacklog } from '../helpers/git.ts';
+import { bareRemote, type TestBacklog, testBacklog } from '../helpers/git.ts';
 import { FakeRuntime } from '../helpers/loop-runtime.ts';
 import { fakeWatcher } from '../helpers/watch.ts';
-import { cli, normalize, transcript } from './cli.ts';
+import { CLI, childEnv, cli, normalize, transcript } from './cli.ts';
 
 const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
 
@@ -181,7 +195,7 @@ test('plan under the emergency brake claims nothing and says why, in en and de',
   expect((await cli(['loop', 'plan'], s)).stdout).toBe('3.2  claim  bs-w1  orders 1\n');
 });
 
-test('tick runs once; log lists the start that follows the claim and fails without a runtime', async () => {
+test('tick runs once; log lists the start that follows the claim and fails when the agent cannot be started', async () => {
   const s = await setup();
   await writeConfig(s);
   const id = await readyIssue(s);
@@ -199,12 +213,13 @@ test('tick runs once; log lists the start that follows the claim and fails witho
   // Der Claim kennt sein Issue erst nach dem Zuschlag: nur seine Abschlusszeile trägt es.
   expect(rows).toContainEqual(['<ts>', 'claim', '3.2', 'succeeded']);
   expect(rows).toContainEqual(['<ts>', 'start_phase', '3.2', 'started']);
+  // Die Runtime `acp` ist verdrahtet; das Kommando `fake` gibt es nicht, der Start scheitert dort.
   expect(rows).toContainEqual([
     '<ts>',
     'start_phase',
     '3.2',
     'failed',
-    "No runtime available for harness 'fake'",
+    expect.stringMatching(/could not be started.*»fake«.*: <spawn error>/),
   ]);
   const events = JSON.parse((await cli(['loop', 'log', id, '--limit', '1', '--json'], s)).stdout);
   expect(events.events).toHaveLength(1);
@@ -378,6 +393,14 @@ test('doctor reports the missing config as a failure with exit code 2', async ()
   });
   const text = await cli(['loop', 'doctor'], s);
   expect(text.stdout).toMatch(/^fail {2}loop\.config /m);
+});
+
+test('doctor --fix without a terminal is a usage error and asks nothing', async () => {
+  const s = await setup();
+  const r = await cli(['loop', 'doctor', '--fix', '--format', 'json'], s);
+  expect(r.code).toBe(2);
+  expect(r.stdout).toBe('');
+  expect(JSON.parse(r.stderr).error).toMatchObject({ code: 'usage' });
 });
 
 /** Lässt eine Instanz laufen scheinen (der Testprozess lebt), damit `start` übergibt und endet. */
@@ -597,4 +620,388 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
   expect(checks.map((c) => c.id)).toEqual(
     expect.arrayContaining(['loop.config', 'loop.identities', 'loop.props', 'loop.db']),
   );
+});
+
+// --- Worker mit der Runtime `acp` (backstube.md §6, Modul 3) ----------------------------------
+
+const COMMITTER = {
+  GIT_AUTHOR_NAME: 'T',
+  GIT_AUTHOR_EMAIL: 't@example.invalid',
+  GIT_COMMITTER_NAME: 'T',
+  GIT_COMMITTER_EMAIL: 't@example.invalid',
+};
+
+/**
+ * Code-Repo `app`: Clone unter `<home>/code/app` mit einem Commit und Bare-Remote `origin`, über
+ * das CLI im Backlog mit `default_ref: main` registriert und mit lokalem Pfad in der User-Config.
+ */
+async function codeRepo(s: Setup): Promise<void> {
+  const clone = join(s.b.homes.home, 'code', 'app');
+  const g = (...args: string[]) => git(args, { cwd: clone, env: COMMITTER });
+  await mkdir(clone, { recursive: true });
+  await g('init', '-q', '-b', 'main');
+  await writeFile(join(clone, 'README'), 'r\n');
+  await g('add', 'README');
+  await g('commit', '-q', '-m', 'init');
+  const remote = await bareRemote();
+  await g('remote', 'add', 'origin', remote);
+  await g('push', '-q', 'origin', 'main');
+  expect((await cli(['repo', 'add', remote, '--name', 'app', '--ref', 'main'], s)).code).toBe(0);
+  expect((await cli(['config', 'set', `repos.${remote}`, clone], s)).code).toBe(0);
+}
+
+/** Ein `direct`-Issue mit Repo `app` im Sprint-Auftrag `s1`; die Rollen sehen es nach dem Sync. */
+async function directIssue(s: Setup): Promise<string> {
+  expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
+  const created = await cli(
+    [
+      'new',
+      '-t',
+      'Bake',
+      '--state',
+      'todo',
+      '--sprint',
+      's1',
+      '--repo',
+      'app',
+      '--prop',
+      'backstube.workflow=direct',
+    ],
+    s,
+  );
+  expect(created.code).toBe(0);
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    insertOrder(db, { kind: 'sprint', ref: 's1' });
+  } finally {
+    db.close();
+  }
+  expect((await cli(['sync'], s)).code).toBe(0);
+  return created.stdout.trim();
+}
+
+/**
+ * Der Abschluss-Batch nach `skills/backstube-worker/SKILL.md` Punkt 4 als Turn des Fake, über
+ * `backe mcp` der Session: Kommentar, `backstube.phase` weiter, `backstube.status` auf `done` und,
+ * wenn die Phase den State ändert, der Move. Die `from`-Werte sind die, die `issue_get` zeigte.
+ */
+function finish(
+  id: string,
+  phase: { from: string | null; to: string },
+  move?: { from: string; to: string },
+): FakeTurn {
+  const ops: object[] = [
+    { op: 'comment.add', id, body: `Phase done, next ${phase.to} (fake-acp-agent)` },
+    {
+      op: 'issue.edit',
+      id,
+      props: { 'backstube.phase': phase, 'backstube.status': { from: 'running', to: 'done' } },
+    },
+    ...(move === undefined ? [] : [{ op: 'issue.move', id, ...move }]),
+  ];
+  return { mcp: [{ server: 'backe', tool: 'batch', args: { ops } }] };
+}
+
+/** Config mit Harness `fake` auf der Runtime `acp` und Repo `app`; liefert den Record des Fake. */
+async function writeAcpConfig(s: Setup, script: FakeScript): Promise<string> {
+  const { command, record } = fakeAgentCommand(script, await tempDir());
+  await mkdir(dirname(s.paths.config), { recursive: true });
+  const raw = {
+    human: 'spw',
+    harness: 'fake',
+    harnesses: { fake: { runtime: 'acp', command } },
+    slots: ['bs-w1'],
+    repos: { app: { verify: ['true'] } },
+  };
+  await writeFile(s.paths.config, JSON.stringify(raw, null, 2));
+  return record;
+}
+
+type Worker = {
+  engine: Engine;
+  /** Erfüllt sich, sobald die Session mit diesem Handle beendet ist (auch schon vorher). */
+  exited(handle: string): Promise<void>;
+  /** Tickt, bis `done` etwas liefert; nach `max` Ticks ohne Treffer scheitert es samt Aktionen. */
+  tickUntil<T>(done: () => T | undefined, max?: number): Promise<T>;
+};
+
+/**
+ * Die Engine im Testprozess mit den Runtimes der CLI (`engineRuntimes`, wie `backe loop tick` und
+ * `run`), `backe mcp` der Sessions ist das gebaute CLI. Getickt wird ausdrücklich, damit der Test
+ * nach jedem Tick Runs und Handles in der `state.db` sieht; `backe loop run` endet nur auf ein
+ * Signal. Gewartet wird auf Ereignisse statt auf Fristen: auf das Ende einer Session (`onExit`)
+ * und auf den Stand der `state.db` nach einem Tick, mit fester Höchstzahl an Ticks.
+ */
+async function worker(s: Setup): Promise<Worker> {
+  const input: Omit<EngineInput, 'runtimes'> = {
+    homes: s.b.homes,
+    // Die Env eines CLI-Prozesses: Der Agent erbt sie ohne `BACKE_*`, sein `HOME` bleibt im
+    // Testverzeichnis.
+    env: childEnv(s.env),
+    backlog: 'acme',
+    lock: { bootTime: 0 },
+    sync: { sleep: async () => {}, spawn: () => {} },
+    backeCommand: [process.execPath, CLI],
+  };
+  const engine = await startEngine({ ...input, ...engineRuntimes(input) });
+  const ended = new Set<string>();
+  const waiting = new Map<string, () => void>();
+  engine.onExit((handle) => {
+    ended.add(handle);
+    waiting.get(handle)?.();
+  });
+  return {
+    engine,
+    exited: (handle) =>
+      ended.has(handle)
+        ? Promise.resolve()
+        : new Promise((resolve) => waiting.set(handle, resolve)),
+    async tickUntil(done, max = 6) {
+      const seen: TickResult[] = [];
+      for (let i = 0; i < max; i++) {
+        seen.push(await engine.tick());
+        const hit = done();
+        if (hit !== undefined) return hit;
+      }
+      throw new Error(`not reached in ${max} ticks: ${JSON.stringify(seen.map((t) => t.actions))}`);
+    },
+  };
+}
+
+/** Der laufende Run der Phase mit Handle, ohne die in `except`. */
+const runningRun =
+  (w: Worker, phase: string, except: string[] = []) =>
+  (): (RunRow & { handle: string }) | undefined =>
+    listRuns(w.engine.deps.db, { status: ['running'] }).find(
+      (r): r is RunRow & { handle: string } =>
+        r.phase === phase && r.handle !== null && !except.includes(r.id),
+    );
+
+/** Lebt noch ein Prozess der Gruppe? `kill(-pgid, 0)` scheitert mit `ESRCH`, wenn sie leer ist. */
+function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+/** PGID aus einem Handle `acp:<pgid>:<started_ms>`. */
+const pgidOf = (handle: string): number => Number(handle.split(':')[1]);
+
+/** Die Zeilen von `backe loop log <id>` in zeitlicher Reihenfolge, Spalten getrennt. */
+async function logRows(s: Setup, id: string): Promise<string[][]> {
+  const log = await cli(['loop', 'log', id, '--limit', '200'], s);
+  expect(log.code).toBe(0);
+  return normalize(log.stdout, s.names)
+    .trimEnd()
+    .split('\n')
+    .map((line) => line.split(/\s{2,}/))
+    .reverse();
+}
+
+/** Das Issue, wie der Mensch es nach einer Sync-Runde sieht (Modus `manual`). */
+async function shown(s: Setup, id: string): Promise<Record<string, unknown>> {
+  const r = await cli(['show', id, '--sync', '--format', 'json'], s);
+  expect(r.code).toBe(0);
+  return JSON.parse(r.stdout);
+}
+
+function runsOf(s: Setup, id: string): RunRow[] {
+  const { db } = openStateDb(s.paths.stateDb);
+  try {
+    return listRuns(db, { issues: [id] });
+  } finally {
+    db.close();
+  }
+}
+
+test('a direct issue runs with the acp fake through build and review until its merge job is pending', async () => {
+  const s = await setup();
+  await codeRepo(s);
+  const id = await directIssue(s);
+  const record = await writeAcpConfig(s, {
+    turns: [],
+    sessions: [
+      [finish(id, { from: null, to: 'review' }, { from: 'in_progress', to: 'review' })],
+      [finish(id, { from: 'review', to: 'merge' })],
+    ],
+  });
+  let engine: Engine | undefined;
+  let build: RunRow & { handle: string };
+  let review: RunRow & { handle: string };
+  let job: ReturnType<typeof listMergeJobs>[number];
+  try {
+    const w = await worker(s);
+    engine = w.engine;
+    build = await w.tickUntil(runningRun(w, 'build'));
+    await w.exited(build.handle);
+    review = await w.tickUntil(runningRun(w, 'review'));
+    await w.exited(review.handle);
+    job = await w.tickUntil(() => listMergeJobs(w.engine.deps.db, { issues: [id] })[0]);
+  } finally {
+    await engine?.stop();
+  }
+
+  const worktree = join(s.paths.worktrees, 'app', id);
+  expect([build.slot, build.cwd]).toEqual(['bs-w1', worktree]);
+  expect([review.slot, review.cwd]).toEqual(['bs-review', worktree]);
+  const branch = await git(['branch', '--show-current'], { cwd: worktree });
+  expect(branch.stdout.trim()).toBe(`backstube/${id}`);
+  expect(job).toMatchObject({
+    issue_id: id,
+    kind: 'issue',
+    repo: 'app',
+    target: 'default',
+    branch: `backstube/${id}`,
+    status: 'pending',
+  });
+
+  const issue = await shown(s, id);
+  expect(issue).toMatchObject({ state: 'review' });
+  expect(issue.repos).toContain(`app@backstube/${id}`);
+  expect(issue.props).toMatchObject({ 'backstube.phase': 'merge', 'backstube.status': 'done' });
+
+  // Je Session ein Start im Worktree, `backe mcp` als ihre Identität, und der Batch ging durch.
+  const rec = await readRecord(record);
+  const sessions = rec.filter((r) => r.method === 'session/new' && r.result !== undefined);
+  expect(sessions.map((r) => (r.params as { cwd: string }).cwd)).toEqual([worktree, worktree]);
+  type NewParams = { mcpServers: { name: string; env: { name: string; value: string }[] }[] };
+  expect(
+    sessions.map(
+      (r) =>
+        (r.params as NewParams).mcpServers
+          .find((server) => server.name === 'backe')
+          ?.env.find((e) => e.name === 'BACKE_USER')?.value,
+    ),
+  ).toEqual(['bs-w1', 'bs-review']);
+  const prompts = rec
+    .filter((r) => r.method === 'session/prompt' && r.result === undefined)
+    .map((r) => (r.params as { prompt: { text: string }[] }).prompt[0]?.text);
+  expect(prompts).toEqual([
+    expect.stringContaining('phase `build`, next phase `review`, state after `review`.'),
+    expect.stringContaining(
+      'phase `review`, next phase `merge`, state after unchanged, on changes: phase `build`',
+    ),
+  ]);
+  const calls = rec.filter((r) => r.method === 'mcp/call');
+  expect(calls).toHaveLength(2);
+  for (const call of calls) expect(call.result).not.toMatchObject({ isError: true });
+
+  const rows = await logRows(s, id);
+  const starts = rows.filter((r) => r[1] === 'start_phase' && r[3] === 'succeeded');
+  expect(starts.map((r) => r[2])).toEqual(['3.2', '3.1']);
+  expect(rows.filter((r) => r[1] === 'session' && r[2] === 'runtime')).toHaveLength(2);
+  expect(rows).toContainEqual(expect.arrayContaining(['enqueue_merge', '3.1', 'succeeded']));
+
+  // Kein Prozess des Fake lebt mehr, auch kein `backe mcp` aus seiner Gruppe. Die Prüfung ohne
+  // Warten trägt: `exited` kam nach dem `exit` jedes Fake, Node hat ihn da schon abgeräumt, und
+  // seinen `backe mcp` wartet der Fake per `client.close()` bis zu dessen Ende ab, bevor sein Turn
+  // endet. Die Gruppe hat danach kein Mitglied mehr, das sie am Leben hielte.
+  const pids = rec
+    .filter((r) => r.method === 'start')
+    .map((r) => (r.params as { pid: number }).pid);
+  expect(pids).toEqual([build.handle, review.handle].map(pgidOf));
+  expect(pids.filter(groupAlive)).toEqual([]);
+});
+
+test('tick as a process starts the build of a direct issue and returns only after its session ended', async () => {
+  const s = await setup();
+  await codeRepo(s);
+  const id = await directIssue(s);
+  const record = await writeAcpConfig(s, {
+    turns: [finish(id, { from: null, to: 'review' }, { from: 'in_progress', to: 'review' })],
+  });
+
+  const tick = await cli(['loop', 'tick', '--format', 'json'], s);
+  expect(tick.code).toBe(0);
+  expect(JSON.parse(tick.stdout).actions).toContainEqual(
+    expect.objectContaining({ rule: '3.2', action: 'claim', slot: 'bs-w1' }),
+  );
+
+  // Die Session lief zu Ende, bevor `tick` zurückkam: Ihr Abschluss-Batch steht in der
+  // Arbeitskopie des Slots (gepusht wird er erst vom Sync des nächsten Ticks), und ihre
+  // Prozessgruppe ist leer. Hätte `tick` nicht gewartet, hätte sein `stop` sie beendet.
+  const slot = await cli(['show', id, '--as', 'bs-w1', '--format', 'json'], s);
+  expect(slot.code).toBe(0);
+  const issue = JSON.parse(slot.stdout);
+  expect(issue).toMatchObject({ state: 'review', assignee: 'bs-w1' });
+  expect(issue.props).toMatchObject({ 'backstube.phase': 'review', 'backstube.status': 'done' });
+  const worktree = join(s.paths.worktrees, 'app', id);
+  const [build, ...others] = runsOf(s, id);
+  expect(others).toEqual([]);
+  expect(build).toMatchObject({ phase: 'build', slot: 'bs-w1', cwd: worktree, status: 'running' });
+  const rec = await readRecord(record);
+  const calls = rec.filter((r) => r.method === 'mcp/call');
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.result).not.toMatchObject({ isError: true });
+  const pids = rec
+    .filter((r) => r.method === 'start')
+    .map((r) => (r.params as { pid: number }).pid);
+  expect(pids).toEqual([pgidOf(build?.handle as string)]);
+  expect(pids.filter(groupAlive)).toEqual([]);
+
+  const rows = await logRows(s, id);
+  expect(rows).toContainEqual(expect.arrayContaining(['start_phase', '3.2', 'succeeded']));
+  expect(rows.filter((r) => r[1] === 'session' && r[2] === 'runtime')).toHaveLength(1);
+});
+
+test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the same worktree', async () => {
+  const s = await setup();
+  await codeRepo(s);
+  const id = await directIssue(s);
+  const record = await writeAcpConfig(s, {
+    turns: [],
+    sessions: [
+      [{ exit: 'mid_turn' }],
+      [finish(id, { from: null, to: 'review' }, { from: 'in_progress', to: 'review' })],
+    ],
+  });
+  let engine: Engine | undefined;
+  let first: RunRow & { handle: string };
+  let again: RunRow & { handle: string };
+  try {
+    const w = await worker(s);
+    engine = w.engine;
+    first = await w.tickUntil(runningRun(w, 'build'));
+    await w.exited(first.handle);
+    again = await w.tickUntil(runningRun(w, 'build', [first.id]));
+    await w.exited(again.handle);
+    // Bis der Abschluss aus der Arbeitskopie des Slots gepusht und der Run geschlossen ist.
+    const closed = again.id;
+    await w.tickUntil(() =>
+      listRuns(w.engine.deps.db, { issues: [id] }).find(
+        (r) => r.id === closed && r.status !== 'running',
+      ),
+    );
+  } finally {
+    await engine?.stop();
+  }
+
+  const worktree = join(s.paths.worktrees, 'app', id);
+  expect([first.cwd, again.cwd]).toEqual([worktree, worktree]);
+  expect(runsOf(s, id).find((r) => r.id === first.id)?.status).toBe('failed');
+  const rec = await readRecord(record);
+  expect(
+    rec
+      .filter((r) => r.method === 'session/new' && r.result !== undefined)
+      .map((r) => (r.params as { cwd: string }).cwd),
+  ).toEqual([worktree, worktree]);
+
+  const rows = await logRows(s, id);
+  const crash = rows.findIndex((r) => r[1] === 'book_crash' && r[2] === '2.3');
+  const restart = rows.findIndex((r) => r[1] === 'start_phase' && r[2] === '3.1');
+  expect(crash).toBeGreaterThanOrEqual(0);
+  expect(restart).toBeGreaterThan(crash);
+  const issue = await shown(s, id);
+  expect(issue.props).toMatchObject({ 'backstube.attempts': 1, 'backstube.status': 'done' });
+
+  const pids = rec
+    .filter((r) => r.method === 'start')
+    .map((r) => (r.params as { pid: number }).pid);
+  expect(pids).toEqual([first.handle, again.handle].map(pgidOf));
+  // Wie im ersten Fall nach `exited`; der abgestürzte Fake hatte kein `backe mcp` gestartet.
+  expect(pids.filter(groupAlive)).toEqual([]);
 });

@@ -18,7 +18,6 @@ import { backstubeView, mainRepoRef } from './issue-view.ts';
 import type { OrderTarget } from './orders.ts';
 import { repoOf } from './rules/shared.ts';
 import { type LoopSnapshot, orderScope } from './snapshot.ts';
-import { unsupportedMode } from './workdirs.ts';
 import {
   type HoldReason,
   pickWorkflow,
@@ -61,17 +60,21 @@ export type Preview = {
   paused: LoopSnapshot['paused'];
 };
 
+/** Ein Repo mit lokalem Pfad, wie `locateRepo` es liefert; `defaultRef` aus dem Backlog. */
+export type LocalRepo = { path: string; defaultRef?: string };
+
 /**
  * Hindernis, das ein Workflow durch das Repo des Issues hat (`backstube.md §2.5.3`, Punkt 1): ein
- * verlangtes Repo fehlt am Issue, das Repo hat keinen lokalen Pfad, oder ein Workflow mit
- * `merge`-Phase trifft ein Repo ohne `verify`. Die Vorschau und (mit Modul 3) der Dispatch rufen
- * dieselbe Funktion, damit beide übereinstimmen.
+ * verlangtes Repo fehlt am Issue, das Repo hat keinen lokalen Pfad, ein Workflow mit
+ * `merge`-Phase trifft ein Repo ohne `verify`, oder ein Workflow im Modus `worktree` eines ohne
+ * `default_ref` (§3.29). Die Vorschau und der Dispatch (`workdirs.ts`) rufen dieselbe Funktion,
+ * damit beide übereinstimmen.
  */
 export function repoObstacle(
   issue: Issue,
   wf: WorkflowDef,
   cfg: LoopConfig,
-  local: ReadonlyMap<string, string>,
+  local: ReadonlyMap<string, LocalRepo>,
 ): HoldReason | undefined {
   if (wf.repo === 'none') return undefined;
   const ref = mainRepoRef(issue);
@@ -88,9 +91,13 @@ export function repoObstacle(
     // `backstube.repo` ist ungeprüft; ein ungültiger Verweis hat keinen lokalen Pfad.
     return { code: 'repo_not_local', detail: { repo: ref } };
   }
-  if (!local.has(repo)) return { code: 'repo_not_local', detail: { repo } };
+  const found = local.get(repo);
+  if (found === undefined) return { code: 'repo_not_local', detail: { repo } };
   if (wf.phases.some((p) => p.name === 'merge') && (cfg.repos[repo]?.verify ?? []).length === 0) {
     return { code: 'verify_missing', detail: { repo } };
+  }
+  if (wf.cwd === 'worktree' && found.defaultRef === undefined) {
+    return { code: 'target_missing', detail: { repo } };
   }
   return undefined;
 }
@@ -180,7 +187,7 @@ export function buildPreview(input: {
   snapshot: BacklogSnapshot;
   cfg: LoopConfig;
   order: OrderRow;
-  local: ReadonlyMap<string, string>;
+  local: ReadonlyMap<string, LocalRepo>;
   /** Stand der Notbremse; ohne Angabe ist nichts pausiert. */
   paused?: LoopSnapshot['paused'];
 }): Preview {
@@ -242,17 +249,16 @@ export function buildPreview(input: {
 }
 
 /**
- * Hindernis eines auflösbaren Starts: zuerst das Repo (`repoObstacle`), das auch nach Modul 3
- * behoben sein muss, sonst der Modus, den der Dispatch bis Modul 3 anhält (`unsupportedMode`).
- * `resolveStart` hat den Workflow gefunden, `workflows` kennt ihn also.
+ * Hindernis eines auflösbaren Starts durch sein Repo (`repoObstacle`). Was erst das Anlegen des
+ * Arbeitsverzeichnisses zeigt (`worktree_failed`, `backstube.dir`), sieht die Vorschau nicht. `resolveStart` hat den Workflow gefunden, `workflows` kennt ihn also.
  */
 function startObstacle(
   issue: Issue,
   plan: StartPlan,
   cfg: LoopConfig,
   workflows: Map<string, WorkflowDef>,
-  local: ReadonlyMap<string, string>,
+  local: ReadonlyMap<string, LocalRepo>,
 ): HoldReason | undefined {
   const wf = workflows.get(plan.workflow) as WorkflowDef;
-  return repoObstacle(issue, wf, cfg, local) ?? unsupportedMode(issue, wf);
+  return repoObstacle(issue, wf, cfg, local);
 }

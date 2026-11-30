@@ -2,9 +2,18 @@ import { catalog } from '../i18n/catalog.ts';
 
 export const m = catalog({
   en: {
-    fixUnsupported: '--fix is not available yet',
-    fixUnsupportedHint:
-      'backe loop doctor only reports for now; merge worktrees and skills come with later modules',
+    fixNoTerminal: '--fix asks before it installs skills and needs a terminal for that',
+    fixNoTerminalHint: 'Run backe loop doctor --fix in a terminal',
+    fixWorktreesPending:
+      '--fix does not repair merge worktrees yet; that comes with the merge queue',
+    skillsOk: (n: number, dir: string) => `${n} skills in ${dir} match the package`,
+    skillsMissing: (names: string, dir: string) => `missing in ${dir}: ${names}`,
+    skillsOutdated: (names: string, dir: string) =>
+      `differs from the package version in ${dir}: ${names}`,
+    skillsInstalled: (names: string, dir: string) => `installed ${names} into ${dir}`,
+    skillsNoDir: 'no skills_dir; the skills of the Backstube cannot be checked',
+    skillsNoDirHint: (name: string) =>
+      `Set harnesses.${name}.skills_dir to the user skill directory of the harness (Claude Code: ~/.claude/skills), then run backe loop doctor --fix`,
     configMissing: (file: string) => `${file} does not exist`,
     configMissingHint: 'backe loop init',
     configOk: (file: string) => file,
@@ -35,6 +44,13 @@ export const m = catalog({
     dbBrokenHint:
       'Move state.db aside; start creates a new one and reconstructs the runs of held issues, the orders are lost',
     dbUnreadable: (error: string) => `state.db cannot be read: ${error}`,
+    sessionMetaOk: 'Remote Control is off in worker sessions',
+    sessionMetaMissing: (key: string) =>
+      `${key} is not false: every worker session inherits Remote Control from the host settings and shows up in the Claude app`,
+    sessionMetaHint: (key: string) => `backe loop doctor --fix, or set ${key} to false`,
+    sessionMetaConfirm: (key: string) =>
+      `Set ${key} to false so that worker sessions start without Remote Control?`,
+    sessionMetaFixed: (key: string) => `${key} set to false`,
     harnessOk: (file: string) => file,
     harnessMissing: (bin: string) => `${bin} not found on PATH`,
     harnessMissingHint: (name: string) =>
@@ -59,9 +75,18 @@ export const m = catalog({
     notifyNotFoundHint: 'Fix notify.command in the config',
   },
   de: {
-    fixUnsupported: '--fix gibt es noch nicht',
-    fixUnsupportedHint:
-      'backe loop doctor meldet vorerst nur; Merge-Worktrees und Skills kommen mit späteren Modulen',
+    fixNoTerminal: '--fix fragt, bevor es Skills installiert, und braucht dafür ein Terminal',
+    fixNoTerminalHint: 'backe loop doctor --fix in einem Terminal ausführen',
+    fixWorktreesPending:
+      '--fix repariert Merge-Worktrees noch nicht; das kommt mit der Merge-Queue',
+    skillsOk: (n: number, dir: string) => `${n} Skills in ${dir} passen zum Paket`,
+    skillsMissing: (names: string, dir: string) => `fehlt in ${dir}: ${names}`,
+    skillsOutdated: (names: string, dir: string) =>
+      `weicht in ${dir} von der Paketfassung ab: ${names}`,
+    skillsInstalled: (names: string, dir: string) => `${names} nach ${dir} installiert`,
+    skillsNoDir: 'kein skills_dir; die Skills der Backstube lassen sich nicht prüfen',
+    skillsNoDirHint: (name: string) =>
+      `harnesses.${name}.skills_dir auf das User-Skill-Verzeichnis des Harness setzen (Claude Code: ~/.claude/skills), danach backe loop doctor --fix ausführen`,
     configMissing: (file: string) => `${file} fehlt`,
     configMissingHint: 'backe loop init',
     configOk: (file: string) => file,
@@ -94,6 +119,13 @@ export const m = catalog({
     dbBrokenHint:
       'state.db beiseitelegen; der Start legt eine neue an und rekonstruiert die Runs gehaltener Issues, die Aufträge gehen verloren',
     dbUnreadable: (error: string) => `state.db nicht lesbar: ${error}`,
+    sessionMetaOk: 'Remote Control ist in Worker-Sessions aus',
+    sessionMetaMissing: (key: string) =>
+      `${key} ist nicht false: Jede Worker-Session erbt Remote Control aus den Settings des Hosts und erscheint in der Claude-App`,
+    sessionMetaHint: (key: string) => `backe loop doctor --fix, oder ${key} auf false setzen`,
+    sessionMetaConfirm: (key: string) =>
+      `${key} auf false setzen, damit Worker-Sessions ohne Remote Control starten?`,
+    sessionMetaFixed: (key: string) => `${key} auf false gesetzt`,
     harnessOk: (file: string) => file,
     harnessMissing: (bin: string) => `${bin} nicht auf dem PATH`,
     harnessMissingHint: (name: string) =>

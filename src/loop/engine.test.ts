@@ -5,14 +5,16 @@ import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { setLocale } from '../i18n/locale.ts';
-import { editIssue } from '../services/issues.ts';
+import { editIssue, moveIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
+import { createSprint } from '../services/sprints.ts';
 import { type SyncDeps, syncNow } from '../services/sync.ts';
 import { insertMergeJob, kvGet, kvSet, listMergeJobs, listRuns } from './db/tables.ts';
 import { type Engine, planOnce, startEngine, type TickResult } from './engine.ts';
-import { instanceStatus } from './instance.ts';
+import { instanceStatus, releaseInstance } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { setPaused } from './pause.ts';
+import { tickOnce } from './run-loop.ts';
 import type { HarnessRuntime, Runtimes, SpawnSpec } from './runtime/types.ts';
 import { backstubeView } from './workflows.ts';
 
@@ -30,9 +32,12 @@ const advance = (ms: number) => {
   clock += ms;
 };
 
-async function fixture(script?: (spec: SpawnSpec) => FakeStep): Promise<void> {
+async function fixture(
+  script?: (spec: SpawnSpec) => FakeStep,
+  slots: string[] = ['bs-w1'],
+): Promise<void> {
   f = await loopFixture({
-    slots: ['bs-w1'],
+    slots,
     script: script ?? (() => ({ kind: 'hang' })),
   });
 }
@@ -167,6 +172,8 @@ describe('restart of the Backstube', () => {
     await stop(first);
 
     expect(f.runtime.killed).toEqual([run?.handle]);
+    // Erst beenden, dann die Frist bis zum SIGKILL abwarten, bevor die Instanz frei wird.
+    expect(f.runtime.calls).toEqual([`kill:${run?.handle}`, 'drain']);
     expect(listRuns(f.db)[0]?.status).toBe('running');
 
     advance(60_000);
@@ -200,6 +207,46 @@ describe('restart of the Backstube', () => {
     expect(instanceStatus(f.db, lock).running).toBe(false);
     await expect(engine.stop()).resolves.toBeUndefined();
     await f.runtime.kill((await f.runtime.list())[0] as string);
+  });
+
+  test('stop kills a session whose agent is dead but whose group lives: kill checks for itself', async () => {
+    await heldIssue();
+    const killed: string[] = [];
+    const runtime: HarnessRuntime = {
+      spawn: (spec) => f.runtime.spawn(spec),
+      alive: async () => false,
+      kill: async (handle) => {
+        killed.push(handle);
+        await f.runtime.kill(handle);
+      },
+      link: (handle) => f.runtime.link(handle),
+      list: async () => [],
+      onExit: (listener) => f.runtime.onExit(listener),
+    };
+    const engine = await start({ runtimes: { acp: runtime } });
+    // Ohne lebende Session sähe Regel 2.3 einen Absturz; hier geht es nur um das Ende.
+    await engine.tick();
+    const [run] = listRuns(engine.deps.db);
+    await stop(engine);
+    expect(killed).toEqual([run?.handle]);
+  });
+
+  test('a run of an earlier instance whose group still lives is killed at the start, then restarted', async () => {
+    const id = await heldIssue();
+    const first = await start();
+    await first.tick();
+    const [run] = listRuns(first.deps.db);
+    // Die Instanz endet ohne `stop`: Die Gruppe der Session lebt weiter.
+    releaseInstance(first.deps.db, process.pid);
+    first.deps.db.close();
+    engines = [];
+
+    advance(60_000);
+    const second = await start();
+    expect(f.runtime.killed).toEqual([run?.handle]);
+    const t = await second.tick();
+    expect(t.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: run?.id }]);
+    expect(backstubeView(await seen('backstube', id)).attempts).toBe(0);
   });
 
   test('a tick woken during stop books nothing; ticks after stop do nothing', async () => {
@@ -296,6 +343,270 @@ describe('restart of the Backstube', () => {
     expect(t.actions).toEqual(
       expect.arrayContaining([expect.objectContaining({ rule: '2.8', kind: 'hold', issue: lost })]),
     );
+  });
+});
+
+describe('tickOnce (backe loop tick)', () => {
+  test('waits after its pass until the session it started ends, and kills nothing', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let spawned: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      spawned = resolve;
+    });
+    await fixture(() => {
+      spawned();
+      return { kind: 'finish', write: () => gate };
+    });
+    await heldIssue();
+    const engine = await start();
+    let returned = false;
+    let passed: (r: TickResult) => void = () => {};
+    const pass = new Promise<TickResult>((resolve) => {
+      passed = resolve;
+    });
+    const done = tickOnce(engine, { onPass: passed }).then((r) => {
+      returned = true;
+      return r;
+    });
+    await started;
+    // `onPass` kommt vor dem Warten; die Session lebt noch, `tickOnce` wartet.
+    expect((await pass).actions).toHaveLength(1);
+    expect(returned).toBe(false);
+    release();
+    const result = await done;
+    expect(result).toBe(await pass);
+    expect(result.actions.map((a) => [a.rule, a.kind])).toEqual([['3.1', 'start_phase']]);
+    // Ohne Warten hätte `stop` die lebende Session beendet.
+    expect(f.runtime.killed).toEqual([]);
+    // Schließen ist Sache des nächsten Ticks.
+    expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
+  });
+
+  test('at the deadline of one session it ticks once: 2.7 stalls only that one, the younger runs to its end', async () => {
+    const limitMs = f.cfg.limits.phase_timeout_min * 60_000;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const order: string[] = [];
+    // Jeder Run trägt die Zeit vor seinem Spawn: Der erste startet um T0, der zweite eine Stunde
+    // später. Nach dem zweiten Spawn ist die Frist des ersten um, die des zweiten nicht.
+    await fixture(
+      (spec) => {
+        order.push(spec.issue);
+        if (order.length === 1) {
+          advance(60 * 60_000);
+          return { kind: 'hang' };
+        }
+        advance(limitMs - 60 * 60_000 + 60_000);
+        return { kind: 'finish', write: () => gate };
+      },
+      ['bs-w1', 'bs-w2'],
+    );
+    await heldIssue();
+    await f.issue({
+      title: 'held 2',
+      assignee: 'bs-w2',
+      state: 'in_progress',
+      props: [TASK],
+    });
+    await syncNow(await f.b.context(), noSpawn);
+    // Endet die überfällige Session, endet danach auch die jüngere: Sonst wartete der Test
+    // bis zu ihrer Frist.
+    const off = f.runtime.onExit(() => release());
+    const engine = await start();
+    const pass = await tickOnce(engine);
+    off();
+
+    expect(pass.actions.map((a) => [a.rule, a.kind])).toEqual([
+      ['3.1', 'start_phase'],
+      ['3.1', 'start_phase'],
+    ]);
+    const [old = '', young = ''] = order;
+    const runs = listRuns(f.db);
+    const oldRun = runs.find((r) => r.issue_id === old);
+    const youngRun = runs.find((r) => r.issue_id === young);
+    expect(f.runtime.killed).toEqual([oldRun?.handle]);
+    expect([oldRun?.status, youngRun?.status]).toEqual(['stalled', 'running']);
+    expect(
+      readJournal(f.db, { limit: 100 })
+        .events.filter((e) => e.action === 'stall' && e.status === 'succeeded')
+        .map((e) => [e.rule, e.issue_id]),
+    ).toEqual([['2.7', old]]);
+    expect(backstubeView(await seen('backstube', old))).toMatchObject({
+      status: 'stalled',
+      attempts: 1,
+    });
+  });
+
+  test('the deadline tick dispatches nothing although a slot is free and an issue is ready', async () => {
+    const limitMs = f.cfg.limits.phase_timeout_min * 60_000;
+    const order: string[] = [];
+    // Die zuerst gestartete Session schließt ihr Issue ab und pusht, ihr Slot ist danach frei; die
+    // zweite hängt. Nach ihrem Spawn ist die Frist beider um.
+    await fixture(
+      (spec) => {
+        order.push(spec.issue);
+        if (order.length === 1) {
+          return {
+            kind: 'finish',
+            write: async (ctx) => {
+              await editIssue(ctx, spec.issue, { props: ['backstube.status=done'] });
+              await moveIssue(ctx, spec.issue, { to: 'done' });
+              await syncNow(ctx, noSpawn);
+            },
+          };
+        }
+        advance(limitMs + 1);
+        return { kind: 'hang' };
+      },
+      ['bs-w1', 'bs-w2'],
+    );
+    await heldIssue();
+    await f.issue({ title: 'held 2', assignee: 'bs-w2', state: 'in_progress', props: [TASK] });
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const ready = await f.issue({ title: 'ready', state: 'todo', sprints: ['s1'], props: [TASK] });
+    f.order('sprint', 's1');
+    await syncNow(await f.b.context(), noSpawn);
+    const engine = await start();
+    // Der Tick zur Frist läuft erst, wenn die erste Session geendet hat: Ihr Slot ist dann frei.
+    const firstEnded = new Promise<void>((resolve) => {
+      const off = f.runtime.onExit(() => {
+        off();
+        resolve();
+      });
+    });
+    const deadlineTicks: TickResult[] = [];
+    const tick = engine.tick.bind(engine);
+    engine.tick = async (opts) => {
+      if (opts?.dispatch !== false) return tick(opts);
+      await firstEnded;
+      const r = await tick(opts);
+      deadlineTicks.push(r);
+      return r;
+    };
+
+    await tickOnce(engine);
+
+    expect(deadlineTicks).toHaveLength(1);
+    const kinds = deadlineTicks[0]?.actions.map((a) => a.kind) ?? [];
+    expect(kinds).toContain('stall');
+    expect(kinds.filter((k) => ['start_phase', 'restart', 'claim'].includes(k))).toEqual([]);
+    expect(f.runtime.spawned).toHaveLength(2);
+    expect((await seen('backstube', ready)).assignee).toBeUndefined();
+    // Gegenprobe: Ein gewöhnlicher Tick danach startet wieder.
+    const next = await start();
+    const dispatched = (await next.tick()).actions.map((a) => a.kind);
+    expect(dispatched.some((k) => ['start_phase', 'restart', 'claim'].includes(k))).toBe(true);
+  });
+
+  test('a failing deadline tick is journalled and retried once; a second failure ends the wait', async () => {
+    await fixture(() => {
+      advance(f.cfg.limits.phase_timeout_min * 60_000 + 1);
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const engine = await start();
+    const tick = engine.tick.bind(engine);
+    let failing = 1;
+    engine.tick = async (opts) => {
+      if (opts?.dispatch === false && failing-- > 0) throw new Error('tick broke');
+      return tick(opts);
+    };
+    await tickOnce(engine);
+    const [run] = listRuns(f.db);
+    // Der Wiederholung gelang der Tick: Regel 2.7 hat gebucht.
+    expect(run?.status).toBe('stalled');
+    const failed = readJournal(f.db, { limit: 100 }).events.filter((e) => e.action === 'tick');
+    expect(failed.map((e) => [e.rule, e.status])).toEqual([['recovery', 'failed']]);
+
+    await fixture(() => {
+      advance(f.cfg.limits.phase_timeout_min * 60_000 + 1);
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const second = await start();
+    const tick2 = second.tick.bind(second);
+    second.tick = async (opts) => {
+      if (opts?.dispatch === false) throw new Error('tick broke');
+      return tick2(opts);
+    };
+    await tickOnce(second);
+    const [kept] = listRuns(f.db);
+    expect(kept?.status).toBe('running');
+    expect(f.runtime.killed).toEqual([kept?.handle]);
+    expect(
+      readJournal(f.db, { limit: 100 }).events.filter((e) => e.action === 'tick'),
+    ).toHaveLength(2);
+  });
+
+  test('a session the tick at its deadline cannot end ends the wait; stop kills it', async () => {
+    await fixture(() => {
+      advance(f.cfg.limits.phase_timeout_min * 60_000 + 1);
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    // Der Kill von Regel 2.7 scheitert, der Run bleibt `running`; erst der Kill von `stop` wirkt.
+    // Ohne die Sperre tickte `tickOnce` zur selben Frist immer wieder.
+    let kills = 0;
+    const runtime: HarnessRuntime = {
+      spawn: (spec) => f.runtime.spawn(spec),
+      alive: (handle) => f.runtime.alive(handle),
+      kill: async (handle) => {
+        if (kills++ === 0) throw new BackeError('unexpected', 'kill failed');
+        await f.runtime.kill(handle);
+      },
+      link: (handle) => f.runtime.link(handle),
+      list: () => f.runtime.list(),
+      onExit: (listener) => f.runtime.onExit(listener),
+    };
+    const engine = await start({ runtimes: { acp: runtime } });
+    await tickOnce(engine);
+    const [run] = listRuns(f.db);
+    expect(run?.status).toBe('running');
+    expect(f.runtime.killed).toEqual([run?.handle]);
+    expect(kills).toBe(2);
+  });
+
+  test('an aborted signal stops without waiting and kills the session', async () => {
+    const ac = new AbortController();
+    await fixture(() => {
+      ac.abort();
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const engine = await start();
+    await tickOnce(engine, { signal: ac.signal });
+    expect(f.runtime.killed).toEqual([listRuns(f.db)[0]?.handle]);
+  });
+
+  test('an abort while waiting ends the wait and kills the session', async () => {
+    const ac = new AbortController();
+    let spawned: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      spawned = resolve;
+    });
+    await fixture(() => {
+      spawned();
+      return { kind: 'hang' };
+    });
+    await heldIssue();
+    const engine = await start();
+    const done = tickOnce(engine, { signal: ac.signal });
+    await started;
+    ac.abort();
+    await done;
+    expect(f.runtime.killed).toEqual([listRuns(f.db)[0]?.handle]);
+  });
+
+  test('without a live session it returns right after its pass', async () => {
+    await syncNow(await f.b.context(), noSpawn);
+    const engine = await start();
+    expect(await tickOnce(engine)).toMatchObject({ tick: 1, actions: [] });
+    expect(f.runtime.killed).toEqual([]);
   });
 });
 
@@ -402,9 +713,11 @@ describe('tick', () => {
       harness: 'fake',
       prompt: '',
       cwd: '/x',
+      mode: 'worktree',
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     kvSet(engine.deps.db, 'tick', '8');
     await engine.tick();
@@ -423,12 +736,56 @@ describe('tick', () => {
       harness: 'fake',
       prompt: '',
       cwd: '/x',
+      mode: 'worktree',
       addDirs: [],
       env: {},
       mcpServers: [],
+      allow: [],
     });
     await start();
     expect(f.runtime.killed).toEqual([orphan]);
+  });
+});
+
+describe('runtime events', () => {
+  test('an event lands in the journal with rule runtime, its run, the issue and the current tick', async () => {
+    const id = await heldIssue();
+    const engine = await start();
+    await engine.tick();
+    const [run] = listRuns(engine.deps.db);
+    engine.runtimeEvent({
+      run: run?.id as string,
+      kind: 'permission',
+      status: 'skipped',
+      payload: { reason: 'not_listed' },
+    });
+    const [event] = journal(engine).filter((e) => e.rule === 'runtime');
+    expect(event).toMatchObject({
+      tick: 1,
+      rule: 'runtime',
+      run_id: run?.id,
+      issue_id: id,
+      action: 'permission',
+      status: 'skipped',
+      created_at: now().toISOString(),
+    });
+    expect(JSON.parse(event?.payload_json ?? '')).toEqual({ reason: 'not_listed' });
+  });
+
+  test('before the first tick an event of an unknown run keeps its run in the payload', async () => {
+    const engine = await start();
+    engine.runtimeEvent({ run: 'bs-x-1', kind: 'session', status: 'failed', payload: { a: 1 } });
+    const [event] = journal(engine).filter((e) => e.rule === 'runtime');
+    expect(event).toMatchObject({ tick: 0, run_id: null, issue_id: null, action: 'session' });
+    expect(JSON.parse(event?.payload_json ?? '')).toEqual({ run: 'bs-x-1', payload: { a: 1 } });
+  });
+
+  test('after stop an event is dropped without an error', async () => {
+    const engine = await start();
+    await stop(engine);
+    expect(() =>
+      engine.runtimeEvent({ run: 'bs-x-1', kind: 'turn_end', status: 'failed', payload: null }),
+    ).not.toThrow();
   });
 });
 

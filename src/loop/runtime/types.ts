@@ -2,6 +2,9 @@
 
 export type McpServerSpec = { name: string; command: string[]; env: Record<string, string> };
 
+/** Arbeitsverzeichnis einer Session (`backstube.md §2.5.3`), wie im Start-Prompt. */
+export type SessionMode = 'worktree' | 'repo' | 'scratch';
+
 /** Alles, was eine Runtime zum Starten einer Worker-Session braucht. */
 export type SpawnSpec = {
   run: string;
@@ -11,9 +14,21 @@ export type SpawnSpec = {
   harness: string;
   prompt: string;
   cwd: string;
+  /** Im Modus `repo` arbeitet die Session im Clone des Menschen; die Allowlist sperrt dort mehr. */
+  mode: SessionMode;
   addDirs: string[];
   env: Record<string, string>;
   mcpServers: McpServerSpec[];
+  /** Permission-Allowlist dieses Starts im Format aus `backstube.md §2.11.2`. */
+  allow: string[];
+};
+
+/** Ereignis einer Runtime für das Journal; `payload` trägt englische Keys. */
+export type RuntimeEvent = {
+  run: string;
+  kind: 'session' | 'permission' | 'follow_up' | 'turn_end';
+  status: 'succeeded' | 'skipped' | 'failed';
+  payload: unknown;
 };
 
 export interface HarnessRuntime {
@@ -26,6 +41,11 @@ export interface HarnessRuntime {
   list(): Promise<string[]>;
   /** Meldet das Ende einer Session; der Rückgabewert meldet den Listener wieder ab. */
   onExit(listener: (handle: string) => void): () => void;
+  /**
+   * Wartet ab, bis jede beendete Session ihre Gruppe ganz verloren hat, längstens die Frist bis
+   * zum `SIGKILL`; `stop` der Engine ruft es nach dem Beenden der Sessions.
+   */
+  drain?(): Promise<void>;
 }
 
 export type Runtimes = Partial<Record<'acp' | 'remote-control', HarnessRuntime>>;

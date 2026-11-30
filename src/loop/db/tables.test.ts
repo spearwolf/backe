@@ -84,6 +84,18 @@ describe('runs', () => {
     expect(listRuns(db, { issues: [] })).toEqual([]);
   });
 
+  test('listRuns mit endedSince liefert nur Runs, die ab dann endeten', async () => {
+    const db = await open();
+    const a = insertRun(db, runInput('bk-a'));
+    const b = insertRun(db, runInput('bk-b'));
+    insertRun(db, runInput('bk-c'));
+    updateRun(db, a.id, { status: 'done', ended_at: T0.toISOString() });
+    updateRun(db, b.id, { status: 'failed', ended_at: T1.toISOString() });
+    expect(listRuns(db, { endedSince: T1.toISOString() }).map((r) => r.id)).toEqual([b.id]);
+    expect(listRuns(db, { endedSince: T0.toISOString() }).map((r) => r.id)).toEqual([a.id, b.id]);
+    expect(listRuns(db, { issues: ['bk-a'], endedSince: T1.toISOString() })).toEqual([]);
+  });
+
   test('updateRun mit leerem Patch ändert nichts', async () => {
     const db = await open();
     const run = insertRun(db, runInput('bk-a'));

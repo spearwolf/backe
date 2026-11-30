@@ -243,6 +243,8 @@ describe('a task issue in a sprint order', () => {
     expect(f.runtime.spawned).toHaveLength(1);
 
     expect(existsSync(spec.cwd)).toBe(true);
+    // Ein eben beendeter Run hält sein Verzeichnis noch 60 s (Frist nach `SIGTERM`, `reaper.ts`).
+    clock += 60_000;
     kvSet(engine.deps.db, 'tick', '9');
     expect((await tick(engine)).tick).toBe(10);
     expect(existsSync(spec.cwd)).toBe(false);
