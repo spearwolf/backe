@@ -23,7 +23,7 @@ import {
   type OrderRow,
   type RunRow,
 } from './db/tables.ts';
-import { MERGE_GATE_PREFIX } from './merge/gates.ts';
+import { readMergeGates } from './merge/gates.ts';
 import { roles as loopRoles, viewIdentity } from './rules/shared.ts';
 import type { Runtimes } from './runtime/types.ts';
 
@@ -157,10 +157,9 @@ function escalatedFailures(db: DatabaseSync): Set<number> {
 /** Job-ID → Entscheidung aus `kv` `merge_gate:<job>`, sofern die Entscheidung in `all` steht. */
 function mergeGates(db: DatabaseSync, all: Map<string, Issue>): Map<number, Issue> {
   const gates = new Map<number, Issue>();
-  for (const key of kvKeys(db, MERGE_GATE_PREFIX)) {
-    const job = Number(key.slice(MERGE_GATE_PREFIX.length));
-    const decision = all.get(kvGet(db, key) ?? '');
-    if (Number.isInteger(job) && decision !== undefined) gates.set(job, decision);
+  for (const [job, id] of readMergeGates(db)) {
+    const decision = all.get(id);
+    if (decision !== undefined) gates.set(job, decision);
   }
   return gates;
 }

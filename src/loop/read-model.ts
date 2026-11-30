@@ -13,13 +13,12 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
-import { mergeApprovalTitle } from './backlog-texts.ts';
+
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { hasKvTable, openStateDbReadOnly } from './db/open.ts';
 import {
   type FailureRow,
   kvGet,
-  kvKeys,
   listFailures,
   listMergeJobs,
   listOrders,
@@ -31,7 +30,7 @@ import {
 } from './db/tables.ts';
 import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
-import { MERGE_GATE_PREFIX } from './merge/gates.ts';
+import { isMergeApproval, readMergeGates } from './merge/gates.ts';
 import { loopPaths } from './paths.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { roles } from './rules/shared.ts';
@@ -81,9 +80,7 @@ function attentionOf(
     if (blocker === undefined || settled(blocker) || blocker.props?.kind !== 'decision') continue;
     // Freigabe für einen Merge (`backstube.md §2.6.5`): `merge_gate:<job>` nennt die Entscheidung;
     // zwischen Batch und Eintrag in `kv` erkennt man sie an Titel und `backstube.asked_by`.
-    const approval =
-      gates.has(blockerId) ||
-      (blocker.props['backstube.asked_by'] === id && blocker.title === mergeApprovalTitle(id));
+    const approval = gates.has(blockerId) || isMergeApproval(blocker, id);
     out.push(
       approval
         ? { issue: id, kind: 'merge_approval', reason: `Waiting for merge approval ${blockerId}` }
@@ -204,9 +201,7 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
 
 /** Entscheidungs-IDs der offenen Merge-Freigaben aus `kv` (`merge_gate:<job>`). */
 function mergeGateDecisions(db: DatabaseSync | undefined): Set<string> {
-  if (db === undefined) return new Set();
-  const ids = kvKeys(db, MERGE_GATE_PREFIX).map((key) => kvGet(db, key));
-  return new Set(ids.filter((id): id is string => id !== undefined));
+  return db === undefined ? new Set() : new Set(readMergeGates(db).values());
 }
 
 /**

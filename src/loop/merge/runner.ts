@@ -68,7 +68,7 @@ import { readPaused } from '../snapshot.ts';
 import { backstubeView, type HoldReason } from '../workflows.ts';
 import { branchExists, resolveBase } from '../worktree.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
-import { approvalOf, gatedPaths, MERGE_GATE_PREFIX } from './gates.ts';
+import { approvalOf, gatedPaths, isMergeApproval, MERGE_GATE_PREFIX } from './gates.ts';
 import {
   type Applied,
   applyIssue,
@@ -710,11 +710,7 @@ async function openApproval(deps: WriteDeps, issue: string): Promise<string | un
   const open: string[] = [];
   for (const [id, stored] of snapshot.issues) {
     const d = stored.data;
-    const asked =
-      d.props?.kind === 'decision' &&
-      d.props['backstube.asked_by'] === issue &&
-      d.title === mergeApprovalTitle(issue);
-    if (asked && approvalOf(d) === 'pending') open.push(id);
+    if (isMergeApproval(d, issue) && approvalOf(d) === 'pending') open.push(id);
   }
   return open.sort()[0];
 }

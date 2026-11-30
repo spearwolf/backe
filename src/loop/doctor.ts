@@ -5,9 +5,10 @@
  * vorhandene `state.db` schreibend und vergisst den `prepare`-Hash des Repos.
  */
 
-import { constants, existsSync } from 'node:fs';
+import { constants } from 'node:fs';
 import { access, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { type Env, expandPath, findOnPath, type Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
@@ -18,9 +19,9 @@ import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { updateLoopConfig } from './config-write.ts';
-import { openStateDb, openStateDbReadOnly } from './db/open.ts';
+import { hasKvTable, openStateDbPlain, openStateDbReadOnly } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
-import { kvDelete, kvGet } from './db/tables.ts';
+import { kvDelete, kvGet, listMergeJobs } from './db/tables.ts';
 import { m } from './doctor.messages.ts';
 import { targetCheckedOut } from './merge/git.ts';
 import { mergeWorktreePath, resetMergeWorktree } from './merge/worktree.ts';
@@ -331,18 +332,48 @@ async function worktreeHealthy(clone: string, path: string): Promise<boolean> {
   return head.exitCode === 0;
 }
 
-/** Vergisst `prepare_hash:<repo>`: Im neuen Worktree liegt nichts mehr von einem früheren `prepare`. */
-function forgetPrepareHash(stateDb: string, repo: string): void {
-  if (!existsSync(stateDb)) return;
+/**
+ * Liest `state.db` nur lesend und gibt `read` die Verbindung, wenn sie brauchbar ist: lesbar, mit
+ * `kv`-Tabelle und einer Schema-Version, die nicht neuer ist als die unterstützte. Sonst
+ * `undefined`; `loop.db` meldet den Befund.
+ */
+function withUsableDb<T>(stateDb: string, read: (db: DatabaseSync) => T): T | undefined {
   try {
-    const { db } = openStateDb(stateDb);
+    const db = openStateDbReadOnly(stateDb);
+    if (db === undefined) return undefined;
     try {
-      kvDelete(db, `prepare_hash:${repo}`);
+      if (!hasKvTable(db)) return undefined;
+      const version = Number(kvGet(db, 'schema_version') ?? 0);
+      return Number.isInteger(version) && version <= SCHEMA_VERSION ? read(db) : undefined;
     } finally {
       db.close();
     }
   } catch {
-    // Eine unbrauchbare `state.db` meldet `loop.db`; ohne sie gibt es keinen Hash zu vergessen.
+    return undefined;
+  }
+}
+
+/** Hat `state.db` je einen Merge-Job für `repo` gesehen? Ohne brauchbare Datenbank: nein. */
+function hasMergeJobs(stateDb: string, repo: string): boolean {
+  return withUsableDb(stateDb, (db) => listMergeJobs(db).some((j) => j.repo === repo)) === true;
+}
+
+/**
+ * Vergisst `prepare_hash:<repo>`: Im neuen Worktree liegt nichts mehr von einem früheren `prepare`.
+ * Schreibt nur in eine unversehrt lesbare `state.db` und ohne Migration oder Quarantäne
+ * (`openStateDbPlain`): Ein Diagnosekommando legt keine Datenbank beiseite.
+ */
+function forgetPrepareHash(stateDb: string, repo: string): void {
+  if (withUsableDb(stateDb, () => true) !== true) return;
+  try {
+    const db = openStateDbPlain(stateDb);
+    try {
+      if (db !== undefined) kvDelete(db, `prepare_hash:${repo}`);
+    } finally {
+      db?.close();
+    }
+  } catch {
+    // Gesperrt oder gerade ersetzt: Der nächste Merge-Job holt den Hash selbst ein.
   }
 }
 
@@ -363,6 +394,10 @@ async function checkMergeWorktree(
   if (await worktreeHealthy(r.clone, path)) return check(id, 'ok', m.worktreeOk(path));
   if (!fix) {
     const exists = await isFile(path, constants.F_OK);
+    // Der erste Merge-Job legt den Worktree an; vorher fehlt er zu Recht.
+    if (!exists && !hasMergeJobs(paths.stateDb, r.name)) {
+      return check(id, 'ok', m.worktreeLazy(path));
+    }
     return check(
       id,
       'warn',

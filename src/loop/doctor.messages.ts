@@ -5,6 +5,7 @@ export const m = catalog({
     fixNoTerminal: '--fix asks before it installs skills and needs a terminal for that',
     fixNoTerminalHint: 'Run backe loop doctor --fix in a terminal',
     worktreeOk: (path: string) => path,
+    worktreeLazy: (path: string) => `${path} does not exist yet; created by the first merge job`,
     worktreeMissing: (path: string) => `merge worktree ${path} does not exist`,
     worktreeBroken: (path: string) => `merge worktree ${path} is broken`,
     worktreeHint: 'backe loop doctor --fix re-creates it; the queue also does that on its next job',
@@ -102,6 +103,7 @@ export const m = catalog({
     fixNoTerminal: '--fix fragt, bevor es Skills installiert, und braucht dafür ein Terminal',
     fixNoTerminalHint: 'backe loop doctor --fix in einem Terminal ausführen',
     worktreeOk: (path: string) => path,
+    worktreeLazy: (path: string) => `${path} fehlt noch; der erste Merge-Job legt ihn an`,
     worktreeMissing: (path: string) => `Merge-Worktree ${path} fehlt`,
     worktreeBroken: (path: string) => `Merge-Worktree ${path} ist kaputt`,
     worktreeHint:

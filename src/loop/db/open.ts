@@ -43,6 +43,16 @@ export function openStateDbReadOnly(path: string): DatabaseSync | undefined {
   return new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
 }
 
+/**
+ * Schreibende Verbindung auf eine vorhandene Datei, ohne Migration, Integritätsprüfung und
+ * Quarantäne; `undefined`, wenn die Datei fehlt. Für Eingriffe von außen (etwa `doctor --fix`),
+ * die eine Datenbank nie umbauen oder beiseitelegen dürfen.
+ */
+export function openStateDbPlain(path: string): DatabaseSync | undefined {
+  if (!existsSync(path)) return undefined;
+  return new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
+}
+
 /** Leere Datenbank im Speicher mit aktuellem Schema: der Stand ohne `state.db`, ohne Datei. */
 export function openMemoryStateDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');

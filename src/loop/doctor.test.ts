@@ -1,6 +1,7 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
@@ -17,7 +18,7 @@ import { addRepo } from '../services/repos.ts';
 import { LoopConfigSchema } from './config.ts';
 import { openStateDb } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
-import { kvGet, kvSet } from './db/tables.ts';
+import { insertMergeJob, kvGet, kvSet } from './db/tables.ts';
 import { m } from './doctor.messages.ts';
 import { runLoopDoctor } from './doctor.ts';
 import { mergeWorktreePath, resetMergeWorktree } from './merge/worktree.ts';
@@ -394,6 +395,8 @@ describe('loop.repo', () => {
 });
 
 describe('loop.merge', () => {
+  const openStateDbRaw = () =>
+    new DatabaseSync(loopPaths(b.homes, 'acme').stateDb, { readOnly: true });
   const fixRun = () =>
     b
       .context()
@@ -425,7 +428,29 @@ describe('loop.merge', () => {
     expect(ids.filter((id) => id.startsWith('loop.merge.'))).toEqual([]);
   });
 
+  /** Die Queue hat für `webapp` schon einen Job gesehen; `extra` schreibt weiter in `kv`. */
+  function seenJob(extra?: (db: ReturnType<typeof openStateDb>['db']) => void): void {
+    const { db } = openStateDb(loopPaths(b.homes, 'acme').stateDb);
+    insertMergeJob(db, { issue_id: 'bck-x', repo: 'webapp', target: 'main', branch: 'b' });
+    extra?.(db);
+    db.close();
+  }
+
+  test('a worktree that does not exist before the first merge job is ok and says so', async () => {
+    await g('worktree', 'remove', '--force', mergeDir());
+    const c = await one(worktree);
+    expect(c.status).toBe('ok');
+    expect(c.detail).toContain('erste Merge-Job');
+    setLocale('en');
+    try {
+      expect((await one(worktree)).detail).toContain('created by the first merge job');
+    } finally {
+      setLocale('de');
+    }
+  });
+
   test('a missing worktree warns and points at --fix; --fix re-creates it on the remote tip', async () => {
+    seenJob();
     await g('worktree', 'remove', '--force', mergeDir());
     const c = await one(worktree);
     expect(c).toMatchObject({ status: 'warn', hint: expect.stringContaining('--fix') });
@@ -455,6 +480,32 @@ describe('loop.merge', () => {
     const again = openStateDb(loopPaths(b.homes, 'acme').stateDb);
     expect(kvGet(again.db, 'prepare_hash:webapp')).toBeUndefined();
     again.db.close();
+  });
+
+  test('--fix on a corrupt state.db re-creates the worktree and leaves the file untouched', async () => {
+    const file = loopPaths(b.homes, 'acme').stateDb;
+    await mkdir(join(file, '..'), { recursive: true });
+    await writeFile(file, 'this is not a database'.repeat(40));
+    const before = { bytes: await readFile(file), ino: statSync(file).ino };
+    await rm(join(mergeDir(), '.git'));
+
+    expect(byId(await fixRun(), worktree)[0]?.status).toBe('ok');
+    expect((await one(worktree)).status).toBe('ok');
+    expect(await readFile(file)).toEqual(before.bytes);
+    expect(statSync(file).ino).toBe(before.ino);
+    expect(existsSync(`${file}.corrupt`)).toBe(false);
+  });
+
+  test('--fix keeps the prepare hash of a state.db with a newer schema', async () => {
+    seenJob((db) => {
+      kvSet(db, 'prepare_hash:webapp', 'old');
+      kvSet(db, 'schema_version', String(SCHEMA_VERSION + 1));
+    });
+    await rm(join(mergeDir(), '.git'));
+    expect(byId(await fixRun(), worktree)[0]?.status).toBe('ok');
+    const again = openStateDbRaw();
+    expect(kvGet(again, 'prepare_hash:webapp')).toBe('old');
+    again.close();
   });
 
   test('--fix leaves a healthy worktree alone', async () => {

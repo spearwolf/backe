@@ -1,5 +1,8 @@
 import { matchesGlob } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import type { Issue } from '../../core/schemas.ts';
+import { mergeApprovalTitle } from '../backlog-texts.ts';
+import { kvGet, kvKeys } from '../db/tables.ts';
 
 /** Schlüsselpräfix in `kv`: `merge_gate:<job>` → Entscheidungs-ID (`backstube.md §2.6.5`). */
 export const MERGE_GATE_PREFIX = 'merge_gate:';
@@ -21,4 +24,28 @@ export function approvalOf(decision: Issue | undefined): Approval {
   return decision.state === 'done' && decision.props?.['decision.chosen'] === 'merge'
     ? 'approved'
     : 'declined';
+}
+
+/**
+ * Ist `decision` die Frage »Mergen?« von `issueId` (`backstube.md §2.6.5`): `kind: decision`,
+ * `backstube.asked_by: <issue>` und der Titel `mergeApprovalTitle`. Ob sie noch offen ist, sagt
+ * `approvalOf`.
+ */
+export function isMergeApproval(decision: Issue, issueId: string): boolean {
+  return (
+    decision.props?.kind === 'decision' &&
+    decision.props['backstube.asked_by'] === issueId &&
+    decision.title === mergeApprovalTitle(issueId)
+  );
+}
+
+/** Job-ID → Entscheidungs-ID aus `kv` `merge_gate:<job>`; Schlüssel ohne ganze Zahl zählen nicht. */
+export function readMergeGates(db: DatabaseSync): Map<number, string> {
+  const gates = new Map<number, string>();
+  for (const key of kvKeys(db, MERGE_GATE_PREFIX)) {
+    const job = Number(key.slice(MERGE_GATE_PREFIX.length));
+    const decision = kvGet(db, key);
+    if (Number.isInteger(job) && decision !== undefined) gates.set(job, decision);
+  }
+  return gates;
 }
