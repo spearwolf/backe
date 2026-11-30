@@ -146,6 +146,8 @@ test('a complete setup reports ok for every check and no failure', async () => {
     'loop.notify',
   ]);
   expect(doctorFailure(checks)).toBeUndefined();
+  // Rückfragen nur über das Backlog (`backstube.md §3.31`): keine Prüfung auf tmux oder Remote Control.
+  expect(checks.map((c) => c.id).filter((id) => /tmux|remote|ask|question/i.test(id))).toEqual([]);
 });
 
 describe('loop.config', () => {

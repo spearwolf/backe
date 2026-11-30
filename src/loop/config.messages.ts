@@ -9,6 +9,9 @@ export const m = catalog({
     githubPrHint: 'Set merge.via to "git" or remove it',
     rebaseStrategy: (file: string) =>
       `${file}: merge.strategy "rebase" is not supported by the merge queue (backstube.md §4.2)`,
+    remoteControlQuestions: (file: string) =>
+      `${file}: questions.via "remote-control" is not available yet (backstube.md §4.2)`,
+    remoteControlQuestionsHint: 'Set questions.via to "backlog" (default) or remove it',
     rebaseStrategyHint: 'Set merge.strategy to "squash" (default) or "merge"',
   },
   de: {
@@ -20,6 +23,9 @@ export const m = catalog({
     githubPrHint: 'merge.via auf "git" setzen oder weglassen',
     rebaseStrategy: (file: string) =>
       `${file}: merge.strategy "rebase" kann die Merge-Queue nicht (backstube.md §4.2)`,
+    remoteControlQuestions: (file: string) =>
+      `${file}: questions.via "remote-control" gibt es noch nicht (backstube.md §4.2)`,
+    remoteControlQuestionsHint: 'questions.via auf "backlog" (Default) setzen oder weglassen',
     rebaseStrategyHint: 'merge.strategy auf "squash" (Default) oder "merge" setzen',
   },
 });

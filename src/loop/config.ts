@@ -100,10 +100,10 @@ export const LoopConfigSchema = z.strictObject({
     .default({ relief_min: 0.3, veto_max: 0.1 }),
   questions: z
     .strictObject({
-      via: z.enum(['remote-control', 'backlog']).default('remote-control'),
+      via: z.enum(['remote-control', 'backlog']).default('backlog'),
       as: z.string().default('bs-ask'),
     })
-    .default({ via: 'remote-control', as: 'bs-ask' }),
+    .default({ via: 'backlog', as: 'bs-ask' }),
   notify: z
     .strictObject({
       command: z.array(z.string()).min(1),
@@ -152,6 +152,13 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   // (`backstube.md §4.2`, »Strategie `rebase`«).
   if (result.data.merge.strategy === 'rebase') {
     throw new BackeError('validation', m.rebaseStrategy(path), { hint: m.rebaseStrategyHint });
+  }
+  // Rückfrage-Sessions über Remote Control sind späterer Ausbau (`backstube.md §4.2`); bis dahin
+  // gehen Rückfragen nur über das Backlog (`backstube.md §3.31`) und das Laden weist den Wert ab.
+  if (result.data.questions.via === 'remote-control') {
+    throw new BackeError('validation', m.remoteControlQuestions(path), {
+      hint: m.remoteControlQuestionsHint,
+    });
   }
   return result.data;
 }

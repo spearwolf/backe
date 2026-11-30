@@ -326,13 +326,13 @@
     },
     "questions": {
       "default": {
-        "via": "remote-control",
+        "via": "backlog",
         "as": "bs-ask"
       },
       "type": "object",
       "properties": {
         "via": {
-          "default": "remote-control",
+          "default": "backlog",
           "type": "string",
           "enum": [
             "remote-control",
