@@ -352,37 +352,9 @@ describe('tick', () => {
     expect(kvGet(engine.deps.db, 'last_tick')).toBe(now().toISOString());
   });
 
-  test('heartbeat_at takes the last activity of the session and never goes back', async () => {
+  test('heartbeat_at is the tick time while the session lives, whatever its activity says', async () => {
     await heldIssue();
     const engine = await start();
-    await engine.tick();
-    const [run] = listRuns(engine.deps.db);
-    const handle = run?.handle as string;
-    advance(10_000);
-    const active = now();
-    advance(10_000);
-    f.runtime.activities.set(handle, active);
-    await engine.tick();
-    expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(active.toISOString());
-
-    // Ohne neues Lebenszeichen bleibt der Wert; ein älteres setzt ihn nicht zurück.
-    advance(10_000);
-    f.runtime.activities.set(handle, new Date(active.getTime() - 5_000));
-    await engine.tick();
-    expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(active.toISOString());
-  });
-
-  test('a runtime without activity gives the tick time as heartbeat', async () => {
-    await heldIssue();
-    const runtime: HarnessRuntime = {
-      spawn: (spec) => f.runtime.spawn(spec),
-      alive: (handle) => f.runtime.alive(handle),
-      kill: (handle) => f.runtime.kill(handle),
-      link: (handle) => f.runtime.link(handle),
-      list: () => f.runtime.list(),
-      onExit: (listener) => f.runtime.onExit(listener),
-    };
-    const engine = await start({ runtimes: { acp: runtime } });
     await engine.tick();
     f.runtime.activities.set(listRuns(engine.deps.db)[0]?.handle as string, new Date(0));
     advance(5_000);

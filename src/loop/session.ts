@@ -31,14 +31,20 @@ export function portBase(cfg: LoopConfig, identity: string): number {
   return cfg.ports.base + k * cfg.ports.span;
 }
 
-/** Env einer Session nach §2.12 plus `BACKE_USER`; `slot` ist die Identität der Session. */
+/**
+ * Env einer Session nach §2.12 plus `BACKE_USER`; `slot` ist die Identität der Session. `backeHome`
+ * ist das absolute `BACKE_HOME`, falls die Engine eines gesetzt bekam: Geerbte `BACKE_*` fallen
+ * beim Start weg (`agentEnv` in `runtime/acp.ts`).
+ */
 export function sessionEnv(i: {
   cfg: LoopConfig;
   slot: string;
   issue: string;
   phase: string;
+  backeHome?: string;
 }): Record<string, string> {
   return {
+    ...(i.backeHome === undefined ? {} : { BACKE_HOME: i.backeHome }),
     BACKE_USER: i.slot,
     BACKE_LOOP: '1',
     BACKE_LOOP_ISSUE: i.issue,
@@ -59,15 +65,17 @@ export function backeMcpServer(i: {
   env: Env;
   backeHome: string;
 }): McpServerSpec {
+  const home = ownHome(i.env, i.backeHome);
   return {
     name: 'backe',
     command: [...i.backeCommand, 'mcp', '--backlog', i.backlog],
-    env: {
-      BACKE_USER: i.slot,
-      ...(envValue(i.env, 'BACKE_HOME') === undefined ? {} : { BACKE_HOME: i.backeHome }),
-    },
+    env: { BACKE_USER: i.slot, ...(home === undefined ? {} : { BACKE_HOME: home }) },
   };
 }
+
+/** Das absolute `BACKE_HOME` für die Session, falls die Env der Engine es setzt. */
+const ownHome = (env: Env, backeHome: string): string | undefined =>
+  envValue(env, 'BACKE_HOME') === undefined ? undefined : backeHome;
 
 /** Node-Flags, die ein Kindprozess nicht erben soll: Debugger und Watch-Modus. */
 const UNSAFE_EXEC_ARG = /^--(inspect|debug|watch)/;
@@ -165,8 +173,15 @@ export async function sessionParts(i: {
     backeHome: i.backe.backeHome,
   });
   const project = harness?.project_mcp === true ? await projectMcpServers(i.cwd, i.backe.env) : [];
+  const home = ownHome(i.backe.env, i.backe.backeHome);
   return {
-    env: sessionEnv({ cfg: i.cfg, slot: i.slot, issue: i.issue, phase: i.phase }),
+    env: sessionEnv({
+      cfg: i.cfg,
+      slot: i.slot,
+      issue: i.issue,
+      phase: i.phase,
+      ...(home === undefined ? {} : { backeHome: home }),
+    }),
     mcpServers: [backe, ...project],
     allow: harness?.allow ?? defaultAllow(verify),
   };

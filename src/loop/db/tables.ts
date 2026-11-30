@@ -188,6 +188,11 @@ export function updateRun(db: DatabaseSync, id: string, patch: RunPatch): void {
 }
 
 /** `endedSince`: nur Runs mit `ended_at` ab diesem Zeitpunkt (ISO). */
+/** Die Run-Zeile mit `id`, falls es sie gibt. */
+export function getRun(db: DatabaseSync, id: string): RunRow | undefined {
+  return db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as RunRow | undefined;
+}
+
 export function listRuns(
   db: DatabaseSync,
   filter: { issues?: string[]; status?: RunStatus[]; endedSince?: string } = {},

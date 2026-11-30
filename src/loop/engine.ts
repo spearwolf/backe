@@ -18,6 +18,7 @@ import type { Action } from './actions.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { openMemoryCopy, openMemoryStateDb, openStateDb, openStateDbReadOnly } from './db/open.ts';
 import {
+  getRun,
   insertRun,
   kvDelete,
   kvGet,
@@ -252,26 +253,17 @@ async function recover(deps: EngineDeps): Promise<void> {
   kvDelete(deps.db, RECONSTRUCT_KEY);
 }
 
-/**
- * `heartbeat_at` der Runs, deren Session im Snapshot lebte und die noch auf `running` stehen:
- * das letzte Lebenszeichen, das die Runtime kennt (§2.11.2), nie früher als der gespeicherte
- * Wert; kennt sie keines, die Tick-Zeit.
- */
+/** `heartbeat_at` der Runs, deren Session im Snapshot lebte und die noch auf `running` stehen. */
 function heartbeat(deps: EngineDeps, live: Set<string>): void {
   const stamp = deps.now().toISOString();
   for (const run of listRuns(deps.db, { status: ['running'] })) {
-    if (!live.has(run.id)) continue;
-    const runtime = runtimeOf(deps, run.harness);
-    // `live` enthält nur Runs mit Handle.
-    const activity = runtime?.activity?.(run.handle as string)?.toISOString();
-    if (activity === undefined) updateRun(deps.db, run.id, { heartbeat_at: stamp });
-    else if (activity > run.heartbeat_at) updateRun(deps.db, run.id, { heartbeat_at: activity });
+    if (live.has(run.id)) updateRun(deps.db, run.id, { heartbeat_at: stamp });
   }
 }
 
 /** Ein Ereignis einer Runtime als ein Journal-Eintrag (§2.9.2). */
 function journalRuntimeEvent(deps: EngineDeps, e: RuntimeEvent): void {
-  const run = listRuns(deps.db).find((r) => r.id === e.run);
+  const run = getRun(deps.db, e.run);
   journalEvent(
     deps.db,
     {

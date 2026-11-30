@@ -79,6 +79,12 @@ describe('portBase', () => {
   });
 });
 
+test('sessionEnv sets an absolute BACKE_HOME when given', () => {
+  expect(
+    sessionEnv({ cfg, slot: 'bs-w1', issue: 'bk-1', phase: 'build', backeHome: '/abs/home' }),
+  ).toMatchObject({ BACKE_HOME: '/abs/home', BACKE_USER: 'bs-w1' });
+});
+
 test('sessionEnv carries the identity, the loop variables and the port base', () => {
   expect(sessionEnv({ cfg, slot: 'bs-w2', issue: 'bk-1', phase: 'build' })).toEqual({
     BACKE_USER: 'bs-w2',
@@ -256,6 +262,36 @@ describe('sessionParts', () => {
       },
     ]);
     expect(parts.env.BACKE_LOOP_PORT_BASE).toBe('41000');
+    expect(parts.env).not.toHaveProperty('BACKE_HOME');
+  });
+
+  test('an explicit empty allow allows nothing, without the default', async () => {
+    const empty = LoopConfigSchema.parse({
+      human: 'spw',
+      harnesses: { none: { runtime: 'acp', command: ['agent'], allow: [] } },
+      repos: { webapp: { verify: ['pnpm test'] } },
+    });
+    const parts = await sessionParts({
+      ...base,
+      cfg: empty,
+      harness: 'none',
+      cwd: dir,
+      repo: 'webapp',
+      scratch: false,
+    });
+    expect(parts.allow).toEqual([]);
+  });
+
+  test('BACKE_HOME of the engine env reaches the session env and backe mcp, absolute', async () => {
+    const parts = await sessionParts({
+      ...base,
+      backe: { ...backe, env: { BACKE_HOME: 'rel' } },
+      harness: 'plain',
+      cwd: dir,
+      scratch: false,
+    });
+    expect(parts.env.BACKE_HOME).toBe('/h');
+    expect(parts.mcpServers[0]?.env.BACKE_HOME).toBe('/h');
   });
 
   test('without allow the default with the verify commands of the main repo', async () => {

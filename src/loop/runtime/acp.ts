@@ -26,6 +26,20 @@ export const FOLLOW_UP_PROMPT =
 /** Frist zwischen `SIGTERM` und `SIGKILL` (§2.9.4). */
 const GRACE_MS = 30_000;
 
+/**
+ * Env des Agent-Prozesses: die des Hosts ohne jede `BACKE_*`-Variable, darüber `spec.env`. Sonst
+ * erbte die Session den Kontext der Shell, aus der die Engine lief (`BACKE_PROJECT`,
+ * `BACKE_BACKLOG`, ein relatives `BACKE_HOME` …), und mit ihr `backe mcp`.
+ */
+export function agentEnv(
+  host: Readonly<Record<string, string | undefined>>,
+  own: Record<string, string>,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(host)) if (!key.startsWith('BACKE_')) env[key] = value;
+  return { ...env, ...own };
+}
+
 /** Was die Runtime aus `harnesses.<name>` braucht. */
 export type AcpHarness = { command: string[]; mode?: string; sessionMeta?: unknown };
 
@@ -181,7 +195,7 @@ export class AcpRuntime implements HarnessRuntime {
       // sind Pipes, stderr ist für den Elternprozess `null`.
       child = spawn(bin, args, {
         cwd: spec.cwd,
-        env: { ...process.env, ...spec.env },
+        env: agentEnv(process.env, spec.env),
         detached: true,
         stdio: ['pipe', 'pipe', log],
       }) as ChildProcessByStdio<Writable, Readable, null>;

@@ -7,7 +7,14 @@ import { type FakeScript, fakeAgentCommand, readRecord } from '../../../test/hel
 import { tempDir } from '../../../test/helpers/backlog.ts';
 import { lifeline } from '../../../test/helpers/process.ts';
 import type { PhaseStatus } from '../issue-view.ts';
-import { type AcpDeps, type AcpHarness, AcpRuntime, FOLLOW_UP_PROMPT, parseEtime } from './acp.ts';
+import {
+  type AcpDeps,
+  type AcpHarness,
+  AcpRuntime,
+  agentEnv,
+  FOLLOW_UP_PROMPT,
+  parseEtime,
+} from './acp.ts';
 import type { RuntimeEvent, SpawnSpec } from './types.ts';
 
 const groups: number[] = [];
@@ -727,6 +734,40 @@ test('Env aus der Spec erreicht den Agenten', async () => {
   groups.push(pgidOf(handle));
   await exits.exited(handle);
   expect(await readFile(out, 'utf8')).toBe('bs-w1');
+});
+
+test('geerbte BACKE_*-Variablen erreichen den Agenten nicht, die der Spec schon', async () => {
+  vi.stubEnv('BACKE_PROJECT', 'x');
+  vi.stubEnv('BACKE_HOME', 'relative/home');
+  try {
+    const s = await setup({ turns: [{}] });
+    const out = join(s.dir, 'env.json');
+    const script = `const e = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('BACKE_'))); require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(e))`;
+    const rt = new AcpRuntime({
+      ...s.deps,
+      harness: () => ({ command: [process.execPath, '-e', script] }),
+    });
+    const exits = watchExits(rt);
+    const handle = await rt.spawn(
+      s.spec({ env: { BACKE_USER: 'bs-w1', BACKE_HOME: '/abs/home' } }),
+    );
+    groups.push(pgidOf(handle));
+    await exits.exited(handle);
+    expect(JSON.parse(await readFile(out, 'utf8'))).toEqual({
+      BACKE_USER: 'bs-w1',
+      BACKE_HOME: '/abs/home',
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test('agentEnv behält die übrige Env des Hosts', () => {
+  expect(agentEnv({ PATH: '/bin', BACKE_LANG: 'de', HOME: '/h' }, { BACKE_USER: 'u' })).toEqual({
+    PATH: '/bin',
+    HOME: '/h',
+    BACKE_USER: 'u',
+  });
 });
 
 test('ein nicht startbares Kommando lässt spawn scheitern', async () => {
