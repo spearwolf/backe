@@ -12,7 +12,7 @@ sonst.
 
 Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
 
-Stand: Modul 1 (Engine) und Modul 2 (Aufträge und Einrichtung) sind gebaut, dazu aus Modul 4 die Notbremse `backe loop pause|resume`, die den Dispatch anhält (für die Merge-Queue folgt sie mit Modul 4), und der Tab Loop in `backe ui`; als Nächstes kommt Modul 3 (Worker) nach BS §6.
+Stand: Module 1–3 (Engine, Aufträge und Einrichtung, Worker) sind gebaut, dazu aus Modul 4 die Notbremse `backe loop pause|resume`, die den Dispatch anhält (für die Merge-Queue folgt sie mit Modul 4), und der Tab Loop in `backe ui`; als Nächstes kommt Modul 4 (Merge) nach BS §6.
 
 ## Offene Entscheidungen
 
