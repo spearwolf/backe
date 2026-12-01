@@ -294,3 +294,16 @@ export function closeComment(parts: readonly ClosePart[]): string {
 export function closePartStoppedText(part: string, state: string): string {
   return `Part ${part} is ${state}; the issue is not closed silently. Decide what happens to it, then resume it.`;
 }
+
+/** Ein Teil eines Split-Manifests für `splitComment`. */
+export type SplitCommentPart = { key: string; title: string; plan?: string; depends_on: string[] };
+
+/** Kommentar am aufgeteilten Issue mit der Liste der Teile (`backstube.md §2.5.5`, Schritt 3). */
+export function splitComment(parts: readonly SplitCommentPart[]): string {
+  const lines = parts.map((p) => {
+    const plan = p.plan === undefined ? '' : ` (${p.plan})`;
+    const deps = p.depends_on.length === 0 ? '' : `; depends on ${p.depends_on.join(', ')}`;
+    return `- ${p.key} ${p.title}${plan}${deps}`;
+  });
+  return `Split into ${parts.length} parts:\n${lines.join('\n')}`;
+}
