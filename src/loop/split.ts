@@ -255,11 +255,8 @@ function movesTo(id: string, from: State, to: State, strict: boolean): Operation
   return ops;
 }
 
-/**
- * Hat der Mensch das Issue angehalten (`on_hold`) oder blockiert (`blocked`)? Dann gewinnt sein
- * Stand gegen jeden Abschluss-Batch der Backstube.
- */
-export function isHeldByHuman(issue: Issue): boolean {
+/** Steht das Issue auf `on_hold` oder `blocked`? Dann gewinnt dieser Stand gegen jeden Abschluss-Batch. */
+export function isPaused(issue: Issue): boolean {
   return issue.state === 'on_hold' || issue.state === 'blocked';
 }
 
@@ -268,15 +265,19 @@ export function isHeldByHuman(issue: Issue): boolean {
  * Assignee«): Assignee entfernt, `todo`, `backstube.phase: close`, `backstube.status: done`. Sind
  * alle Teile erledigt, schließt Regel 2.6 es ab. Im strikten Modus geht der Move über die Nachbarn,
  * nach einer `integrate`-Runde also von `review` über `in_progress`. Hat der Mensch das Issue
- * angehalten oder blockiert (`isHeldByHuman`), gewinnt sein Stand: Der Batch verlässt ihn über
+ * angehalten oder blockiert (`isPaused`), gewinnt dieser Stand: Der Batch verlässt ihn über
  * `paused_from` (im strikten Modus darüber hinweg bis `todo`) und versetzt das Issue danach wieder
- * in denselben Stand, sodass ein `resume` in den Wartezustand führt statt in die Phase vor dem
+ * in denselben Stand (mit `end: 'hold'` auf `on_hold`, `blocked_by` entfällt dann), sodass ein `resume` in den Wartezustand führt statt in die Phase vor dem
  * Abschluss. Fehlt im strikten Modus `paused_from`, gibt es keinen erlaubten Weg: Dann bleibt das
  * Issue unberührt, und der Batch schreibt weder Moves noch Properties.
  */
-export function awaitPartsOps(issue: Issue, strict: boolean): Operation[] {
-  const held = isHeldByHuman(issue);
-  if (held && strict && issue.paused_from === undefined) return [];
+export function awaitPartsOps(
+  issue: Issue,
+  strict: boolean,
+  end: 'same' | 'hold' = 'same',
+): Operation[] {
+  const held = isPaused(issue);
+  if (noWayOut(issue, strict)) return [];
   const ops: Operation[] = [];
   if (issue.assignee !== undefined) {
     ops.push({
@@ -294,13 +295,18 @@ export function awaitPartsOps(issue: Issue, strict: boolean): Operation[] {
       op: 'issue.move',
       id: issue.id,
       from: 'todo',
-      to: issue.state,
-      ...(issue.state === 'blocked' && issue.blocked_by !== undefined
+      to: end === 'hold' ? 'on_hold' : issue.state,
+      ...(end === 'same' && issue.state === 'blocked' && issue.blocked_by !== undefined
         ? { blocked_by: issue.blocked_by }
         : {}),
     });
   }
   return ops;
+}
+
+/** Gibt es im strikten Modus keinen erlaubten Weg aus dem Hold, weil `paused_from` fehlt? */
+export function noWayOut(issue: Issue, strict: boolean): boolean {
+  return isPaused(issue) && strict && issue.paused_from === undefined;
 }
 
 /**

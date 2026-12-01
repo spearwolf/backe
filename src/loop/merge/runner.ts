@@ -86,9 +86,10 @@ import {
   attachedManifest,
   awaitPartsOps,
   hasManifest,
-  isHeldByHuman,
+  isPaused,
   type Manifest,
   maxRank,
+  noWayOut,
   splitGateKey,
   splitOps,
 } from '../split.ts';
@@ -732,7 +733,7 @@ async function finish(r: Run, sha: string, verify: number | undefined): Promise<
             mergedComment({ sha, target: r.target, ...verified }),
           );
           // Ein angehaltenes Issue behält Worktree und Branch für den Wiedereinstieg.
-          cleanup = !isHeldByHuman(issue);
+          cleanup = !isPaused(issue);
           return ops;
         }
         const ops = reopenOps(issue, revertedComment({ sha, target: r.target, ...verified }));
@@ -795,7 +796,10 @@ async function finishDocs(
     async () => {
       await writeBackstube(deps, (snapshot) => {
         const { ops, keep } = docsOps(r, snapshot, manifest, sha, verify);
-        cleanup = !keep && (ops.length > 0 || docsFinished(issueIn(snapshot, r.id)));
+        const issue = issueIn(snapshot, r.id);
+        // Ohne erlaubten Weg aus dem Hold bleibt das Issue auf Phase `merge`: nichts räumen.
+        const stuck = docsFinishDue(issue) && noWayOut(issue, snapshot.config.workflow.strict);
+        cleanup = !keep && !stuck && (ops.length > 0 || docsFinished(issue));
         return ops;
       });
       return sha === undefined ? { docs: 'without_commit' } : { merged: sha };
@@ -898,7 +902,7 @@ function docsOps(
   // lässt Phase `merge`, Worktree und Branch stehen. Nach einem `resume` stellt Regel 3.1 wieder
   // einen Doku-Job ein, der den Commit im Ziel findet und mit `closeOps` abschließt; der Wartezustand
   // stellte dagegen eine zweite `close`-Session auf einem schon abgeräumten Branch ein (Regel 2.6).
-  if (isHeldByHuman(issue)) return { ops: [...link, ...comment], keep: true };
+  if (isPaused(issue)) return { ops: [...link, ...comment], keep: true };
   return { ops: [...link, ...comment, ...closeOps(issue, closeParts(snapshot, r.id), strict)] };
 }
 
@@ -911,9 +915,10 @@ function docsOps(
  */
 function holdWaitingOps(issue: Issue, strict: boolean, reason: string): Operation[] {
   return [
-    // Steht das Issue schon auf `on_hold` oder `blocked`, versetzt `awaitPartsOps` es wieder dorthin.
-    ...awaitPartsOps(issue, strict),
-    ...(isHeldByHuman(issue)
+    // Steht das Issue schon auf `on_hold` oder `blocked`, endet `awaitPartsOps` auf `on_hold`: Ein
+    // `blocked` ohne Hinweis ließe das Issue nach dem Ende des Blockers ohne Teile liegen.
+    ...awaitPartsOps(issue, strict, 'hold'),
+    ...(isPaused(issue)
       ? []
       : [{ op: 'issue.move', id: issue.id, from: 'todo', to: 'on_hold' } as const]),
     { op: 'comment.add', id: issue.id, body: reason },
@@ -923,7 +928,8 @@ function holdWaitingOps(issue: Issue, strict: boolean, reason: string): Operatio
 /**
  * Steht der Abschluss eines Doku-Jobs noch aus? Nur auf Phase `merge`, in der sein Job eingestellt
  * wurde, und nicht `done`: Jeder Abschluss-Batch führt das Issue aus dieser Phase heraus (`done`
- * oder der Wartezustand auf `close`). Steht es anders da, war es ein Abbruch nach dem Batch, oder
+ * oder der Wartezustand auf `close`), außer dem eines angehaltenen oder blockierten Issues, der
+ * nur Link und Merge-Kommentar schreibt. Steht es anders da, war es ein Abbruch nach dem Batch, oder
  * der Mensch hat es inzwischen weitergesetzt; dann schreibt der Abschluss nichts (`backstube.md
  * §2.5.5`, Schritt 3).
  */
@@ -940,7 +946,7 @@ function docsFinishDue(issue: Issue): boolean {
 function docsFinished(issue: Issue): boolean {
   if (issue.state === 'done') return true;
   const view = backstubeView(issue);
-  const waiting = issue.state === 'todo' || (isHeldByHuman(issue) && issue.paused_from === 'todo');
+  const waiting = issue.state === 'todo' || (isPaused(issue) && issue.paused_from === 'todo');
   return waiting && view.phase === 'close' && view.status === 'done' && !hasManifest(issue);
 }
 
@@ -964,7 +970,7 @@ function mergedOps(r: Run, issue: Issue, sha: string, comment: string): Operatio
   // gegen `done` (im strikten Modus wäre der Move auch kein erlaubter Übergang). Der Batch hält nur
   // Link und Kommentar fest; Phase und Status bleiben. Nach einem `resume` stellt Regel 3.1 einen
   // neuen Merge-Job ein, der den Commit im Ziel findet und mit diesem Batch abschließt.
-  if (isHeldByHuman(issue)) return record;
+  if (isPaused(issue)) return record;
   return [
     ...record,
     ...editProps(issue, { 'backstube.status': null }),

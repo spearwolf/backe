@@ -1063,7 +1063,7 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
         });
       });
 
-      test('a human block without parts is kept as a block in the waiting state', async () => {
+      test('a human block without parts ends on hold with the hint, so a finished blocker cannot strand it', async () => {
         const f = await setup({ files: { 'docs/spec.md': 'built\n' } });
         const blocker = await f.issue({ title: 'Blocker' });
         await f.refresh();
@@ -1077,11 +1077,10 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
         );
 
         expect(out).toMatchObject({ status: 'merged' });
-        expect(await f.read(f.id)).toMatchObject({
-          state: 'blocked',
-          paused_from: 'todo',
-          blocked_by: [blocker],
-        });
+        const issue = await f.read(f.id);
+        expectHeldWaiting(issue);
+        expect(issue.blocked_by).toBeUndefined();
+        expect(await bodies(f)).toContain(docsWithoutPartsText(await tipOf(f)));
       });
 
       test('a stopped part: the hold stays with the hold reason', async () => {
