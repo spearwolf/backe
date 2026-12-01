@@ -1030,6 +1030,40 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     expect(await bodies(f)).toHaveLength(count);
     expect(existsSync(cwd)).toBe(true);
     expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+    // Im Journal ein übersprungener Abschluss mit der Phase, kein zweiter Batch.
+    const events = selectStepEvents(f.db, { issue: f.id, limit: 200 }).reverse();
+    expect(
+      events.filter((e) => e.action === 'backe.batch' && e.status === 'succeeded'),
+    ).toHaveLength(1);
+    expect(events.filter((e) => e.action === 'finish').map((e) => e.status)).toEqual([
+      'started',
+      'skipped',
+    ]);
+    expect(f.job()).toMatchObject({ status: 'merged', new_sha: null });
+  });
+
+  test('a docs job whose issue leaves phase merge between reading it and the batch writes nothing', async () => {
+    const f = await docsFixture();
+    const before = await tipOf(f);
+
+    const out = await run(
+      f,
+      at('finishing', async () => {
+        await editIssue(await f.b.context(), f.id, { props: ['backstube.phase=plan'] });
+        await f.refresh();
+      }),
+    );
+
+    // Veröffentlicht ist schon; der Abschluss schreibt aber weder Link noch Kommentar noch Hold.
+    const tip = await tipOf(f);
+    expect(tip).not.toBe(before);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'plan' });
+    expect(issue.repos).toEqual([`webapp@backstube/${f.id}`]);
+    expect(await bodies(f)).toEqual([]);
+    expect(existsSync(f.worktree)).toBe(true);
   });
 
   test('a conflicting docs job records a failure like an issue job', async () => {

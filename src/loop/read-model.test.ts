@@ -493,6 +493,19 @@ describe('readLoopState', () => {
     expect((await read())?.queues[0]?.last_merge?.new_sha).toBe('second');
   });
 
+  test('last_merge skips a merged job without a commit', async () => {
+    const id = await f.issue({ title: 'x', state: 'todo' });
+    await syncAll();
+    const job = (at: string, sha: string | null) => {
+      const j = insertMergeJob(f.db, { issue_id: id, repo: 'app', target: 'main', branch: 'b' });
+      updateMergeJob(f.db, j.id, { status: 'merged', new_sha: sha }, new Date(at));
+    };
+    job('2026-06-01T10:00:00Z', 'real');
+    job('2026-06-01T11:00:00Z', null);
+
+    expect((await read())?.queues[0]?.last_merge).toMatchObject({ issue: id, new_sha: 'real' });
+  });
+
   test('a running tick and a reader report the same last_tick and instance', async () => {
     const clock = Date.parse('2026-06-01T10:00:00.000Z');
     await syncNow(owner, noSpawn);

@@ -112,8 +112,11 @@ import { revertMessage } from './revert-message.ts';
 import { mergeEnv, runVerify, type Timers, type VerifyResult } from './verify.ts';
 import { mergeWorktreePath, prepareIfChanged, resetMergeWorktree } from './worktree.ts';
 
-/** Stellen, an denen ein Test eingreift (wie `CrashPoint`): nach Schritt 2, 4 und 5. */
-export type JobPoint = 'applied' | 'verified' | 'published';
+/**
+ * Stellen, an denen ein Test eingreift (wie `CrashPoint`): nach Schritt 2, 4 und 5 und im Abschluss
+ * eines Doku-Jobs zwischen dem Lesen des Issues und seinem Batch.
+ */
+export type JobPoint = 'applied' | 'verified' | 'published' | 'finishing';
 
 export type JobOutcome = {
   status: 'merged' | 'conflict' | 'verify_failed' | 'push_rejected' | 'gated' | 'pending' | 'held';
@@ -400,7 +403,7 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     // und auf dem Branch baut womöglich schon eine neue Phase (`backstube.md §2.5.5`, Schritt 3).
     if (r.job.kind === 'docs') {
       const issue = await readIssue(deps, r.id);
-      if (!docsFinishDue(issue)) return { left: backstubeView(issue).phase ?? issue.state };
+      if (!docsFinishDue(issue)) return { left: leftOf(issue) };
     }
     // Ein Revert gilt einem erledigten Issue; hat der Mensch es inzwischen selbst geöffnet, baut
     // womöglich schon ein Slot daran, und der Revert nähme ihm den Boden (`backstube.md §2.6.5`).
@@ -427,7 +430,7 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   });
   if ('published' in based) return finish(r, based.published, undefined);
   if ('reopened' in based) return stopRevert(r, revertReopenedReason(based.reopened));
-  if ('left' in based) return finishDocs(r, undefined, undefined);
+  if ('left' in based) return docsLeft(r, undefined, based.left);
   if ('checkedOut' in based) {
     if (revert) return stopRevert(r, revertCheckedOutReason(r.target, based.checkedOut));
     return held(r.job, deps, mergeCheckedOutText(r.target, based.checkedOut));
@@ -753,11 +756,12 @@ async function merged(r: Run, sha: string | undefined, cleanup = true): Promise<
  * schließt er nach `close` ab wie Regel 2.6 (Kommentar mit den Teilen, `done`); mit offenen Teilen
  * wartet das Issue wie nach dem Split auf `close`, mit einem Teil auf `cancelled` oder `rejected` und
  * ohne Teile hält er es aus diesem Wartezustand mit Begründung an (`holdWaitingOps`). Steht das
- * Issue nicht mehr auf Phase `merge` oder auf `done` (`docsFinishDue`: ein Abbruch nach dem Batch,
- * oder der Mensch hat es weitergesetzt), schreibt er nichts. Nach dem Split-Batch fällt
- * `split_gate:<issue>` weg. Danach Worktree und Branch abräumen wie jeder Merge-Job, aber ohne
- * eigenen Batch nur, wenn das Issue so dasteht, wie ein Abschluss-Batch es hinterlässt
- * (`docsFinished`).
+ * Issue beim ersten Lesen nicht mehr auf Phase `merge` oder auf `done` (`docsFinishDue`: ein
+ * Abbruch nach dem Batch, oder der Mensch hat es weitergesetzt), gibt es keinen Batch
+ * (`docsLeft`), auch wenn es bis zum Write-Lock wieder auf `merge` steht; ein Batch, der unter dem
+ * Lock ein solches Issue findet, schreibt nichts. Nach dem Split-Batch fällt `split_gate:<issue>`
+ * weg. Danach Worktree und Branch abräumen wie jeder Merge-Job; ohne geschriebenen Batch nur, wenn
+ * das Issue so dasteht, wie ein Abschluss-Batch es hinterlässt (`docsFinished`).
  */
 async function finishDocs(
   r: Run,
@@ -767,9 +771,11 @@ async function finishDocs(
   const { deps } = r;
   step(r, 'finish', { new_sha: sha ?? null });
   // Erst lesen, dann schreiben: Der Batch leitet sich unter dem Write-Lock nur aus dem Snapshot ab.
+  // Ob der Abschluss aussteht, entscheidet dieses Lesen; der Batch prüft es nur noch enger nach.
   const current = await readIssue(deps, r.id);
-  const manifest =
-    docsFinishDue(current) && hasManifest(current) ? await attachedManifest(deps, r.id) : undefined;
+  if (!docsFinishDue(current)) return docsLeft(r, sha, leftOf(current));
+  const manifest = hasManifest(current) ? await attachedManifest(deps, r.id) : undefined;
+  await point(r, 'finishing');
   if (manifest !== undefined && 'invalid' in manifest) {
     return held(r.job, deps, docsManifestInvalidText(sha, manifest.invalid));
   }
@@ -791,6 +797,24 @@ async function finishDocs(
   // `runSplit` darf keine Antwort stehen lassen, die ein späteres Manifest wiederverwendet.
   if (manifest !== undefined) kvDelete(deps.db, splitGateKey(r.id));
   return merged(r, sha, cleanup);
+}
+
+/**
+ * Ein Doku-Job, dessen Issue die Merge-Phase verlassen hat (`docsFinishDue`), beim Start oder vor
+ * dem Abschluss: kein Batch, im Journal als übersprungener Abschluss mit der Phase bzw. dem State
+ * des Issues. Worktree und Branch räumt er nur ab, wenn das Issue so dasteht, wie ein
+ * Abschluss-Batch es hinterlässt (`docsFinished`); der Job endet auf `merged`, mit `sha`, falls
+ * sein Commit schon veröffentlicht war.
+ */
+async function docsLeft(r: Run, sha: string | undefined, left: string): Promise<JobOutcome> {
+  step(r, 'finish', { new_sha: sha ?? null });
+  await journal(r, 'finish', async () => new Skipped(`issue left phase merge: ${left}`), { left });
+  return merged(r, sha, docsFinished(await readIssue(r.deps, r.id)));
+}
+
+/** Wo ein Issue steht, das die Merge-Phase verlassen hat: seine Phase, ohne sie sein State. */
+function leftOf(issue: Issue): string {
+  return issue.state === 'done' ? 'done' : (backstubeView(issue).phase ?? issue.state);
 }
 
 /** Der Abschluss-Batch eines Doku-Jobs aus dem frischen Stand (`finishDocs`). */
