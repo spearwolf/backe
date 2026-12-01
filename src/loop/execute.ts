@@ -7,41 +7,52 @@
  * bucht. Bricht es dazwischen ab, bucht der nächste Tick ihn nicht doppelt (Regel 2.3 sieht keinen
  * laufenden Run mehr, Regel 2.2 keinen offenen).
  */
+
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue } from '../core/schemas.ts';
+import { isSettled } from '../core/state.ts';
 import type { OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
-import { listIssues } from '../services/issue-list.ts';
+import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
-import { locateRepo } from '../services/repo-local.ts';
+import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action, Expect } from './actions.ts';
+import { backlogLineOf } from './backlog-line.ts';
 import {
+  closePartStoppedText,
   escalationBody,
   escalationComment,
   escalationTitle,
+  freshBaseErrorText,
   holdText,
   integrateErrorText,
   integrateOverwrittenText,
   integrateWithoutWorktreeText,
   mergeWithoutRepoText,
+  phaseResetComment,
 } from './backlog-texts.ts';
 import {
   checkExpect,
   editProps,
   hold,
+  issueIn,
   type Props,
   readIssue,
   type Target,
+  writeBackstube,
   writeIssue,
   writeProps,
 } from './backlog-writes.ts';
+import { planGateActive } from './choices.ts';
+import { closeBlocker, closeOps, closeParts } from './close-batch.ts';
 import type { WorkflowDef } from './config.ts';
 import {
   getRun,
+  insertFailure,
   insertMergeJob,
   insertRun,
   kvDelete,
@@ -62,10 +73,13 @@ import {
 } from './db/tables.ts';
 import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, journalFailed, Skipped } from './journal.ts';
+import { conflictFingerprint } from './merge/fingerprint.ts';
 import {
   attached,
   feedbackName,
   integrateHeadKey,
+  integrateReturnKey,
+  mergeFreshBase,
   SHORT_SHA,
   syncIntegrate,
 } from './merge/integrate.ts';
@@ -80,6 +94,7 @@ import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
+import { checkProposal } from './proposal.ts';
 import type { ReaperMemory } from './reaper.ts';
 import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
@@ -88,13 +103,17 @@ import {
   ASK_SEEN_PREFIX,
   buildSnapshot,
   FAILURE_ESCALATED_PREFIX,
+  orderScope,
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
+import { awaitPartsOps, hasManifest, inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
+  CLOSE_PHASE,
   type Hold,
+  type HoldReason,
   INTEGRATE_PHASE,
   mainRepoRef,
   resolveStart,
@@ -266,11 +285,22 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     }
     case 'enqueue_merge':
       return enqueueMerge(a, deps);
+    case 'split':
+      return runSplit(a, deps);
+    case 'reset_phase': {
+      const reset = await resetPhase(deps, a);
+      if (a.run !== undefined) closeReplaced(deps, a.run);
+      return reset;
+    }
     case 'hold': {
       const held = await hold(deps, a, a.reason);
       if (a.run !== undefined) closeReplaced(deps, a.run);
       return held;
     }
+    case 'close_issue':
+      return closeIssue(a, deps);
+    case 'claim_close':
+      return claimClose(a, deps);
     default: {
       const unreachable: never = a;
       return unreachable;
@@ -421,7 +451,7 @@ async function tell(deps: EngineDeps, notice: () => Promise<Notice>): Promise<vo
 async function startIntegrate(
   a: Extract<Action, { kind: 'start_integrate' }>,
   deps: EngineDeps,
-): Promise<{ run: string; handle: string; feedback: string } | { held: string } | Skipped> {
+): Promise<(Started & { feedback: string }) | Exclude<StartResult, Started> | Skipped> {
   const issue = await readIssue(deps, a.issue);
   checkExpect(issue, a.expect);
   const rows = listFailures(deps.db, a.issue);
@@ -435,7 +465,7 @@ async function startIntegrate(
   if (view.phase === INTEGRATE_PHASE.name && attached(issue, resumed)) {
     setFailureFeedback(deps.db, failure.id, resumed);
     const r = await startPhase(start, a, deps);
-    return 'held' in r ? r : { ...r, feedback: resumed };
+    return 'run' in r ? { ...r, feedback: resumed } : r;
   }
 
   const workflow = deps.workflows.get(a.plan.workflow) as WorkflowDef;
@@ -448,7 +478,7 @@ async function startIntegrate(
   }
   const round = view.round + 1;
   const name = feedbackName(rows, failure, round);
-  const synced = await syncCounted(deps, a, failure.id, () =>
+  const synced = await counted(deps, a, integrateErrorsKey(failure.id), integrateErrorText, () =>
     syncIntegrate({ deps, issue, cwd: prepared.cwd, repo, failure, round, name }),
   );
   if ('held' in synced) return synced;
@@ -480,7 +510,7 @@ async function startIntegrate(
   setFailureFeedback(deps.db, failure.id, name);
   const expect = after === undefined ? {} : { expect: after };
   const r = await startPhase({ ...start, ...expect, prepared }, a, deps);
-  return 'held' in r ? r : { ...r, feedback: name };
+  return 'run' in r ? { ...r, feedback: name } : r;
 }
 
 /**
@@ -513,11 +543,16 @@ async function enqueueMerge(
   const issue = await readIssue(deps, id);
   const ref = mainRepoRef(issue);
   if (ref === undefined) return hold(deps, a, mergeWithoutRepoText());
+  // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split (`split.json`) oder nach einer
+  // `close`-Session. Sub-Issues allein machen keinen: Ein gewöhnliches Issue mit einem von Hand
+  // angelegten Kind ist ein Issue-Job, und `backstube.merge: manual` hält ihn an.
+  const closed = listRuns(deps.db, { issues: [id] }).some((r) => r.phase === CLOSE_PHASE.name);
+  const docs = hasManifest(issue) || closed;
   const job = insertMergeJob(
     deps.db,
     {
       issue_id: id,
-      kind: 'issue',
+      kind: docs ? 'docs' : 'issue',
       repo: parseRepoRef(ref).name,
       target: 'default',
       branch: `backstube/${id}`,
@@ -630,6 +665,25 @@ function closeRun(deps: EngineDeps, run: string, status: RunStatus): void {
 }
 
 /**
+ * Setzt die unbekannte Phase auf die erste des Workflows zurück: `backstube.phase` neu, `status`
+ * weg, Kommentar mit dem Grund; ein Fehlversuch wird nicht gebucht (`backstube.md §2.5.1`).
+ */
+async function resetPhase(
+  deps: EngineDeps,
+  a: Extract<Action, { kind: 'reset_phase' }>,
+): Promise<undefined> {
+  await writeIssue(deps, a, (issue) => [
+    ...editProps(issue, { 'backstube.phase': a.to, 'backstube.status': null }),
+    {
+      op: 'comment.add',
+      id: a.issue,
+      body: phaseResetComment(a.from, a.to, a.workflow),
+    },
+  ]);
+  return undefined;
+}
+
+/**
  * Schließt den Run, den ein Neustart oder `hold` ablöst, als `killed`, sofern er noch auf `running`
  * steht; ein Run, den Regel 2.1 schon beendet hat, behält sein Ende.
  */
@@ -650,6 +704,22 @@ async function closeAndBook(
   if (Object.keys(props).length > 0) await writeProps(deps, a, props);
   return undefined;
 }
+
+/**
+ * Der frische Stand vor dem Start (`backstube.md §2.6.1`): gemerged oder mangels Ziel-Ref
+ * übersprungen; `fetch_failed` nennt einen gescheiterten Fetch (gemerged dann der zuletzt geholte
+ * Stand).
+ */
+type FreshStart = { fresh_base: 'merged' | 'skipped'; fetch_failed?: string };
+
+/** Eine gestartete Session, mit dem frischen Stand, falls einer vor ihr lag. */
+type Started = { run: string; handle: string } & Partial<FreshStart>;
+
+/**
+ * Was ein Start ergibt: eine Session, ein angehaltenes Issue oder, nach einem Konflikt beim
+ * frischen Stand (`backstube.md §2.6.1`), die Zeile in `failures`, aus der `integrate` startet.
+ */
+type StartResult = Started | { held: string } | { integrate: number; conflicts: string[] };
 
 type Start = Target & {
   slot: string;
@@ -690,19 +760,23 @@ async function publishStart(
 /** `kv`-Schlüssel der unerwarteten Fehler beim Sync einer `integrate`-Runde in Folge, je Zeile. */
 const integrateErrorsKey = (failure: number): string => `integrate_errors:${failure}`;
 
+/** `kv`-Schlüssel der unerwarteten Fehler des frischen Stands in Folge, je Issue (§2.6.1). */
+const freshBaseErrorsKey = (issue: string): string => `fresh_base_errors:${issue}`;
+
 /**
- * `syncIntegrate` mit Zähler (`backstube.md §2.6.4`, Punkt 1): Unter `limits.attempts` Fehlern in
- * Folge zählt `integrate_errors:<failure-id>` einen Wurf und wirft weiter; der nächste Tick
- * versucht es neu. Der Fehler, der die Grenze erreicht, hält das Issue mit seiner ersten Zeile an.
- * Ein Ergebnis setzt den Zähler zurück.
+ * Ein Merge des Ziel-Branches mit Zähler: der Sync einer `integrate`-Runde (`backstube.md §2.6.4`,
+ * Punkt 1, `integrate_errors:<failure-id>`) und der frische Stand (§2.6.1,
+ * `fresh_base_errors:<issue>`). Unter `limits.attempts` Fehlern in Folge zählt `key` einen Wurf
+ * und wirft weiter; der nächste Tick versucht es neu. Der Fehler, der die Grenze erreicht, hält das
+ * Issue mit seiner ersten Zeile an (`text`). Ein Ergebnis setzt den Zähler zurück.
  */
-async function syncCounted<T extends object>(
+async function counted<T extends object>(
   deps: EngineDeps,
   a: Target,
-  failure: number,
+  key: string,
+  text: (count: number, line: string) => string,
   sync: () => Promise<T>,
 ): Promise<T | { held: string }> {
-  const key = integrateErrorsKey(failure);
   try {
     const out = await sync();
     kvDelete(deps.db, key);
@@ -713,7 +787,7 @@ async function syncCounted<T extends object>(
       kvSet(deps.db, key, String(count));
       throw error;
     }
-    const held = await hold(deps, a, integrateErrorText(count, errorLine(error)));
+    const held = await hold(deps, a, text(count, errorLine(error)));
     kvDelete(deps.db, key);
     return held;
   }
@@ -723,9 +797,13 @@ async function syncCounted<T extends object>(
 const prepareFailuresKey = (issue: string, phase: string): string =>
   `prepare_failures:${issue}:${phase}`;
 
-/** Löscht die Fehlschlag-Zähler von `prepare` eines Issues, aller Phasen (Reaper, Issue erledigt). */
+/**
+ * Löscht die Fehlschlag-Zähler von `prepare` eines Issues, aller Phasen, und den des frischen
+ * Stands (Reaper, Issue erledigt).
+ */
 export function clearPrepareFailures(deps: Pick<EngineDeps, 'db'>, issue: string): void {
   kvDeletePrefix(deps.db, `prepare_failures:${issue}:`);
+  kvDelete(deps.db, freshBaseErrorsKey(issue));
 }
 
 /** Wie viele Fehlschläge in Folge, seit wann und wann zuletzt (ISO). */
@@ -792,10 +870,45 @@ async function prepareCounted(
     return {
       hold: {
         code: 'prepare_failed',
-        detail: { attempts: String(failures.count), message: error.message },
+        detail: { attempts: String(failures.count), message: backlogLineOf(error) },
       },
     };
   }
+}
+
+/**
+ * Proposal-Bezug beim ersten Start eines Issues (`backstube.md §2.5.7` Punkt 2): nur mit
+ * `backstube.proposal` und ohne früheren Run; spätere Phasen prüfen nicht erneut. Ein Repo ohne
+ * lokalen Pfad oder `default_ref` ist Sache des Arbeitsverzeichnisses, nicht dieser Prüfung.
+ */
+async function proposalOf(deps: EngineDeps, issue: Issue): Promise<HoldReason | undefined> {
+  const path = backstubeView(issue).proposal;
+  if (path === undefined || listRuns(deps.db, { issues: [issue.id as string] }).length > 0) {
+    return undefined;
+  }
+  const ref = mainRepoRef(issue);
+  if (ref === undefined) return undefined;
+  let name: string;
+  try {
+    name = parseRepoRef(ref).name;
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    return undefined;
+  }
+  let repo: Awaited<ReturnType<typeof locateRepo>>;
+  try {
+    repo = await locateRepo(await deps.as('backstube'), name);
+  } catch (error) {
+    if (noLocalPath(error)) return undefined;
+    throw error;
+  }
+  if (repo.defaultRef === undefined) return undefined;
+  return checkProposal({
+    clone: repo.path,
+    canonical: repo.canonical,
+    defaultRef: repo.defaultRef,
+    path,
+  });
 }
 
 /**
@@ -811,24 +924,33 @@ async function prepareCounted(
  * `insertRun`: Bräche es dazwischen ab, sähe Regel 2.3 `running` ohne laufenden Run und buchte
  * einen Fehlversuch, den es nicht gab.
  */
-async function startPhase(
-  s: Start,
-  a: Action,
-  deps: EngineDeps,
-): Promise<{ run: string; handle: string } | { held: string }> {
+async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartResult> {
   const issue = await readIssue(deps, s.issue);
   // Überholt, bevor etwas entsteht: keine Run-Zeile, der ersetzte Run bleibt, wie er ist.
   checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
+  const proposal = await proposalOf(deps, issue);
+  if (proposal !== undefined) {
+    const held = await hold(deps, s, holdText(proposal));
+    if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
+    return held;
+  }
   const prepared = s.prepared ?? (await prepareCounted(deps, s, issue, workflow));
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));
     if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
     return held;
   }
+  const phase = s.plan.phase.name;
+  const fresh = await freshBase(deps, s, issue, workflow, prepared);
+  if (fresh !== undefined && !('fresh_base' in fresh)) {
+    if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
+    return fresh;
+  }
+  // Jede andere Phase als `integrate` beendet eine Rückkehr aus ihr (`backstube.md §2.6.1`).
+  if (phase !== INTEGRATE_PHASE.name) kvDelete(deps.db, integrateReturnKey(s.issue));
   const runtime = runtimeFor(deps, s.plan.harness);
   const stamp = deps.now().toISOString();
-  const phase = s.plan.phase.name;
   const run = insertRun(deps.db, {
     issue_id: s.issue,
     phase,
@@ -843,14 +965,15 @@ async function startPhase(
   if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
   deps.hooks?.crashPoint?.(a, 'run_inserted');
   try {
-    await writeIssue(deps, s, (current) =>
-      editProps(current, {
+    await writeIssue(deps, s, (current) => [
+      ...editProps(current, {
         'backstube.status': 'running',
         'backstube.session': run.id,
         ...(s.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(s.bumpRound ? { 'backstube.round': backstubeView(current).round + 1 } : {}),
       }),
-    );
+      ...staleManifest(deps, current),
+    ]);
   } catch (error) {
     closeRun(deps, run.id, 'failed');
     throw error;
@@ -885,10 +1008,15 @@ async function startPhase(
         workflow: s.plan.workflow,
         mode,
         phase,
-        skills: s.plan.phase.skills,
+        skills: s.plan.skills,
         human: deps.cfg.human,
-        ...phaseTransitions(workflow, phase),
+        ...phaseTransitions(
+          workflow,
+          phase,
+          phase === INTEGRATE_PHASE.name ? kvGet(deps.db, integrateReturnKey(s.issue)) : undefined,
+        ),
         ...afterIntegrate(deps, s, run.id),
+        ...promptClauses(deps, s.plan, issue),
       }),
       cwd: prepared.cwd,
       mode,
@@ -908,7 +1036,111 @@ async function startPhase(
     throw new BackeError('unexpected', m.spawnFailed(run.id, reason));
   }
   updateRun(deps.db, run.id, { handle });
-  return { run: run.id, handle };
+  return { run: run.id, handle, ...fresh };
+}
+
+/**
+ * Ein Manifest, das beim Start einer Phase noch hängt, ist veraltet und fällt im Start-Batch weg
+ * (`backstube.md §2.5.5`, »Manifest verbrauchen«); sonst scheiterte das nächste `attachment_add`
+ * am vergebenen Namen. Ausgenommen ist die Doku-Merge-Schleife (`inDocsLoop`): Dort gehört
+ * `split.json` dem Doku-Job, auch durch `integrate` und das folgende Review.
+ */
+function staleManifest(deps: EngineDeps, issue: Issue): OpOf<'attach.rm'>[] {
+  if (!hasManifest(issue)) return [];
+  if (inDocsLoop(listMergeJobs(deps.db, { issues: [issue.id] }), issue.id)) return [];
+  return [{ op: 'attach.rm', id: issue.id, name: SPLIT_FILE }];
+}
+
+/**
+ * Frischer Stand vor dem Start (`backstube.md §2.6.1`): nur für eine Phase mit `fresh_base` ohne
+ * früheren Run dieser Phase, im Modus `worktree`. Nach dem Merge startet die Phase, auch nach
+ * einem gescheiterten Fetch mit dem zuletzt geholten Stand (§2.5.3); das Ergebnis nennt es
+ * (`fresh_base`, `fetch_failed`). Stehen im Worktree Dateien, die der Merge überschriebe, hält das
+ * Issue an wie vor einer `integrate`-Runde (§2.6.4, Punkt 1). Unerwartete Fehler des Merges zählt
+ * `fresh_base_errors:<issue>` wie `integrate_errors` (`counted`).
+ *
+ * Ein Konflikt startet nichts: Zeile in `failures` ohne Merge-Job mit `round = backstube.round +
+ * 1` (wie `recordFailure` im Runner), `integrate_return:<issue>` mit der Phase, dann ein Batch
+ * `backstube.phase: integrate` ohne `backstube.status`. Regel 3.1 startet daraus die Runde.
+ * Bräche es zwischen Zeile und Batch ab, stünde das Issue noch auf dieser Phase, und ihr nächster
+ * Start fände denselben Konflikt: Eine anstehende Zeile ohne Job mit seinem Fingerprint wird
+ * dann wiederverwendet, denn eine zweite hielte Regel 2.4 für eine Wiederholung.
+ */
+async function freshBase(
+  deps: EngineDeps,
+  s: Start,
+  issue: Issue,
+  workflow: WorkflowDef,
+  prepared: Prepared,
+): Promise<FreshStart | Exclude<StartResult, Started> | undefined> {
+  const phase = s.plan.phase.name;
+  if (!s.plan.phase.fresh_base || workflow.cwd !== 'worktree' || prepared.repo === undefined) {
+    return undefined;
+  }
+  if (listRuns(deps.db, { issues: [s.issue] }).some((r) => r.phase === phase)) return undefined;
+  const repo = await locateRepo(await deps.as('backstube'), prepared.repo);
+  if (repo.defaultRef === undefined) return undefined;
+  const branch = issueBranch(s.issue);
+  const out = await counted(
+    deps,
+    s,
+    freshBaseErrorsKey(s.issue),
+    (count, line) => freshBaseErrorText(phase, count, line),
+    () => mergeFreshBase({ deps, cwd: prepared.cwd, repo, branch }),
+  );
+  if ('held' in out) return out;
+  const fetch = out.fetchFailed === undefined ? {} : { fetch_failed: out.fetchFailed };
+  if ('merged' in out) return { fresh_base: 'merged', ...fetch };
+  if ('skipped' in out) return { fresh_base: 'skipped', ...fetch };
+  if ('overwritten' in out) {
+    return hold(deps, s, integrateOverwrittenText(branch, out.target, out.overwritten));
+  }
+  const fingerprint = conflictFingerprint(out.conflicts);
+  const booked = listFailures(deps.db, s.issue).find(
+    (f) => f.merge_job_id === null && f.feedback === null && f.fingerprint === fingerprint,
+  );
+  const row =
+    booked ??
+    insertFailure(
+      deps.db,
+      {
+        issue_id: s.issue,
+        round: backstubeView(issue).round + 1,
+        kind: 'conflict',
+        fingerprint,
+        merge_job_id: null,
+      },
+      deps.now(),
+    );
+  kvSet(deps.db, integrateReturnKey(s.issue), phase);
+  await writeIssue(deps, s, (current) =>
+    editProps(current, { 'backstube.phase': INTEGRATE_PHASE.name, 'backstube.status': null }),
+  );
+  return { integrate: row.id, conflicts: out.conflicts };
+}
+
+/**
+ * Prozessfragen (jede Slot-Phase außer `integrate`), Split-Grenzen (`plan`, `intake`) und aktives
+ * Gate der Phase für den Start-Prompt (`backstube.md §2.8`).
+ */
+function promptClauses(
+  deps: EngineDeps,
+  plan: StartPlan,
+  issue: Issue,
+): Pick<Parameters<typeof startPrompt>[0], 'choices' | 'split' | 'gate'> {
+  const { phase } = plan;
+  const { limits } = deps.cfg;
+  return {
+    ...(phase.role === 'slot' && phase.name !== INTEGRATE_PHASE.name
+      ? { choices: plan.choices }
+      : {}),
+    ...(phase.name === 'plan' || phase.name === 'intake'
+      ? { split: { planTasks: limits.plan_tasks, parts: limits.split_parts } }
+      : {}),
+    ...(phase.gate !== undefined && planGateActive(phase, backstubeView(issue), deps.cfg)
+      ? { gate: phase.gate }
+      : {}),
+  };
 }
 
 /**
@@ -1007,6 +1239,10 @@ async function claimIn(
     }
     return undefined;
   }
+  if (order.level === 'top') {
+    const hit = await claimPart(ctx, order, a, deps);
+    if (hit !== undefined) return hit;
+  }
   const q: NextQuery = {
     [order.kind]: order.ref,
     exclude: a.exclude,
@@ -1020,6 +1256,48 @@ async function claimIn(
     if (error instanceof BackeError && error.code === 'not_found') return undefined;
     throw error;
   }
+}
+
+/**
+ * Regel 3.2 mit `level: top` in Sprint und Projekt: Die Teile eines aufgeteilten Issues (Phase
+ * `close`, nach Rang) gehen den ganzen Einheiten vor (`backstube.md §2.5.5`). Der erste bereite Teil
+ * ohne `exclude` und ohne fremden Assignee gewinnt, wenn sein Claim gelingt; ein übergangener Claim
+ * (`occupied`, `not_claimable`, `not_found`) führt zum nächsten. Ohne Teil `undefined`, dann gilt
+ * `nextClaim`.
+ */
+async function claimPart(
+  ctx: ResolvedContext,
+  order: OrderRow,
+  a: Extract<Action, { kind: 'claim' }>,
+  deps: EngineDeps,
+): Promise<ClaimHit | undefined> {
+  await syncNow(ctx, deps.sync);
+  const { snapshot } = await openSnapshot(ctx);
+  const all = new Map<string, Issue>();
+  for (const [id, stored] of snapshot.issues) all.set(id, stored.data);
+  const scope = new Set(orderScope(ctx, order, snapshot, all));
+  const splits = listIssuesIn(ctx, snapshot, { states: ['all'], all: true, sort: 'rank' })
+    .items.map((i) => i.issue)
+    .filter((i) => scope.has(i.id) && !isSettled(i.state) && backstubeView(i).phase === 'close');
+  for (const split of splits) {
+    const ready = (
+      await listIssues(ctx, { parent: split.id, mode: 'ready', all: true, sort: 'rank' })
+    ).items
+      .map((i) => i.issue)
+      .filter(
+        (i) => !a.exclude.includes(i.id) && (i.assignee === undefined || i.assignee === a.slot),
+      );
+    for (const part of ready) {
+      try {
+        const outcome = await claimIssue(ctx, part.id, deps.sync, BLOCKING);
+        const issue = (await openSnapshot(ctx)).snapshot.issues.get(part.id)?.data;
+        if (issue !== undefined) return { issue, fresh: outcome.commit !== undefined };
+      } catch (error) {
+        if (!passedOver(error)) throw error;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -1074,6 +1352,7 @@ async function startAfterClaim(
   if ('hold' in plan) {
     return { rule: '3.2', kind: 'hold', issue: issue.id, reason: holdText(plan.hold) };
   }
+  if ('reset' in plan) return { rule: '3.2', kind: 'reset_phase', issue: issue.id, ...plan.reset };
   if (plan.phase.role !== 'slot') return undefined;
   if (cloneRepoOf(issue, order, deps.cfg, deps.workflows) !== undefined) {
     const snapshot = await buildSnapshot(deps, deps.tick);
@@ -1089,4 +1368,107 @@ async function startAfterClaim(
     plan,
     ...startFlags(issue, runs, plan, deps.workflows),
   };
+}
+
+// --- Regel 2.6: Abschluss eines aufgeteilten Issues ---------------------------------------------
+
+/** Claimt `issue` als `role`, blockierend mit Push; `Skipped`, wenn es nicht (mehr) claimbar ist. */
+async function claimAs(
+  deps: EngineDeps,
+  role: string,
+  issue: string,
+): Promise<Skipped | undefined> {
+  try {
+    await claimIssue(await deps.as(role), issue, deps.sync, BLOCKING);
+    return undefined;
+  } catch (error) {
+    if (!passedOver(error)) throw error;
+    return new Skipped('not_claimable');
+  }
+}
+
+/** Hold-Grund für einen Teil auf `cancelled` oder `rejected`, wie Regel 2.6 ihn schreibt. */
+const stoppedText = (part: Issue): string => closePartStoppedText(part.id as string, part.state);
+
+/**
+ * Vor dem Claim nach Regel 2.6: Steht das Issue noch wie geplant da, und ist jeder Teil im ganzen
+ * Backlog erledigt (`closeBlocker`)? Der Snapshot des Planers kennt nur die Teile im Umfang des
+ * Auftrags; einen Teil, den der Mensch in einen anderen Sprint oder ein anderes Projekt verschoben
+ * hat, sieht erst diese Prüfung. Ein offener Teil → `Skipped`, das Issue bleibt, wie es ist; ein
+ * Teil auf `cancelled` oder `rejected` → `on_hold` mit Hinweis auf ihn, wie Regel 2.6.
+ */
+async function closeReady(
+  a: Target,
+  deps: EngineDeps,
+): Promise<Skipped | { held: string } | undefined> {
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  checkExpect(issueIn(snapshot, a.issue), a.expect);
+  const blocker = closeBlocker(snapshot, a.issue);
+  if (blocker === undefined) return undefined;
+  if ('open' in blocker) return new Skipped('part_open');
+  return hold(deps, a, stoppedText(blocker.stopped));
+}
+
+/**
+ * Regel 2.6 ohne Proposal-Bezug (`backstube.md §2.5.5`, Punkt 5): erst `closeReady`, dann claimt
+ * `backstube` das Issue und schreibt ohne Session einen Batch: Kommentar mit jedem Teil und seinem
+ * Merge-Commit, `backstube.phase` und `backstube.status` entfernt, `done`. Im strikten Modus
+ * (`workflow.strict`) geht der Move über `review` im selben Batch (§2.5.2). Steht das Issue schon
+ * auf `done`, schreibt er nichts. Unter dem Write-Lock prüft der Batch die Teile im ganzen Backlog
+ * erneut: Ist einer inzwischen offen, gibt er den Claim zurück (wartend wie nach dem Split), ist
+ * einer `cancelled` oder `rejected`, geht das Issue auf `on_hold`.
+ */
+async function closeIssue(
+  a: Extract<Action, { kind: 'close_issue' }>,
+  deps: EngineDeps,
+): Promise<{ closed: string } | { held: string } | Skipped> {
+  const ready = await closeReady(a, deps);
+  if (ready !== undefined) return ready;
+  const lost = await claimAs(deps, 'backstube', a.issue);
+  if (lost !== undefined) return lost;
+  let late: ReturnType<typeof closeBlocker>;
+  await writeBackstube(deps, (snapshot) => {
+    const issue = issueIn(snapshot, a.issue);
+    const strict = snapshot.config.workflow.strict;
+    late = undefined;
+    if (issue.state === 'done') return [];
+    late = closeBlocker(snapshot, a.issue);
+    if (late === undefined) return closeOps(issue, closeParts(snapshot, a.issue), strict);
+    if ('open' in late) return awaitPartsOps(issue, strict);
+    return [
+      { op: 'issue.move', id: a.issue, from: issue.state, to: 'on_hold' },
+      { op: 'comment.add', id: a.issue, body: stoppedText(late.stopped) },
+    ];
+  });
+  if (late === undefined) return { closed: a.issue };
+  return 'open' in late ? new Skipped('part_open') : { held: stoppedText(late.stopped) };
+}
+
+/**
+ * Regel 2.6 mit Proposal-Bezug: erst `closeReady`, dann claimt der Slot das Issue (blockierend, wie Regel 3.2), `backstube`
+ * holt den Stand, dann startet die Phase `close` auf demselben Weg wie jeder Start (`startPhase`).
+ * Scheitert der Start, hält der Slot das Issue, und Regel 3.1 setzt es im nächsten Tick fort.
+ */
+async function claimClose(
+  a: Extract<Action, { kind: 'claim_close' }>,
+  deps: EngineDeps,
+): Promise<StartResult | { held: string } | Skipped> {
+  const ready = await closeReady(a, deps);
+  if (ready !== undefined) return ready;
+  const lost = await claimAs(deps, a.slot, a.issue);
+  if (lost !== undefined) return lost;
+  await syncNow(await deps.as('backstube'), deps.sync);
+  const issue = await readIssue(deps, a.issue);
+  const runs = listRuns(deps.db, { issues: [a.issue] });
+  // Ohne `expect`: Der Claim hat den Stand verändert, gegen den geplant wurde.
+  return startPhase(
+    {
+      issue: a.issue,
+      slot: a.slot,
+      plan: a.plan,
+      ...startFlags(issue, runs, a.plan, deps.workflows),
+    },
+    a,
+    deps,
+  );
 }

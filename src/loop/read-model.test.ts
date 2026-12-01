@@ -9,6 +9,7 @@ import { openSnapshot, requireRoot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
+import { splitApprovalTitle } from './backlog-texts.ts';
 import {
   insertFailure,
   insertMergeJob,
@@ -183,6 +184,40 @@ describe('readLoopState', () => {
 
     expect((await read())?.attention).toEqual([
       expect.objectContaining({ issue: id, kind: 'merge_approval' }),
+    ]);
+  });
+
+  test('the split approval of the Backstube is a decision, not an escalation', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    await syncAll('backstube');
+    const { id: decision } = await createIssue(await f.as('backstube'), {
+      title: splitApprovalTitle(id),
+      state: 'todo',
+      props: ['kind=decision', `backstube.asked_by=${id}`],
+    });
+    await syncAll('backstube');
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
+    await syncAll('backstube');
+
+    expect((await read())?.attention).toEqual([
+      { issue: id, kind: 'decision', reason: `Waiting for split approval ${decision}` },
+    ]);
+  });
+
+  test('any decision of the Backstube with asked_by is a decision, not an escalation', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    await syncAll('backstube');
+    const { id: decision } = await createIssue(await f.as('backstube'), {
+      title: 'Which way?',
+      state: 'todo',
+      props: ['kind=decision', `backstube.asked_by=${id}`],
+    });
+    await syncAll('backstube');
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
+    await syncAll('backstube');
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'decision' }),
     ]);
   });
 
@@ -582,6 +617,7 @@ describe('workflows and limits', () => {
     const state = await read();
 
     expect(state?.workflows).toEqual({
+      superpowers: BUILTIN_WORKFLOWS.superpowers.phases.map((p) => p.name),
       direct: BUILTIN_WORKFLOWS.direct.phases.map((p) => p.name),
       task: BUILTIN_WORKFLOWS.task.phases.map((p) => p.name),
       custom: ['draft', 'polish'],
@@ -602,7 +638,7 @@ describe('workflows and limits', () => {
     const ordered = await f.issue({ title: 'ordered', state: 'todo' });
     const own = await f.issue({ title: 'own', ...held, props: ['backstube.workflow=task'] });
     const plain = await f.issue({ title: 'plain', ...held });
-    // `superpowers` (Proposal-Bezug) und ein unbekannter Name hielten das Issue an: Sie fehlen.
+    // Ein unbekannter Name hält das Issue an: Er fehlt.
     const proposal = await f.issue({ title: 'p', ...held, props: ['backstube.proposal=x.md'] });
     const unknown = await f.issue({ title: 'u', ...held, props: ['backstube.workflow=nope'] });
     // Zwei Aufträge: Es gilt der mit der kleinsten ID, wie in der Engine.
@@ -617,6 +653,7 @@ describe('workflows and limits', () => {
       [ordered]: 'custom',
       [own]: 'task',
       [plain]: 'direct',
+      [proposal]: 'superpowers',
     });
   });
 

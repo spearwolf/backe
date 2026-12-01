@@ -1,8 +1,13 @@
-import { BackeError } from '../../core/errors.ts';
 import { git } from '../../git/exec.ts';
 import { PUSH_TIMEOUT_MS } from '../../services/sync.ts';
+import { BacklogLineError } from '../backlog-line.ts';
+import { noConflictPathsText, publishFailedText, updateRefFailedText } from '../backlog-texts.ts';
 import { type Base, registeredWorktrees } from '../worktree.ts';
 import { m } from './git.messages.ts';
+
+export { BacklogLineError, backlogLineOf } from '../backlog-line.ts';
+
+const firstLine = (text: string): string => text.split('\n').find((l) => l.trim() !== '') ?? text;
 
 export type { Base };
 
@@ -60,7 +65,9 @@ async function conflictedPaths(worktree: string): Promise<string[]> {
 /** Konfliktdateien nach einem gescheiterten Schritt; ohne sie war es kein Konflikt, sondern ein Fehler. */
 async function conflictsOf(worktree: string, command: string): Promise<string[]> {
   const conflicts = await conflictedPaths(worktree);
-  if (conflicts.length === 0) throw new BackeError('unexpected', m.noConflictPaths(command));
+  if (conflicts.length === 0) {
+    throw new BacklogLineError(m.noConflictPaths(command), noConflictPathsText(command));
+  }
   return conflicts;
 }
 
@@ -274,10 +281,12 @@ export async function publish(i: {
     });
     if (r.exitCode === 0) return 'published';
     if (REF_MISMATCH.test(r.stderr)) return 'rejected';
-    const firstLine = r.stderr.split('\n').find((l) => l.trim() !== '') ?? '';
-    throw new BackeError('unexpected', m.updateRefFailed(i.target, firstLine), {
-      details: { exitCode: r.exitCode, stderr: r.stderr },
-    });
+    const line = firstLine(r.stderr);
+    throw new BacklogLineError(
+      m.updateRefFailed(i.target, line),
+      updateRefFailedText(i.target, line),
+      { exitCode: r.exitCode, stderr: r.stderr },
+    );
   }
   // Mit Frist wie der Sync; ein Push, der trotz Timeout ankam, findet die Wiederaufnahme über den
   // Trailer (Schritt 1).
@@ -290,10 +299,12 @@ export async function publish(i: {
   const denied = pushDenial(r.stderr);
   if (denied !== undefined) return { denied };
   if (PUSH_REJECTED.test(r.stderr)) return 'rejected';
-  const firstLine = r.stderr.split('\n').find((l) => l.trim() !== '') ?? '';
-  throw new BackeError('unexpected', m.pushFailed(remote, i.target, firstLine), {
-    details: { exitCode: r.exitCode, stderr: r.stderr },
-  });
+  const line = firstLine(r.stderr);
+  throw new BacklogLineError(
+    m.pushFailed(remote, i.target, line),
+    publishFailedText(remote, i.target, line),
+    { exitCode: r.exitCode, stderr: r.stderr },
+  );
 }
 
 /** Pfad des Worktrees, der `refs/heads/<target>` ausgecheckt hat (backstube.md §2.6.3 Schritt 5). */

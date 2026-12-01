@@ -136,6 +136,17 @@ export type Action = { rule: RuleId; expect?: Expect } & (
    */
   | { kind: 'start_integrate'; issue: string; slot: string; plan: StartPlan; failure: number }
   | { kind: 'enqueue_merge'; issue: string }
+  /**
+   * Regel 3.1: `split.json` hängt an einem Issue mit `backstube.status: done` (`backstube.md
+   * §2.5.5`): Manifest prüfen, Freigabe, dann Phase `merge` bzw. Split-Batch. `workflow` ist der
+   * Workflow des Issues; aus ihm liest der Handler das Plan-Gate der teilenden Phase.
+   */
+  | { kind: 'split'; issue: string; workflow: string }
+  /**
+   * Regel 3.1/3.2/2.8: die Phase `from` gibt es im Workflow nicht (`backstube.md §2.5.1`); das Issue
+   * geht auf die erste Phase `to` zurück, ohne Fehlversuch. Bei Regel 2.8 wird der alte Run `killed`.
+   */
+  | { kind: 'reset_phase'; issue: string; from: string; to: string; workflow: string; run?: string }
   | {
       kind: 'hold';
       issue: string;
@@ -159,6 +170,10 @@ export type Action = { rule: RuleId; expect?: Expect } & (
   /** Regel 2.12: das Issue ist nicht mehr `blocked`; `ask_seen:<issue>` fällt weg. */
   | { kind: 'forget_questions'; issue: string }
   | { kind: 'claim'; slot: string; orders: number[]; exclude: string[] }
+  /** Regel 2.6 ohne Proposal-Bezug: Abschluss als `backstube`, ohne Session (`backstube.md §2.5.5`). */
+  | { kind: 'close_issue'; issue: string }
+  /** Regel 2.6 mit Proposal-Bezug: `slot` claimt das Issue und startet die Phase `close` (`plan`). */
+  | { kind: 'claim_close'; issue: string; slot: string; plan: StartPlan }
 );
 
 export type PlanContext = {

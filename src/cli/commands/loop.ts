@@ -60,6 +60,9 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: '' };
     case 'stall':
       return { ...base, issue: a.issue, detail: `run ${a.run}` };
+    case 'close_issue':
+      return { ...base, issue: a.issue, detail: '' };
+    case 'claim_close':
     case 'restart':
     case 'start_phase':
     case 'start_integrate':
@@ -69,6 +72,8 @@ function actionRow(a: Action): ActionRow {
         slot: a.slot,
         detail: `${a.plan.workflow}/${a.plan.phase.name} (${a.plan.harness})`,
       };
+    case 'reset_phase':
+      return { ...base, issue: a.issue, detail: `${a.workflow}: ${a.from} -> ${a.to}` };
     case 'requeue_job':
       return { ...base, detail: `job ${a.job}` };
     case 'start_job':
@@ -81,6 +86,8 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: `job ${a.job}: ${a.reason}` };
     case 'enqueue_merge':
       return { ...base, issue: a.issue, detail: '' };
+    case 'split':
+      return { ...base, issue: a.issue, detail: a.workflow };
     case 'hold':
       return { ...base, issue: a.issue, detail: a.reason };
     case 'announce_questions':

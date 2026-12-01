@@ -54,7 +54,7 @@ const REPO_LOCAL_ENV = [
 ] as const;
 
 /** Unterbefehl für Meldungen: erstes Argument, das weder Option noch Wert von `-c`/`-C` ist. */
-function subcommand(args: readonly string[]): string {
+export function subcommand(args: readonly string[]): string {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] as string;
     if (arg === '-c' || arg === '-C') {

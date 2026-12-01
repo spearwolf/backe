@@ -61,7 +61,7 @@ export type Preview = {
 };
 
 /** Ein Repo mit lokalem Pfad, wie `locateRepo` es liefert; `defaultRef` aus dem Backlog. */
-export type LocalRepo = { path: string; defaultRef?: string };
+export type LocalRepo = { path: string; defaultRef?: string; canonical?: string };
 
 /**
  * Hindernis, das ein Workflow durch das Repo des Issues hat (`backstube.md §2.5.3`, Punkt 1): ein
@@ -188,6 +188,8 @@ export function buildPreview(input: {
   cfg: LoopConfig;
   order: OrderRow;
   local: ReadonlyMap<string, LocalRepo>;
+  /** Proposal-Hindernisse je Issue-ID (`checkProposal`, `backstube.md §2.5.7`); ohne Eintrag keins. */
+  proposals?: ReadonlyMap<string, HoldReason>;
   /** Stand der Notbremse; ohne Angabe ist nichts pausiert. */
   paused?: LoopSnapshot['paused'];
 }): Preview {
@@ -216,8 +218,9 @@ export function buildPreview(input: {
   const items = issues.map((issue): PreviewItem => {
     const { workflow, workflowSource } = pickWorkflow(backstubeView(issue), order, cfg);
     const reason = held.get(issue.id);
-    // Phase `close` übernimmt die Backstube selbst; `resolveStart` kennt sie nicht und fände
-    // `unknown_phase`, obwohl kein Start ansteht.
+    // Phase `close` übernimmt die Backstube selbst; ohne `merge` im Workflow löste `resolveStart`
+    // sie zurück, obwohl kein Start ansteht. Eine unbekannte Phase ist kein Hindernis: Der
+    // Dispatch setzt sie auf die erste zurück.
     const plan =
       reason?.code === 'phase_close' ? undefined : resolveStart(issue, order, cfg, workflows);
     const obstacle =
@@ -225,7 +228,9 @@ export function buildPreview(input: {
         ? undefined
         : 'hold' in plan
           ? plan.hold
-          : startObstacle(issue, plan, cfg, workflows, local);
+          : 'reset' in plan
+            ? undefined
+            : (startObstacle(issue, plan, cfg, workflows, local) ?? input.proposals?.get(issue.id));
     const repo = mainRepoRef(issue);
     return {
       id: issue.id,

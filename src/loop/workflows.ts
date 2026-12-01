@@ -1,6 +1,13 @@
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
-import type { LoopConfig, PhaseDef, WorkflowDef } from './config.ts';
+import { type ChoiceState, phaseSkills, resolveChoices } from './choices.ts';
+import {
+  type LoopConfig,
+  type PhaseDef,
+  PhaseDefSchema,
+  type WorkflowDef,
+  WorkflowDefSchema,
+} from './config.ts';
 import type { OrderRow } from './db/tables.ts';
 import { type BackstubeView, backstubeView } from './issue-view.ts';
 import { m } from './workflows.messages.ts';
@@ -13,22 +20,75 @@ export {
   type PhaseStatus,
 } from './issue-view.ts';
 
-/** Eingebaute Workflows nach `backstube.md §2.5.1`; `superpowers` folgt mit Modul 6. */
-export const BUILTIN_WORKFLOWS: Record<'direct' | 'task', WorkflowDef> = {
-  direct: {
+/** Eingebaute Workflows nach `backstube.md §2.5.1`, `superpowers` nach §2.5.2 und §2.5.6. */
+export const BUILTIN_WORKFLOWS: Record<'superpowers' | 'direct' | 'task', WorkflowDef> = {
+  superpowers: WorkflowDefSchema.parse({
     repo: 'required',
     cwd: 'worktree',
     phases: [
-      { name: 'build', role: 'slot', skills: [], state_after: 'review' },
-      { name: 'review', role: 'reviewer', skills: [] },
-      { name: 'merge', role: 'backstube', skills: [] },
+      { name: 'spec', skills: ['brainstorming', 'backstube-clarify'] },
+      { name: 'plan', skills: ['writing-plans'], gate: 'plan' },
+      {
+        name: 'build',
+        skills: [
+          'test-driven-development',
+          'systematic-debugging',
+          'verification-before-completion',
+        ],
+        skills_from: 'execution',
+        proposal_skills: ['project-harness-dev-docs'],
+        fresh_base: true,
+        state_after: 'review',
+      },
+      {
+        name: 'review',
+        role: 'reviewer',
+        skills: ['requesting-code-review', 'verification-before-completion'],
+      },
+      { name: 'merge', role: 'backstube' },
     ],
-  },
-  task: {
+    choices: {
+      execution: {
+        asked_by: 'writing-plans',
+        policy: 'recommended',
+        default: 'subagent',
+        values: {
+          subagent: { skills: ['subagent-driven-development'] },
+          inline: { skills: ['executing-plans'] },
+        },
+      },
+      worktree: {
+        asked_by: 'using-git-worktrees',
+        policy: 'fixed',
+        default: 'existing',
+        values: {
+          existing: { note: 'The worktree exists already; do not create another one.' },
+        },
+      },
+      finish: {
+        asked_by: 'finishing-a-development-branch',
+        policy: 'fixed',
+        default: 'keep',
+        values: {
+          keep: { note: 'Keep the branch; merging happens only through the merge queue.' },
+        },
+      },
+    },
+  }),
+  direct: WorkflowDefSchema.parse({
+    repo: 'required',
+    cwd: 'worktree',
+    phases: [
+      { name: 'build', state_after: 'review' },
+      { name: 'review', role: 'reviewer' },
+      { name: 'merge', role: 'backstube' },
+    ],
+  }),
+  task: WorkflowDefSchema.parse({
     repo: 'optional',
     cwd: 'repo',
-    phases: [{ name: 'run', role: 'slot', skills: [], state_after: 'done' }],
-  },
+    phases: [{ name: 'run', state_after: 'done' }],
+  }),
 };
 
 const RESERVED_PHASES = ['integrate', 'close'];
@@ -38,7 +98,17 @@ const RESERVED_PHASES = ['integrate', 'close'];
  * hält, nach einem Merge-Job mit `conflict` oder `verify_failed`. Sie gehört zu jedem Workflow mit
  * Phase `merge`; Workflows der Host-Config dürfen sie nicht selbst definieren.
  */
-export const INTEGRATE_PHASE: PhaseDef = { name: 'integrate', role: 'slot', skills: [] };
+export const INTEGRATE_PHASE: PhaseDef = PhaseDefSchema.parse({ name: 'integrate' });
+
+/**
+ * Die implizite Phase `close` (`backstube.md §2.5.1`, `§2.5.5`): Abschluss eines aufgeteilten
+ * Issues, eine Session im Slot mit dem Skill `project-harness-dev-docs`. Ihre Übergänge (nach
+ * `merge` mit State `review`) legt die Engine fest, nicht diese Definition.
+ */
+export const CLOSE_PHASE: PhaseDef = PhaseDefSchema.parse({
+  name: 'close',
+  skills: ['project-harness-dev-docs'],
+});
 
 /**
  * Wohin `integrate` führt: zur Phase mit `role: reviewer` vor `merge`, ohne eine solche direkt zu
@@ -63,6 +133,16 @@ function validate(name: string, wf: WorkflowDef): void {
   if (wf.cwd === 'worktree' && !seen.has('merge')) {
     throw new BackeError('validation', m.worktreeWithoutMerge(name));
   }
+  for (const [choice, def] of Object.entries(wf.choices)) {
+    if (!(def.default in def.values)) {
+      throw new BackeError('validation', m.choiceDefaultUnknown(name, choice, def.default));
+    }
+  }
+  for (const p of wf.phases) {
+    if (p.skills_from !== undefined && !(p.skills_from in wf.choices)) {
+      throw new BackeError('validation', m.skillsFromUnknown(name, p.name, p.skills_from));
+    }
+  }
 }
 
 /** Eingebaute Workflows, überschrieben bzw. ergänzt um `cfg.workflows`; ungültige Definitionen werfen `validation`. */
@@ -78,12 +158,16 @@ export type StartPlan = {
   workflowSource: 'issue' | 'proposal' | 'order' | 'config';
   phase: PhaseDef;
   harness: string;
+  /** Skills der Phase samt gewähltem `skills_from`-Wert und `proposal_skills` (`backstube.md §2.5.6`). */
+  skills: string[];
+  /** Alle Prozessfragen des Workflows, aufgelöst (`backstube.md §2.5.6`). */
+  choices: ChoiceState[];
 };
 
 export type HoldReason = {
   code:
     | 'unknown_workflow'
-    | 'unknown_phase'
+    | 'unknown_choice'
     | 'unknown_harness'
     | 'repo_missing'
     | 'repo_not_local'
@@ -93,11 +177,22 @@ export type HoldReason = {
     | 'dir_outside'
     | 'dir_missing'
     | 'local_file_outside'
-    | 'prepare_failed';
+    | 'prepare_failed'
+    | 'proposal_not_specified'
+    | 'proposal_built'
+    | 'proposal_rejected'
+    | 'proposal_missing'
+    | 'proposal_unreadable';
   detail: Record<string, string>;
 };
 
 export type Hold = { hold: HoldReason };
+
+/**
+ * Die Phase des Issues gibt es im Workflow nicht: Die Backstube setzt es auf die erste Phase zurück
+ * (`backstube.md §2.5.1`, »Workflow wechseln«); der Rücksetzer bucht keinen Fehlversuch.
+ */
+export type Reset = { reset: { from: string; to: string; workflow: string } };
 
 /** Name und Herkunft des Workflows eines Issues: Issue, Proposal-Bezug, Auftrag, Host-Config. */
 export function pickWorkflow(
@@ -113,15 +208,15 @@ export function pickWorkflow(
 
 /**
  * Löst Workflow, Phase und Harness eines Issues auf (`backstube.md §2.3.5`). `integrate` ist in
- * jedem Workflow mit Phase `merge` auflösbar (`INTEGRATE_PHASE`); `close` ist in diesem Modul
- * keine auflösbare Phase und gilt als unbekannt.
+ * jedem Workflow mit Phase `merge` auflösbar (`INTEGRATE_PHASE`), ebenso `close` (`CLOSE_PHASE`);
+ * ohne `merge` bleiben beide unbekannt und setzen auf die erste Phase zurück (`Reset`).
  */
 export function resolveStart(
   issue: Issue,
   order: OrderRow | undefined,
   cfg: LoopConfig,
   workflows: Map<string, WorkflowDef>,
-): StartPlan | Hold {
+): StartPlan | Hold | Reset {
   const view = backstubeView(issue);
   const { workflow, workflowSource } = pickWorkflow(view, order, cfg);
   const wf = workflows.get(workflow);
@@ -134,20 +229,28 @@ export function resolveStart(
     };
   }
   const integrate = view.phase === INTEGRATE_PHASE.name && integrateTarget(wf) !== undefined;
+  const close = view.phase === CLOSE_PHASE.name && integrateTarget(wf) !== undefined;
   const phase = integrate
     ? INTEGRATE_PHASE
-    : view.phase === undefined
-      ? wf.phases[0]
-      : wf.phases.find((p) => p.name === view.phase);
+    : close
+      ? CLOSE_PHASE
+      : view.phase === undefined
+        ? wf.phases[0]
+        : wf.phases.find((p) => p.name === view.phase);
   if (!phase) {
-    return { hold: { code: 'unknown_phase', detail: { phase: view.phase ?? '', workflow } } };
+    return { reset: { from: view.phase ?? '', to: wf.phases[0]?.name ?? '', workflow } };
   }
-  if (phase.role === 'backstube') return { workflow, workflowSource, phase, harness: '' };
+  const choices = resolveChoices(wf, view);
+  if ('hold' in choices) return choices;
+  if (phase.role === 'backstube') {
+    return { workflow, workflowSource, phase, harness: '', skills: [], choices };
+  }
   const harness = view.harness ?? phase.harness ?? cfg.harness;
   if (!(harness in cfg.harnesses)) {
     return { hold: { code: 'unknown_harness', detail: { harness } } };
   }
-  return { workflow, workflowSource, phase, harness };
+  const skills = phaseSkills(wf, phase, view, choices);
+  return { workflow, workflowSource, phase, harness, skills, choices };
 }
 
 export function nextPhase(wf: WorkflowDef, name: string): PhaseDef | undefined {

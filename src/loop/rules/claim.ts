@@ -1,6 +1,6 @@
 import type { Action, Rule } from '../actions.ts';
 import { backstubeView } from '../workflows.ts';
-import { busyIdentities, dispatchPaused } from './shared.ts';
+import { busyIdentities, dispatchPaused, reservedSlots } from './shared.ts';
 
 /**
  * Regel 3.2 aus `backstube.md §2.9.3`: dann neu anfangen. Je Slot ohne Session, ohne geplanten
@@ -19,17 +19,11 @@ export const claim: Rule = (s, p) => {
     .sort((a, b) => a - b);
   if (orders.length === 0) return [];
   const busy = busyIdentities(s, p.planned);
-  const reserved = new Set<string>();
+  const reserved = reservedSlots(s, p.planned);
   const exclude: string[] = [];
   for (const [id, issue] of s.issues) {
     const view = backstubeView(issue);
     if (view.skip || view.phase === 'close' || dispatchPaused(s, issue, p)) exclude.push(id);
-    if (issue.assignee === undefined || view.skip) continue;
-    if (issue.state === 'in_progress') reserved.add(issue.assignee);
-  }
-  for (const a of p.planned) {
-    const assignee = a.kind === 'resume' ? s.issues.get(a.issue)?.assignee : undefined;
-    if (assignee !== undefined) reserved.add(assignee);
   }
   exclude.sort();
   return p.cfg.slots

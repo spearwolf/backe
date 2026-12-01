@@ -7,8 +7,8 @@ export function holdText(r: HoldReason): string {
   switch (r.code) {
     case 'unknown_workflow':
       return `Unknown workflow '${d.workflow}'; known: ${d.known}`;
-    case 'unknown_phase':
-      return `Unknown phase '${d.phase}' in workflow '${d.workflow}'`;
+    case 'unknown_choice':
+      return `Unknown value '${d.value}' for process choice '${d.choice}' in backstube.choices; known: ${d.known}`;
     case 'unknown_harness':
       return `Unknown harness '${d.harness}'; it is not defined in harnesses`;
     case 'repo_missing':
@@ -29,7 +29,22 @@ export function holdText(r: HoldReason): string {
       return `local_files entry '${d.file}' of repository '${d.repo}' leads out of the worktree`;
     case 'prepare_failed':
       return `Preparing the working directory failed ${d.attempts} times in a row; last error: ${d.message}`;
+    case 'proposal_not_specified':
+      return `Proposal '${d.path}' has status '${d.status}'; specify the proposal first, then resume the issue`;
+    case 'proposal_built':
+      return `Proposal '${d.path}' is already built; for an extension, add the target state first, then resume the issue`;
+    case 'proposal_rejected':
+      return `Proposal '${d.path}' is rejected; it cannot be implemented`;
+    case 'proposal_missing':
+      return `Proposal '${d.path}' does not exist in the target branch; check backstube.proposal`;
+    case 'proposal_unreadable':
+      return `The status in the head of proposal '${d.path}' is not readable; fix the Status line`;
   }
+}
+
+/** Kommentar am Issue, wenn die Backstube eine unbekannte Phase zurücksetzt (`backstube.md §2.5.1`). */
+export function phaseResetComment(from: string, to: string, workflow: string): string {
+  return `Phase '${from}' does not exist in workflow '${workflow}'; reset to its first phase '${to}'. No attempt was counted.`;
 }
 
 export type EscalationText = {
@@ -137,6 +152,50 @@ export function mergeEmptyBranchText(branch: string, target: string): string {
   return `The branch ${branch} has no changes against the target ${target}; nothing was merged.`;
 }
 
+/**
+ * Commit-Titel eines Doku-Jobs (`backstube.md §2.5.5`, Schritt 2): vor dem Split »Spec und Pläne«,
+ * aus `close` »Doku«. Wie jedes Commit-Subject fest und locale-unabhängig.
+ */
+export function docsTitle(title: string, split: boolean): string {
+  return `${split ? 'Spec und Pläne' : 'Doku'}: ${title}`;
+}
+
+/**
+ * Grund für `on_hold`, wenn das Manifest nach dem Veröffentlichen des Doku-Jobs nicht mehr gilt:
+ * Spec und Pläne stehen im Ziel, Sub-Issues legt die Backstube keine an.
+ */
+export function docsManifestInvalidText(sha: string | undefined, reason: string): string {
+  const merged = sha === undefined ? 'The docs job had nothing to merge' : `Docs merged as ${sha}`;
+  return `${merged}, but the split was not written: ${reason}. Fix split.json (remove it and attach a valid one), then resume the issue.`;
+}
+
+/**
+ * Kommentar, wenn ein Doku-Job offene Sub-Issues vorfindet: Das Issue wartet auf `close` und wird
+ * abgeschlossen, sobald sie erledigt sind (`backstube.md §2.5.5`, Punkt 5).
+ */
+export function docsOpenPartsText(parts: readonly string[]): string {
+  return `The issue waits on its open sub-issues ${parts.join(', ')}; it is closed once they are done.`;
+}
+
+/**
+ * Grund für `on_hold`, wenn ein Doku-Job weder `split.json` noch Sub-Issues vorfindet: kein Split
+ * und kein Abschluss nach `close`, und das Issue geht nicht stillschweigend auf `done`
+ * (`backstube.md §2.5.5`, Punkt 5).
+ */
+export function docsWithoutPartsText(sha: string | undefined): string {
+  const merged = sha === undefined ? 'The docs job had nothing to merge' : `Docs merged as ${sha}`;
+  return `${merged}, but the issue has neither split.json nor sub-issues, so it was neither split nor closed. Set backstube.phase to continue it, or close the issue.`;
+}
+
+/**
+ * Grund für `on_hold`, wenn das Review in der Doku-Merge-Schleife Änderungen verlangt und das Issue
+ * so auf eine Phase vor dem Review fiele (`backstube.md §2.5.5`, Schritt 2): Die Doku des Splits
+ * bzw. des Abschlusses geht nicht in einen Build, der Mensch entscheidet.
+ */
+export function docsChangesText(phase: string): string {
+  return `The review rejected the docs merge of this split or close (phase '${phase}' after changes). The docs merge does not go back to a build. Fix the docs in the branch and set backstube.phase to review, or cancel the issue.`;
+}
+
 /** Grund für `on_hold`: ohne Remote ist der Ziel-Branch im Clone ausgecheckt (`backstube.md §2.6.3`). */
 export function mergeCheckedOutText(target: string, path: string): string {
   return `Auto-merge refused: the repository has no remote and the target ${target} is checked out in ${path}. Check out another branch there, then resume the issue.`;
@@ -177,6 +236,64 @@ export function integrateOverwrittenText(branch: string, target: string, files: 
  */
 export function integrateErrorText(count: number, line: string): string {
   return `Preparing the integrate round failed ${count} times in a row (limits.attempts): ${line}. Fix the cause, then resume the issue.`;
+}
+
+/** Erste Zeile eines unerwarteten Fehlers beim Merge des Ziel-Branches in den Issue-Branch. */
+export function targetMergeFailedText(branch: string, ref: string, reason: string): string {
+  return `Merging ${ref} into ${branch} failed: ${reason}`;
+}
+
+/** Erste Zeile eines Pushes der Merge-Queue, den das Remote weder annimmt noch ablehnt. */
+export function publishFailedText(remote: string, target: string, line: string): string {
+  return `Publishing to ${remote}/${target} failed: ${line}`;
+}
+
+/** Erste Zeile eines `update-ref` der Merge-Queue ohne Remote, das nicht am CAS scheitert. */
+export function updateRefFailedText(target: string, line: string): string {
+  return `Updating ${target} failed: ${line}`;
+}
+
+/** Erste Zeile eines Git-Aufrufs, der mit unerwartetem Exit-Code endet (`command`: etwa `git merge`). */
+export function gitFailedText(command: string, exitCode: number, line: string): string {
+  return line === ''
+    ? `${command} failed (exit ${exitCode})`
+    : `${command} failed (exit ${exitCode}): ${line}`;
+}
+
+/** Erste Zeile eines Git-Aufrufs, dessen Arbeitsverzeichnis fehlt. */
+export function gitCwdMissingText(command: string, cwd: string): string {
+  return `${command}: working directory not found: ${cwd}`;
+}
+
+/** Erste Zeile eines Git-Aufrufs, der nicht starten konnte (`cause`: Meldung des Betriebssystems). */
+export function gitNotStartedText(command: string, cause: string): string {
+  return `${command} could not be started: ${firstLineOf(cause)}`;
+}
+
+const firstLineOf = (text: string): string => text.split('\n').find((l) => l.trim() !== '') ?? text;
+
+/** Erste Zeile eines Git-Aufrufs, den seine Frist abbrach. */
+export function gitTimedOutText(command: string, timeoutMs: number): string {
+  return `${command}: timed out after ${timeoutMs} ms`;
+}
+
+/** Erste Zeile eines Git-Aufrufs, den ein Signal beendete. */
+export function gitKilledText(command: string, signal: string): string {
+  return `${command} terminated by signal (${signal})`;
+}
+
+/** Erste Zeile, wenn ein Git-Befehl ohne Konfliktdateien scheitert (`command`: etwa `git merge`). */
+export function noConflictPathsText(command: string): string {
+  return `${command} failed without conflicted files`;
+}
+
+/**
+ * Grund für `on_hold` nach `limits.attempts` unerwarteten Fehlern in Folge beim Merge des
+ * Ziel-Branches vor einer Phase mit `fresh_base` (`backstube.md §2.6.1`); `line` ist die erste
+ * Zeile des letzten Fehlers.
+ */
+export function freshBaseErrorText(phase: string, count: number, line: string): string {
+  return `Merging the target branch before phase '${phase}' failed ${count} times in a row (limits.attempts): ${line}. Fix the cause, then resume the issue.`;
 }
 
 /**
@@ -247,4 +364,105 @@ export function revertReopenedReason(state: string): string {
 
 export function revertUnrevertableReason(detail: string): string {
   return `the commit cannot be reverted as a single change (${detail}); only squash merges are revertable`;
+}
+
+/** Ein Teil eines aufgeteilten Issues für `closeComment`; `sha` ist der Merge-Commit aus `repos`. */
+export type ClosePart = { id: string; title: string; repo?: string; sha?: string };
+
+/**
+ * Kommentar am aufgeteilten Issue, wenn alle Teile erledigt sind (`backstube.md §2.5.5`, Punkt 5):
+ * je Teil ID, Titel und Merge-Commit (`repos`-Eintrag `<repo>@<sha>`), sonst der Hinweis, dass keiner
+ * eingetragen ist.
+ */
+export function closeComment(parts: readonly ClosePart[]): string {
+  const lines = parts.map((p) => {
+    const commit =
+      p.sha === undefined ? 'no merge commit recorded' : `merge commit ${p.repo ?? ''}@${p.sha}`;
+    return `- ${p.id} ${p.title}: ${commit}`;
+  });
+  return `All parts are done; closing the issue.\n${lines.join('\n')}`;
+}
+
+/**
+ * Hold-Grund, wenn ein Teil `cancelled` oder `rejected` ist: Der Mensch entscheidet (§2.5.5). Ein
+ * bloßes Fortsetzen hielte erneut an, solange der Teil so steht; der Text nennt die echten Auswege.
+ */
+export function closePartStoppedText(part: string, state: string): string {
+  return `Part ${part} is ${state}; the issue is not closed silently. Reopen ${part} and resume this issue to let the Backstube close it once the part is done, or close this issue by hand.`;
+}
+
+/** Ein Teil eines Split-Manifests für `splitComment`. */
+export type SplitCommentPart = { key: string; title: string; plan?: string; depends_on: string[] };
+
+/** Kommentar am aufgeteilten Issue mit der Liste der Teile (`backstube.md §2.5.5`, Schritt 3). */
+export function splitComment(parts: readonly SplitCommentPart[]): string {
+  const lines = parts.map((p) => {
+    const plan = p.plan === undefined ? '' : ` (${p.plan})`;
+    const deps = p.depends_on.length === 0 ? '' : `; depends on ${p.depends_on.join(', ')}`;
+    return `- ${p.key} ${p.title}${plan}${deps}`;
+  });
+  return `Split into ${parts.length} parts:\n${lines.join('\n')}`;
+}
+
+/** Kommentar, wenn das Manifest ungültig ist (`backstube.md §2.5.5`): Grund und Folge. */
+export function splitInvalidText(reason: string, phase: string): string {
+  return `The split manifest split.json is invalid: ${reason}. It was removed, and phase '${phase}' counts as failed.`;
+}
+
+/** Grund für `splitInvalidText`: Pläne des Manifests, die im Issue-Branch fehlen. */
+export function splitMissingPlansReason(branch: string, missing: readonly string[]): string {
+  return `${missing.length === 1 ? 'the plan' : 'the plans'} ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in branch ${branch}`;
+}
+
+/** Kommentar bei einem Manifest mit genau einem Teil: kein Split, die Arbeit geht im Issue weiter. */
+export function splitSinglePartText(plan?: string): string {
+  const rest = plan === undefined ? '' : ` with the plan ${plan} in backstube.plan`;
+  return `The split manifest has a single part, so nothing is split; work continues in this issue${rest}.`;
+}
+
+/** Titel der Freigabe »Plansatz freigeben?« (`backstube.md §2.5.5`, Schritt 1). */
+export function splitApprovalTitle(issue: string): string {
+  return `Split ${issue} into sub-issues?`;
+}
+
+/** Ein Teil der Freigabe: Titel, Abhängigkeiten und ein Satz Inhalt. */
+export type SplitApprovalPart = {
+  key: string;
+  title: string;
+  depends_on: readonly string[];
+  summary: string;
+};
+
+/** Body der Freigabe im Format der Entscheidungsvorlage (`backe.md §2.25`). */
+export function splitApprovalBody(a: {
+  issue: string;
+  source: 'plans' | 'intake';
+  parts: readonly SplitApprovalPart[];
+}): string {
+  const what = a.source === 'plans' ? 'plan set' : 'intake split';
+  const lines = a.parts.map((p) => {
+    const deps = p.depends_on.length === 0 ? '' : ` (depends on ${p.depends_on.join(', ')})`;
+    return `- ${p.key} ${p.title}${deps}: ${p.summary}`;
+  });
+  return [
+    `Question: Split ${a.issue} into ${a.parts.length} sub-issues as proposed by its ${what}?`,
+    `Parts:\n${lines.join('\n')}`,
+    [
+      'Options:',
+      '- approve: create the sub-issues as listed; the approval covers the whole set.',
+      `- revise: send it back; add your hint as a comment here, and ${a.issue} returns to the phase that wrote the manifest.`,
+      `- cancel: split nothing; ${a.issue} goes on_hold until you resume it.`,
+    ].join('\n'),
+    'Answer: set decision.chosen to approve, revise or cancel, then mark this decision done.',
+  ].join('\n\n');
+}
+
+/** Kommentar bei `revise`: zurück auf die teilende Phase, der Hinweis steht an der Entscheidung. */
+export function splitRevisedText(decision: string, phase: string): string {
+  return `The split was sent back for revision by decision ${decision}; its hint is there. split.json was removed, and phase '${phase}' runs again.`;
+}
+
+/** Kommentar am Issue, wenn die Freigabe abgelehnt wurde (`backstube.md §2.5.5`, wie §2.6.5). */
+export function splitHeldText(issue: string, decision: string): string {
+  return `Split of ${issue} not approved by decision ${decision}; the issue is on_hold and nothing was split. Resuming it asks again.`;
 }

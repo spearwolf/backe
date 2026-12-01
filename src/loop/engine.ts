@@ -211,7 +211,7 @@ type ReconstructDeps = Pick<EngineDeps, 'db' | 'cfg' | 'workflows' | 'as' | 'tic
 function lostRun(issue: Issue, deps: ReconstructDeps, taken: Set<string>): RunInsert {
   const view = backstubeView(issue);
   const plan = resolveStart(issue, undefined, deps.cfg, deps.workflows);
-  const known = 'hold' in plan ? undefined : plan;
+  const known = 'hold' in plan || 'reset' in plan ? undefined : plan;
   const session = view.session !== undefined && !taken.has(view.session) ? view.session : undefined;
   return {
     ...(session === undefined ? {} : { id: session }),

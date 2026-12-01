@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
-import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { addCodeRepo, type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { fakeWatcher } from '../../test/helpers/watch.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
@@ -17,7 +17,14 @@ import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { readLoopConfig } from './config.ts';
 import { openStateDb } from './db/open.ts';
-import { insertOrder, kvGet, listOrders, listRuns, RECONSTRUCT_KEY } from './db/tables.ts';
+import {
+  insertOrder,
+  insertRun,
+  kvGet,
+  listOrders,
+  listRuns,
+  RECONSTRUCT_KEY,
+} from './db/tables.ts';
 import { type Engine, startEngine, type TickResult } from './engine.ts';
 import { acquireInstance, instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
@@ -451,6 +458,61 @@ describe('startOrder: workflow and obstacles', () => {
     ]);
     expect(existsSync(f.paths.config)).toBe(false);
     expect(orders()).toEqual([]);
+  });
+
+  describe('proposal reference in the preview (backstube.md §2.5.7)', () => {
+    const PROPOSAL = 'docs/proposals/sessions.md';
+
+    async function draftIssue(): Promise<string> {
+      await addCodeRepo(f, 'webapp', {
+        files: { [PROPOSAL]: '# Sessions\n\n> **Status: Entwurf.**\n\n## 1 Ziel\n' },
+      });
+      owner = await f.b.context();
+      return issue([TASK, `backstube.proposal=${PROPOSAL}`], ['webapp']);
+    }
+
+    test('a draft proposal is an obstacle', async () => {
+      const id = await draftIssue();
+
+      const outcome = await startOrder(await input({ dryRun: true }));
+
+      expect(outcome.preview.items.map((i) => [i.id, i.obstacle?.code])).toEqual([
+        [id, 'proposal_not_specified'],
+      ]);
+      expect(outcome.preview.obstacles).toBe(1);
+    });
+
+    test('an issue with an earlier run is not checked again', async () => {
+      const id = await draftIssue();
+      insertRun(f.db, {
+        issue_id: id,
+        phase: 'run',
+        slot: 'bs-w1',
+        harness: 'fake',
+        cwd: '/x',
+        handle: null,
+        status: 'failed',
+        started_at: '2026-06-01T10:00:00.000Z',
+        heartbeat_at: '2026-06-01T10:00:00.000Z',
+      });
+
+      const outcome = await startOrder(await input({ dryRun: true }));
+
+      expect(outcome.preview.obstacles).toBe(0);
+    });
+
+    test('a repo without a local path or an unusable repo reference stays a repo obstacle', async () => {
+      await addCodeRepo(f, 'webapp', { local: false });
+      owner = await f.b.context();
+      await issue([TASK, `backstube.proposal=${PROPOSAL}`], ['webapp']);
+      await issue([TASK, `backstube.proposal=${PROPOSAL}`, 'backstube.repo=??']);
+
+      const outcome = await startOrder(await input({ dryRun: true }));
+
+      expect(outcome.preview.items.map((i) => i.obstacle?.code)).not.toContain(
+        'proposal_not_specified',
+      );
+    });
   });
 
   test('the preview carries the emergency brake from state.db', async () => {

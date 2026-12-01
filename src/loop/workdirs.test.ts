@@ -32,7 +32,8 @@ const { direct, task } = BUILTIN_WORKFLOWS;
 const none: WorkflowDef = {
   repo: 'none',
   cwd: 'scratch',
-  phases: [{ name: 'run', role: 'slot', skills: [] }],
+  choices: {},
+  phases: [{ name: 'run', role: 'slot', skills: [], proposal_skills: [], fresh_base: false }],
 };
 const scratchWithRepo: WorkflowDef = { ...none, repo: 'optional' };
 

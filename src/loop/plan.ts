@@ -1,6 +1,7 @@
 import type { Action, Expect, PlanContext, Rule } from './actions.ts';
 import { budget } from './rules/budget.ts';
 import { claim } from './rules/claim.ts';
+import { close } from './rules/close.ts';
 import { continuePhases } from './rules/continue.ts';
 import { crash } from './rules/crash.ts';
 import { humanFirst } from './rules/human-first.ts';
@@ -16,7 +17,7 @@ import { backstubeView } from './workflows.ts';
 
 /**
  * Reconcile und Dispatch aus `backstube.md §2.9.3` in fester Reihenfolge: 2.1, 2.2, 2.8 (geht
- * 2.3 vor), 2.3, 2.4, 2.5, 2.7, 2.9, 2.12, dann 3.1, 3.2 und 3.3.
+ * 2.3 vor), 2.3, 2.4, 2.5, 2.6, 2.7, 2.9, 2.12, dann 3.1, 3.2 und 3.3.
  */
 export const RULES: readonly Rule[] = [
   humanFirst,
@@ -25,6 +26,7 @@ export const RULES: readonly Rule[] = [
   crash,
   budget,
   unblocked,
+  close,
   timeout,
   mergeAbandoned,
   questions,
@@ -65,10 +67,14 @@ function afterBooking(e: Expect, a: Action): Expect {
     case 'start_phase':
     case 'start_integrate':
     case 'enqueue_merge':
+    case 'split':
+    case 'reset_phase':
     case 'hold':
     case 'announce_questions':
     case 'forget_questions':
     case 'claim':
+    case 'close_issue':
+    case 'claim_close':
       return e;
     default: {
       const unreachable: never = a;

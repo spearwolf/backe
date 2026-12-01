@@ -4,6 +4,7 @@ import { parse } from 'yaml';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErr } from '../../test/helpers/catch.ts';
 import { toolsFor } from '../tools/catalog.ts';
+import { startPrompt } from './prompt.ts';
 import {
   installSkill,
   LOOP_SKILLS,
@@ -63,7 +64,67 @@ describe('the packaged skills', () => {
   });
 
   test('the worker contract is backstube-worker, the prompt loads it by that name', () => {
-    expect(LOOP_SKILLS).toEqual(['backstube-worker', 'backstube-clarify']);
+    expect(LOOP_SKILLS).toEqual(['backstube-worker', 'backstube-clarify', 'backstube-intake']);
+  });
+
+  test('the packaged skills include backstube-intake (backstube.md §2.5.4)', async () => {
+    expect(LOOP_SKILLS).toContain('backstube-intake');
+    const text = await readFile(join(pkg, 'backstube-intake', 'SKILL.md'), 'utf8');
+    for (const result of ['`proceed`', '`split`', '`ask`', '`backstube-clarify`']) {
+      expect(text).toContain(result);
+    }
+    expect(text).toContain('"source": "intake"');
+  });
+
+  test('the worker contract covers superpowers and names the prompt clauses as startPrompt writes them (backstube.md §2.8)', async () => {
+    const text = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
+    const headings = [...text.matchAll(/^#+ (.+)$/gm)].map((m) => m[1]);
+    expect(headings).toEqual(
+      expect.arrayContaining([
+        'Phase intake',
+        'Process choices',
+        'Workflow superpowers',
+        'Plan or plan set',
+        'Plan gate',
+        'Proposal',
+        'Phase close',
+      ]),
+    );
+    const prompt = startPrompt({
+      issue: 'bk-1',
+      workflow: 'superpowers',
+      mode: 'worktree',
+      phase: 'plan',
+      skills: ['writing-plans'],
+      human: 'spw',
+      next: 'build',
+      stateAfter: undefined,
+      choices: [
+        { name: 'execution', source: 'recommended', default: 'subagent' },
+        { name: 'worktree', source: 'fixed', default: 'existing', value: 'existing' },
+      ],
+      split: { planTasks: 12, parts: 5 },
+      gate: 'plan',
+    });
+    expect(prompt).toContain(', split: at most 12 tasks per plan, at most 5 parts');
+    expect(text).toContain(
+      '`, split: at most <plan_tasks> tasks per plan, at most <split_parts> parts`',
+    );
+    expect(prompt).toContain(', gate plan.');
+    expect(text).toContain('`, gate plan`');
+    expect(prompt).toContain(
+      'Process choices: execution recommended, default subagent | worktree = existing (fixed).',
+    );
+    expect(text).toContain('`Process choices: <entry> | <entry> | …`');
+    for (const entry of [
+      '`<q> = <v> (issue)`',
+      '`<q> = <v> (fixed)`',
+      '`<q> recommended, default <d>`',
+      '`<q> ask`',
+      '`, note: <note>`',
+    ]) {
+      expect(text).toContain(entry);
+    }
   });
 
   test.each(LOOP_SKILLS)('every loop skill ships in the package: %s', async (name) => {

@@ -8,10 +8,10 @@ description: The contract of a Backstube worker session. Use when the prompt sta
 The Backstube (`backe loop`) started this session for one phase of one issue. The start prompt
 names the issue, the workflow, the mode of the working directory (`worktree`, `repo` or
 `scratch`), the phase, where the issue goes when the phase is done (next phase, state after,
-and for a review the way back on changes), the skills for this phase and the `human` who gets
-your questions. No human watches the
-session: permission requests are answered by an allowlist, and the result has to land in the
-backlog.
+and for a review the way back on changes), the skills for this phase, the `human` who gets
+your questions and, depending on the phase, the split limits, an active gate and the process
+choices of the workflow. No human watches the session: permission requests are answered by an
+allowlist, and the result has to land in the backlog.
 
 This contract builds on the skill `backe` for tools, states and batches, and it overrides
 `backe`'s work loop: do not pick, claim or move other issues (`issue_next`, `issue_claim`), and
@@ -65,8 +65,8 @@ the end of this phase.
 
 ## 4. Finish with one batch
 
-1. Attachments first, each with its own `attachment_add` call: a batch carries only links, no
-   files and no contents.
+1. Attachments first (such as `split.json`), each with its own `attachment_add` call: a batch
+   carries only links, no files and no contents.
 2. Then one `batch` with everything else, so the Backstube never sees half a result:
    - `comment.add` with the result of the phase: what you did, what you decided and why, what is
      left. Name the harness and the model you run as.
@@ -78,6 +78,8 @@ the end of this phase.
      `backstube-clarify`); omit it when there are none. Count only entries decided in this
      session, not those an earlier comment already records: after a question the phase runs
      again and clarifies again.
+   - `issue.edit` with `props`: `backstube.choices`, when you made process choices in this
+     phase (Process choices).
    - `issue.move` from the current state, if the phase ends with a state change and the issue is
      not in that state yet. In a strict backlog, move along the main line step by step, one
      `issue.move` per neighbouring state.
@@ -163,6 +165,135 @@ question again, and ask a new one only if the answers raise it.
 - merge, or push to the target branch (only the merge queue does that),
 - skip a phase of your own, or
 - disable, skip or weaken tests to get a phase through.
+
+## Phase intake
+
+Phase `intake` checks the issue before work flows into it: load the skill `backstube-intake` and
+end the phase with one of its three results.
+
+## Process choices
+
+After the skills, the start prompt lists the process choices of the workflow as
+`Process choices: <entry> | <entry> | …`. When a skill asks one of these questions, answer it
+yourself by its entry; it is no question to the human:
+
+- `<q> = <v> (issue)`: the value on the issue applies.
+- `<q> = <v> (fixed)`: always `<v>`.
+- `<q> recommended, default <d>`: follow the option the skill marks as its recommendation;
+  without one, take `<d>`.
+- `<q> ask`: ask it like any other question (6.).
+- `, note: <note>` after an entry belongs to the value that applies, or to the default: follow it.
+
+Record each choice of this phase that is not on the issue yet: in the finish batch an
+`issue.edit` with `props` `backstube.choices` `from` the current value (`null` when unset) `to`
+that object with your choices added (`{"execution": "subagent"}`), keeping the values already
+there. In the result comment name question, choice and origin (the skill's recommendation, the
+default, or the value on the issue). Only the listed questions are process choices: every other
+question a skill asks, above all every design question from `brainstorming`, stays a question
+(6.), even when the skill marks a recommendation.
+
+## Workflow superpowers
+
+These rules come before the superpowers skills.
+
+- **Overrides.** What `using-git-worktrees` and `finishing-a-development-branch` would ask, the
+  fixed process choices `worktree` and `finish` answer with their notes: the worktree exists
+  already, and merging happens only through the merge queue. `brainstorming` does not hand over
+  to `writing-plans` on its own: phase `spec` ends with the committed spec.
+- **Phase `spec`.** Before `brainstorming` asks its first question, collect the binding
+  constraints for the issue from the sources of `backstube-clarify` and put them at the start of
+  the spec as a section "Constraints", with a reference per item (file and section, ADR number,
+  decision ID). `brainstorming` then asks only what the constraints do not decide; what a source
+  expressly leaves open becomes a question (6.), not a constraint. Commit the spec under
+  `docs/superpowers/specs/` in the branch and put a short summary in the result comment.
+- **Phase `plan`.** `writing-plans` writes one plan or a plan set under `docs/superpowers/plans/`
+  (Plan or plan set) and asks the process choice `execution`.
+- **Phase `build`.** Implement the plan in `backstube.plan`, otherwise the plan in the branch.
+  With a proposal reference, the build also brings the proposal up to date (Proposal).
+- **Phase `review`.** Besides spec, plan and diff, check the proof of every "Constraints" item
+  and every "Decided in advance" entry, and with a proposal reference whether the updated
+  current state of the proposal matches the diff. A proof that does not carry its answer is a
+  finding like an error in the code: the verdict is changes.
+
+## Plan or plan set
+
+Phase `plan` gets the limits in its start prompt:
+`, split: at most <plan_tasks> tasks per plan, at most <split_parts> parts`. Write a plan set
+instead of one plan when the spec holds more than one increment that passes `verify` on its own
+and can stand on its own in the target branch, or when a single plan would need more than
+`<plan_tasks>` tasks. This criterion applies however `writing-plans` would cut on its own. Each
+plan of the set is one such increment, sized for one build session and building on the plans
+before it; a set has at most `<split_parts>` plans. An issue implements at most one plan.
+
+For a plan set:
+
+1. Commit every plan of the set in the branch.
+2. Attach the manifest with `attachment_add` (`name: "split.json"`, the manifest as `json`)
+   before the finish batch:
+
+   ```json
+   {"source": "plans", "parts": [
+     {"key": "p1", "title": "<title>", "plan": "docs/superpowers/plans/<plan 1>.md"},
+     {"key": "p2", "title": "<title>", "plan": "docs/superpowers/plans/<plan 2>.md",
+      "depends_on": ["p1"]}
+   ]}
+   ```
+
+   Per part `key`, `title` and `plan` (the repo-relative path in the branch); `depends_on` (keys
+   of other parts), `repo` and `workflow` are optional. When no part has `depends_on`, the order
+   of the list is a chain.
+3. Finish with the batch from 4.; the comment lists the plans. Do not ask the plan gate question:
+   the Backstube asks once for the whole set and creates the sub-issues.
+
+A single plan needs no manifest: a manifest with one part is no split.
+
+## Plan gate
+
+When the start prompt of phase `plan` carries `, gate plan`, the plan gate is active. At the end
+of a single plan, ask "Approve the plan?" as a question (6., items 2 to 5) with the options
+`approve`, `revise` (the human adds a hint what to change) and `cancel`, the plan committed. It
+is an ordinary decision to the human; nothing decides it in advance.
+
+When the phase runs again after the answer, read `props.decision.chosen` (1.):
+
+- `approve`: finish with the batch from 4.
+- `revise`: revise the plan by the hint in the decision's comments, commit it, and ask again.
+- `cancel`: one batch with `comment.add`, `issue.edit` with `props`: `backstube.status` from
+  `running` to `null`, and `issue.move` from the current state to `on_hold`. `backstube.phase`
+  stays `plan`, so a later resume starts phase `plan` again.
+
+## Proposal
+
+When the issue carries `backstube.proposal`, the proposal at that path is the spec; in
+`superpowers` the start prompt of `build` and `close` names `project-harness-dev-docs` for it.
+The status values in the head of a proposal are the German ones of the project harness.
+
+- **Spec without a duplicate.** Phase `spec` writes no second spec: the spec refers to the
+  sections of the proposal the issue implements and holds only what is missing there, the cut
+  of the issue, constraints from further sources and the answers to what the proposal leaves
+  open. Open decisions of the proposal become questions (6.), not constraints.
+- **Every build** brings, in the same branch, the current state of the proposal up to what it
+  built and sets the status to `in Umsetzung` with a status sentence that names what stands.
+- **Completion** at the end of the unit: status `gebaut` when the proposal is fully implemented
+  with it, otherwise a status sentence; tick off finished entries of the roadmap; move what
+  carries from spec and plans into the proposal; delete the files of this issue under
+  `docs/superpowers/`. For an issue with a single plan its build does this. For a split issue
+  phase `close` of the parent does it; a part of a split issue leaves it to the parent.
+- **Limits.** No session changes ADRs, the masterplan, the responsibilities or the precedence
+  rule of the proposal index, and only the human sets the status `spezifiziert`. If a change is
+  needed there, ask a question (6.) with your draft as the template. Consolidating proposals is
+  a job of its own.
+
+## Phase close
+
+The Backstube starts phase `close` for a split issue with a proposal reference once all its
+parts are done; it leads to `merge` with state `review`.
+
+- Do the completion from Proposal for the whole unit. The spec and plans of this issue are its
+  files under `docs/superpowers/`; `issue_list` with `parent` shows the parts and their
+  `backstube.plan`.
+- Commit in the branch and finish with the batch from 4. The result goes through the merge
+  queue as a docs job; its closing batch writes the comment on the parts and `done`.
 
 ## Phase integrate
 

@@ -172,6 +172,16 @@ const GERMAN_ALLOWED: { file: string; text: string; reason: string }[] = [
     text: 'manual: ',
     reason: 'Commit-Subject: Backlog-Inhalt, muss beim Replay auf jedem Rechner gleich entstehen',
   },
+  {
+    file: 'loop/backlog-texts.ts',
+    text: "'Spec und Pläne'",
+    reason: 'Commit-Titel des Doku-Jobs, wörtlich aus backstube.md §2.5.5; locale-unabhängig',
+  },
+  ...['entwurf', 'gebaut', 'verworfen'].map((status) => ({
+    file: 'loop/proposal.ts',
+    text: `'${status}'`,
+    reason: 'Status im Kopf eines Proposals (backstube.md §2.5.7); Vergleichswert, kein Nutzertext',
+  })),
 ];
 
 /** Alle Kataloge unter `src`, geladen aus ihren `*.messages.ts`. */

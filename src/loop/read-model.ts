@@ -35,6 +35,7 @@ import { loopPaths } from './paths.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
+import { isSplitApproval } from './split.ts';
 import { backstubeView, pickWorkflow, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
 export type {
@@ -80,17 +81,30 @@ function attentionOf(
     if (blocker === undefined || settled(blocker) || blocker.props?.kind !== 'decision') continue;
     // Freigabe für einen Merge (`backstube.md §2.6.5`): `merge_gate:<job>` nennt die Entscheidung;
     // zwischen Batch und Eintrag in `kv` erkennt man sie an Titel und `backstube.asked_by`.
-    const approval = gates.has(blockerId) || isMergeApproval(blocker, id);
+    if (gates.has(blockerId) || isMergeApproval(blocker, id)) {
+      out.push({
+        issue: id,
+        kind: 'merge_approval',
+        reason: `Waiting for merge approval ${blockerId}`,
+      });
+      continue;
+    }
+    // Die Freigabe des Plansatzes (§2.5.5) ist eine Entscheidung wie jede Rückfrage.
+    if (isSplitApproval(blocker, id)) {
+      out.push({ issue: id, kind: 'decision', reason: `Waiting for split approval ${blockerId}` });
+      continue;
+    }
+    // Eine Eskalation erkennt man am Fehlen von `backstube.asked_by` (§2.7.4).
+    const escalated =
+      blocker.creator === 'backstube' && blocker.props?.['backstube.asked_by'] === undefined;
     out.push(
-      approval
-        ? { issue: id, kind: 'merge_approval', reason: `Waiting for merge approval ${blockerId}` }
-        : blocker.creator === 'backstube'
-          ? {
-              issue: id,
-              kind: 'escalated',
-              reason: `Waiting for decision ${blockerId} from the Backstube`,
-            }
-          : { issue: id, kind: 'decision', reason: `Waiting for decision ${blockerId}` },
+      escalated
+        ? {
+            issue: id,
+            kind: 'escalated',
+            reason: `Waiting for decision ${blockerId} from the Backstube`,
+          }
+        : { issue: id, kind: 'decision', reason: `Waiting for decision ${blockerId}` },
     );
   }
   if (backstubeView(issue).status === 'stalled') {

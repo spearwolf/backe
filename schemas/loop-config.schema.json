@@ -117,6 +117,17 @@
                 },
                 "gate": {
                   "type": "string"
+                },
+                "proposal_skills": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "fresh_base": {
+                  "default": false,
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -126,11 +137,61 @@
             }
           },
           "choices": {
+            "default": {},
             "type": "object",
             "propertyNames": {
               "type": "string"
             },
-            "additionalProperties": {}
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "asked_by": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "policy": {
+                  "type": "string",
+                  "enum": [
+                    "recommended",
+                    "fixed",
+                    "ask"
+                  ]
+                },
+                "default": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "values": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "skills": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "note": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "asked_by",
+                "policy",
+                "default",
+                "values"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [

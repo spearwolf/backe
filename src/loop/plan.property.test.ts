@@ -1,10 +1,12 @@
 import fc from 'fast-check';
 import {
   arbPlanCase,
+  arbSplitCase,
   decision,
   failure,
   held,
   mergeJob,
+  partIds,
   planConfig,
   planCtx,
   run,
@@ -19,6 +21,7 @@ import { planTick } from './plan.ts';
 import { openDecisions } from './rules/questions.ts';
 import { hasOpenMergeJob } from './rules/shared.ts';
 import type { LoopSnapshot } from './snapshot.ts';
+import { inDocsLoop } from './split.ts';
 import { resolveStart, resolveWorkflows } from './workflows.ts';
 
 /**
@@ -115,7 +118,8 @@ describe('planTick properties', () => {
           // Die Identität, die das Issue bräuchte, ist belegt: Es wartet auf den nächsten Tick.
           const order = snapshot.orders.find((o) => snapshot.orderIssues.get(o.id)?.includes(id));
           const start = resolveStart(issue, order, cfg, resolveWorkflows(cfg));
-          const reviewer = !('hold' in start) && start.phase.role === 'reviewer';
+          const reviewer =
+            !('hold' in start) && !('reset' in start) && start.phase.role === 'reviewer';
           if (occ.has(reviewer ? cfg.reviewer : (issue.assignee as string))) continue;
           // Ein offener Merge-Job läuft für das Issue; die Merge-Queue ist am Zug. Offen ist auch
           // ein Job, dessen Strang noch aktiv ist, obwohl sein Status schon ein Endstand ist.
@@ -512,5 +516,97 @@ describe('circuit breaker property (backstube.md §2.7.4)', () => {
     );
     // Gegen eine leere Aussage: Oszillationen müssen oft vorkommen.
     expect(oscillations).toBeGreaterThan(20);
+  });
+});
+
+/**
+ * Split-Parents (`backstube.md §2.5.5`, §2.9.3 Punkt 3.1): Teile entstehen nur aus dem Split und
+ * aus dem Abschluss-Batch des Doku-Jobs. Der Split darf deshalb nie neben einem offenen oder
+ * ungemergten Doku-Job stehen, und Abschluss sowie Start eines Teils setzen voraus, dass davor
+ * alles gemergt ist.
+ */
+describe('split properties (backstube.md §2.5.5)', () => {
+  const STARTS: readonly Action['kind'][] = [
+    'start_phase',
+    'restart',
+    'start_integrate',
+    'enqueue_merge',
+    'claim_close',
+  ];
+
+  /** Steht der jüngste Merge-Job des Issues als Doku-Job aus (nicht gemergt oder noch aktiv)? */
+  function docsUnmerged(s: LoopSnapshot, id: string): boolean {
+    const latest = s.mergeJobs.filter((j) => j.issue_id === id).at(-1);
+    return latest?.kind === 'docs' && (latest.status !== 'merged' || s.activeJobs.has(latest.id));
+  }
+
+  test('no part of a plan set exists before the docs job of its parent is merged', () => {
+    let splits = 0;
+    let unmerged = 0;
+    let partStarts = 0;
+    fc.assert(
+      fc.property(arbSplitCase(), ({ snapshot: s, cfg, parents }) => {
+        const actions = planTick(s, planCtx(cfg));
+        for (const [parent, stage] of parents) {
+          const mine = actions.filter((a) => 'issue' in a && a.issue === parent);
+          if (docsUnmerged(s, parent)) {
+            unmerged += 1;
+            expect(stage).toBe('docs');
+            // Weder Split noch Abschluss: Erst der Abschluss-Batch des Doku-Jobs legt Teile an.
+            for (const a of mine)
+              expect(['split', 'close_issue', 'claim_close']).not.toContain(a.kind);
+          }
+          for (const a of mine.filter((x) => x.kind === 'split')) {
+            splits += 1;
+            expect(inDocsLoop(s.mergeJobs, a.issue)).toBe(false);
+            expect(hasOpenMergeJob(s, a.issue)).toBe(false);
+          }
+          // Ein Teil startet nur, wenn der Doku-Job seines Parents gemergt ist und seine
+          // Abhängigkeiten `done` sind.
+          for (const part of partIds(parent)) {
+            const issue = s.issues.get(part);
+            for (const a of actions.filter((x) => 'issue' in x && x.issue === part)) {
+              if (!STARTS.includes(a.kind)) continue;
+              partStarts += 1;
+              expect(stage).toBe('parts');
+              expect(docsUnmerged(s, parent)).toBe(false);
+              for (const dep of issue?.depends_on ?? []) {
+                expect(s.issues.get(dep)?.state).toBe('done');
+              }
+            }
+          }
+        }
+      }),
+      { numRuns: 1500 },
+    );
+    // Gegen eine leere Aussage: Splits, ausstehende Doku-Jobs und Starts von Teilen kommen oft vor.
+    expect(splits).toBeGreaterThan(100);
+    expect(unmerged).toBeGreaterThan(100);
+    expect(partStarts).toBeGreaterThan(50);
+  });
+
+  test('split is planned at most once per issue and tick and never next to a start of the same issue', () => {
+    let splits = 0;
+    fc.assert(
+      fc.property(arbSplitCase(), ({ snapshot: s, cfg }) => {
+        const actions = planTick(s, planCtx(cfg));
+        const per = new Map<string, Action['kind'][]>();
+        for (const a of actions) {
+          if (!('issue' in a)) continue;
+          per.set(a.issue, [...(per.get(a.issue) ?? []), a.kind]);
+        }
+        for (const [id, kinds] of per) {
+          const n = kinds.filter((k) => k === 'split').length;
+          if (n === 0) continue;
+          splits += 1;
+          expect(n).toBe(1);
+          expect(kinds.filter((k) => STARTS.includes(k))).toEqual([]);
+          // Neben einer lebenden Session handelt kein Split: Sie schreibt womöglich noch ab.
+          expect(sessions(s).some((r) => r.issue_id === id)).toBe(false);
+        }
+      }),
+      { numRuns: 1500 },
+    );
+    expect(splits).toBeGreaterThan(100);
   });
 });

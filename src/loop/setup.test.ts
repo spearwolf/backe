@@ -191,6 +191,18 @@ describe('skills', () => {
     expect(step?.detail).toContain('backe loop doctor --fix');
   });
 
+  test('setup offers the intake skill with the others (backstube.md §2.5.4, §2.14)', async () => {
+    for (const name of LOOP_SKILLS.filter((n) => n !== 'backstube-intake')) {
+      await installSkill(skillsDir(), name);
+    }
+    const { ask, confirm } = withClaude();
+    await runSetup({ ctx, homes: b.homes, repos: [], ask });
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls[0]?.[0]).toContain('backstube-intake');
+    expect(await skillStatus(skillsDir(), 'backstube-intake')).toBe('ok');
+  });
+
   test('current skills are skipped without a question', async () => {
     for (const name of LOOP_SKILLS) await installSkill(skillsDir(), name);
     const { ask, confirm } = withClaude();

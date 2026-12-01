@@ -182,12 +182,27 @@ export type SnapInput = {
   gates?: Record<number, Issue>;
   slotViews?: Issue[];
   blockers?: Issue[];
+  /**
+   * Sub-Issues außerhalb des Umfangs: Mit den Sub-Issues in `issues` bilden sie `parts` für jedes
+   * Issue in `issues`.
+   */
+  parts?: Issue[];
   /** Issue-ID → sortierte IDs aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12). */
   askSeen?: Record<string, string[]>;
   unblockable?: string[];
   /** Pause-Zustand aus `kv` (`backstube.md §2.6.5`); ohne Angabe ist nichts pausiert. */
   paused?: { all?: boolean; repos?: readonly string[] };
 };
+
+function partsOf(issues: readonly Issue[], outside: readonly Issue[]): Map<string, Issue[]> {
+  const all = [...issues, ...outside];
+  const out = new Map<string, Issue[]>();
+  for (const issue of issues) {
+    const children = all.filter((x) => x.parent === issue.id);
+    if (children.length > 0) out.set(issue.id as string, children);
+  }
+  return out;
+}
 
 export function snapshot(i: SnapInput = {}): LoopSnapshot {
   const issues = i.issues ?? [];
@@ -202,6 +217,7 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     orderIssues: new Map(Object.entries(orderIssues).map(([k, v]) => [Number(k), v])),
     unblockable: new Set(i.unblockable ?? []),
     blockers: new Map((i.blockers ?? []).map((x) => [x.id as string, x])),
+    parts: partsOf(issues, i.parts ?? []),
     runs,
     live: new Set(
       i.live ?? runs.filter((r) => r.status === 'running' && r.handle !== null).map((r) => r.id),
@@ -446,6 +462,176 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           askSeen,
           paused,
         }),
+      };
+    });
+}
+
+// --- Split-Parents (`backstube.md §2.5.5`) -------------------------------------------------------
+
+const SPLIT_PARENTS = ['bck-0000p', 'bck-0000q'];
+const SPLIT_SLOTS = ['bs-w1', 'bs-w2'];
+const MANIFEST = { name: 'split.json', file: 'split.json' };
+const ALL_JOB_STATUSES: MergeJobStatus[] = [...JOB_STATUSES, 'verify_failed', 'push_rejected'];
+
+/** Die Teile eines Split-Parents in Manifest-Reihenfolge, als Kette über `depends_on`. */
+export const partIds = (parent: string): string[] =>
+  [1, 2, 3].map((n) => `${parent.slice(0, -1)}${n}${parent.slice(-1)}`);
+
+/**
+ * Wo ein Split-Parent steht: `manifest` (Manifest am Issue, kein Doku-Job als jüngster Job),
+ * `docs` (Manifest am Issue, jüngster Job ein Doku-Job, der noch nicht gemergt ist) oder `parts`
+ * (Doku-Job gemergt, Teile angelegt, Parent auf `close`).
+ */
+export type SplitStage = 'manifest' | 'docs' | 'parts';
+
+const arbSplitParent = fc.record({
+  stage: fc.oneof(
+    { weight: 2, arbitrary: fc.constant<SplitStage>('manifest') },
+    { weight: 1, arbitrary: fc.constantFrom<SplitStage>('docs', 'parts') },
+  ),
+  slot: fc.constantFrom(...SPLIT_SLOTS),
+  /** Meist `done`, damit der Split oft ansteht. */
+  status: mostly(['done'], ['running', 'waiting', 'failed', 'stalled', 'none']),
+  phase: mostly(['build', 'plan'], ['spec', 'review', 'merge', 'integrate', 'close']),
+  state: mostly(['in_progress'], ['review', 'blocked', 'todo']),
+  /** Ein früherer Merge-Job vor dem jüngsten: keiner, ein Issue-Job oder ein Doku-Job, gemergt. */
+  earlier: fc.constantFrom<'none' | 'issue' | 'docs'>('none', 'issue', 'docs'),
+  /** Jüngster Job im Stadium `manifest`: keiner oder ein Issue-Job in beliebigem Status. */
+  issueJob: fc.oneof(
+    { weight: 3, arbitrary: fc.constant(undefined) },
+    { weight: 1, arbitrary: fc.constantFrom(...ALL_JOB_STATUSES) },
+  ),
+  docsJob: fc.constantFrom<MergeJobStatus>(
+    'pending',
+    'running',
+    'gated',
+    'conflict',
+    'verify_failed',
+    'push_rejected',
+  ),
+  /** Der Strang des jüngsten Jobs lebt noch. */
+  active: fc.boolean(),
+  /** Eine lebende Session des Parents (nur im Slot, der ihn hält). */
+  live: fc.integer({ min: 0, max: 4 }).map((n) => n === 0),
+  /** Fortschritt der Kette: so viele Teile sind `done`; der nächste steht in `current`. */
+  progress: fc.integer({ min: 0, max: 3 }),
+  current: fc.record({
+    state: mostly(['in_progress'], ['todo', 'review', 'blocked', 'cancelled']),
+    phase: fc.constantFrom('build', 'review', 'merge', 'integrate'),
+    status: optional(fc.constantFrom('done', 'running', 'failed')),
+    slot: fc.constantFrom(...SPLIT_SLOTS),
+    job: optional(fc.constantFrom(...ALL_JOB_STATUSES)),
+  }),
+  proposal: fc.boolean(),
+});
+
+export type SplitCase = PlanCase & {
+  /** Split-Parent → sein Stadium. */
+  parents: Map<string, SplitStage>;
+};
+
+/**
+ * Snapshots mit ein oder zwei Split-Parents (`superpowers`, Repo `webapp`) und einem fremden,
+ * gehaltenen Issue. Die Eingabe hält die Invariante der Engine ein: Teile existieren erst, wenn
+ * der Doku-Job ihres Parents gemergt ist (Stadium `parts`), und ein Teil ist erst begonnen, wenn
+ * sein Vorgänger `done` ist. Alles andere ist frei: Status, Phase, State, Jobs, Sessions, Pause.
+ */
+export function arbSplitCase(): fc.Arbitrary<SplitCase> {
+  return fc
+    .record({
+      parents: fc.array(arbSplitParent, { minLength: 1, maxLength: SPLIT_PARENTS.length }),
+      other: fc.boolean(),
+      paused: arbPaused,
+    })
+    .map(({ parents: specs, other, paused }) => {
+      const cfg = planConfig({ slots: SPLIT_SLOTS });
+      const issues: Issue[] = [];
+      const runs: RunRow[] = [];
+      const live: string[] = [];
+      const busy = new Set<string>();
+      const mergeJobs: MergeJobRow[] = [];
+      const activeJobs: number[] = [];
+      const stages = new Map<string, SplitStage>();
+      const job = (issueId: string, status: MergeJobStatus, kind: 'issue' | 'docs') => {
+        const row = mergeJob(mergeJobs.length + 1, issueId, status, { repo: 'webapp', kind });
+        mergeJobs.push(row);
+        return row;
+      };
+      specs.forEach((spec, n) => {
+        const id = SPLIT_PARENTS[n] as string;
+        stages.set(id, spec.stage);
+        const base = {
+          workflow: 'superpowers',
+          repo: 'webapp',
+          ...(spec.proposal ? { proposal: 'docs/proposals/p.md' } : {}),
+        };
+        if (spec.earlier !== 'none') job(id, 'merged', spec.earlier);
+        if (spec.stage === 'parts') {
+          job(id, 'merged', 'docs');
+          issues.push(issue(id, { bs: { ...base, phase: 'close', status: 'done' } }));
+          partIds(id).forEach((part, k) => {
+            const before = partIds(id)[k - 1];
+            const dependsOn = before === undefined ? {} : { depends_on: [before] };
+            const bs = { ...base, phase: 'build', plan: `docs/superpowers/plans/${part}.md` };
+            if (k < spec.progress) {
+              issues.push(issue(part, { parent: id, state: 'done', ...dependsOn, bs }));
+              return;
+            }
+            if (k > spec.progress) {
+              issues.push(issue(part, { parent: id, ...dependsOn, bs }));
+              return;
+            }
+            const c = spec.current;
+            const taken =
+              c.state === 'in_progress' || c.state === 'review' || c.state === 'blocked';
+            issues.push(
+              issue(part, {
+                parent: id,
+                state: c.state as Issue['state'],
+                ...(taken ? { assignee: c.slot } : {}),
+                ...dependsOn,
+                bs: {
+                  ...bs,
+                  phase: c.phase,
+                  ...(c.status === undefined ? {} : { status: c.status }),
+                },
+              }),
+            );
+            if (taken && c.job !== undefined) {
+              const row = job(part, c.job, 'issue');
+              if (spec.active) activeJobs.push(row.id);
+            }
+          });
+          return;
+        }
+        const status = spec.status === 'none' ? {} : { status: spec.status };
+        issues.push(
+          issue(id, {
+            state: spec.state as Issue['state'],
+            ...(spec.state === 'todo' ? {} : { assignee: spec.slot }),
+            attachments: [MANIFEST],
+            bs: { ...base, phase: spec.phase, ...status },
+          } as Partial<Issue>),
+        );
+        const latest =
+          spec.stage === 'docs'
+            ? job(id, spec.docsJob, 'docs')
+            : spec.issueJob === undefined
+              ? undefined
+              : job(id, spec.issueJob, 'issue');
+        if (latest !== undefined && spec.active) activeJobs.push(latest.id);
+        const row = run(id, { phase: spec.phase, slot: spec.slot, handle: `h-${id}` });
+        if (spec.live && !busy.has(spec.slot)) {
+          runs.push(row);
+          live.push(row.id);
+          busy.add(spec.slot);
+        }
+      });
+      if (other) issues.push(held('bck-0000z', { workflow: 'direct', phase: 'build' }));
+      return {
+        cfg,
+        parents: stages,
+        snapshot: snapshot({ issues, runs, live, mergeJobs, activeJobs, paused }),
       };
     });
 }

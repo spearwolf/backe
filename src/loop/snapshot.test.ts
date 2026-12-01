@@ -258,6 +258,26 @@ describe('buildSnapshot', () => {
     expect(snap.blockers.get(decision)?.creator).toBe(f.b.handle);
   });
 
+  test('parts holds the sub-issues of observed issues from the whole backlog, not only the scope', async () => {
+    for (const slug of ['s1', 's2']) await createSprint(await f.b.context(), { slug });
+    const parent = await f.issue({ title: 'p', sprints: ['s1'] });
+    const inside = await f.issue({ title: 'in', sprints: ['s1'], parent });
+    const outside = await f.issue({ title: 'out', sprints: ['s2'], parent });
+    const unobserved = await f.issue({ title: 'u', sprints: ['s2'] });
+    await f.issue({ title: 'u1', sprints: ['s2'], parent: unobserved });
+    f.order('sprint', 's1');
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(snap.issues.has(outside)).toBe(false);
+    expect((snap.parts.get(parent) ?? []).map((i) => i.id).sort()).toEqual(
+      [inside, outside].sort(),
+    );
+    expect(snap.parts.has(unobserved)).toBe(false);
+    expect(snap.parts.has(inside)).toBe(false);
+  });
+
   test('paused defaults, parses and survives garbage', async () => {
     await syncAll('backstube');
     expect((await buildSnapshot(deps(), 1)).paused).toEqual({ all: false, repos: [] });

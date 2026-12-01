@@ -15,7 +15,9 @@ export function returnsAfterChanges(
   workflows: Map<string, WorkflowDef>,
 ): boolean {
   const plan = resolveStart(issue, orderOf(s, issue.id as string), cfg, workflows);
-  return !('hold' in plan) && returnsAfterReview(issue, s.runs, plan, workflows);
+  return (
+    !('hold' in plan) && !('reset' in plan) && returnsAfterReview(issue, s.runs, plan, workflows)
+  );
 }
 
 /**

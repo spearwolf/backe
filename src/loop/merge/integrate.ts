@@ -8,6 +8,9 @@
  * setzt die Vorbereitung auf ihm auf, statt neu zu mergen, und `integrate_head:<issue>` bleibt.
  * Ein Anhang gleichen Namens, auf den keine andere Zeile in `failures` verweist, stammt von einem
  * solchen Versuch derselben Runde und wird nicht ein zweites Mal angehängt.
+ *
+ * Dazu der frische Stand vor einer Phase mit `fresh_base` (`mergeFreshBase`, §2.6.1): derselbe
+ * Merge des Ziel-Branches, aber ein Konflikt wird abgebrochen und als Runde ohne Merge-Job gebucht.
  */
 import { readFile } from 'node:fs/promises';
 import { BackeError } from '../../core/errors.ts';
@@ -17,6 +20,7 @@ import { addAttachment, getAttachment } from '../../services/attachments.ts';
 import { authorOf } from '../../services/env.ts';
 import { openSnapshot } from '../../services/read.ts';
 import type { locateRepo } from '../../services/repo-local.ts';
+import { targetMergeFailedText } from '../backlog-texts.ts';
 import {
   type FailureRow,
   kvDelete,
@@ -27,14 +31,23 @@ import {
 } from '../db/tables.ts';
 import type { EngineDeps } from '../execute.ts';
 import { issueBranch } from '../workdirs.ts';
-import { resolveBase } from '../worktree.ts';
+import { matchingRemote, resolveBase } from '../worktree.ts';
 import { buildFeedback, type FeedbackObject, filesFromOutput } from './feedback.ts';
-import { issuesSince, mergeTargetInto, pendingMerge } from './git.ts';
+import {
+  BacklogLineError,
+  backlogLineOf,
+  issuesSince,
+  mergeTargetInto,
+  pendingMerge,
+} from './git.ts';
 import { m } from './integrate.messages.ts';
 import { mergeWorktreePath } from './worktree.ts';
 
 /** `kv`-Schlüssel der Spitze des Issue-Branches vor dem Sync (`backstube.md §2.6.4`, Punkt 1). */
 export const integrateHeadKey = (issue: string): string => `integrate_head:${issue}`;
+
+/** `kv`-Schlüssel der Phase, in die `integrate` nach einem Konflikt beim frischen Stand zurückführt. */
+export const integrateReturnKey = (issue: string): string => `integrate_return:${issue}`;
 
 /** Länge der gekürzten Commits im Feedback-Objekt und im Start-Prompt, wie im Beispiel aus §2.7.1. */
 export const SHORT_SHA = 7;
@@ -74,6 +87,12 @@ async function stdout(args: string[], cwd: string, okExitCodes?: number[]) {
   return r.exitCode === 0 ? r.stdout.trim() : undefined;
 }
 
+/** Autor der Merge-Commits der Backstube: die Identität `backstube` mit ihrem Namen im Backlog. */
+async function backstubeAuthor(deps: EngineDeps) {
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  return authorOf('backstube', snapshot.users.get('backstube')?.data.name ?? 'backstube');
+}
+
 /** Inhalt der Verify-Ausgabe `name` am Issue; fehlt sie, ist sie leer. */
 async function verifyLog(deps: EngineDeps, issue: string, name: string | null): Promise<string> {
   if (name === null) return '';
@@ -84,6 +103,20 @@ async function verifyLog(deps: EngineDeps, issue: string, name: string | null): 
     if (error instanceof BackeError && error.code === 'not_found') return '';
     throw error;
   }
+}
+
+/**
+ * Ein unerwarteter Fehler beim Merge des Ziel-Branches in den Issue-Branch: die Meldung aus dem
+ * Katalog, fürs Backlog eine feste englische Zeile (`BacklogLineError`), deren Grund die
+ * Backlog-Zeile der Ursache ist, sofern sie eine trägt.
+ */
+function targetMergeError(branch: string, ref: string, cause: unknown): BacklogLineError {
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  const line = backlogLineOf(cause);
+  return new BacklogLineError(
+    m.mergeFailed(branch, ref, reason),
+    targetMergeFailedText(branch, ref, line),
+  );
 }
 
 /**
@@ -111,14 +144,12 @@ export async function syncIntegrate(
   if (conflicts === undefined) {
     const before = kvGet(deps.db, integrateHeadKey(id));
     kvSet(deps.db, integrateHeadKey(id), tip);
-    const { snapshot } = await openSnapshot(ctx);
-    const author = authorOf('backstube', snapshot.users.get('backstube')?.data.name ?? 'backstube');
+    const author = await backstubeAuthor(i.deps);
     let merged: Awaited<ReturnType<typeof mergeTargetInto>>;
     try {
       merged = await mergeTargetInto({ worktree, ref: base.ref, author });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new BackeError('unexpected', m.mergeFailed(issueBranch(id), base.ref, reason));
+      throw targetMergeError(issueBranch(id), base.ref, error);
     }
     if ('overwritten' in merged) {
       // Nichts gemerged: Die Spitze vor dem Sync bleibt die der früheren Runde.
@@ -148,10 +179,15 @@ export async function syncIntegrate(
       '\n',
     );
   }
+  // Ohne Job (Konflikt beim frischen Stand, `backstube.md §2.6.1`) die Spitze des Ziel-Branches.
+  const baseSha =
+    failure.merge_job_id === null
+      ? ((await stdout(['rev-parse', base.ref], worktree)) ?? '')
+      : (job?.base_sha ?? '');
   const feedback = buildFeedback({
     kind: failure.kind,
     round: i.round,
-    base: (job?.base_sha ?? '').slice(0, SHORT_SHA),
+    base: baseSha.slice(0, SHORT_SHA),
     files,
     fingerprint: failure.fingerprint,
     history,
@@ -166,4 +202,70 @@ export async function syncIntegrate(
     });
   }
   return feedback;
+}
+
+/**
+ * Ergebnis des frischen Stands (`mergeFreshBase`): gemerged, ohne Ziel-Ref nichts zu mergen
+ * (`skipped`), Konflikt (abgebrochen, nichts gemerged) oder Dateien im Worktree, die der Merge
+ * überschriebe. `fetchFailed` nennt einen gescheiterten Fetch; gemerged wurde dann der zuletzt
+ * geholte Stand.
+ */
+export type FreshBase = (
+  | { merged: true }
+  | { skipped: true }
+  | { conflicts: string[]; target: string }
+  | { overwritten: string[]; target: string }
+) & { fetchFailed?: string };
+
+/**
+ * Frischer Stand vor einer Phase mit `fresh_base` (`backstube.md §2.6.1`): den frisch geholten
+ * Ziel-Branch (`<basis>` nach §2.5.3, Punkt 2) in den Issue-Branch mergen. Ein Konflikt bricht den
+ * Merge ab (`git merge --abort`), denn die Runde, die ihn löst, merged in `syncIntegrate` neu.
+ * Ein gescheiterter Fetch hält nichts an (§2.5.3): Dann merged der zuletzt geholte Stand des
+ * Remote-Tracking-Refs; fehlt der, merged nichts. Einen Merge, den ein abgebrochener Versuch im
+ * Worktree stehen ließ (`MERGE_HEAD`), bricht der nächste zuerst ab. Scheitert `git merge` sonst
+ * (etwa an einem Hook), wirft das `unexpected`, ohne einen Merge stehen zu lassen; der Executor
+ * zählt die Fehler (`fresh_base_errors:<issue>`).
+ */
+export async function mergeFreshBase(i: {
+  deps: EngineDeps;
+  /** Das Arbeitsverzeichnis der Session (mit `backstube.dir` ein Unterverzeichnis des Worktrees). */
+  cwd: string;
+  repo: Repo;
+  /** Der Issue-Branch, für die Fehlermeldung. */
+  branch: string;
+}): Promise<FreshBase> {
+  const worktree = (await stdout(['rev-parse', '--show-toplevel'], i.cwd)) as string;
+  const abortLeftover = async () => {
+    if ((await pendingMerge(worktree)) !== undefined) {
+      await git(['merge', '--abort'], { cwd: worktree });
+    }
+  };
+  await abortLeftover();
+  const defaultRef = i.repo.defaultRef as string;
+  let ref: string;
+  let fetch: { fetchFailed?: string } = {};
+  try {
+    ref = (await resolveBase(i.repo.path, { canonical: i.repo.canonical, defaultRef })).ref;
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    fetch = { fetchFailed: error.message };
+    const remote = await matchingRemote(i.repo.path, i.repo.canonical);
+    ref =
+      remote === undefined ? `refs/heads/${defaultRef}` : `refs/remotes/${remote}/${defaultRef}`;
+    if ((await stdout(['rev-parse', '-q', '--verify', ref], worktree, [1])) === undefined) {
+      return { skipped: true, ...fetch };
+    }
+  }
+  let merged: Awaited<ReturnType<typeof mergeTargetInto>>;
+  try {
+    merged = await mergeTargetInto({ worktree, ref, author: await backstubeAuthor(i.deps) });
+  } catch (error) {
+    await abortLeftover();
+    throw targetMergeError(i.branch, ref, error);
+  }
+  if (merged.ok) return { merged: true, ...fetch };
+  if ('overwritten' in merged) return { overwritten: merged.overwritten, target: ref, ...fetch };
+  await git(['merge', '--abort'], { cwd: worktree });
+  return { conflicts: merged.conflicts, target: ref, ...fetch };
 }
