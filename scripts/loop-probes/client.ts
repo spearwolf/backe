@@ -16,6 +16,10 @@ export const ADAPTER = [
   '--package',
   '@agentclientprotocol/claude-agent-acp@0.113.0',
   '--',
+  // `npx` vererbt `npm_config_package`; ein `npx` eines MCP-Servers fände sonst sein Paket nicht.
+  'env',
+  '-u',
+  'npm_config_package',
   'claude-agent-acp',
 ];
 

@@ -1,7 +1,7 @@
 # Vorab-Prüfungen der Backstube
 
 Reproduzierbare Prüfungen nach `docs/proposals/backstube.md` §6. Die Ausgabe ist eine Tabelle
-`prüfung | ergebnis | beleg`, kein Pass/Fail; das Ergebnis steht in §3.23, §3.24 und §3.31.
+`prüfung | ergebnis | beleg`, kein Pass/Fail; das Ergebnis steht in §3.23, §3.24, §3.31 und §3.32.
 
 Voraussetzungen: Claude Code ist angemeldet, `npm` liegt auf dem `PATH`. Der Adapter
 `@agentclientprotocol/claude-agent-acp` kommt per `npm exec` in den npx-Cache, nichts wird global
@@ -16,6 +16,9 @@ node scripts/loop-probes/acp-claude.ts default \
 
 # (b) Vertrauen und Projekt-MCP-Server in einem frischen Worktree
 node scripts/loop-probes/trust.ts [modeId]
+
+# (d) Modus auto, Skills und MCP-Server des Hosts, Hook aus _meta
+node scripts/loop-probes/host-tools.ts [modeId]          # Default auto, `-` lässt den Modus des Hosts
 
 # (c) Remote Control aus einem Skript: interaktive Session in tmux `bs-ask-probe`
 node scripts/loop-probes/remote-control.ts
