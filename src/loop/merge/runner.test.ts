@@ -22,12 +22,18 @@ import {
 import { LoopConfigSchema } from '../config.ts';
 import {
   insertMergeJob,
+  insertRun,
   kvGet,
   kvSet,
   listFailures,
+  listMergeJobs,
+  type MergeJobRow,
   selectStepEvents,
   updateMergeJob,
 } from '../db/tables.ts';
+import { executeAction } from '../execute.ts';
+import { planTick } from '../plan.ts';
+import { buildSnapshot } from '../snapshot.ts';
 import { parseManifest } from '../split.ts';
 import { BUILTIN_WORKFLOWS } from '../workflows.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
@@ -60,6 +66,32 @@ const at = (point: JobPoint, fn: () => unknown) => {
     },
   };
 };
+
+/**
+ * Der Mensch setzt das Issue fort, der Planer schaut es an (Sync, Snapshot, Regeln) und stellt
+ * einen Merge-Job ein, der dann läuft. Liefert die Aktionen des Planers für das Issue und das
+ * Ergebnis des neuen Jobs.
+ */
+async function resumeAndMerge(f: MergeFixture) {
+  await resumeIssue(await f.b.context(), f.id);
+  await f.refresh();
+  f.order('issue', f.id);
+  const d = f.deps();
+  const snapshot = await buildSnapshot(d, d.tick);
+  const actions = planTick(snapshot, { now: d.now(), cfg: d.cfg, workflows: d.workflows }).filter(
+    (a) => 'issue' in a && a.issue === f.id,
+  );
+  const enqueue = actions.find((a) => a.kind === 'enqueue_merge');
+  if (enqueue !== undefined) await executeAction(enqueue, d);
+  const job = listMergeJobs(f.db, { issues: [f.id] })
+    .sort((x, y) => x.id - y.id)
+    .at(-1) as MergeJobRow;
+  const out =
+    enqueue === undefined
+      ? undefined
+      : await runMergeJob(job, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
+  return { kinds: actions.map((a) => a.kind), job, out };
+}
 
 const hasBranch = async (f: MergeFixture, branch: string) =>
   (await f.git(f.clone, 'branch', '--list', branch)) !== '';
@@ -963,20 +995,93 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
         expect(await f.read(f.id)).toMatchObject({ state: 'todo' });
       });
 
-      test('all parts done: the hold wins over done and resume lands in the waiting state', async () => {
+      test('all parts done: only link and merge comment, resume merges again and closes', async () => {
         const f = await setup(
           { state: 'in_progress', files: { 'docs/spec.md': 'built\n' } },
-          async (g) => void (await doneParts(g)),
+          async (g) => {
+            await doneParts(g);
+            // Die `close`-Session war der jüngste Run: Ein erneuter Merge ist ein Doku-Job.
+            insertRun(g.db, {
+              issue_id: g.id,
+              phase: 'close',
+              slot: 'bs-w1',
+              harness: 'fake',
+              cwd: '/x',
+              handle: null,
+              status: 'done',
+              started_at: '2026-01-01T00:00:00.000Z',
+              heartbeat_at: '2026-01-01T00:00:00.000Z',
+            });
+          },
         );
 
         expect(await runHeld(f)).toMatchObject({ status: 'merged' });
 
-        const issue = await f.read(f.id);
-        expectHeldWaiting(issue);
-        expect(issue.repos).toEqual([`webapp@${await tipOf(f)}`]);
-        await resumeIssue(await f.b.context(), f.id);
+        const tip = await tipOf(f);
+        const held = await f.read(f.id);
+        expect(held).toMatchObject({ state: 'on_hold', paused_from: 'in_progress' });
+        expect(held.props).toMatchObject({ 'backstube.phase': 'merge' });
+        expect(held.repos).toEqual([`webapp@${tip}`]);
+        expect(await bodies(f)).toEqual([mergedComment({ sha: tip, target: 'main', verify: 1 })]);
+        expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+        expect(existsSync(f.worktree)).toBe(true);
+
+        const { kinds, job, out } = await resumeAndMerge(f);
+
+        expect(kinds).toEqual(['enqueue_merge']);
+        expect(job.kind).toBe('docs');
+        expect(out).toMatchObject({ status: 'merged' });
         await f.refresh();
-        expect(await f.read(f.id)).toMatchObject({ state: 'todo' });
+        const closed = await f.read(f.id);
+        expect(closed.state).toBe('done');
+        expect(closed.props?.['backstube.phase']).toBeUndefined();
+        expect((await bodies(f)).some((body) => body.includes('Part one'))).toBe(true);
+        expect(await hasBranch(f, `backstube/${f.id}`)).toBe(false);
+      });
+
+      test('a human block with all parts done is kept like a hold', async () => {
+        const f = await setup(
+          { state: 'in_progress', files: { 'docs/spec.md': 'built\n' } },
+          async (g) => void (await doneParts(g)),
+        );
+        const blocker = await f.issue({ title: 'Blocker' });
+        await f.refresh();
+
+        const out = await run(
+          f,
+          at('finishing', async () => {
+            await moveIssue(await f.b.context(), f.id, { to: 'blocked', blockedBy: [blocker] });
+            await f.refresh();
+          }),
+        );
+
+        expect(out).toMatchObject({ status: 'merged' });
+        expect(await f.read(f.id)).toMatchObject({
+          state: 'blocked',
+          paused_from: 'in_progress',
+          blocked_by: [blocker],
+        });
+      });
+
+      test('a human block without parts is kept as a block in the waiting state', async () => {
+        const f = await setup({ files: { 'docs/spec.md': 'built\n' } });
+        const blocker = await f.issue({ title: 'Blocker' });
+        await f.refresh();
+
+        const out = await run(
+          f,
+          at('finishing', async () => {
+            await moveIssue(await f.b.context(), f.id, { to: 'blocked', blockedBy: [blocker] });
+            await f.refresh();
+          }),
+        );
+
+        expect(out).toMatchObject({ status: 'merged' });
+        expect(await f.read(f.id)).toMatchObject({
+          state: 'blocked',
+          paused_from: 'todo',
+          blocked_by: [blocker],
+        });
       });
 
       test('a stopped part: the hold stays with the hold reason', async () => {
@@ -1000,7 +1105,7 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
   test.each([false, true])(
     'an issue job whose issue the human holds after publishing records the merge and keeps the hold (strict %s)',
     async (strictMode) => {
-      const f = await mergeFixture();
+      const f = await mergeFixture({ assignee: 'bs-w1' });
       if (strictMode) await strict(f);
 
       const out = await run(
@@ -1018,8 +1123,35 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
       expect(issue.repos).toEqual([`webapp@${tip}`]);
       expect(await bodies(f)).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
       expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+
+      // Fortgesetzt findet ein neuer Merge-Job den Commit im Ziel und schließt ab.
+      const again = await resumeAndMerge(f);
+      expect(again.kinds).toEqual(['enqueue_merge']);
+      expect(again.out).toEqual({ status: 'merged', newSha: tip });
+      await f.refresh();
+      expect(await f.read(f.id)).toMatchObject({ state: 'done' });
+      expect(await tipOf(f)).toBe(tip);
     },
   );
+
+  test('an issue job whose issue the human blocks after publishing records the merge only', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    const blocker = await f.issue({ title: 'Blocker' });
+    await f.refresh();
+    await strict(f);
+
+    await run(
+      f,
+      at('published', async () => {
+        await moveIssue(await f.b.context(), f.id, { to: 'blocked', blockedBy: [blocker] });
+        await f.refresh();
+      }),
+    );
+
+    const issue = await f.read(f.id);
+    expect(issue).toMatchObject({ state: 'blocked', blocked_by: [blocker] });
+    expect(issue.repos).toEqual([`webapp@${await tipOf(f)}`]);
+  });
 
   test('a parent with an open sub-issue added by hand completes its own docs job and waits on it', async () => {
     const f = await docsFixture({ files: { 'docs/spec.md': 'built\n' } });

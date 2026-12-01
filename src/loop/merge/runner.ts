@@ -86,6 +86,7 @@ import {
   attachedManifest,
   awaitPartsOps,
   hasManifest,
+  isHeldByHuman,
   type Manifest,
   maxRank,
   splitGateKey,
@@ -731,7 +732,7 @@ async function finish(r: Run, sha: string, verify: number | undefined): Promise<
             mergedComment({ sha, target: r.target, ...verified }),
           );
           // Ein angehaltenes Issue behält Worktree und Branch für den Wiedereinstieg.
-          cleanup = issue.state !== 'on_hold';
+          cleanup = !isHeldByHuman(issue);
           return ops;
         }
         const ops = reopenOps(issue, revertedComment({ sha, target: r.target, ...verified }));
@@ -793,8 +794,8 @@ async function finishDocs(
     'backe.batch',
     async () => {
       await writeBackstube(deps, (snapshot) => {
-        const ops = docsOps(r, snapshot, manifest, sha, verify);
-        cleanup = ops.length > 0 || docsFinished(issueIn(snapshot, r.id));
+        const { ops, keep } = docsOps(r, snapshot, manifest, sha, verify);
+        cleanup = !keep && (ops.length > 0 || docsFinished(issueIn(snapshot, r.id)));
         return ops;
       });
       return sha === undefined ? { docs: 'without_commit' } : { merged: sha };
@@ -825,16 +826,19 @@ function leftOf(issue: Issue): string {
   return issue.state === 'done' ? 'done' : (backstubeView(issue).phase ?? issue.state);
 }
 
-/** Der Abschluss-Batch eines Doku-Jobs aus dem frischen Stand (`finishDocs`). */
+/**
+ * Der Abschluss-Batch eines Doku-Jobs aus dem frischen Stand (`finishDocs`); `keep` lässt Worktree
+ * und Branch stehen, weil das Issue in Phase `merge` bleibt.
+ */
 function docsOps(
   r: Run,
   snapshot: BacklogSnapshot,
   manifest: Manifest | undefined,
   sha: string | undefined,
   verify: number | undefined,
-): Operation[] {
+): { ops: Operation[]; keep?: true } {
   const issue = issueIn(snapshot, r.id);
-  if (!docsFinishDue(issue)) return [];
+  if (!docsFinishDue(issue)) return { ops: [] };
   const strict = snapshot.config.workflow.strict;
   const verified = verify === undefined ? {} : { verify };
   const comment: Operation[] =
@@ -851,10 +855,12 @@ function docsOps(
     // Erst nach dem Lesen angehängt: Der nächste Versuch liest es.
     if (manifest === undefined) throw new Error(`${r.id}: split.json appeared during the finish`);
     const rankAfter = maxRank(snapshot.issues.values());
-    return [
-      ...comment,
-      ...splitOps(issue, manifest, { ...(sha === undefined ? {} : { sha }), rankAfter, strict }),
-    ];
+    return {
+      ops: [
+        ...comment,
+        ...splitOps(issue, manifest, { ...(sha === undefined ? {} : { sha }), rankAfter, strict }),
+      ],
+    };
   }
   const link: Operation[] =
     sha === undefined ? [] : [{ op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha }];
@@ -862,18 +868,22 @@ function docsOps(
   // mit gemergter Spec, aber ungebauten Plänen auf `done` (§2.5.5, Punkt 5).
   const parts = childrenIn(snapshot, r.id);
   if (parts.length === 0) {
-    return [...link, ...comment, ...holdWaitingOps(issue, strict, docsWithoutPartsText(sha))];
+    return {
+      ops: [...link, ...comment, ...holdWaitingOps(issue, strict, docsWithoutPartsText(sha))],
+    };
   }
   // Offene Teile (etwa während der `close`-Session wieder geöffnet): Das Issue ist nicht bereit,
   // es wartet wie nach dem Split auf `close`, und Regel 2.6 schließt es ab, sobald sie erledigt sind.
   const open = parts.filter((p) => !isSettled(p.state)).map((p) => p.id);
   if (open.length > 0) {
-    return [
-      ...link,
-      ...comment,
-      ...awaitPartsOps(issue, strict),
-      { op: 'comment.add', id: r.id, body: docsOpenPartsText(open.sort()) },
-    ];
+    return {
+      ops: [
+        ...link,
+        ...comment,
+        ...awaitPartsOps(issue, strict),
+        { op: 'comment.add', id: r.id, body: docsOpenPartsText(open.sort()) },
+      ],
+    };
   }
   // Ein Teil `cancelled` oder `rejected`: nicht stillschweigend `done`, wie Regel 2.6 (§2.5.5,
   // Punkt 5); der Mensch entscheidet.
@@ -881,12 +891,15 @@ function docsOps(
   if (blocker !== undefined && 'stopped' in blocker) {
     const { stopped } = blocker;
     const reason = closePartStoppedText(stopped.id, stopped.state);
-    return [...link, ...comment, ...holdWaitingOps(issue, strict, reason)];
+    return { ops: [...link, ...comment, ...holdWaitingOps(issue, strict, reason)] };
   }
-  // Der Mensch hat das Issue angehalten: Sein Hold gewinnt gegen `done`. Es wartet angehalten wie
-  // nach dem Split, und Regel 2.6 schließt es nach einem `resume` mit dem Kommentar der Teile ab.
-  if (issue.state === 'on_hold') return [...link, ...comment, ...awaitPartsOps(issue, strict)];
-  return [...link, ...comment, ...closeOps(issue, closeParts(snapshot, r.id), strict)];
+  // Der Mensch hat das Issue angehalten oder blockiert: Sein Stand gewinnt gegen `done`. Dieser Fall
+  // ist nur nach einer `close`-Runde erreichbar; der Batch hält Link und Merge-Kommentar fest und
+  // lässt Phase `merge`, Worktree und Branch stehen. Nach einem `resume` stellt Regel 3.1 wieder
+  // einen Doku-Job ein, der den Commit im Ziel findet und mit `closeOps` abschließt; der Wartezustand
+  // stellte dagegen eine zweite `close`-Session auf einem schon abgeräumten Branch ein (Regel 2.6).
+  if (isHeldByHuman(issue)) return { ops: [...link, ...comment], keep: true };
+  return { ops: [...link, ...comment, ...closeOps(issue, closeParts(snapshot, r.id), strict)] };
 }
 
 /**
@@ -898,9 +911,9 @@ function docsOps(
  */
 function holdWaitingOps(issue: Issue, strict: boolean, reason: string): Operation[] {
   return [
-    // Steht das Issue schon auf `on_hold`, hält `awaitPartsOps` es wieder an.
+    // Steht das Issue schon auf `on_hold` oder `blocked`, versetzt `awaitPartsOps` es wieder dorthin.
     ...awaitPartsOps(issue, strict),
-    ...(issue.state === 'on_hold'
+    ...(isHeldByHuman(issue)
       ? []
       : [{ op: 'issue.move', id: issue.id, from: 'todo', to: 'on_hold' } as const]),
     { op: 'comment.add', id: issue.id, body: reason },
@@ -927,8 +940,7 @@ function docsFinishDue(issue: Issue): boolean {
 function docsFinished(issue: Issue): boolean {
   if (issue.state === 'done') return true;
   const view = backstubeView(issue);
-  const waiting =
-    issue.state === 'todo' || (issue.state === 'on_hold' && issue.paused_from === 'todo');
+  const waiting = issue.state === 'todo' || (isHeldByHuman(issue) && issue.paused_from === 'todo');
   return waiting && view.phase === 'close' && view.status === 'done' && !hasManifest(issue);
 }
 
@@ -948,10 +960,11 @@ function mergedOps(r: Run, issue: Issue, sha: string, comment: string): Operatio
     { op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha },
     { op: 'comment.add', id: r.id, body: comment },
   ];
-  // Der Mensch hat das Issue nach dem Veröffentlichen angehalten: Sein Hold gewinnt gegen `done`
-  // (im strikten Modus wäre der Move auch kein erlaubter Übergang). Der Batch hält nur Link und
-  // Kommentar fest; Phase und Status bleiben, ein `resume` findet den Commit im Ziel.
-  if (issue.state === 'on_hold') return record;
+  // Der Mensch hat das Issue nach dem Veröffentlichen angehalten oder blockiert: Sein Stand gewinnt
+  // gegen `done` (im strikten Modus wäre der Move auch kein erlaubter Übergang). Der Batch hält nur
+  // Link und Kommentar fest; Phase und Status bleiben. Nach einem `resume` stellt Regel 3.1 einen
+  // neuen Merge-Job ein, der den Commit im Ziel findet und mit diesem Batch abschließt.
+  if (isHeldByHuman(issue)) return record;
   return [
     ...record,
     ...editProps(issue, { 'backstube.status': null }),

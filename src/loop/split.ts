@@ -256,15 +256,27 @@ function movesTo(id: string, from: State, to: State, strict: boolean): Operation
 }
 
 /**
+ * Hat der Mensch das Issue angehalten (`on_hold`) oder blockiert (`blocked`)? Dann gewinnt sein
+ * Stand gegen jeden Abschluss-Batch der Backstube.
+ */
+export function isHeldByHuman(issue: Issue): boolean {
+  return issue.state === 'on_hold' || issue.state === 'blocked';
+}
+
+/**
  * Das Issue wartet auf seine Teile (`backstube.md §2.5.5`, Schritt 3 und »Warum `todo` ohne
  * Assignee«): Assignee entfernt, `todo`, `backstube.phase: close`, `backstube.status: done`. Sind
  * alle Teile erledigt, schließt Regel 2.6 es ab. Im strikten Modus geht der Move über die Nachbarn,
  * nach einer `integrate`-Runde also von `review` über `in_progress`. Hat der Mensch das Issue
- * angehalten (`on_hold`), gewinnt sein Hold: Der Batch verlässt ihn über `paused_from` (im strikten
- * Modus darüber hinweg bis `todo`) und hält das Issue danach wieder an, sodass ein `resume` in den
- * Wartezustand führt statt in die Phase vor dem Abschluss.
+ * angehalten oder blockiert (`isHeldByHuman`), gewinnt sein Stand: Der Batch verlässt ihn über
+ * `paused_from` (im strikten Modus darüber hinweg bis `todo`) und versetzt das Issue danach wieder
+ * in denselben Stand, sodass ein `resume` in den Wartezustand führt statt in die Phase vor dem
+ * Abschluss. Fehlt im strikten Modus `paused_from`, gibt es keinen erlaubten Weg: Dann bleibt das
+ * Issue unberührt, und der Batch schreibt weder Moves noch Properties.
  */
 export function awaitPartsOps(issue: Issue, strict: boolean): Operation[] {
+  const held = isHeldByHuman(issue);
+  if (held && strict && issue.paused_from === undefined) return [];
   const ops: Operation[] = [];
   if (issue.assignee !== undefined) {
     ops.push({
@@ -273,27 +285,36 @@ export function awaitPartsOps(issue: Issue, strict: boolean): Operation[] {
       set: { assignee: { from: issue.assignee, to: null } },
     });
   }
-  const held = issue.state === 'on_hold';
   if (held) ops.push(...leaveHoldOps(issue, strict));
   else if (issue.state !== 'todo') ops.push(...movesTo(issue.id, issue.state, 'todo', strict));
   const done: Props = { 'backstube.phase': 'close', 'backstube.status': 'done' };
   ops.push(...editProps(issue, done));
-  if (held) ops.push({ op: 'issue.move', id: issue.id, from: 'todo', to: 'on_hold' });
+  if (held) {
+    ops.push({
+      op: 'issue.move',
+      id: issue.id,
+      from: 'todo',
+      to: issue.state,
+      ...(issue.state === 'blocked' && issue.blocked_by !== undefined
+        ? { blocked_by: issue.blocked_by }
+        : {}),
+    });
+  }
   return ops;
 }
 
 /**
- * Von `on_hold` nach `todo`. Im strikten Modus erlaubt der Move aus dem Hold nur `paused_from` und
- * dessen Nachbarn (`planTransition`); der Weg geht deshalb erst nach `paused_from`, dann Schritt
- * für Schritt weiter (`movesTo`).
+ * Aus `on_hold` oder `blocked` nach `todo`. Im strikten Modus erlaubt der Move aus dem Hold nur
+ * `paused_from` und dessen Nachbarn (`planTransition`); der Weg geht deshalb erst nach
+ * `paused_from`, dann Schritt für Schritt weiter (`movesTo`).
  */
 function leaveHoldOps(issue: Issue, strict: boolean): Operation[] {
   const anchor = issue.paused_from;
   if (!strict || anchor === undefined || anchor === 'todo') {
-    return [{ op: 'issue.move', id: issue.id, from: 'on_hold', to: 'todo' }];
+    return [{ op: 'issue.move', id: issue.id, from: issue.state, to: 'todo' }];
   }
   return [
-    { op: 'issue.move', id: issue.id, from: 'on_hold', to: anchor },
+    { op: 'issue.move', id: issue.id, from: issue.state, to: anchor },
     ...movesTo(issue.id, anchor, 'todo', true),
   ];
 }

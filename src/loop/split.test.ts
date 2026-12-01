@@ -12,6 +12,7 @@ import { openSnapshot } from '../services/read.ts';
 import { executeWrite } from '../services/write.ts';
 import { splitComment } from './backlog-texts.ts';
 import {
+  awaitPartsOps,
   type Manifest,
   parseManifest,
   plansInBranch,
@@ -290,5 +291,33 @@ describe('splitApprovalOf', () => {
     [decision('rejected'), 'cancel'],
   ] as const)('%o → %s', (d, expected) => {
     expect(splitApprovalOf(d)).toBe(expected);
+  });
+});
+
+describe('awaitPartsOps with a human hold', () => {
+  const held = (extra: Partial<Issue> = {}): Issue =>
+    ({
+      id: 'bk-held1',
+      title: 'Held',
+      state: 'on_hold',
+      creator: 'human',
+      created: '2026-01-01T00:00:00Z',
+      ...extra,
+    }) as Issue;
+
+  test('in strict mode without paused_from there is no allowed way: no moves, no props', () => {
+    expect(awaitPartsOps(held(), true)).toEqual([]);
+  });
+
+  test('in strict mode it leaves via paused_from and the neighbours and holds again', () => {
+    const moves = awaitPartsOps(held({ paused_from: 'review' }), true)
+      .filter((op) => op.op === 'issue.move')
+      .map((op) => (op.op === 'issue.move' ? `${op.from}>${op.to}` : ''));
+    expect(moves).toEqual([
+      'on_hold>review',
+      'review>in_progress',
+      'in_progress>todo',
+      'todo>on_hold',
+    ]);
   });
 });
