@@ -3795,7 +3795,7 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     expect((await mf.read(mf.id)).state).toBe('done');
   });
 
-  test('a docs job without sub-issues: phase plan and resume let a slot claim it and start plan despite the leftover status done', async () => {
+  test('a docs job without sub-issues: phase plan and resume start plan despite the leftover status done, and its plan set is split', async () => {
     await docsMerge();
     await runJob();
     expectHeldWaiting(await mf.read(mf.id));
@@ -3816,6 +3816,37 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     // ohne einen Fehlversuch zu buchen.
     expect(backstubeView(started)).toMatchObject({ phase: 'plan', status: 'running', attempts: 0 });
     expect(listMergeJobs(mf.db, { issues: [mf.id] })).toHaveLength(1);
+
+    // Die `plan`-Session schreibt einen Plansatz: Pläne im Branch, `split.json`, weiter auf `build`.
+    await f.runtime.settle();
+    const cwd = f.runtime.spawned[0]?.cwd as string;
+    for (const key of ['p1', 'p2']) {
+      await mkdir(join(cwd, 'docs/plans'), { recursive: true });
+      await writeFile(join(cwd, `docs/plans/${key}.md`), `${key}\n`);
+    }
+    await mf.git(cwd, 'add', '-A');
+    await mf.git(cwd, 'commit', '-q', '-m', 'plans');
+    const slot = await mf.as('bs-w1');
+    const manifest = {
+      source: 'plans',
+      parts: ['p1', 'p2'].map((key) => ({ key, title: key, plan: `docs/plans/${key}.md` })),
+    };
+    await addAttachment(slot, mf.id, {
+      name: 'split.json',
+      source: { kind: 'json', text: JSON.stringify(manifest) },
+    });
+    await editIssue(slot, mf.id, { props: ['backstube.phase=build', 'backstube.status=done'] });
+    await syncNow(slot, noSpawn);
+
+    const ended = mf.deps();
+    const closeRun = forIssue(await planOf(ended), mf.id);
+    expect(closeRun).toMatchObject([{ rule: '2.2', kind: 'close_run', runStatus: 'done' }]);
+    await runAll(closeRun, ended);
+
+    // Der gemergte Doku-Job der Vorrunde hält den Split nicht auf: Regel 3.1 teilt, statt zu bauen.
+    expect(forIssue(await planOf(mf.deps()), mf.id)).toMatchObject([
+      { rule: '3.1', kind: 'split', workflow: 'superpowers' },
+    ]);
   });
 
   test('a docs job after close with a cancelled part holds from the waiting state; resumed, Rule 2.6 holds until the part is reopened', async () => {

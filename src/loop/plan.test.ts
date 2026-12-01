@@ -963,7 +963,7 @@ describe('3.1 continue', () => {
       { workflow: 'superpowers', status: 'done', phase: 'review' },
       { ...manifest, state: 'review' },
     );
-    for (const status of ['conflict', 'verify_failed', 'merged'] as const) {
+    for (const status of ['conflict', 'verify_failed'] as const) {
       const jobs = [mergeJob(1, A, 'merged'), mergeJob(2, A, status, { kind: 'docs' })];
       expect(forIssue(plan(snapshot({ issues: [i], mergeJobs: jobs })), A)).toMatchObject([
         {
@@ -977,6 +977,11 @@ describe('3.1 continue', () => {
     // Ein älterer Doku-Job zählt nicht: Der jüngste Job entscheidet.
     const older = [mergeJob(1, A, 'merged', { kind: 'docs' }), mergeJob(2, A, 'merged')];
     expect(kinds(forIssue(plan(snapshot({ issues: [i], mergeJobs: older })), A))).toEqual([
+      'split',
+    ]);
+    // Ein gemergter Doku-Job hat seinen Abschluss-Batch geschrieben: Ein neuer Plansatz teilt.
+    const merged = [mergeJob(1, A, 'merged', { kind: 'docs' })];
+    expect(kinds(forIssue(plan(snapshot({ issues: [i], mergeJobs: merged })), A))).toEqual([
       'split',
     ]);
   });

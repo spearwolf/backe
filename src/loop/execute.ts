@@ -108,14 +108,7 @@ import {
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
-import {
-  awaitPartsOps,
-  hasManifest,
-  inDocsLoop,
-  latestMergeJob,
-  runSplit,
-  SPLIT_FILE,
-} from './split.ts';
+import { awaitPartsOps, hasManifest, inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -545,8 +538,8 @@ async function resume(
 
 /**
  * Gehört der Merge zur `close`-Runde (`backstube.md §2.5.5`, Schritt 2)? Ja, wenn der jüngste
- * Merge-Job des Issues ein Doku-Job ist, der nicht gemergt hat (der Weg über `integrate` und das
- * Review zurück in die Merge-Phase), oder wenn der jüngste Run außerhalb von `integrate` ein
+ * Merge-Job des Issues ein Doku-Job ist, der nicht gemergt hat (`inDocsLoop`: der Weg über
+ * `integrate` und das Review zurück in die Merge-Phase), oder wenn der jüngste Run außerhalb von `integrate` ein
  * `close`-Run ist (der erste Doku-Versuch). Nach einem Reopen trifft keins zu: Der Doku-Job der
  * Vorrunde steht auf `merged`, und die neue Arbeit ist jünger als der alte `close`-Run.
  */
@@ -555,8 +548,7 @@ function inCloseRound(
   jobs: readonly MergeJobRow[],
   issue: string,
 ): boolean {
-  const latest = latestMergeJob(jobs, issue);
-  if (latest?.kind === 'docs' && latest.status !== 'merged') return true;
+  if (inDocsLoop(jobs, issue)) return true;
   for (let i = runs.length - 1; i >= 0; i--) {
     const phase = runs[i]?.phase;
     if (phase !== INTEGRATE_PHASE.name) return phase === CLOSE_PHASE.name;
