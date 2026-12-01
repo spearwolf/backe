@@ -695,7 +695,18 @@ describe('findHarness', () => {
     expect(await findHarness(env, [{ command: ['nope'] }])).toBeUndefined();
     expect(HARNESS_CANDIDATES).toEqual([
       {
-        command: ['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0'],
+        command: [
+          'npx',
+          '--yes',
+          '--package',
+          '@agentclientprotocol/claude-agent-acp@0.113.0',
+          '--',
+          'env',
+          '-u',
+          'npm_config_package',
+          'claude-agent-acp',
+        ],
+        supersedes: [['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0']],
         sessionMeta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
         skillsDir: '~/.claude/skills',
       },

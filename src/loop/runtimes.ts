@@ -44,7 +44,7 @@ export function acpDeps(input: LoopRuntimesInput): AcpDeps {
 }
 
 /**
- * Nur `acp` wird gebaut, und nur, wenn ein Harness es nutzt; `remote-control` fehlt bis Modul 5.
+ * Nur `acp` wird gebaut, und nur, wenn ein Harness es nutzt; `remote-control` fehlt bis zu den Rückfrage-Sessions (`backstube.md §4.2`).
  */
 export function loopRuntimes(input: LoopRuntimesInput): Runtimes {
   const usesAcp = Object.values(input.cfg.harnesses).some((h) => h.runtime === 'acp');

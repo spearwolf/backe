@@ -720,6 +720,55 @@ describe('loop.session_meta', () => {
   });
 });
 
+describe('loop.command', () => {
+  const [candidate] = HARNESS_CANDIDATES as [(typeof HARNESS_CANDIDATES)[number]];
+  const current = [...candidate.command];
+  const old = [...(candidate.supersedes?.[0] ?? [])];
+  const harness = (command: string[]) => ({
+    harnesses: {
+      'claude-acp': {
+        runtime: 'acp',
+        command,
+        skills_dir: skillsDir(),
+        session_meta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
+      },
+    },
+  });
+  const fix = (confirm: (message: string) => Promise<boolean>) =>
+    b
+      .context()
+      .then((c) => runLoopDoctor({ ctx: c, homes: b.homes, env: env(), fix: true, confirm }));
+
+  test('a superseded adapter command warns, names npm_config_package and the fix', async () => {
+    expect(old.length).toBeGreaterThan(0);
+    await writeConfig(harness(old));
+    const c = await one('loop.command.claude-acp');
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('npm_config_package');
+    expect(c.hint).toContain('backe loop doctor --fix');
+    // session_meta erkennt das alte Kommando weiter als den Adapter von Claude Code.
+    expect((await one('loop.session_meta.claude-acp')).status).toBe('ok');
+  });
+
+  test('the current command gets no command check', async () => {
+    await writeConfig(harness(current));
+    expect(byId(await run(), 'loop.command.claude-acp')).toEqual([]);
+  });
+
+  test('--fix replaces the command after confirmation, declined it stays', async () => {
+    await writeConfig(harness(old));
+    const before = await readFile(configFile(), 'utf8');
+    expect(byId(await fix(async () => false), 'loop.command.claude-acp')[0]?.status).toBe('warn');
+    expect(await readFile(configFile(), 'utf8')).toBe(before);
+
+    const confirm = vi.fn(async (_message: string) => true);
+    expect(byId(await fix(confirm), 'loop.command.claude-acp')[0]?.status).toBe('ok');
+    const stored = JSON.parse(await readFile(configFile(), 'utf8'));
+    expect(stored.harnesses['claude-acp'].command).toEqual(current);
+    expect(byId(await run(), 'loop.command.claude-acp')).toEqual([]);
+  });
+});
+
 describe('--fix', () => {
   const [skill] = LOOP_SKILLS as [string];
   const fix = (confirm?: (message: string) => Promise<boolean>) =>

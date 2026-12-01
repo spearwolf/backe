@@ -27,7 +27,7 @@ import { targetCheckedOut } from './merge/git.ts';
 import { mergeWorktreePath, resetMergeWorktree } from './merge/worktree.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
-import { HARNESS_CANDIDATES, loopRoles } from './setup.ts';
+import { HARNESS_CANDIDATES, type HarnessCandidate, loopRoles } from './setup.ts';
 import { LOOP_SKILLS, offerSkills, skillsDirPath } from './skills.ts';
 import { matchingRemote, registeredWorktrees, resolveBase } from './worktree.ts';
 
@@ -208,6 +208,41 @@ function dig(value: unknown, path: readonly string[]): unknown {
   return at;
 }
 
+/** Ob `command` das Kommando des Kandidaten oder eine seiner früheren Fassungen ist. */
+const knownCommand = (c: HarnessCandidate, command: readonly string[]): boolean =>
+  [c.command, ...(c.supersedes ?? [])].some((known) => sameValue([...known], [...command]));
+
+/**
+ * `loop.command.<harness>` für Harnesses mit einer früheren Fassung eines bekannten Kommandos: Der
+ * ACP-Adapter von Claude Code direkt über `npx` vererbt `npm_config_package` an jeden MCP-Server
+ * der Session, und ein `npx` darin findet sein Paket nicht (`backstube.md §3.23`). Mit `confirm`
+ * (`--fix`) ersetzt der Check das Kommando nach Bestätigung. Aktuelle Kommandos prüft er nicht.
+ */
+async function checkCommand(
+  file: string,
+  cfg: LoopConfig,
+  confirm: LoopDoctorInput['confirm'],
+): Promise<DoctorCheck[]> {
+  const out: DoctorCheck[] = [];
+  for (const [name, harness] of Object.entries(cfg.harnesses)) {
+    const known = HARNESS_CANDIDATES.find((c) =>
+      (c.supersedes ?? []).some((old) => sameValue([...old], [...harness.command])),
+    );
+    if (known === undefined) continue;
+    const id = `loop.command.${name}`;
+    const key = `harnesses.${name}.command`;
+    if (confirm !== undefined && (await confirm(m.commandConfirm(key)))) {
+      await updateLoopConfig(file, [
+        { path: ['harnesses', name, 'command'], value: [...known.command] },
+      ]);
+      out.push(check(id, 'ok', m.commandFixed(key)));
+      continue;
+    }
+    out.push(check(id, 'warn', m.commandSuperseded(key), m.commandHint(key)));
+  }
+  return out;
+}
+
 /**
  * `loop.session_meta.<harness>` für Harnesses mit dem Kommando eines bekannten Kandidaten, der
  * `session_meta` mitbringt (der ACP-Adapter von Claude Code): Fehlt darin
@@ -223,7 +258,7 @@ async function checkSessionMeta(
   const out: DoctorCheck[] = [];
   for (const [name, harness] of Object.entries(cfg.harnesses)) {
     const known = HARNESS_CANDIDATES.find(
-      (c) => c.sessionMeta !== undefined && sameValue([...c.command], harness.command),
+      (c) => c.sessionMeta !== undefined && knownCommand(c, harness.command),
     );
     if (known === undefined) continue;
     const id = `loop.session_meta.${name}`;
@@ -605,6 +640,7 @@ export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck
   checks.push(checkDb(paths.stateDb));
   if (cfg !== undefined) {
     checks.push(...(await checkHarnesses(env, cfg)));
+    checks.push(...(await checkCommand(paths.config, cfg, fix ? input.confirm : undefined)));
     checks.push(...(await checkSessionMeta(paths.config, cfg, fix ? input.confirm : undefined)));
     checks.push(...(await checkSkills(homes, cfg, fix ? input.confirm : undefined)));
     for (const name of Object.keys(cfg.repos))

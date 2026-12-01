@@ -76,6 +76,13 @@ export const m = catalog({
     sessionMetaConfirm: (key: string) =>
       `Set ${key} to false so that worker sessions start without Remote Control?`,
     sessionMetaFixed: (key: string) => `${key} set to false`,
+    commandSuperseded: (key: string) =>
+      `${key} starts the Claude Code adapter directly via npx: npm_config_package reaches every MCP server of the session, and servers started with npx fail`,
+    commandHint: (key: string) =>
+      `backe loop doctor --fix, or replace ${key} with the command from backstube.md §2.3.5`,
+    commandConfirm: (key: string) =>
+      `Replace ${key} with the current adapter command so that MCP servers started with npx work?`,
+    commandFixed: (key: string) => `${key} replaced with the current adapter command`,
     harnessOk: (file: string) => file,
     harnessMissing: (bin: string) => `${bin} not found on PATH`,
     harnessMissingHint: (name: string) =>
@@ -179,6 +186,13 @@ export const m = catalog({
     sessionMetaConfirm: (key: string) =>
       `${key} auf false setzen, damit Worker-Sessions ohne Remote Control starten?`,
     sessionMetaFixed: (key: string) => `${key} auf false gesetzt`,
+    commandSuperseded: (key: string) =>
+      `${key} startet den Adapter von Claude Code direkt über npx: npm_config_package erreicht jeden MCP-Server der Session, und Server, die über npx starten, scheitern`,
+    commandHint: (key: string) =>
+      `backe loop doctor --fix, oder ${key} durch das Kommando aus backstube.md §2.3.5 ersetzen`,
+    commandConfirm: (key: string) =>
+      `${key} durch das aktuelle Adapter-Kommando ersetzen, damit MCP-Server über npx starten?`,
+    commandFixed: (key: string) => `${key} durch das aktuelle Adapter-Kommando ersetzt`,
     harnessOk: (file: string) => file,
     harnessMissing: (bin: string) => `${bin} nicht auf dem PATH`,
     harnessMissingHint: (name: string) =>

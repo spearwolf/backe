@@ -54,6 +54,8 @@ export type SetupInput = {
  */
 export type HarnessCandidate = {
   command: readonly string[];
+  /** Frühere Fassungen des Kommandos, die `backe loop doctor` erkennt und mit `--fix` ersetzt. */
+  supersedes?: readonly (readonly string[])[];
   sessionMeta?: Record<string, unknown>;
   skillsDir?: string;
 };
@@ -66,7 +68,20 @@ export type HarnessCandidate = {
  */
 export const HARNESS_CANDIDATES: readonly HarnessCandidate[] = [
   {
-    command: ['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0'],
+    // `npx` vererbt `npm_config_package` an den Adapter und damit an jeden MCP-Server der Session;
+    // ein `npx -y <paket>` darin hielte sein Paket dann für ein Kommando (`backstube.md §3.23`).
+    command: [
+      'npx',
+      '--yes',
+      '--package',
+      '@agentclientprotocol/claude-agent-acp@0.113.0',
+      '--',
+      'env',
+      '-u',
+      'npm_config_package',
+      'claude-agent-acp',
+    ],
+    supersedes: [['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0']],
     sessionMeta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
     skillsDir: '~/.claude/skills',
   },
