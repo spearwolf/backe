@@ -11,6 +11,7 @@ import { executeWrite } from '../../services/write.ts';
 import { BACKLOG_CONFIG } from '../../store/layout.ts';
 import {
   closeComment,
+  closePartStoppedText,
   docsOpenPartsText,
   docsWithoutPartsText,
   mergedComment,
@@ -727,6 +728,41 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: tip });
   });
 
+  test('in strict mode a docs job from review splits and moves the parent to todo via in_progress', async () => {
+    const f = await docsFixture({ manifest: twoPlans });
+    expect((await f.read(f.id)).state).toBe('review');
+    await strict(f);
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('todo');
+    expect(issue.assignee).toBeUndefined();
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'close', 'backstube.status': 'done' });
+    expect(await childrenOf(f)).toHaveLength(2);
+  });
+
+  test('in strict mode a parent with an open part waits on todo after its docs job from review', async () => {
+    const f = await docsFixture({ files: { 'docs/spec.md': 'built\n' } });
+    await f.issue({ title: 'Hand-made part', parent: f.id });
+    await strict(f);
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+
+    expect(await f.read(f.id)).toMatchObject({ state: 'todo' });
+  });
+
+  test('the split batch of a docs job forgets split_gate, so a later manifest asks again', async () => {
+    const f = await docsFixture({ manifest: twoPlans });
+    // Ein Abbruch zwischen dem Write der Freigabe und `kvDelete` ließ den Schlüssel stehen.
+    kvSet(f.db, `split_gate:${f.id}`, 'bck-approved');
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+
+    expect(await childrenOf(f)).toHaveLength(2);
+    expect(kvGet(f.db, `split_gate:${f.id}`)).toBeUndefined();
+  });
+
   test('a docs job after close moves the parent to done with the close comment', async () => {
     const f = await docsFixture({ state: 'in_progress', files: { 'docs/spec.md': 'built\n' } });
     const parts = await doneParts(f);
@@ -853,6 +889,25 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     const all = await bodies(f);
     expect(all).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
     expect(all).toContain(docsOpenPartsText([part]));
+  });
+
+  test('a docs job after close with a cancelled part holds the parent instead of closing it silently', async () => {
+    const f = await docsFixture({ state: 'in_progress', files: { 'docs/spec.md': 'built\n' } });
+    const [, two] = await doneParts(f);
+    const stopped = await f.issue({ title: 'Stopped part', parent: f.id });
+    await moveIssue(await f.b.context(), stopped, { to: 'cancelled' });
+    await f.refresh();
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+
+    const tip = await tipOf(f);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('on_hold');
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+    const all = await bodies(f);
+    expect(all).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
+    expect(all).toContain(closePartStoppedText(stopped, 'cancelled'));
+    expect(two).toBeDefined();
   });
 
   test('a crash after publish resumes via the trailer and creates the parts once', async () => {

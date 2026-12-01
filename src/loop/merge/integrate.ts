@@ -20,6 +20,7 @@ import { addAttachment, getAttachment } from '../../services/attachments.ts';
 import { authorOf } from '../../services/env.ts';
 import { openSnapshot } from '../../services/read.ts';
 import type { locateRepo } from '../../services/repo-local.ts';
+import { targetMergeFailedText } from '../backlog-texts.ts';
 import {
   type FailureRow,
   kvDelete,
@@ -32,7 +33,7 @@ import type { EngineDeps } from '../execute.ts';
 import { issueBranch } from '../workdirs.ts';
 import { matchingRemote, resolveBase } from '../worktree.ts';
 import { buildFeedback, type FeedbackObject, filesFromOutput } from './feedback.ts';
-import { issuesSince, mergeTargetInto, pendingMerge } from './git.ts';
+import { BacklogLineError, issuesSince, mergeTargetInto, pendingMerge } from './git.ts';
 import { m } from './integrate.messages.ts';
 import { mergeWorktreePath } from './worktree.ts';
 
@@ -99,6 +100,22 @@ async function verifyLog(deps: EngineDeps, issue: string, name: string | null): 
 }
 
 /**
+ * Ein unerwarteter Fehler beim Merge des Ziel-Branches in den Issue-Branch: die Meldung aus dem
+ * Katalog, fürs Backlog eine feste englische Zeile (`BacklogLineError`), deren Grund die
+ * Backlog-Zeile der Ursache ist, sofern sie eine trägt.
+ */
+function targetMergeError(branch: string, ref: string, cause: unknown): BacklogLineError {
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  const line = cause instanceof BacklogLineError ? cause.backlogLine : firstLine(reason);
+  return new BacklogLineError(
+    m.mergeFailed(branch, ref, reason),
+    targetMergeFailedText(branch, ref, line),
+  );
+}
+
+const firstLine = (text: string): string => text.split('\n').find((l) => l.trim() !== '') ?? text;
+
+/**
  * Merged den frisch geholten Ziel-Branch in den Worktree des Issues, baut das Feedback-Objekt und
  * hängt es an (`backstube.md §2.6.4`, §2.7.1). Der Abzweigpunkt für `since` ist der gemeinsame
  * Vorfahr von Issue-Branch und Ziel vor dem Merge. Stehen im Worktree Dateien, die der Merge
@@ -128,8 +145,7 @@ export async function syncIntegrate(
     try {
       merged = await mergeTargetInto({ worktree, ref: base.ref, author });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new BackeError('unexpected', m.mergeFailed(issueBranch(id), base.ref, reason));
+      throw targetMergeError(issueBranch(id), base.ref, error);
     }
     if ('overwritten' in merged) {
       // Nichts gemerged: Die Spitze vor dem Sync bleibt die der früheren Runde.
@@ -242,8 +258,7 @@ export async function mergeFreshBase(i: {
     merged = await mergeTargetInto({ worktree, ref, author: await backstubeAuthor(i.deps) });
   } catch (error) {
     await abortLeftover();
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new BackeError('unexpected', m.mergeFailed(i.branch, ref, reason));
+    throw targetMergeError(i.branch, ref, error);
   }
   if (merged.ok) return { merged: true, ...fetch };
   if ('overwritten' in merged) return { overwritten: merged.overwritten, target: ref, ...fetch };

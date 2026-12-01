@@ -21,6 +21,7 @@ import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action, Expect } from './actions.ts';
 import {
+  closePartStoppedText,
   escalationBody,
   escalationComment,
   escalationTitle,
@@ -45,7 +46,7 @@ import {
   writeProps,
 } from './backlog-writes.ts';
 import { planGateActive } from './choices.ts';
-import { childrenIn, closeOps, closeParts } from './close-batch.ts';
+import { closeBlocker, closeOps, closeParts } from './close-batch.ts';
 import type { WorkflowDef } from './config.ts';
 import {
   getRun,
@@ -104,10 +105,11 @@ import {
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
-import { hasManifest, inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
+import { awaitPartsOps, hasManifest, inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
+  CLOSE_PHASE,
   type Hold,
   type HoldReason,
   INTEGRATE_PHASE,
@@ -539,9 +541,11 @@ async function enqueueMerge(
   const issue = await readIssue(deps, id);
   const ref = mainRepoRef(issue);
   if (ref === undefined) return hold(deps, a, mergeWithoutRepoText());
-  // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split oder nach `close`.
-  const { snapshot } = await openSnapshot(await deps.as('backstube'));
-  const docs = hasManifest(issue) || childrenIn(snapshot, id).length > 0;
+  // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split (`split.json`) oder nach einer
+  // `close`-Session. Sub-Issues allein machen keinen: Ein gewöhnliches Issue mit einem von Hand
+  // angelegten Kind ist ein Issue-Job, und `backstube.merge: manual` hält ihn an.
+  const closed = listRuns(deps.db, { issues: [id] }).some((r) => r.phase === CLOSE_PHASE.name);
+  const docs = hasManifest(issue) || closed;
   const job = insertMergeJob(
     deps.db,
     {
@@ -1381,37 +1385,74 @@ async function claimAs(
   }
 }
 
+/** Hold-Grund für einen Teil auf `cancelled` oder `rejected`, wie Regel 2.6 ihn schreibt. */
+const stoppedText = (part: Issue): string => closePartStoppedText(part.id as string, part.state);
+
 /**
- * Regel 2.6 ohne Proposal-Bezug (`backstube.md §2.5.5`, Punkt 5): `backstube` claimt das Issue und
- * schreibt ohne Session einen Batch: Kommentar mit jedem Teil und seinem Merge-Commit, `backstube.phase`
- * und `backstube.status` entfernt, `done`. Im strikten Modus (`workflow.strict`) geht der Move über
- * `review` im selben Batch (§2.5.2). Steht das Issue schon auf `done`, schreibt er nichts.
+ * Vor dem Claim nach Regel 2.6: Steht das Issue noch wie geplant da, und ist jeder Teil im ganzen
+ * Backlog erledigt (`closeBlocker`)? Der Snapshot des Planers kennt nur die Teile im Umfang des
+ * Auftrags; einen Teil, den der Mensch in einen anderen Sprint oder ein anderes Projekt verschoben
+ * hat, sieht erst diese Prüfung. Ein offener Teil → `Skipped`, das Issue bleibt, wie es ist; ein
+ * Teil auf `cancelled` oder `rejected` → `on_hold` mit Hinweis auf ihn, wie Regel 2.6.
+ */
+async function closeReady(
+  a: Target,
+  deps: EngineDeps,
+): Promise<Skipped | { held: string } | undefined> {
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  checkExpect(issueIn(snapshot, a.issue), a.expect);
+  const blocker = closeBlocker(snapshot, a.issue);
+  if (blocker === undefined) return undefined;
+  if ('open' in blocker) return new Skipped('part_open');
+  return hold(deps, a, stoppedText(blocker.stopped));
+}
+
+/**
+ * Regel 2.6 ohne Proposal-Bezug (`backstube.md §2.5.5`, Punkt 5): erst `closeReady`, dann claimt
+ * `backstube` das Issue und schreibt ohne Session einen Batch: Kommentar mit jedem Teil und seinem
+ * Merge-Commit, `backstube.phase` und `backstube.status` entfernt, `done`. Im strikten Modus
+ * (`workflow.strict`) geht der Move über `review` im selben Batch (§2.5.2). Steht das Issue schon
+ * auf `done`, schreibt er nichts. Unter dem Write-Lock prüft der Batch die Teile im ganzen Backlog
+ * erneut: Ist einer inzwischen offen, gibt er den Claim zurück (wartend wie nach dem Split), ist
+ * einer `cancelled` oder `rejected`, geht das Issue auf `on_hold`.
  */
 async function closeIssue(
   a: Extract<Action, { kind: 'close_issue' }>,
   deps: EngineDeps,
-): Promise<{ closed: string } | Skipped> {
-  checkExpect(await readIssue(deps, a.issue), a.expect);
+): Promise<{ closed: string } | { held: string } | Skipped> {
+  const ready = await closeReady(a, deps);
+  if (ready !== undefined) return ready;
   const lost = await claimAs(deps, 'backstube', a.issue);
   if (lost !== undefined) return lost;
+  let late: ReturnType<typeof closeBlocker>;
   await writeBackstube(deps, (snapshot) => {
     const issue = issueIn(snapshot, a.issue);
+    const strict = snapshot.config.workflow.strict;
+    late = undefined;
     if (issue.state === 'done') return [];
-    return closeOps(issue, closeParts(snapshot, a.issue), snapshot.config.workflow.strict);
+    late = closeBlocker(snapshot, a.issue);
+    if (late === undefined) return closeOps(issue, closeParts(snapshot, a.issue), strict);
+    if ('open' in late) return awaitPartsOps(issue, strict);
+    return [
+      { op: 'issue.move', id: a.issue, from: issue.state, to: 'on_hold' },
+      { op: 'comment.add', id: a.issue, body: stoppedText(late.stopped) },
+    ];
   });
-  return { closed: a.issue };
+  if (late === undefined) return { closed: a.issue };
+  return 'open' in late ? new Skipped('part_open') : { held: stoppedText(late.stopped) };
 }
 
 /**
- * Regel 2.6 mit Proposal-Bezug: der Slot claimt das Issue (blockierend, wie Regel 3.2), `backstube`
+ * Regel 2.6 mit Proposal-Bezug: erst `closeReady`, dann claimt der Slot das Issue (blockierend, wie Regel 3.2), `backstube`
  * holt den Stand, dann startet die Phase `close` auf demselben Weg wie jeder Start (`startPhase`).
  * Scheitert der Start, hält der Slot das Issue, und Regel 3.1 setzt es im nächsten Tick fort.
  */
 async function claimClose(
   a: Extract<Action, { kind: 'claim_close' }>,
   deps: EngineDeps,
-): Promise<StartResult | Skipped> {
-  checkExpect(await readIssue(deps, a.issue), a.expect);
+): Promise<StartResult | { held: string } | Skipped> {
+  const ready = await closeReady(a, deps);
+  if (ready !== undefined) return ready;
   const lost = await claimAs(deps, a.slot, a.issue);
   if (lost !== undefined) return lost;
   await syncNow(await deps.as('backstube'), deps.sync);

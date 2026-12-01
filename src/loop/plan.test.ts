@@ -14,7 +14,7 @@ import {
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { closePartStoppedText, holdText, mergeHeldText } from './backlog-texts.ts';
+import { closePartStoppedText, docsChangesText, holdText, mergeHeldText } from './backlog-texts.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow } from './db/tables.ts';
 import { planTick } from './plan.ts';
@@ -978,6 +978,23 @@ describe('3.1 continue', () => {
     const older = [mergeJob(1, A, 'merged', { kind: 'docs' }), mergeJob(2, A, 'merged')];
     expect(kinds(forIssue(plan(snapshot({ issues: [i], mergeJobs: older })), A))).toEqual([
       'split',
+    ]);
+  });
+
+  test('"changes" in the docs merge loop holds the issue instead of starting a build', () => {
+    const i = held(A, { workflow: 'superpowers', status: 'done', phase: 'build' }, manifest);
+    for (const status of ['conflict', 'verify_failed'] as const) {
+      const jobs = [mergeJob(1, A, status, { kind: 'docs' })];
+      expect(forIssue(plan(snapshot({ issues: [i], mergeJobs: jobs })), A)).toEqual([
+        { rule: '3.1', kind: 'hold', issue: A, reason: docsChangesText('build') },
+      ]);
+    }
+    // Nach einem gemergten Doku-Job ist die Schleife zu Ende: Eine vom Menschen gesetzte Phase
+    // startet wie jede andere.
+    const after = held(A, { workflow: 'superpowers', status: 'done', phase: 'build' });
+    const merged = [mergeJob(1, A, 'merged', { kind: 'docs' })];
+    expect(kinds(forIssue(plan(snapshot({ issues: [after], mergeJobs: merged })), A))).toEqual([
+      'start_phase',
     ]);
   });
 

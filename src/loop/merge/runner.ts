@@ -20,6 +20,7 @@
  */
 import { Buffer } from 'node:buffer';
 import type { Issue } from '../../core/schemas.ts';
+import { isSettled } from '../../core/state.ts';
 import { git } from '../../git/exec.ts';
 import type { Operation, OpOf } from '../../ops/operation.ts';
 import { addAttachment } from '../../services/attachments.ts';
@@ -28,6 +29,7 @@ import { openSnapshot } from '../../services/read.ts';
 import { locateRepo } from '../../services/repo-local.ts';
 import type { BacklogSnapshot } from '../../store/snapshot.ts';
 import {
+  closePartStoppedText,
   docsManifestInvalidText,
   docsOpenPartsText,
   docsTitle,
@@ -65,7 +67,7 @@ import {
   writeBackstube,
   writeIssue,
 } from '../backlog-writes.ts';
-import { childrenIn, closeOps, closeParts } from '../close-batch.ts';
+import { childrenIn, closeBlocker, closeOps, closeParts } from '../close-batch.ts';
 import {
   insertFailure,
   kvDelete,
@@ -86,6 +88,7 @@ import {
   hasManifest,
   type Manifest,
   maxRank,
+  splitGateKey,
   splitOps,
 } from '../split.ts';
 import { backstubeView, type HoldReason } from '../workflows.ts';
@@ -96,6 +99,7 @@ import {
   type Applied,
   applyIssue,
   applyRevert,
+  BacklogLineError,
   type Base,
   changedPaths,
   findTrailer,
@@ -166,8 +170,12 @@ export async function runMergeJob(job: MergeJobRow, deps: JobDeps): Promise<JobO
 /** `kv`-Schlüssel der unerwarteten Fehler eines Merge-Jobs in Folge (`backstube.md §2.6.3`). */
 export const jobErrorsKey = (job: number): string => `job_errors:${job}`;
 
-/** Erste Zeile eines Fehlers für den Kommentar am Issue. */
+/**
+ * Erste Zeile eines Fehlers für den Kommentar am Issue; ein `BacklogLineError` gibt seine feste
+ * englische Zeile, damit der Kommentar nicht dem Locale folgt.
+ */
 export function errorLine(error: unknown): string {
+  if (error instanceof BacklogLineError) return error.backlogLine;
   const text = error instanceof Error ? error.message : String(error);
   return text.split('\n').find((l) => l.trim() !== '') ?? text;
 }
@@ -741,8 +749,9 @@ async function merged(r: Run, sha: string | undefined, cleanup = true): Promise<
  * Merge-Kommentar). Mit `split.json` der Split-Batch samt Link auf den Merge-Commit; ein Manifest,
  * das `parseManifest` jetzt abweist, hält das Issue an, und nichts entsteht. Ohne `split.json`
  * schließt er nach `close` ab wie Regel 2.6 (Kommentar mit den Teilen, `done`); mit offenen Teilen
- * wartet das Issue wie nach dem Split auf `close`, ohne Teile hält er es mit Begründung an. Steht das Issue schon auf `done` oder so, wie der eigene
- * Split-Batch es hinterlässt (ein Abbruch danach), schreibt er nichts. Danach Worktree und Branch abräumen wie jeder Merge-Job.
+ * wartet das Issue wie nach dem Split auf `close`, mit einem Teil auf `cancelled` oder `rejected` und ohne Teile hält er es mit Begründung an. Steht das Issue schon auf `done` oder so, wie der eigene
+ * Split-Batch es hinterlässt (ein Abbruch danach), schreibt er nichts. Nach dem Split-Batch fällt
+ * `split_gate:<issue>` weg. Danach Worktree und Branch abräumen wie jeder Merge-Job.
  */
 async function finishDocs(
   r: Run,
@@ -767,11 +776,11 @@ async function finishDocs(
     },
     sha === undefined ? {} : { new_sha: sha },
   );
+  // Die Freigabe galt diesem Manifest; ein Abbruch zwischen ihrem Write und `kvDelete` in
+  // `runSplit` darf keine Antwort stehen lassen, die ein späteres Manifest wiederverwendet.
+  if (manifest !== undefined) kvDelete(deps.db, splitGateKey(r.id));
   return merged(r, sha);
 }
-
-/** States, in denen ein Teil nicht mehr offen ist. */
-const CLOSED_PARTS = ['done', 'cancelled', 'rejected'];
 
 /** Der Abschluss-Batch eines Doku-Jobs aus dem frischen Stand (`finishDocs`). */
 function docsOps(
@@ -798,9 +807,10 @@ function docsOps(
     // Erst nach dem Lesen angehängt: Der nächste Versuch liest es.
     if (manifest === undefined) throw new Error(`${r.id}: split.json appeared during the finish`);
     const rankAfter = maxRank(snapshot.issues.values());
+    const strict = snapshot.config.workflow.strict;
     return [
       ...comment,
-      ...splitOps(issue, manifest, { ...(sha === undefined ? {} : { sha }), rankAfter }),
+      ...splitOps(issue, manifest, { ...(sha === undefined ? {} : { sha }), rankAfter, strict }),
     ];
   }
   if (splitWritten(issue)) return [];
@@ -817,15 +827,27 @@ function docsOps(
       { op: 'comment.add', id: r.id, body: docsWithoutPartsText(sha) },
     ];
   }
-  // Offene Teile (etwa von Hand angelegt): Das Issue ist nicht bereit, es wartet wie nach dem
-  // Split auf `close`, und Regel 2.6 schließt es ab, sobald sie erledigt sind.
-  const open = parts.filter((p) => !CLOSED_PARTS.includes(p.state)).map((p) => p.id);
+  // Offene Teile (etwa während der `close`-Session wieder geöffnet): Das Issue ist nicht bereit,
+  // es wartet wie nach dem Split auf `close`, und Regel 2.6 schließt es ab, sobald sie erledigt sind.
+  const open = parts.filter((p) => !isSettled(p.state)).map((p) => p.id);
   if (open.length > 0) {
     return [
       ...link,
       ...comment,
-      ...awaitPartsOps(issue),
+      ...awaitPartsOps(issue, snapshot.config.workflow.strict),
       { op: 'comment.add', id: r.id, body: docsOpenPartsText(open.sort()) },
+    ];
+  }
+  // Ein Teil `cancelled` oder `rejected`: nicht stillschweigend `done`, wie Regel 2.6 (§2.5.5,
+  // Punkt 5); der Mensch entscheidet.
+  const blocker = closeBlocker(snapshot, r.id);
+  if (blocker !== undefined && 'stopped' in blocker) {
+    const { stopped } = blocker;
+    return [
+      ...link,
+      ...comment,
+      { op: 'issue.move', id: r.id, from: issue.state, to: 'on_hold' },
+      { op: 'comment.add', id: r.id, body: closePartStoppedText(stopped.id, stopped.state) },
     ];
   }
   return [

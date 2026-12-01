@@ -58,4 +58,11 @@ describe('Abschluss eines aufgeteilten Issues', () => {
   it('closePartStoppedText nennt Teil und State', () => {
     expect(closePartStoppedText('bck-3', 'cancelled')).toContain('bck-3 is cancelled');
   });
+
+  it('closePartStoppedText nennt die echten Auswege statt eines Fortsetzens, das wieder hält', () => {
+    const t = closePartStoppedText('bck-3', 'cancelled');
+    expect(t).toContain('Reopen bck-3');
+    expect(t).toContain('close this issue by hand');
+    expect(t).not.toMatch(/resume it/);
+  });
 });

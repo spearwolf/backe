@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
+import { MAIN_LINE, type State } from '../core/state.ts';
 import { git } from '../git/exec.ts';
 import type { Operation, OpOf } from '../ops/operation.ts';
 import { getAttachment } from '../services/attachments.ts';
@@ -211,6 +212,8 @@ function partProps(issue: Issue, m: Manifest, p: SplitPart): Record<string, Prop
 export type SplitOpts = {
   /** Merge-Commit des Doku-Jobs; verlinkt das Issue im selben Batch. */
   sha?: string;
+  /** Strikter Modus des Backlogs (`workflow.strict`): Moves nur zu Nachbarn. */
+  strict?: boolean;
   /**
    * Größter `rank` im Backlog, aus dem Snapshot des Aufrufers. Nur für ein Issue ohne `rank`: Die
    * Teile folgen ihm in Manifest-Reihenfolge, statt sich vor gerankte, fremde Issues zu schieben.
@@ -221,11 +224,33 @@ export type SplitOpts = {
 };
 
 /**
+ * Moves von `from` nach `to`; im strikten Modus (`workflow.strict`) Schritt für Schritt über die
+ * Nachbarn der Hauptlinie, etwa `review → in_progress → todo` (`backe.md §2.6`).
+ */
+function movesTo(id: string, from: State, to: State, strict: boolean): Operation[] {
+  const a = MAIN_LINE.indexOf(from);
+  const b = MAIN_LINE.indexOf(to);
+  if (!strict || a < 0 || b < 0) return [{ op: 'issue.move', id, from, to }];
+  const step = a < b ? 1 : -1;
+  const ops: Operation[] = [];
+  for (let i = a; i !== b; i += step) {
+    ops.push({
+      op: 'issue.move',
+      id,
+      from: MAIN_LINE[i] as State,
+      to: MAIN_LINE[i + step] as State,
+    });
+  }
+  return ops;
+}
+
+/**
  * Das Issue wartet auf seine Teile (`backstube.md §2.5.5`, Schritt 3 und »Warum `todo` ohne
  * Assignee«): Assignee entfernt, `todo`, `backstube.phase: close`, `backstube.status: done`. Sind
- * alle Teile erledigt, schließt Regel 2.6 es ab.
+ * alle Teile erledigt, schließt Regel 2.6 es ab. Im strikten Modus geht der Move über die Nachbarn,
+ * nach einer `integrate`-Runde also von `review` über `in_progress`.
  */
-export function awaitPartsOps(issue: Issue): Operation[] {
+export function awaitPartsOps(issue: Issue, strict: boolean): Operation[] {
   const ops: Operation[] = [];
   if (issue.assignee !== undefined) {
     ops.push({
@@ -234,9 +259,7 @@ export function awaitPartsOps(issue: Issue): Operation[] {
       set: { assignee: { from: issue.assignee, to: null } },
     });
   }
-  if (issue.state !== 'todo') {
-    ops.push({ op: 'issue.move', id: issue.id, from: issue.state, to: 'todo' });
-  }
+  if (issue.state !== 'todo') ops.push(...movesTo(issue.id, issue.state, 'todo', strict));
   const done: Props = { 'backstube.phase': 'close', 'backstube.status': 'done' };
   ops.push(...editProps(issue, done));
   return ops;
@@ -265,7 +288,7 @@ export function splitOps(issue: Issue, m: Manifest, opts: SplitOpts = {}): Opera
   if (sha !== undefined && repo !== undefined) {
     ops.push({ op: 'issue.link', id: issue.id, repo, ref: sha });
   }
-  ops.push(...awaitPartsOps(issue));
+  ops.push(...awaitPartsOps(issue, opts.strict ?? false));
   ops.push({ op: 'attach.rm', id: issue.id, name: SPLIT_FILE });
   ops.push({ op: 'comment.add', id: issue.id, body: splitComment(m.parts) });
   return ops;
@@ -581,7 +604,10 @@ export async function runSplit(a: SplitAction, deps: SplitDeps): Promise<SplitRe
   const refs = await writeBackstube(deps, (snapshot) => {
     const current = issueIn(snapshot, a.issue);
     checkExpect(current, a.expect);
-    return splitOps(current, m, { rankAfter: maxRank(snapshot.issues.values()) });
+    return splitOps(current, m, {
+      rankAfter: maxRank(snapshot.issues.values()),
+      strict: snapshot.config.workflow.strict,
+    });
   });
   kvDelete(deps.db, key);
   // Die gelöschten Branches samt Commit stehen im Journal, wiederherstellbar wie beim Merge.

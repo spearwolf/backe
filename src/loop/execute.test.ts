@@ -23,7 +23,7 @@ import { syncNow } from '../services/sync.ts';
 import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
 import type { Action } from './actions.ts';
-import { closeComment, mergeHeldText } from './backlog-texts.ts';
+import { closeComment, closePartStoppedText, mergeHeldText } from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
 import {
   insertFailure,
@@ -1168,17 +1168,25 @@ describe('claim', () => {
       expect((await seen('bs-w1', other)).assignee).toBeUndefined();
     });
 
-    test('level top falls back to next when no part is ready', async () => {
+    test('level top falls back to next when no part is ready; the split issue itself stays excluded', async () => {
       await createSprint(await f.b.context(), { slug: 's1' });
       const top = await splitIssue();
       const part = await f.issue({ title: 'part', state: 'todo', parent: top, props: [TASK] });
       await moveIssue(await f.b.context(), part, { to: 'done' });
+      const other = await f.issue({
+        title: 'other',
+        state: 'todo',
+        sprints: ['s1'],
+        props: [TASK],
+      });
       const order = topOrder();
 
-      await claimTop(order);
+      // Wie in der Produktion: Regel 3.2 schließt Issues auf Phase `close` aus, den Abschluss
+      // übernimmt Regel 2.6.
+      await claimTop(order, [top]);
 
-      // Ohne bereiten Teil gilt `nextClaim`: Das aufgeteilte Issue selbst ist die Einheit (Abschluss).
-      expect((await seen('bs-w1', top)).assignee).toBe('bs-w1');
+      expect((await seen('bs-w1', top)).assignee).toBeUndefined();
+      expect((await seen('bs-w1', other)).assignee).toBe('bs-w1');
     });
 
     test('a part with an open dependency is skipped', async () => {
@@ -1194,10 +1202,11 @@ describe('claim', () => {
       });
       const order = topOrder();
 
-      await claimTop(order, [first]);
+      await claimTop(order, [first, top]);
 
       expect((await seen('bs-w1', second)).assignee).toBeUndefined();
       expect((await seen('bs-w1', first)).assignee).toBeUndefined();
+      expect((await seen('bs-w1', top)).assignee).toBeUndefined();
     });
 
     test('a part is claimed in rank order and excluded parts are passed over', async () => {
@@ -2219,7 +2228,11 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     expect(comments.at(-1)?.body).toContain(
       "Merging the target branch before phase 'build' failed 2 times in a row (limits.attempts)",
     );
-    expect(comments.at(-1)?.body).toContain(`backstube/${mf.id}`);
+    // Locale-unabhängig: Die Tests laufen unter `BACKE_LANG=de`, der Kommentar bleibt englisch.
+    expect(comments.at(-1)?.body).toMatch(
+      new RegExp(`: Merging \\S+ into backstube/${mf.id} failed: git merge failed without`),
+    );
+    expect(comments.at(-1)?.body).not.toContain('ließ sich nicht');
     expect(listFailures(mf.db, mf.id)).toEqual([]);
     expect(mf.runtime.spawned).toEqual([]);
   });
@@ -2450,6 +2463,143 @@ describe('close (backstube.md §2.5.5)', () => {
       [id, 'close', 'bs-w1'],
     ]);
     expect(statuses('claim_close')).toEqual(['started', 'succeeded']);
+  });
+
+  describe('a part outside the scope of the order', () => {
+    /**
+     * Ein aufgeteiltes Issue im Projekt `p1` mit zwei erledigten Teilen, beauftragt über `p1`; ein
+     * dritter Teil steht im Projekt `p2` (vom Menschen verschoben) in `state` und fehlt so im Snapshot.
+     */
+    async function outside(
+      state: 'todo' | 'cancelled' | 'done',
+      props: string[] = ['backstube.workflow=superpowers'],
+    ): Promise<{ id: string; part: string }> {
+      await addCodeRepo(f, 'webapp');
+      const owner = await f.b.context();
+      await createProject(owner, { path: 'p1' });
+      await createProject(owner, { path: 'p2' });
+      const id = await f.issue({
+        title: 'Parent',
+        state: 'todo',
+        projects: ['p1'],
+        repos: ['webapp'],
+        props: [...props, 'backstube.phase=close', 'backstube.status=done'],
+      });
+      for (const title of ['Part one', 'Part two']) {
+        const done = await f.issue({ title, parent: id, projects: ['p1'] });
+        await moveIssue(owner, done, { to: 'done', force: true });
+      }
+      const part = await f.issue({ title: 'Moved', parent: id, projects: ['p2'], state: 'todo' });
+      if (state !== 'todo') await moveIssue(owner, part, { to: state, force: true });
+      await syncNow(owner, noSpawn);
+      await syncNow(await f.as('backstube'), noSpawn);
+      f.order('project', 'p1');
+      return { id, part };
+    }
+
+    test('close_issue with an open part outside the scope skips and claims nothing', async () => {
+      const { id } = await outside('todo');
+      const d = deps();
+      const actions = forIssue(await plan(d), id);
+      expect(actions).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+
+      await runAll(actions, d);
+
+      const issue = await seen('backstube', id);
+      expect(issue.state).toBe('todo');
+      expect(issue.assignee).toBeUndefined();
+      expect(backstubeView(issue)).toMatchObject({ phase: 'close', status: 'done' });
+      expect(statuses('close_issue')).toEqual(['started', 'skipped']);
+    });
+
+    test('close_issue with a cancelled part outside the scope holds the issue naming it', async () => {
+      const { id, part } = await outside('cancelled');
+      const d = deps();
+      const actions = forIssue(await plan(d), id);
+      expect(actions).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+
+      await runAll(actions, d);
+
+      const issue = await seen('backstube', id);
+      expect(issue.state).toBe('on_hold');
+      expect(issue.assignee).toBeUndefined();
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.at(-1)?.body.trimEnd()).toBe(closePartStoppedText(part, 'cancelled'));
+    });
+
+    /**
+     * `deps`, die genau beim Claim als `backstube` (dem zweiten Kontext dieser Rolle) vorher einen
+     * Teil in `state` anlegen: Er entsteht nach der Prüfung vor dem Claim, aber vor dem Batch.
+     */
+    function partDuringClaim(id: string, state: 'todo' | 'cancelled'): EngineDeps {
+      const d = deps();
+      let calls = 0;
+      return {
+        ...d,
+        as: async (role: string) => {
+          if (role === 'backstube' && ++calls === 2) {
+            const owner = await f.b.context();
+            const late = await f.issue({ title: 'Late', parent: id, projects: ['p2'] });
+            if (state === 'cancelled') await moveIssue(owner, late, { to: 'cancelled' });
+            await syncNow(owner, noSpawn);
+          }
+          return d.as(role);
+        },
+      };
+    }
+
+    test('close_issue returns its claim when a part opens between the check and the batch', async () => {
+      const { id } = await outside('done');
+
+      await runAll([closeAction(id)], partDuringClaim(id, 'todo'));
+
+      const issue = await seen('backstube', id);
+      expect(issue.state).toBe('todo');
+      expect(issue.assignee).toBeUndefined();
+      expect(backstubeView(issue)).toMatchObject({ phase: 'close', status: 'done' });
+      expect(statuses('close_issue')).toEqual(['started', 'skipped']);
+    });
+
+    test('close_issue holds when a part is cancelled between the check and the batch', async () => {
+      const { id } = await outside('done');
+
+      await runAll([closeAction(id)], partDuringClaim(id, 'cancelled'));
+
+      // Geclaimt hat sie schon: Erst der Batch sah den Teil.
+      const issue = await seen('backstube', id);
+      expect(issue).toMatchObject({ state: 'on_hold', assignee: 'backstube' });
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.at(-1)?.body).toContain('is cancelled; the issue is not closed silently');
+      expect(statuses('close_issue')).toEqual(['started', 'succeeded']);
+    });
+
+    test('claim_close with an open part outside the scope skips and claims nothing', async () => {
+      const { id } = await outside('todo', ['backstube.workflow=flat']);
+      const { action, d } = await closeClaim(id);
+
+      await runAll([action], d);
+
+      const issue = await seen('backstube', id);
+      expect(issue.state).toBe('todo');
+      expect(issue.assignee).toBeUndefined();
+      expect(f.runtime.spawned).toEqual([]);
+      expect(listRuns(f.db)).toEqual([]);
+      expect(statuses('claim_close')).toEqual(['started', 'skipped']);
+    });
+
+    test('claim_close with a cancelled part outside the scope holds the issue naming it', async () => {
+      const { id, part } = await outside('cancelled', ['backstube.workflow=flat']);
+      const { action, d } = await closeClaim(id);
+
+      await runAll([action], d);
+
+      const issue = await seen('backstube', id);
+      expect(issue.state).toBe('on_hold');
+      expect(issue.assignee).toBeUndefined();
+      expect(f.runtime.spawned).toEqual([]);
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.at(-1)?.body.trimEnd()).toBe(closePartStoppedText(part, 'cancelled'));
+    });
   });
 
   test('claim_close on an issue somebody else took is skipped', async () => {
@@ -2802,28 +2952,51 @@ describe('merge and slots', () => {
     expect((await seen('backstube', without)).state).toBe('on_hold');
   });
 
-  test('enqueue_merge queues a docs job for an issue with split.json or with sub-issues', async () => {
+  test('enqueue_merge queues a docs job for an issue with split.json or after a close session', async () => {
     const manifest = await heldIssue(['backstube.repo=webapp']);
-    const parent = await heldIssue(['backstube.repo=webapp']);
+    const closed = await heldIssue(['backstube.repo=webapp']);
     const plain = await heldIssue(['backstube.repo=webapp']);
     const owner = await f.b.context();
     await addAttachment(owner, manifest, {
       name: 'split.json',
       source: { kind: 'json', text: '{}' },
     });
-    await f.issue({ title: 'Part', parent });
+    await f.issue({ title: 'Part', parent: closed });
+    runRow(closed, { phase: 'close', status: 'done' });
     await syncNow(owner, noSpawn);
     await syncNow(await f.as('backstube'), noSpawn);
     const d = deps();
 
-    for (const issue of [manifest, parent, plain]) {
+    for (const issue of [manifest, closed, plain]) {
       await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue }, d);
     }
 
     expect(listMergeJobs(f.db).map((j) => [j.issue_id, j.kind])).toEqual([
       [manifest, 'docs'],
-      [parent, 'docs'],
+      [closed, 'docs'],
       [plain, 'issue'],
+    ]);
+  });
+
+  test('an ordinary issue with a hand-made sub-issue queues an issue job that waits for manual', async () => {
+    const id = await heldIssue([
+      'backstube.workflow=superpowers',
+      'backstube.repo=webapp',
+      'backstube.merge=manual',
+      'backstube.phase=merge',
+      'backstube.status=done',
+    ]);
+    await f.issue({ title: 'Hand-made', parent: id });
+    await syncNow(await f.b.context(), noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const d = deps();
+
+    await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: id }, d);
+
+    const [job] = listMergeJobs(f.db);
+    expect(job).toMatchObject({ issue_id: id, kind: 'issue' });
+    expect(forIssue(await plan(d), id)).toMatchObject([
+      { rule: '3.3', kind: 'gate_job', job: job?.id },
     ]);
   });
 
@@ -3338,7 +3511,24 @@ describe('split.json at a phase start (backstube.md §2.5.5, »Manifest verbrauc
   });
 
   test('in the docs merge loop a phase start keeps split.json for the docs job', async () => {
-    const id = await heldIssue();
+    // Die Schleife startet `integrate` und das Review; ein Workflow mit Reviewer ohne Repo.
+    const workflows = new Map(f.deps().workflows);
+    const phase = { skills: [], proposal_skills: [], fresh_base: false };
+    workflows.set('docsloop', {
+      repo: 'none',
+      cwd: 'scratch',
+      choices: {},
+      phases: [
+        { name: 'build', role: 'slot', ...phase },
+        { name: 'check', role: 'reviewer', ...phase },
+        { name: 'merge', role: 'backstube', ...phase },
+      ],
+    });
+    const id = await heldIssue([
+      'backstube.workflow=docsloop',
+      'backstube.phase=check',
+      'backstube.status=done',
+    ]);
     await addAttachment(await f.b.context(), id, {
       name: 'split.json',
       source: { kind: 'json', text: '{"source":"plans","parts":[]}' },
@@ -3352,9 +3542,9 @@ describe('split.json at a phase start (backstube.md §2.5.5, »Manifest verbrauc
       branch: `backstube/${id}`,
       status: 'conflict',
     });
-    const d = deps();
+    const d = deps({ workflows });
     const actions = forIssue(await plan(d), id);
-    expect(actions).toMatchObject([{ kind: 'start_phase' }]);
+    expect(actions).toMatchObject([{ kind: 'start_phase', plan: { phase: { name: 'check' } } }]);
 
     await runAll(actions, d);
 

@@ -1,10 +1,11 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mergeFixture } from '../../../test/helpers/loop.ts';
 import { failure } from '../../../test/helpers/loop-arbitraries.ts';
 import { locateRepo } from '../../services/repo-local.ts';
 import { insertFailure, kvGet, kvSet, updateMergeJob } from '../db/tables.ts';
 import type { FeedbackObject } from './feedback.ts';
+import { BacklogLineError } from './git.ts';
 import { feedbackName, integrateHeadKey, syncIntegrate } from './integrate.ts';
 
 const A = 'bck-0000a';
@@ -119,6 +120,53 @@ describe('syncIntegrate', () => {
 
     const tip = await f.git(f.clone, 'rev-parse', 'refs/remotes/origin/main');
     expect(feedback).toMatchObject({ base: tip.slice(0, 7), files: ['feature.txt'] });
+  });
+
+  test('an unexpected merge failure carries a fixed English line for the backlog', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    updateMergeJob(f.db, f.jobId, { status: 'verify_failed' });
+    const row = insertFailure(f.db, {
+      issue_id: f.id,
+      round: 1,
+      kind: 'verify_failed',
+      fingerprint: 'sha256:aaa',
+      merge_job_id: f.jobId,
+    });
+    await f.humanCommit('other.txt');
+    // Ein Hook, der den Merge-Commit verweigert: `git merge` endet mit 1, ohne Konfliktdateien.
+    const hooks = join(f.clone, '.git', 'hooks');
+    await mkdir(hooks, { recursive: true });
+    await writeFile(
+      join(hooks, 'pre-merge-commit'),
+      '#!/bin/sh\necho "hook says no" >&2\nexit 1\n',
+      {
+        mode: 0o755,
+      },
+    );
+    await f.refresh();
+
+    const out = syncIntegrate({
+      deps: f.deps(),
+      issue: await f.read(f.id),
+      cwd: f.worktree,
+      repo: await locateRepo(await f.as('backstube'), 'webapp'),
+      failure: row,
+      round: 1,
+      name: 'integrate-1.json',
+    });
+
+    // Die Meldung folgt dem Locale (`BACKE_LANG=de` im Test), die Zeile fürs Backlog nicht.
+    const error = await out.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(BacklogLineError);
+    expect((error as BacklogLineError).message).toContain('ließ sich nicht');
+    expect((error as BacklogLineError).backlogLine).toMatch(
+      new RegExp(
+        `^Merging \\S+ into backstube/${f.id} failed: git merge failed without conflicted files$`,
+      ),
+    );
   });
 
   test('verify_failed without its log attachment has an empty summary', async () => {

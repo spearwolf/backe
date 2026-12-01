@@ -187,6 +187,15 @@ export function docsWithoutPartsText(sha: string | undefined): string {
   return `${merged}, but the issue has neither split.json nor sub-issues, so it was neither split nor closed. Set backstube.phase to continue it, or close the issue.`;
 }
 
+/**
+ * Grund für `on_hold`, wenn das Review in der Doku-Merge-Schleife Änderungen verlangt und das Issue
+ * so auf eine Phase vor dem Review fiele (`backstube.md §2.5.5`, Schritt 2): Die Doku des Splits
+ * bzw. des Abschlusses geht nicht in einen Build, der Mensch entscheidet.
+ */
+export function docsChangesText(phase: string): string {
+  return `The review rejected the docs merge of this split or close (phase '${phase}' after changes). The docs merge does not go back to a build. Fix the docs in the branch and set backstube.phase to review, or cancel the issue.`;
+}
+
 /** Grund für `on_hold`: ohne Remote ist der Ziel-Branch im Clone ausgecheckt (`backstube.md §2.6.3`). */
 export function mergeCheckedOutText(target: string, path: string): string {
   return `Auto-merge refused: the repository has no remote and the target ${target} is checked out in ${path}. Check out another branch there, then resume the issue.`;
@@ -227,6 +236,16 @@ export function integrateOverwrittenText(branch: string, target: string, files: 
  */
 export function integrateErrorText(count: number, line: string): string {
   return `Preparing the integrate round failed ${count} times in a row (limits.attempts): ${line}. Fix the cause, then resume the issue.`;
+}
+
+/** Erste Zeile eines unerwarteten Fehlers beim Merge des Ziel-Branches in den Issue-Branch. */
+export function targetMergeFailedText(branch: string, ref: string, reason: string): string {
+  return `Merging ${ref} into ${branch} failed: ${reason}`;
+}
+
+/** Erste Zeile, wenn ein Git-Befehl ohne Konfliktdateien scheitert (`command`: etwa `git merge`). */
+export function noConflictPathsText(command: string): string {
+  return `${command} failed without conflicted files`;
 }
 
 /**
@@ -325,9 +344,12 @@ export function closeComment(parts: readonly ClosePart[]): string {
   return `All parts are done; closing the issue.\n${lines.join('\n')}`;
 }
 
-/** Hold-Grund, wenn ein Teil `cancelled` oder `rejected` ist: Der Mensch entscheidet (§2.5.5). */
+/**
+ * Hold-Grund, wenn ein Teil `cancelled` oder `rejected` ist: Der Mensch entscheidet (§2.5.5). Ein
+ * bloßes Fortsetzen hielte erneut an, solange der Teil so steht; der Text nennt die echten Auswege.
+ */
 export function closePartStoppedText(part: string, state: string): string {
-  return `Part ${part} is ${state}; the issue is not closed silently. Decide what happens to it, then resume it.`;
+  return `Part ${part} is ${state}; the issue is not closed silently. Reopen ${part} and resume this issue to let the Backstube close it once the part is done, or close this issue by hand.`;
 }
 
 /** Ein Teil eines Split-Manifests für `splitComment`. */

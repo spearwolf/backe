@@ -4,7 +4,7 @@
  * (`close_issue`) und der Abschluss-Batch eines Doku-Jobs nach `close` teilen sie.
  */
 import type { Issue } from '../core/schemas.ts';
-import type { State } from '../core/state.ts';
+import { isSettled, type State } from '../core/state.ts';
 import type { Operation, OpOf } from '../ops/operation.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type ClosePart, closeComment } from './backlog-texts.ts';
@@ -28,6 +28,22 @@ export function closePartOf(part: Issue): ClosePart {
 /** Die Sub-Issues von `id` im Snapshot. */
 export function childrenIn(snapshot: BacklogSnapshot, id: string): Issue[] {
   return [...snapshot.issues.values()].map((s) => s.data).filter((i) => i.parent === id);
+}
+
+/**
+ * Was den Abschluss von `id` aufhält, über alle Sub-Issues im ganzen Backlog, nicht nur die im
+ * Umfang des Auftrags (`backstube.md §2.5.5`, Punkt 5): ein offener Teil (`open`), sonst ein Teil
+ * auf `cancelled` oder `rejected` (`stopped`); jeweils der mit der kleinsten ID.
+ */
+export function closeBlocker(
+  snapshot: BacklogSnapshot,
+  id: string,
+): { open: Issue } | { stopped: Issue } | undefined {
+  const parts = childrenIn(snapshot, id).sort((x, y) => x.id.localeCompare(y.id));
+  const open = parts.find((part) => !isSettled(part.state));
+  if (open !== undefined) return { open };
+  const stopped = parts.find((part) => part.state === 'cancelled' || part.state === 'rejected');
+  return stopped === undefined ? undefined : { stopped };
 }
 
 /** Die Teile von `id` für `closeComment`, nach ID sortiert. */

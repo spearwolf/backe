@@ -1,6 +1,7 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
-import { holdText } from '../backlog-texts.ts';
+import { docsChangesText, holdText } from '../backlog-texts.ts';
+import type { MergeJobRow } from '../db/tables.ts';
 import { inDocsLoop, SPLIT_FILE } from '../split.ts';
 import { backstubeView, INTEGRATE_PHASE, pickWorkflow, resolveStart } from '../workflows.ts';
 import {
@@ -37,6 +38,8 @@ import {
  * `integrate` oder `close` ist, handelt statt eines Starts der Split darauf (`split`,
  * `backstube.md §2.5.5`); ein offener Merge-Job lässt ihn warten. Er belegt keine Identität. In
  * der Doku-Merge-Schleife (`inDocsLoop`) gehört das Manifest dem Doku-Job, und es gibt keinen Split.
+ * Steht ein Issue dort nach »changes« im Review auf einer Slot-Phase außer `integrate` und `close`,
+ * hält die Regel es an (`docsChangesRequested`).
  *
  * Im Modus `repo` startet die Phase nur, wenn kein anderes Issue desselben Repos eine Session hat
  * oder in diesem Tick startet (`repoModeBusy`); sie wartet auf den nächsten Tick.
@@ -67,6 +70,11 @@ export const continuePhases: Rule = (s, p) => {
     }
     if ('reset' in plan) {
       out.push({ rule: '3.1', kind: 'reset_phase', issue: id, ...plan.reset });
+      continue;
+    }
+    if (docsChangesRequested(s.mergeJobs, id, plan.phase)) {
+      const reason = docsChangesText(plan.phase.name);
+      out.push({ rule: '3.1', kind: 'hold', issue: id, reason });
       continue;
     }
     const integrating = plan.phase.role === 'backstube' || plan.phase.name === 'integrate';
@@ -120,6 +128,26 @@ export const continuePhases: Rule = (s, p) => {
 /** Das Issue, wie es mit `backstube.phase: integrate` dastünde: für den Plan der Runde. */
 function withIntegrate(issue: Issue): Issue {
   return { ...issue, props: { ...issue.props, 'backstube.phase': INTEGRATE_PHASE.name } };
+}
+
+/** Slot-Phasen, die zur Doku-Merge-Schleife gehören (`backstube.md §2.5.5`, Schritt 2). */
+const DOCS_LOOP_PHASES = [INTEGRATE_PHASE.name, 'close'];
+
+/**
+ * Verlangte das Review in der Doku-Merge-Schleife Änderungen? Der jüngste Merge-Job ist ein
+ * Doku-Job, der nicht gemergt hat (`inDocsLoop`), und die Phase ist eine Slot-Phase außer
+ * `integrate` und `close`, etwa `build` nach »changes«. Die Doku eines Splits oder Abschlusses geht
+ * nicht in einen Build: Regel 3.1 hält das Issue an, der Mensch entscheidet.
+ */
+function docsChangesRequested(
+  jobs: readonly MergeJobRow[],
+  id: string,
+  phase: { name: string; role: string },
+): boolean {
+  if (phase.role !== 'slot' || DOCS_LOOP_PHASES.includes(phase.name)) return false;
+  if (!inDocsLoop(jobs, id)) return false;
+  const latest = jobs.filter((j) => j.issue_id === id).reduce((x, y) => (y.id > x.id ? y : x));
+  return latest.status !== 'merged';
 }
 
 /** Phasen, in denen `split.json` dem Doku-Job bzw. dem Abschluss gehört, nicht dem Split. */

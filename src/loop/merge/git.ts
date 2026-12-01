@@ -1,8 +1,22 @@
 import { BackeError } from '../../core/errors.ts';
 import { git } from '../../git/exec.ts';
 import { PUSH_TIMEOUT_MS } from '../../services/sync.ts';
+import { noConflictPathsText } from '../backlog-texts.ts';
 import { type Base, registeredWorktrees } from '../worktree.ts';
 import { m } from './git.messages.ts';
+
+/**
+ * Ein unerwarteter Fehler (`unexpected`), der außer seiner Meldung im Katalog (folgt dem Locale)
+ * eine feste englische Zeile fürs Backlog trägt, denn Texte im Backlog sind locale-unabhängig.
+ * `errorLine` nimmt diese Zeile für den Kommentar am Issue.
+ */
+export class BacklogLineError extends BackeError {
+  readonly backlogLine: string;
+  constructor(message: string, backlogLine: string) {
+    super('unexpected', message);
+    this.backlogLine = backlogLine;
+  }
+}
 
 export type { Base };
 
@@ -60,7 +74,9 @@ async function conflictedPaths(worktree: string): Promise<string[]> {
 /** Konfliktdateien nach einem gescheiterten Schritt; ohne sie war es kein Konflikt, sondern ein Fehler. */
 async function conflictsOf(worktree: string, command: string): Promise<string[]> {
   const conflicts = await conflictedPaths(worktree);
-  if (conflicts.length === 0) throw new BackeError('unexpected', m.noConflictPaths(command));
+  if (conflicts.length === 0) {
+    throw new BacklogLineError(m.noConflictPaths(command), noConflictPathsText(command));
+  }
   return conflicts;
 }
 
