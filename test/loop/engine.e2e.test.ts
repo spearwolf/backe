@@ -6,7 +6,7 @@
  * gepusht wird der erst vom Sync des Slots, den die Backstube anstößt.
  */
 import { existsSync } from 'node:fs';
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ResolvedContext } from '../../src/context/resolve.ts';
 import { BackeError } from '../../src/core/errors.ts';
@@ -15,14 +15,15 @@ import { git } from '../../src/git/exec.ts';
 import { parseCommitMessage, TRAILER_ACTOR } from '../../src/git/message.ts';
 import type { Action } from '../../src/loop/actions.ts';
 import { SCHEMA_VERSION } from '../../src/loop/db/schema.ts';
-import { kvGet, kvSet, listRuns } from '../../src/loop/db/tables.ts';
+import { kvGet, kvSet, listMergeJobs, listRuns } from '../../src/loop/db/tables.ts';
 import { type Engine, startEngine, type TickResult } from '../../src/loop/engine.ts';
 import { instanceStatus } from '../../src/loop/instance.ts';
 import { readJournal } from '../../src/loop/journal.ts';
 import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
 import { backstubeView } from '../../src/loop/workflows.ts';
+import { addAttachment } from '../../src/services/attachments.ts';
 import { runBatch } from '../../src/services/batch.ts';
-import { addComment } from '../../src/services/comments.ts';
+import { addComment, listIssueComments } from '../../src/services/comments.ts';
 import { editIssue, moveIssue } from '../../src/services/issues.ts';
 import { openSnapshot } from '../../src/services/read.ts';
 import { createSprint } from '../../src/services/sprints.ts';
@@ -36,6 +37,13 @@ const noSpawn = { sleep: async () => {}, spawn: () => {} };
 /** Die Instanz-Prüfung ohne Boot-Grenze: Die Testuhr liegt vor dem echten Boot. */
 const lock = { bootTime: 0 };
 const TASK = 'backstube.workflow=task';
+/** Feste Git-Identität der Fake-Worker und des Menschen im Code-Repo. */
+const COMMITTER = {
+  GIT_AUTHOR_NAME: 'T',
+  GIT_AUTHOR_EMAIL: 't@example.invalid',
+  GIT_COMMITTER_NAME: 'T',
+  GIT_COMMITTER_EMAIL: 't@example.invalid',
+};
 
 let f: LoopFixture;
 let clock: number;
@@ -812,12 +820,6 @@ describe('two processes on the same backlog', () => {
 
 describe('questions through the backlog', () => {
   const NOTIFY = join(process.cwd(), 'test/fixtures/notify-capture.sh');
-  const COMMITTER = {
-    GIT_AUTHOR_NAME: 'T',
-    GIT_AUTHOR_EMAIL: 't@example.invalid',
-    GIT_COMMITTER_NAME: 'T',
-    GIT_COMMITTER_EMAIL: 't@example.invalid',
-  };
   let remote: string;
   let captured: string;
   /** Das Issue, dessen erste `build`-Session fragt, statt zu bauen. */
@@ -1033,5 +1035,465 @@ describe('questions through the backlog', () => {
     expect(later.map((x) => x.kind)).not.toContain('announce_questions');
     expect(notices(second)).toHaveLength(1);
     expect(f.runtime.spawned.filter((s) => s.issue === a)).toHaveLength(1);
+  });
+});
+
+// --- Workflow superpowers ---------------------------------------------------------------------
+
+describe('workflow superpowers', () => {
+  const TITLE = 'Sessions with login';
+  const PARTS = ['Session model', 'Session API', 'Login form'];
+  const DOCS = `Spec und Pläne: ${TITLE}`;
+  const PROPOSAL = 'docs/proposals/sessions.md';
+  const proposalText = (status: string) => `# Sessions\n\n**Status:** ${status}\n\n## 1. Problem\n`;
+  const planPath = (id: string, n: number) => `docs/superpowers/plans/2026-12-01-${id}-${n}.md`;
+
+  let remote: string;
+  let clone: string;
+  /** Wie die `plan`-Session arbeitet: ein Plansatz mit drei Plänen oder ein Plan hinter dem Plan-Gate. */
+  let planMode: 'set' | 'gated';
+  /** Issues, deren `plan`-Session das Plan-Gate schon gefragt hat. */
+  let asked: Set<string>;
+  /** Je Issue die Commit-Subjects seines Worktrees beim Start von `build`, älteste zuerst. */
+  let bases: Map<string, string[]>;
+
+  /** Commit-Subjects von `ref` in `cwd`, älteste zuerst. */
+  async function subjects(cwd: string, ref: string): Promise<string[]> {
+    const { stdout } = await git(['log', '--reverse', '--format=%s', ref], { cwd });
+    return stdout.split('\n').filter((line) => line !== '');
+  }
+
+  async function commitIn(cwd: string, files: Record<string, string>, message: string) {
+    for (const [file, content] of Object.entries(files)) {
+      await mkdir(dirname(join(cwd, file)), { recursive: true });
+      await writeFile(join(cwd, file), content);
+    }
+    await git(['add', '-A'], { cwd, env: COMMITTER });
+    await git(['commit', '-q', '-m', message], { cwd, env: COMMITTER });
+  }
+
+  async function issueIn(ctx: ResolvedContext, id: string): Promise<Issue> {
+    const { snapshot } = await openSnapshot(ctx);
+    return snapshot.issues.get(id)?.data as Issue;
+  }
+
+  async function batch(ctx: ResolvedContext, ops: object[]): Promise<void> {
+    await runBatch(ctx, `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`);
+  }
+
+  /**
+   * Abschluss-Batch einer Phase (`backstube.md §2.8` Punkt 4): Kommentar, `backstube.phase` auf die
+   * nächste Phase, `backstube.status: done` und, wo die Phase den State wechselt, der Move.
+   */
+  async function finishTo(
+    ctx: ResolvedContext,
+    spec: SpawnSpec,
+    next: string,
+    to?: string,
+  ): Promise<void> {
+    const issue = await issueIn(ctx, spec.issue);
+    const ops: object[] = [
+      { op: 'comment.add', id: spec.issue, body: `Phase ${spec.phase} done (fake).` },
+      {
+        op: 'issue.edit',
+        id: spec.issue,
+        props: {
+          'backstube.phase': { from: issue.props?.['backstube.phase'] ?? null, to: next },
+          'backstube.status': { from: issue.props?.['backstube.status'] ?? null, to: 'done' },
+        },
+      },
+    ];
+    if (to !== undefined) ops.push({ op: 'issue.move', id: spec.issue, from: issue.state, to });
+    await batch(ctx, ops);
+  }
+
+  /**
+   * Die `plan`-Session: ein Plansatz committet drei Pläne und hängt `split.json` vor dem
+   * Abschluss-Batch an (`backstube.md §2.5.5` »Manifest«). Hinter dem Plan-Gate committet sie einen
+   * Plan und fragt (`backstube.md §2.5.2` »Plan-Gate«); beim Wiedereinstieg schließt sie mit `build` ab.
+   */
+  async function plan(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> {
+    const id = spec.issue;
+    if (planMode === 'gated') {
+      if (asked.has(id)) return finishTo(ctx, spec, 'build');
+      asked.add(id);
+      await commitIn(spec.cwd, { [planPath(id, 1)]: '# Plan\n\n**Goal:** Sessions.\n' }, 'plan');
+      const issue = await issueIn(ctx, id);
+      return batch(ctx, [
+        { op: 'comment.add', id, body: 'The plan is written; asking for approval.' },
+        {
+          op: 'issue.create',
+          ref: '$q1',
+          title: `Approve the plan of ${id}?`,
+          body: 'Options: approve, revise, cancel.\n\nProposal: approve.',
+          assignee: f.cfg.human,
+          props: { kind: 'decision', 'backstube.asked_by': id },
+          sprints: issue.sprints,
+        },
+        { op: 'issue.move', id, from: issue.state, to: 'blocked', blocked_by: ['$q1'] },
+        {
+          op: 'issue.edit',
+          id,
+          props: {
+            'backstube.status': { from: issue.props?.['backstube.status'] ?? null, to: 'waiting' },
+          },
+        },
+      ]);
+    }
+    const plans = PARTS.map((_, i) => planPath(id, i + 1));
+    await commitIn(
+      spec.cwd,
+      Object.fromEntries(plans.map((p, i) => [p, `# Plan ${i + 1}\n\n**Goal:** ${PARTS[i]}.\n`])),
+      'plans',
+    );
+    const manifest = {
+      source: 'plans',
+      parts: plans.map((p, i) => ({ key: `p${i + 1}`, title: PARTS[i], plan: p })),
+    };
+    await addAttachment(ctx, id, {
+      name: 'split.json',
+      source: { kind: 'json', text: JSON.stringify(manifest) },
+    });
+    return finishTo(ctx, spec, 'build');
+  }
+
+  /** Der Fake-Worker je Phase; er liest nach einem Sync seiner Arbeitskopie (wie `backe mcp`). */
+  async function work(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> {
+    await syncNow(ctx, noSpawn);
+    const id = spec.issue;
+    switch (spec.phase) {
+      case 'spec':
+        await commitIn(spec.cwd, { [`docs/superpowers/specs/${id}.md`]: '# Spec\n' }, 'spec');
+        return finishTo(ctx, spec, 'plan');
+      case 'plan':
+        return plan(ctx, spec);
+      case 'build':
+        bases.set(id, await subjects(spec.cwd, 'HEAD'));
+        await commitIn(spec.cwd, { [`${id}.txt`]: `${id}\n` }, `build ${id}`);
+        return finishTo(ctx, spec, 'review', 'review');
+      case 'review':
+        return finishTo(ctx, spec, 'merge');
+      case 'close':
+        // Doku-Nachpflege (`backstube.md §2.5.7` Punkt 4): Status `gebaut`, Ablage gelöscht.
+        await rm(join(spec.cwd, 'docs/superpowers'), { recursive: true, force: true });
+        await commitIn(spec.cwd, { [PROPOSAL]: proposalText('gebaut') }, 'docs');
+        return finishTo(ctx, spec, 'merge', 'review');
+      default:
+        throw new Error(`unexpected phase ${spec.phase}`);
+    }
+  }
+
+  /**
+   * Ein Issue `TITLE` in Sprint `s1` als Auftrag, Repo `webapp` mit Bare-Remote und `verify`, ein
+   * Slot; das Code-Repo trägt `files` im ersten Commit.
+   */
+  async function superFixture(
+    props: string[],
+    opts: { files?: Record<string, string>; config?: Record<string, unknown> } = {},
+  ): Promise<string> {
+    asked = new Set();
+    bases = new Map();
+    f = await loopFixture({
+      slots: ['bs-w1'],
+      remote: false,
+      config: { repos: { webapp: { verify: ['true'] } }, ...opts.config },
+      script: () => ({ kind: 'finish', write: work }),
+    });
+    ({ clone, remote } = (await addCodeRepo(f, 'webapp', { files: opts.files ?? {} })) as {
+      clone: string;
+      remote: string;
+    });
+    const owner = await f.b.context();
+    await createSprint(owner, { slug: 's1' });
+    const id = await f.issue({
+      title: TITLE,
+      state: 'todo',
+      sprints: ['s1'],
+      repos: ['webapp'],
+      props,
+    });
+    await syncNow(owner, noSpawn);
+    f.order('sprint', 's1');
+    return id;
+  }
+
+  /** Ein Tick, danach sind Sessions und Merge-Jobs durch. */
+  async function round(engine: Engine): Promise<Action[]> {
+    const t = await tick(engine);
+    await engine.jobs();
+    await f.runtime.settle();
+    return t.actions;
+  }
+
+  /** Runden, bis `done` passt; `each` prüft nach jeder Runde eine Invariante. */
+  async function roundsUntil(
+    engine: Engine,
+    done: () => Promise<boolean>,
+    opts: { max?: number; each?: () => Promise<void> } = {},
+  ): Promise<Action[]> {
+    const all: Action[] = [];
+    for (let i = 0; i < (opts.max ?? 30); i++) {
+      all.push(...(await round(engine)));
+      await opts.each?.();
+      if (await done()) return all;
+    }
+    throw new Error(`not done after ${opts.max ?? 30} rounds: ${all.map(label).join(', ')}`);
+  }
+
+  const inState = (id: string, state: string) => async () =>
+    (await seen('backstube', id)).state === state;
+
+  /** Die Sub-Issues von `id` in der Reihenfolge der Teile. */
+  async function partsOf(id: string): Promise<Issue[]> {
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    return [...snapshot.issues.values()]
+      .map((s) => s.data)
+      .filter((i) => i.parent === id)
+      .sort((a, b) => PARTS.indexOf(a.title) - PARTS.indexOf(b.title));
+  }
+
+  const phasesOf = (id: string) =>
+    f.runtime.spawned.filter((s) => s.issue === id).map((s) => s.phase);
+
+  /**
+   * Der Mensch beantwortet eine Entscheidung per CLI (`backe.md §2.25`): Kommentar, Wahl, `done`,
+   * danach gepusht. Sync von Hand, damit kein Hintergrund-Sync neben dem Test läuft.
+   */
+  async function answerByCli(decision: string, chosen: string): Promise<void> {
+    const cwd = await tempDir();
+    const env = { ...f.b.env, BACKE_USER: f.cfg.human, BACKE_LANG: 'en' } as Record<string, string>;
+    const run = async (args: string[]) => {
+      const r = await cli(args, { env, cwd });
+      expect(r.code, r.stderr).toBe(0);
+    };
+    await run(['config', 'set', 'backlogs.acme.sync.mode', 'manual']);
+    const human = await f.b.context();
+    await syncNow(human, noSpawn);
+    await run(['comment', 'add', decision, '-m', `Answer: ${chosen}.`]);
+    await run(['issue', 'edit', decision, '--prop', `decision.chosen=${chosen}`]);
+    await run(['issue', 'move', decision, 'done', '--force']);
+    await syncNow(human, noSpawn);
+  }
+
+  /** Die Entscheidung, auf die `id` wartet; nach einigen Runden ohne Antwort startet nichts. */
+  async function waitingOn(engine: Engine, id: string): Promise<string> {
+    const blocked = await seen('backstube', id);
+    expect(blocked.blocked_by).toHaveLength(1);
+    const spawned = f.runtime.spawned.length;
+    for (let i = 0; i < 2; i++) await round(engine);
+    expect(f.runtime.spawned).toHaveLength(spawned);
+    expect((await seen('backstube', id)).state).toBe('blocked');
+    return (blocked.blocked_by as [string])[0];
+  }
+
+  /**
+   * Die Kette nach der Freigabe (`backstube.md §2.5.5` Ablauf 2 bis 4): Erst liegen Spec und Pläne
+   * im Ziel-Branch, dann entstehen die Teile in einem Batch, jedes startet erst auf dem Stand mit
+   * Doku-Commit und seinem Vorgänger. Liefert die Teile.
+   */
+  async function chainFromApproval(engine: Engine, id: string): Promise<Issue[]> {
+    // Kein Teil existiert, bevor der Doku-Job gemergt ist; geprüft nach jeder Runde.
+    const docsFirst = async () => {
+      if ((await partsOf(id)).length > 0) expect(await subjects(remote, 'main')).toContain(DOCS);
+    };
+    await roundsUntil(engine, async () => (await partsOf(id)).length > 0, { each: docsFirst });
+    expect(await subjects(remote, 'main')).toEqual(['init', DOCS]);
+    expect(kvGet(engine.deps.db, `split_gate:${id}`)).toBeUndefined();
+    const parent = await seen('backstube', id);
+    expect(parent.state).toBe('todo');
+    expect(parent.assignee).toBeUndefined();
+    expect(backstubeView(parent)).toMatchObject({ phase: 'close', status: 'done' });
+    expect((parent.attachments ?? []).map((a) => a.name)).not.toContain('split.json');
+    expect(listMergeJobs(engine.deps.db).map((j) => [j.issue_id, j.kind, j.status])).toEqual([
+      [id, 'docs', 'merged'],
+    ]);
+
+    const parts = await partsOf(id);
+    expect(parts.map((p) => p.title)).toEqual(PARTS);
+    parts.forEach((p, i) => {
+      expect(p.props).toMatchObject({
+        'backstube.phase': 'build',
+        'backstube.plan': planPath(id, i + 1),
+      });
+      expect(p.depends_on ?? []).toEqual(i === 0 ? [] : [parts[i - 1]?.id]);
+      expect(p.sprints).toEqual(['s1']);
+    });
+    expect(parts.map((p) => p.creator)).toEqual(PARTS.map(() => 'backstube'));
+    return parts;
+  }
+
+  /** Jeder Teil lief `build` → `review` → `merge`, nacheinander, je auf dem Stand seines Vorgängers. */
+  async function expectChain(parts: Issue[]): Promise<void> {
+    for (const p of parts) {
+      expect(phasesOf(p.id as string)).toEqual(['build', 'review']);
+      expect((await seen('backstube', p.id as string)).state).toBe('done');
+    }
+    const partSpawns = f.runtime.spawned
+      .filter((s) => parts.some((p) => p.id === s.issue))
+      .map((s) => [s.issue, s.phase]);
+    expect(partSpawns).toEqual(
+      parts.flatMap((p) => [
+        [p.id, 'build'],
+        [p.id, 'review'],
+      ]),
+    );
+    parts.forEach((p, i) => {
+      expect(bases.get(p.id as string)).toEqual(['init', DOCS, ...PARTS.slice(0, i)]);
+    });
+  }
+
+  /** Genau ein Abschluss-Kommentar von `backstube` nennt jeden Teil mit seinem Squash-Commit. */
+  async function expectCloseComment(id: string, parts: Issue[]): Promise<void> {
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    // Kommentare derselben Sekunde stehen in keiner festen Reihenfolge; gesucht wird der eine.
+    const closing = comments.filter((c) => c.body.startsWith('All parts are done'));
+    expect(closing.map((c) => c.author)).toEqual(['backstube']);
+    const body = closing[0]?.body ?? '';
+    const { stdout } = await git(['log', '--format=%H %s', 'main'], { cwd: remote });
+    for (const p of parts) {
+      const sha = stdout
+        .split('\n')
+        .find((line) => line.endsWith(` ${p.title}`))
+        ?.split(' ')[0];
+      expect(body).toContain(`- ${p.id} ${p.title}: merge commit webapp@${sha}`);
+    }
+  }
+
+  test('a plan set with three plans runs as a chain to close', async () => {
+    planMode = 'set';
+    const id = await superFixture(['backstube.workflow=superpowers']);
+    const engine = await start();
+
+    // `spec` und `plan` im Slot; dann fragt die Backstube einmal für den ganzen Satz.
+    await roundsUntil(engine, inState(id, 'blocked'));
+    expect(phasesOf(id)).toEqual(['spec', 'plan']);
+    expect(f.runtime.spawned[1]?.prompt).toContain(', split: at most');
+    const question = await waitingOn(engine, id);
+    expect(await seen('backstube', question)).toMatchObject({
+      title: `Split ${id} into sub-issues?`,
+      assignee: f.cfg.human,
+      creator: 'backstube',
+      props: { kind: 'decision', 'backstube.asked_by': id },
+    });
+    expect(kvGet(engine.deps.db, `split_gate:${id}`)).toBe(question);
+    expect(await partsOf(id)).toEqual([]);
+    expect(await subjects(remote, 'main')).toEqual(['init']);
+
+    await answerByCli(question, 'approve');
+    const parts = await chainFromApproval(engine, id);
+
+    await roundsUntil(engine, inState(id, 'done'), { max: 60 });
+    expect(await subjects(remote, 'main')).toEqual(['init', DOCS, ...PARTS]);
+    await expectChain(parts);
+    // Ohne Proposal-Bezug schließt die Backstube ohne Session ab.
+    expect(phasesOf(id)).toEqual(['spec', 'plan']);
+    const closed = (await seen('backstube', id)).props ?? {};
+    expect(closed).not.toHaveProperty(['backstube.phase']);
+    expect(closed).not.toHaveProperty(['backstube.status']);
+    await expectCloseComment(id, parts);
+    expect(
+      journal(engine)
+        .filter((e) => e.action === 'close_issue')
+        .map((e) => `${e.rule} ${e.status}`),
+    ).toEqual(['2.6 started', '2.6 succeeded']);
+  });
+
+  test('a proposal issue closes through a close session and a docs job', async () => {
+    planMode = 'set';
+    const id = await superFixture([`backstube.proposal=${PROPOSAL}`], {
+      files: { [PROPOSAL]: proposalText('spezifiziert') },
+    });
+    const engine = await start();
+
+    await roundsUntil(engine, inState(id, 'blocked'));
+    // Ohne `backstube.workflow` läuft ein Issue mit Proposal-Bezug mit `superpowers`.
+    expect(f.runtime.spawned[0]?.prompt).toContain('workflow `superpowers`');
+    await answerByCli(await waitingOn(engine, id), 'approve');
+    const parts = await chainFromApproval(engine, id);
+    for (const p of parts) expect(p.props?.['backstube.proposal']).toBe(PROPOSAL);
+
+    await roundsUntil(engine, inState(id, 'done'), { max: 80 });
+    await expectChain(parts);
+    // `close` läuft als Session, erst nach dem letzten Teil; ihr Commit geht als Doku-Job ins Ziel.
+    expect(phasesOf(id)).toEqual(['spec', 'plan', 'close']);
+    expect(f.runtime.spawned.at(-1)).toMatchObject({ issue: id, phase: 'close', slot: 'bs-w1' });
+    expect(await subjects(remote, 'main')).toEqual(['init', DOCS, ...PARTS, `Doku: ${TITLE}`]);
+    const { stdout } = await git(['show', `main:${PROPOSAL}`], { cwd: remote });
+    expect(stdout).toContain('**Status:** gebaut');
+    expect(
+      listMergeJobs(engine.deps.db)
+        .filter((j) => j.issue_id === id)
+        .map((j) => [j.kind, j.status]),
+    ).toEqual([
+      ['docs', 'merged'],
+      ['docs', 'merged'],
+    ]);
+    const closed = (await seen('backstube', id)).props ?? {};
+    expect(closed).not.toHaveProperty(['backstube.phase']);
+    expect(closed).not.toHaveProperty(['backstube.status']);
+    await expectCloseComment(id, parts);
+    expect(journal(engine).map((e) => e.action)).not.toContain('close_issue');
+  });
+
+  test('a draft proposal holds the issue on its first start', async () => {
+    const id = await superFixture([`backstube.proposal=${PROPOSAL}`], {
+      files: { [PROPOSAL]: proposalText('Entwurf') },
+    });
+    const engine = await start();
+
+    await roundsUntil(engine, inState(id, 'on_hold'));
+    expect(f.runtime.spawned).toEqual([]);
+    expect(await seen('backstube', id)).toMatchObject({ state: 'on_hold', assignee: 'bs-w1' });
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.map((c) => c.body)).toEqual([
+      expect.stringContaining(
+        `Proposal '${PROPOSAL}' has status 'entwurf'; specify the proposal first`,
+      ),
+    ]);
+    for (let i = 0; i < 2; i++) await round(engine);
+    expect(f.runtime.spawned).toEqual([]);
+    expect((await seen('backstube', id)).state).toBe('on_hold');
+
+    // Der Mensch spezifiziert das Proposal und nimmt das Issue wieder auf: `spec` startet.
+    await writeFile(join(clone, PROPOSAL), proposalText('spezifiziert'));
+    await git(['commit', '-q', '-am', 'specify'], { cwd: clone, env: COMMITTER });
+    await git(['push', '-q', 'origin', 'main'], { cwd: clone, env: COMMITTER });
+    await byHuman((human) => moveIssue(human, id, { to: 'in_progress' }));
+    await round(engine);
+    expect(f.runtime.spawned.map((s) => [s.issue, s.phase])).toEqual([[id, 'spec']]);
+  });
+
+  test('a single plan with an active plan gate waits for the human and builds after approve', async () => {
+    planMode = 'gated';
+    const id = await superFixture(['backstube.workflow=superpowers'], {
+      config: { gates: { plan: true } },
+    });
+    const engine = await start();
+
+    await roundsUntil(engine, inState(id, 'blocked'));
+    expect(phasesOf(id)).toEqual(['spec', 'plan']);
+    expect(f.runtime.spawned[1]?.prompt).toContain(', gate plan');
+    expect(backstubeView(await seen('backstube', id))).toMatchObject({
+      phase: 'plan',
+      status: 'waiting',
+    });
+    const question = await waitingOn(engine, id);
+    expect(await seen('backstube', question)).toMatchObject({
+      assignee: f.cfg.human,
+      creator: 'bs-w1',
+      props: { kind: 'decision', 'backstube.asked_by': id },
+    });
+    // Die Session fragt selbst; eine Freigabe des Splits gibt es nicht.
+    expect(kvGet(engine.deps.db, `split_gate:${id}`)).toBeUndefined();
+
+    await answerByCli(question, 'approve');
+    const rest = await roundsUntil(engine, inState(id, 'done'));
+    expect(rest.map(label)).toEqual(expect.arrayContaining(['2.5 resume', '3.1 start_phase']));
+    expect(phasesOf(id)).toEqual(['spec', 'plan', 'plan', 'build', 'review']);
+    expect(await subjects(remote, 'main')).toEqual(['init', TITLE]);
+    expect(await partsOf(id)).toEqual([]);
+    expect(listMergeJobs(engine.deps.db).map((j) => [j.kind, j.status])).toEqual([
+      ['issue', 'merged'],
+    ]);
   });
 });
