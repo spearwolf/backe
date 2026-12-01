@@ -66,13 +66,24 @@ export type SplitPart = {
 
 /**
  * Steckt das Issue in der Doku-Merge-Schleife (`backstube.md §2.5.5`, Schritt 2)? Ja, wenn sein
- * jüngster Merge-Job ein Doku-Job ist: Dann gehört `split.json` diesem Job, durch `integrate` und
- * das folgende Review hindurch; Regel 3.1 plant keinen Split, und ein Phasenstart entfernt es nicht.
+ * jüngster Merge-Job ein Doku-Job ist, der nicht gemergt hat: Dann gehört `split.json` diesem Job,
+ * durch `integrate` und das folgende Review hindurch; Regel 3.1 plant keinen Split, und ein
+ * Phasenstart entfernt es nicht. Auf `merged` geht ein Doku-Job erst nach seinem Abschluss-Batch
+ * (Split, Abschluss oder Hold); ein gemergter Doku-Job der Vorrunde hält eine neue Runde nicht auf.
  */
 export function inDocsLoop(jobs: readonly MergeJobRow[], issue: string): boolean {
+  const latest = latestMergeJob(jobs, issue);
+  return latest?.kind === 'docs' && latest.status !== 'merged';
+}
+
+/** Der jüngste Merge-Job des Issues (höchste `id`), falls es einen gibt. */
+export function latestMergeJob(
+  jobs: readonly MergeJobRow[],
+  issue: string,
+): MergeJobRow | undefined {
   let latest: MergeJobRow | undefined;
   for (const j of jobs) if (j.issue_id === issue && (latest?.id ?? -1) < j.id) latest = j;
-  return latest?.kind === 'docs';
+  return latest;
 }
 
 /** Ein Manifest mit genau einem Teil ist kein Split (`parts.length === 1`); der Aufrufer entscheidet. */

@@ -857,6 +857,13 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     expect(parts.map((p) => p.props?.['backstube.merge'])).toEqual([undefined, undefined]);
   });
 
+  /** Aus dem Wartezustand nach dem Split angehalten: `resume` führt dorthin zurück. */
+  function expectHeldWaiting(issue: Issue): void {
+    expect(issue).toMatchObject({ state: 'on_hold', paused_from: 'todo' });
+    expect(issue.assignee).toBeUndefined();
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'close', 'backstube.status': 'done' });
+  }
+
   test('a docs job without split.json and without sub-issues links, comments and holds instead of done', async () => {
     const f = await docsFixture();
 
@@ -864,12 +871,28 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
 
     const tip = await tipOf(f);
     const issue = await f.read(f.id);
-    expect(issue.state).toBe('on_hold');
+    expectHeldWaiting(issue);
     expect(issue.repos).toEqual([`webapp@${tip}`]);
     const all = await bodies(f);
     expect(all).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
     expect(all).toContain(docsWithoutPartsText(tip));
     expect(await childrenOf(f)).toEqual([]);
+
+    // Ein Abbruch nach dem Batch: Der nächste Versuch findet den eigenen Hold und schreibt nichts.
+    const count = all.length;
+    updateMergeJob(f.db, f.jobId, { status: 'pending', step: null });
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    expectHeldWaiting(await f.read(f.id));
+    expect(await bodies(f)).toHaveLength(count);
+  });
+
+  test('in strict mode a docs job without sub-issues holds the parent from todo', async () => {
+    const f = await docsFixture({ files: { 'docs/spec.md': 'built\n' } });
+    await strict(f);
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+
+    expectHeldWaiting(await f.read(f.id));
   });
 
   test('a parent with an open sub-issue added by hand completes its own docs job and waits on it', async () => {
@@ -902,7 +925,7 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
 
     const tip = await tipOf(f);
     const issue = await f.read(f.id);
-    expect(issue.state).toBe('on_hold');
+    expectHeldWaiting(issue);
     expect(issue.repos).toEqual([`webapp@${tip}`]);
     const all = await bodies(f);
     expect(all).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));

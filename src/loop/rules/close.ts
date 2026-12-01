@@ -12,7 +12,7 @@ const BACKSTUBE = 'backstube';
  * Soll Regel 2.6 das Issue abschließen? Auf Phase `close`, `todo` und ohne Assignee. Hat die
  * Backstube es selbst schon geclaimt (`in_progress`, Assignee `backstube`), bricht aber ein Tick
  * zwischen Claim und Abschluss-Batch ab, nimmt sie es wieder auf: Kein Slot hält es, Regel 3.1 sähe
- * es nie.
+ * es nie. Ist dann ein Teil wieder offen, plant die Regel `close_issue` zur Rückgabe des Claims.
  */
 function closable(issue: Issue, withProposal: boolean): boolean {
   if (issue.state === 'todo') return issue.assignee === undefined;
@@ -28,7 +28,8 @@ function closable(issue: Issue, withProposal: boolean): boolean {
  * Proposal-Bezug `close_issue` (ohne Slot), mit Proposal-Bezug `claim_close` im ersten freien Slot
  * (nicht belegt, kein eigenes Issue; wie Regel 3.2). Hält die Notbremse den Dispatch für das Issue
  * an (`dispatchPaused`), plant die Regel dafür nichts. Mit offenen Teilen ist es nicht bereit
- * (`backe.md §2.22`).
+ * (`backe.md §2.22`); nur ein eigener Claim der Backstube (`in_progress`) plant dann `close_issue`, und
+ * der Executor gibt ihn zurück in den Wartezustand nach dem Split.
  */
 export const close: Rule = (s, p) => {
   const out: Action[] = [];
@@ -39,8 +40,13 @@ export const close: Rule = (s, p) => {
     if (p.touched.has(id) || view.phase !== 'close' || view.skip) continue;
     if (!closable(issue, view.proposal !== undefined)) continue;
     const parts = s.parts.get(id) ?? [];
-    if (parts.length === 0 || !parts.every((part) => isSettled(part.state))) continue;
+    if (parts.length === 0) continue;
     if (dispatchPaused(s, issue, p)) continue;
+    if (!parts.every((part) => isSettled(part.state))) {
+      // Ein eigener Claim mit inzwischen offenem Teil: `close_issue` gibt ihn zurück (§2.5.5, Punkt 5).
+      if (issue.state === 'in_progress') out.push({ rule: '2.6', kind: 'close_issue', issue: id });
+      continue;
+    }
     const stopped = parts.find((part) => part.state === 'cancelled' || part.state === 'rejected');
     if (stopped !== undefined) {
       const reason = closePartStoppedText(stopped.id as string, stopped.state);

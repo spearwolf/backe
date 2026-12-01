@@ -66,6 +66,7 @@ import {
   type MergeJobRow,
   type MergeJobStatus,
   type OrderRow,
+  type RunRow,
   type RunStatus,
   setFailureFeedback,
   updateMergeJob,
@@ -535,6 +536,26 @@ async function resume(
   return undefined;
 }
 
+/**
+ * Gehört der Merge zur `close`-Runde (`backstube.md §2.5.5`, Schritt 2)? Ja, wenn der jüngste
+ * Merge-Job des Issues ein Doku-Job ist, der nicht gemergt hat (`inDocsLoop`: der Weg über
+ * `integrate` und das Review zurück in die Merge-Phase), oder wenn der jüngste Run außerhalb von `integrate` ein
+ * `close`-Run ist (der erste Doku-Versuch). Nach einem Reopen trifft keins zu: Der Doku-Job der
+ * Vorrunde steht auf `merged`, und die neue Arbeit ist jünger als der alte `close`-Run.
+ */
+function inCloseRound(
+  runs: readonly RunRow[],
+  jobs: readonly MergeJobRow[],
+  issue: string,
+): boolean {
+  if (inDocsLoop(jobs, issue)) return true;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const phase = runs[i]?.phase;
+    if (phase !== INTEGRATE_PHASE.name) return phase === CLOSE_PHASE.name;
+  }
+  return false;
+}
+
 async function enqueueMerge(
   a: Extract<Action, { kind: 'enqueue_merge' }>,
   deps: EngineDeps,
@@ -546,8 +567,9 @@ async function enqueueMerge(
   // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split (`split.json`) oder nach einer
   // `close`-Session. Sub-Issues allein machen keinen: Ein gewöhnliches Issue mit einem von Hand
   // angelegten Kind ist ein Issue-Job, und `backstube.merge: manual` hält ihn an.
-  const closed = listRuns(deps.db, { issues: [id] }).some((r) => r.phase === CLOSE_PHASE.name);
-  const docs = hasManifest(issue) || closed;
+  const docs =
+    hasManifest(issue) ||
+    inCloseRound(listRuns(deps.db, { issues: [id] }), listMergeJobs(deps.db, { issues: [id] }), id);
   const job = insertMergeJob(
     deps.db,
     {
@@ -1391,6 +1413,23 @@ async function claimAs(
 const stoppedText = (part: Issue): string => closePartStoppedText(part.id as string, part.state);
 
 /**
+ * Ein Claim der Backstube, den ein abgebrochener Tick liegen ließ (`in_progress`, Assignee
+ * `backstube`), geht bei einem offenen Teil zurück: wartend wie nach dem Split (`awaitPartsOps`).
+ * Unter dem Write-Lock gilt der frische Stand; sonst bleibt das Issue, wie es ist.
+ */
+async function releaseOwnClaim(id: string, deps: EngineDeps): Promise<void> {
+  await writeBackstube(deps, (snapshot) => {
+    const issue = issueIn(snapshot, id);
+    const view = backstubeView(issue);
+    if (issue.state !== 'in_progress' || issue.assignee !== 'backstube') return [];
+    if (view.phase !== 'close' || view.proposal !== undefined) return [];
+    const late = closeBlocker(snapshot, id);
+    if (late === undefined || !('open' in late)) return [];
+    return awaitPartsOps(issue, snapshot.config.workflow.strict);
+  });
+}
+
+/**
  * Vor dem Claim nach Regel 2.6: Steht das Issue noch wie geplant da, und ist jeder Teil im ganzen
  * Backlog erledigt (`closeBlocker`)? Der Snapshot des Planers kennt nur die Teile im Umfang des
  * Auftrags; einen Teil, den der Mensch in einen anderen Sprint oder ein anderes Projekt verschoben
@@ -1405,7 +1444,10 @@ async function closeReady(
   checkExpect(issueIn(snapshot, a.issue), a.expect);
   const blocker = closeBlocker(snapshot, a.issue);
   if (blocker === undefined) return undefined;
-  if ('open' in blocker) return new Skipped('part_open');
+  if ('open' in blocker) {
+    await releaseOwnClaim(a.issue, deps);
+    return new Skipped('part_open');
+  }
   return hold(deps, a, stoppedText(blocker.stopped));
 }
 

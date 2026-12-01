@@ -963,7 +963,7 @@ describe('3.1 continue', () => {
       { workflow: 'superpowers', status: 'done', phase: 'review' },
       { ...manifest, state: 'review' },
     );
-    for (const status of ['conflict', 'verify_failed', 'merged'] as const) {
+    for (const status of ['conflict', 'verify_failed'] as const) {
       const jobs = [mergeJob(1, A, 'merged'), mergeJob(2, A, status, { kind: 'docs' })];
       expect(forIssue(plan(snapshot({ issues: [i], mergeJobs: jobs })), A)).toMatchObject([
         {
@@ -977,6 +977,11 @@ describe('3.1 continue', () => {
     // Ein älterer Doku-Job zählt nicht: Der jüngste Job entscheidet.
     const older = [mergeJob(1, A, 'merged', { kind: 'docs' }), mergeJob(2, A, 'merged')];
     expect(kinds(forIssue(plan(snapshot({ issues: [i], mergeJobs: older })), A))).toEqual([
+      'split',
+    ]);
+    // Ein gemergter Doku-Job hat seinen Abschluss-Batch geschrieben: Ein neuer Plansatz teilt.
+    const merged = [mergeJob(1, A, 'merged', { kind: 'docs' })];
+    expect(kinds(forIssue(plan(snapshot({ issues: [i], mergeJobs: merged })), A))).toEqual([
       'split',
     ]);
   });
@@ -1254,6 +1259,16 @@ describe('2.6 close (backstube.md §2.5.5, §2.9.3)', () => {
     const p = parent({}, { state: 'in_progress', assignee: 'backstube' });
     const s = snapshot({ issues: [p, part(A, 'done')] });
     expect(closing(plan(s))).toMatchObject([{ kind: 'close_issue' }]);
+  });
+
+  test('an own claim of the Backstube with an open part plans close_issue to release it', () => {
+    const own = parent({}, { state: 'in_progress', assignee: 'backstube' });
+    const inside = snapshot({ issues: [own, part(A, 'done'), part(B, 'todo')] });
+    expect(closing(plan(inside))).toEqual([{ rule: '2.6', kind: 'close_issue', issue: P }]);
+    const outside = snapshot({ issues: [own, part(A, 'done')], parts: [part(B, 'todo')] });
+    expect(closing(plan(outside))).toEqual([{ rule: '2.6', kind: 'close_issue', issue: P }]);
+    const waiting = snapshot({ issues: [parent(), part(A, 'done')], parts: [part(B, 'todo')] });
+    expect(closing(plan(waiting))).toEqual([]);
   });
 
   test('settled parts count: done, cancelled and rejected all end the wait', () => {

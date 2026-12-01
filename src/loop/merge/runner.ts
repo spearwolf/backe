@@ -742,9 +742,11 @@ async function merged(r: Run, sha: string | undefined, cleanup = true): Promise<
  * Merge-Kommentar). Mit `split.json` der Split-Batch samt Link auf den Merge-Commit; ein Manifest,
  * das `parseManifest` jetzt abweist, hält das Issue an, und nichts entsteht. Ohne `split.json`
  * schließt er nach `close` ab wie Regel 2.6 (Kommentar mit den Teilen, `done`); mit offenen Teilen
- * wartet das Issue wie nach dem Split auf `close`, mit einem Teil auf `cancelled` oder `rejected` und ohne Teile hält er es mit Begründung an. Steht das Issue schon auf `done` oder so, wie der eigene
- * Split-Batch es hinterlässt (ein Abbruch danach), schreibt er nichts. Nach dem Split-Batch fällt
- * `split_gate:<issue>` weg. Danach Worktree und Branch abräumen wie jeder Merge-Job.
+ * wartet das Issue wie nach dem Split auf `close`, mit einem Teil auf `cancelled` oder `rejected` und
+ * ohne Teile hält er es aus diesem Wartezustand mit Begründung an (`holdWaitingOps`). Steht das
+ * Issue schon auf `done` oder so, wie der eigene Split-Batch oder Hold es hinterlässt (ein Abbruch
+ * danach), schreibt er nichts. Nach dem Split-Batch fällt `split_gate:<issue>` weg. Danach
+ * Worktree und Branch abräumen wie jeder Merge-Job.
  */
 async function finishDocs(
   r: Run,
@@ -785,6 +787,7 @@ function docsOps(
 ): Operation[] {
   const issue = issueIn(snapshot, r.id);
   if (issue.state === 'done') return [];
+  const strict = snapshot.config.workflow.strict;
   const verified = verify === undefined ? {} : { verify };
   const comment: Operation[] =
     sha === undefined
@@ -800,7 +803,6 @@ function docsOps(
     // Erst nach dem Lesen angehängt: Der nächste Versuch liest es.
     if (manifest === undefined) throw new Error(`${r.id}: split.json appeared during the finish`);
     const rankAfter = maxRank(snapshot.issues.values());
-    const strict = snapshot.config.workflow.strict;
     return [
       ...comment,
       ...splitOps(issue, manifest, { ...(sha === undefined ? {} : { sha }), rankAfter, strict }),
@@ -813,12 +815,7 @@ function docsOps(
   // mit gemergter Spec, aber ungebauten Plänen auf `done` (§2.5.5, Punkt 5).
   const parts = childrenIn(snapshot, r.id);
   if (parts.length === 0) {
-    return [
-      ...link,
-      ...comment,
-      { op: 'issue.move', id: r.id, from: issue.state, to: 'on_hold' },
-      { op: 'comment.add', id: r.id, body: docsWithoutPartsText(sha) },
-    ];
+    return [...link, ...comment, ...holdWaitingOps(issue, strict, docsWithoutPartsText(sha))];
   }
   // Offene Teile (etwa während der `close`-Session wieder geöffnet): Das Issue ist nicht bereit,
   // es wartet wie nach dem Split auf `close`, und Regel 2.6 schließt es ab, sobald sie erledigt sind.
@@ -827,7 +824,7 @@ function docsOps(
     return [
       ...link,
       ...comment,
-      ...awaitPartsOps(issue, snapshot.config.workflow.strict),
+      ...awaitPartsOps(issue, strict),
       { op: 'comment.add', id: r.id, body: docsOpenPartsText(open.sort()) },
     ];
   }
@@ -836,33 +833,38 @@ function docsOps(
   const blocker = closeBlocker(snapshot, r.id);
   if (blocker !== undefined && 'stopped' in blocker) {
     const { stopped } = blocker;
-    return [
-      ...link,
-      ...comment,
-      { op: 'issue.move', id: r.id, from: issue.state, to: 'on_hold' },
-      { op: 'comment.add', id: r.id, body: closePartStoppedText(stopped.id, stopped.state) },
-    ];
+    const reason = closePartStoppedText(stopped.id, stopped.state);
+    return [...link, ...comment, ...holdWaitingOps(issue, strict, reason)];
   }
+  return [...link, ...comment, ...closeOps(issue, closeParts(snapshot, r.id), strict)];
+}
+
+/**
+ * Hält ein Issue nach seinem Doku-Job aus dem Wartezustand nach dem Split an (`awaitPartsOps`,
+ * dann `todo` → `on_hold` mit `reason`). Ein `resume` des Menschen führt so dorthin zurück, wo
+ * Regel 2.6 das Issue abschließt, sobald seine Teile erledigt sind (`backstube.md §2.5.5`, Schritt
+ * 3); in Phase `merge` stellte es sonst einen Merge-Job auf dem schon abgeräumten Branch ein, und
+ * sein Slot belegte den Teilbaum.
+ */
+function holdWaitingOps(issue: Issue, strict: boolean, reason: string): Operation[] {
   return [
-    ...link,
-    ...comment,
-    ...closeOps(issue, closeParts(snapshot, r.id), snapshot.config.workflow.strict),
+    ...awaitPartsOps(issue, strict),
+    { op: 'issue.move', id: issue.id, from: 'todo', to: 'on_hold' },
+    { op: 'comment.add', id: issue.id, body: reason },
   ];
 }
 
 /**
  * Steht das Issue so da, wie der eigene Split-Batch es hinterlässt (`todo`, `backstube.phase:
- * close`, `backstube.status: done`, ohne Manifest)? Dann war es ein Abbruch nach dem Batch, und der
- * Abschluss schreibt nichts mehr (wie `ownReopen` beim Revert).
+ * close`, `backstube.status: done`, ohne Manifest), oder aus diesem Zustand angehalten
+ * (`holdWaitingOps`)? Dann war es ein Abbruch nach dem Batch, und der Abschluss schreibt nichts
+ * mehr (wie `ownReopen` beim Revert).
  */
 function splitWritten(issue: Issue): boolean {
   const view = backstubeView(issue);
-  return (
-    issue.state === 'todo' &&
-    view.phase === 'close' &&
-    view.status === 'done' &&
-    !hasManifest(issue)
-  );
+  const waiting =
+    issue.state === 'todo' || (issue.state === 'on_hold' && issue.paused_from === 'todo');
+  return waiting && view.phase === 'close' && view.status === 'done' && !hasManifest(issue);
 }
 
 /**

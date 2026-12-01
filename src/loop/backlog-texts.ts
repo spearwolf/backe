@@ -180,20 +180,24 @@ export function docsOpenPartsText(parts: readonly string[]): string {
 /**
  * Grund für `on_hold`, wenn ein Doku-Job weder `split.json` noch Sub-Issues vorfindet: kein Split
  * und kein Abschluss nach `close`, und das Issue geht nicht stillschweigend auf `done`
- * (`backstube.md §2.5.5`, Punkt 5).
+ * (`backstube.md §2.5.5`, Schritt 3). Angehalten ist es aus dem Wartezustand nach dem Split; ein
+ * bloßes Fortsetzen lässt es dort ohne Teile warten, der Text nennt die Schritte, die weiterführen.
+ * Die Phase liegt vor `review` und `merge`: Auf `merge` würde Regel 3.1 einen Merge-Job auf dem
+ * schon abgeräumten Branch einstellen.
  */
 export function docsWithoutPartsText(sha: string | undefined): string {
   const merged = sha === undefined ? 'The docs job had nothing to merge' : `Docs merged as ${sha}`;
-  return `${merged}, but the issue has neither split.json nor sub-issues, so it was neither split nor closed. Set backstube.phase to continue it, or close the issue.`;
+  return `${merged}, but the issue has neither split.json nor sub-issues, so it was neither split nor closed. To go on, add sub-issues and resume this issue to have it closed once they are done, set backstube.phase to a phase before review and merge, such as plan or build, and resume this issue, or close it by hand.`;
 }
 
 /**
  * Grund für `on_hold`, wenn das Review in der Doku-Merge-Schleife Änderungen verlangt und das Issue
  * so auf eine Phase vor dem Review fiele (`backstube.md §2.5.5`, Schritt 2): Die Doku des Splits
- * bzw. des Abschlusses geht nicht in einen Build, der Mensch entscheidet.
+ * bzw. des Abschlusses geht nicht in einen Build, der Mensch entscheidet. Ein bloßes Fortsetzen
+ * hält erneut an, solange die Phase so steht; der Text sagt das.
  */
 export function docsChangesText(phase: string): string {
-  return `The review rejected the docs merge of this split or close (phase '${phase}' after changes). The docs merge does not go back to a build. Fix the docs in the branch and set backstube.phase to review, or cancel the issue.`;
+  return `The review rejected the docs merge of this split or close (phase '${phase}' after changes). The docs merge does not go back to a build. Fix the docs in the branch, then set backstube.phase to review and resume this issue; or cancel the issue. Resuming it as it is holds it again.`;
 }
 
 /** Grund für `on_hold`: ohne Remote ist der Ziel-Branch im Clone ausgecheckt (`backstube.md §2.6.3`). */

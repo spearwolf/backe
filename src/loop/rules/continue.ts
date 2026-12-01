@@ -134,10 +134,10 @@ function withIntegrate(issue: Issue): Issue {
 const DOCS_LOOP_PHASES = [INTEGRATE_PHASE.name, 'close'];
 
 /**
- * Verlangte das Review in der Doku-Merge-Schleife Änderungen? Der jüngste Merge-Job ist ein
- * Doku-Job, der nicht gemergt hat (`inDocsLoop`), und die Phase ist eine Slot-Phase außer
- * `integrate` und `close`, etwa `build` nach »changes«. Die Doku eines Splits oder Abschlusses geht
- * nicht in einen Build: Regel 3.1 hält das Issue an, der Mensch entscheidet.
+ * Verlangte das Review in der Doku-Merge-Schleife Änderungen? Das Issue steckt in der Schleife
+ * (`inDocsLoop`: der jüngste Merge-Job ist ein Doku-Job, der nicht gemergt hat), und die Phase ist
+ * eine Slot-Phase außer `integrate` und `close`, etwa `build` nach »changes«. Die Doku eines Splits
+ * oder Abschlusses geht nicht in einen Build: Regel 3.1 hält das Issue an, der Mensch entscheidet.
  */
 function docsChangesRequested(
   jobs: readonly MergeJobRow[],
@@ -145,9 +145,7 @@ function docsChangesRequested(
   phase: { name: string; role: string },
 ): boolean {
   if (phase.role !== 'slot' || DOCS_LOOP_PHASES.includes(phase.name)) return false;
-  if (!inDocsLoop(jobs, id)) return false;
-  const latest = jobs.filter((j) => j.issue_id === id).reduce((x, y) => (y.id > x.id ? y : x));
-  return latest.status !== 'merged';
+  return inDocsLoop(jobs, id);
 }
 
 /** Phasen, in denen `split.json` dem Doku-Job bzw. dem Abschluss gehört, nicht dem Split. */
