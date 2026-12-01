@@ -66,6 +66,7 @@ import {
   type MergeJobRow,
   type MergeJobStatus,
   type OrderRow,
+  type RunRow,
   type RunStatus,
   setFailureFeedback,
   updateMergeJob,
@@ -535,6 +536,24 @@ async function resume(
   return undefined;
 }
 
+/**
+ * Gehört der Merge zur `close`-Runde (`backstube.md §2.5.5`, Schritt 2)? Ja, wenn der jüngste Run
+ * außerhalb von `integrate` ein `close`-Run ist. Ein Doku-Merge, der in Konflikt oder rotes Verify
+ * läuft, führt über `integrate` zurück in die Merge-Phase; die `integrate`-Runs dazwischen zählen
+ * deshalb nicht, und der erneute Merge bleibt ein Doku-Job. Wird ein abgeschlossenes Issue wieder
+ * geöffnet, legt die Arbeit der neuen Runde (`build` und so weiter) einen jüngeren Run an; der alte
+ * `close`-Run gehört dann zur Vorrunde. Der Job der Vorrunde taugt als Kriterium nicht: Er steht
+ * schon auf `merged`, und ein `close`-Merge folgt ebenfalls auf einen gemergten Doku-Job. `runs`
+ * liegt nach `started_at, id` geordnet vor (`listRuns`).
+ */
+function inCloseRound(runs: readonly RunRow[]): boolean {
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const phase = runs[i]?.phase;
+    if (phase !== INTEGRATE_PHASE.name) return phase === CLOSE_PHASE.name;
+  }
+  return false;
+}
+
 async function enqueueMerge(
   a: Extract<Action, { kind: 'enqueue_merge' }>,
   deps: EngineDeps,
@@ -546,8 +565,7 @@ async function enqueueMerge(
   // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split (`split.json`) oder nach einer
   // `close`-Session. Sub-Issues allein machen keinen: Ein gewöhnliches Issue mit einem von Hand
   // angelegten Kind ist ein Issue-Job, und `backstube.merge: manual` hält ihn an.
-  const closed = listRuns(deps.db, { issues: [id] }).some((r) => r.phase === CLOSE_PHASE.name);
-  const docs = hasManifest(issue) || closed;
+  const docs = hasManifest(issue) || inCloseRound(listRuns(deps.db, { issues: [id] }));
   const job = insertMergeJob(
     deps.db,
     {
