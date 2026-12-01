@@ -253,6 +253,26 @@ export function resolveStart(
   return { workflow, workflowSource, phase, harness, skills, choices };
 }
 
+/**
+ * Steht das Issue auf der Phase mit `role: backstube` seines Workflows (`backstube.md §2.6.3`)?
+ * Die Phase löst auf wie `resolveStart`: `backstube.phase`, ohne sie die erste des Workflows; ein
+ * unbekannter Workflow oder eine unbekannte Phase zählen nicht. Dort stellt Regel 3.1 Merge-Jobs
+ * ein, und nur dort startet und schließt ein Issue- oder Doku-Job ab.
+ */
+export function onBackstubePhase(
+  issue: Issue,
+  order: OrderRow | undefined,
+  cfg: LoopConfig,
+  workflows: Map<string, WorkflowDef>,
+): boolean {
+  const view = backstubeView(issue);
+  const wf = workflows.get(pickWorkflow(view, order, cfg).workflow);
+  if (wf === undefined) return false;
+  const phase =
+    view.phase === undefined ? wf.phases[0] : wf.phases.find((p) => p.name === view.phase);
+  return phase?.role === 'backstube';
+}
+
 export function nextPhase(wf: WorkflowDef, name: string): PhaseDef | undefined {
   const i = wf.phases.findIndex((p) => p.name === name);
   return i < 0 ? undefined : wf.phases[i + 1];

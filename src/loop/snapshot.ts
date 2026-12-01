@@ -196,6 +196,23 @@ function mergeGates(db: DatabaseSync, all: Map<string, Issue>): Map<number, Issu
   return gates;
 }
 
+/**
+ * Der Auftrag eines Issues, wie `orderOf` ihn im Snapshot eines Ticks findet: der älteste aktive
+ * oder hängende, zu dessen Umfang es gehört. Für Prüfungen außerhalb des Ticks (`pickWorkflow`).
+ */
+export function orderOfIssue(
+  ctx: ResolvedContext,
+  db: DatabaseSync,
+  snapshot: BacklogSnapshot,
+  id: string,
+): OrderRow | undefined {
+  const all = new Map<string, Issue>();
+  for (const [key, stored] of snapshot.issues) all.set(key, stored.data);
+  return listOrders(db, { state: ['active', 'stuck'] })
+    .sort((a, b) => a.id - b.id)
+    .find((order) => orderScope(ctx, order, snapshot, all).includes(id));
+}
+
 export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<LoopSnapshot> {
   const { db, cfg } = deps;
   const activeJobs = new Set(deps.activeJobs);
