@@ -37,7 +37,7 @@ import {
   writeIssue,
 } from './backlog-writes.ts';
 import { planGateActive } from './choices.ts';
-import { kvDelete, kvGet, kvSet, listRuns } from './db/tables.ts';
+import { kvDelete, kvGet, kvSet, listRuns, type MergeJobRow } from './db/tables.ts';
 import type { EngineDeps } from './execute.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { Skipped } from './journal.ts';
@@ -57,6 +57,17 @@ export type SplitPart = {
   repo?: string;
   workflow?: string;
 };
+
+/**
+ * Steckt das Issue in der Doku-Merge-Schleife (`backstube.md §2.5.5`, Schritt 2)? Ja, wenn sein
+ * jüngster Merge-Job ein Doku-Job ist: Dann gehört `split.json` diesem Job, durch `integrate` und
+ * das folgende Review hindurch; Regel 3.1 plant keinen Split, und ein Phasenstart entfernt es nicht.
+ */
+export function inDocsLoop(jobs: readonly MergeJobRow[], issue: string): boolean {
+  let latest: MergeJobRow | undefined;
+  for (const j of jobs) if (j.issue_id === issue && (latest?.id ?? -1) < j.id) latest = j;
+  return latest?.kind === 'docs';
+}
 
 /** Ein Manifest mit genau einem Teil ist kein Split (`parts.length === 1`); der Aufrufer entscheidet. */
 export type Manifest = { source: 'plans' | 'intake'; parts: SplitPart[] };
@@ -455,12 +466,13 @@ function maxRank(issues: Iterable<{ data: Issue }>): number {
 }
 
 /**
- * Regel 3.1, der Split (`backstube.md §2.5.5`), in dieser Reihenfolge: Manifest lesen und prüfen
+ * Regel 3.1, der Split (`backstube.md §2.5.5`), in dieser Reihenfolge: Steht die Frage in
+ * `split_gate:<issue>` noch offen, nichts (`skipped`). Sonst Manifest lesen und prüfen
  * (samt Plänen im Branch); ungültig → ein Batch mit Kommentar, `attach.rm`, teilender Phase,
  * `failed` und `attempts + 1`. Ein Teil → kein Split, `attach.rm` und Kommentar, bei `plans`
  * `backstube.plan`; der nächste Tick startet die nächste Phase. Freigabe nötig (`gates.split` oder
- * das Plan-Gate der teilenden Phase) → ohne Antwort in `split_gate:<issue>` die Frage, bei offener
- * Frage nichts; `revise` → teilende Phase ohne Status, `attach.rm`; `cancel` → `on_hold`. Beide
+ * das Plan-Gate der teilenden Phase) → ohne Antwort in `split_gate:<issue>` die Frage;
+ * `revise` → teilende Phase ohne Status, `attach.rm`; `cancel` → `on_hold`. Beide
  * löschen `split_gate` vor ihrem Write: Scheitert er, fragt der nächste Tick erneut, statt eine
  * alte Antwort auf ein neues Manifest anzuwenden. Freigegeben bzw. ohne Gate: Commits im Branch →
  * `backstube.phase: merge` (Doku-Job, Status bleibt `done`); ohne Commits der Split-Batch direkt,
@@ -473,6 +485,12 @@ export async function runSplit(a: SplitAction, deps: SplitDeps): Promise<SplitRe
   if (!(issue.attachments ?? []).some((x) => x.name === SPLIT_FILE)) {
     return new Skipped('no_manifest');
   }
+  // Eine offene Frage zuerst: Ein fortgesetztes, unbeantwortetes Issue liest und prüft sonst
+  // jeden Tick das Manifest samt Plänen im Branch.
+  const key = splitGateKey(a.issue);
+  const id = kvGet(deps.db, key);
+  const answer = splitApprovalOf(id === undefined ? undefined : await findIssue(deps, id));
+  if (answer === 'pending') return new Skipped('split_gate_pending');
   const repo = await repoOf(deps, a, issue);
   const phase = splittingPhase(deps, a, issue);
   const rm: OpOf<'attach.rm'> = { op: 'attach.rm', id: a.issue, name: SPLIT_FILE };
@@ -506,16 +524,11 @@ export async function runSplit(a: SplitAction, deps: SplitDeps): Promise<SplitRe
   const gated =
     deps.cfg.gates.split ||
     (def !== undefined && planGateActive(def, backstubeView(issue), deps.cfg));
-  const key = splitGateKey(a.issue);
   if (gated) {
-    const id = kvGet(deps.db, key);
-    const decision = id === undefined ? undefined : await findIssue(deps, id);
-    const answer = splitApprovalOf(decision);
     if (answer === 'none') {
       const summaries = await planSummaries(m, repo, a.issue);
       return { decision: await askSplitApproval(deps, a, m, summaries) };
     }
-    if (answer === 'pending') return new Skipped('split_gate_pending');
     if (answer === 'revise') {
       kvDelete(deps.db, key);
       await writeIssue(deps, a, (current) => [

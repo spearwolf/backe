@@ -957,6 +957,37 @@ describe('3.1 continue', () => {
     }
   });
 
+  test('in the docs merge loop split.json belongs to the docs job: no split, the review starts', () => {
+    const i = held(
+      A,
+      { workflow: 'superpowers', status: 'done', phase: 'review' },
+      { ...manifest, state: 'review' },
+    );
+    for (const status of ['conflict', 'verify_failed', 'merged'] as const) {
+      const jobs = [mergeJob(1, A, 'merged'), mergeJob(2, A, status, { kind: 'docs' })];
+      expect(forIssue(plan(snapshot({ issues: [i], mergeJobs: jobs })), A)).toMatchObject([
+        {
+          rule: '3.1',
+          kind: 'start_phase',
+          slot: 'bs-review',
+          plan: { phase: { name: 'review' } },
+        },
+      ]);
+    }
+    // Ein älterer Doku-Job zählt nicht: Der jüngste Job entscheidet.
+    const older = [mergeJob(1, A, 'merged', { kind: 'docs' }), mergeJob(2, A, 'merged')];
+    expect(kinds(forIssue(plan(snapshot({ issues: [i], mergeJobs: older })), A))).toEqual([
+      'split',
+    ]);
+  });
+
+  test('a split.json with an unknown workflow holds the issue like any start', () => {
+    const i = held(A, { workflow: 'nope', status: 'done', phase: 'build' }, manifest);
+    expect(forIssue(plan(snapshot({ issues: [i] })), A)).toMatchObject([
+      { rule: '3.1', kind: 'hold' },
+    ]);
+  });
+
   test('the emergency brake holds the split', () => {
     const i = held(A, { workflow: 'superpowers', status: 'done', phase: 'build' }, manifest);
     const s = snapshot({ issues: [i], paused: { all: true, repos: [] } });

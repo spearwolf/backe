@@ -3229,6 +3229,32 @@ describe('split.json at a phase start (backstube.md §2.5.5, »Manifest verbrauc
     expect((issue.attachments ?? []).map((a) => a.name)).not.toContain('split.json');
     expect(f.runtime.spawned).toHaveLength(1);
   });
+
+  test('in the docs merge loop a phase start keeps split.json for the docs job', async () => {
+    const id = await heldIssue();
+    await addAttachment(await f.b.context(), id, {
+      name: 'split.json',
+      source: { kind: 'json', text: '{"source":"plans","parts":[]}' },
+    });
+    await syncNow(await f.b.context(), noSpawn);
+    insertMergeJob(f.db, {
+      issue_id: id,
+      kind: 'docs',
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${id}`,
+      status: 'conflict',
+    });
+    const d = deps();
+    const actions = forIssue(await plan(d), id);
+    expect(actions).toMatchObject([{ kind: 'start_phase' }]);
+
+    await runAll(actions, d);
+
+    const issue = await seen('backstube', id);
+    expect(issue.props?.['backstube.status']).toBe('running');
+    expect((issue.attachments ?? []).map((a) => a.name)).toContain('split.json');
+  });
 });
 
 describe('errors', () => {

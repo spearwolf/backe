@@ -104,7 +104,7 @@ import {
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
-import { runSplit, SPLIT_FILE } from './split.ts';
+import { inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -963,7 +963,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
         ...(s.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(s.bumpRound ? { 'backstube.round': backstubeView(current).round + 1 } : {}),
       }),
-      ...staleManifest(current, phase),
+      ...staleManifest(deps, current),
     ]);
   } catch (error) {
     closeRun(deps, run.id, 'failed');
@@ -1033,12 +1033,12 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
 /**
  * Ein Manifest, das beim Start einer Phase noch hängt, ist veraltet und fällt im Start-Batch weg
  * (`backstube.md §2.5.5`, »Manifest verbrauchen«); sonst scheiterte das nächste `attachment_add`
- * am vergebenen Namen. Ausgenommen ist `integrate`: Dort gehört `split.json` dem Doku-Job, der
- * nach der Runde erneut in die Queue geht (§2.9.3 Punkt 3.1 nimmt die Phase vom Split aus).
+ * am vergebenen Namen. Ausgenommen ist die Doku-Merge-Schleife (`inDocsLoop`): Dort gehört
+ * `split.json` dem Doku-Job, auch durch `integrate` und das folgende Review.
  */
-function staleManifest(issue: Issue, phase: string): OpOf<'attach.rm'>[] {
-  if (phase === INTEGRATE_PHASE.name) return [];
+function staleManifest(deps: EngineDeps, issue: Issue): OpOf<'attach.rm'>[] {
   if (!(issue.attachments ?? []).some((x) => x.name === SPLIT_FILE)) return [];
+  if (inDocsLoop(listMergeJobs(deps.db, { issues: [issue.id] }), issue.id)) return [];
   return [{ op: 'attach.rm', id: issue.id, name: SPLIT_FILE }];
 }
 

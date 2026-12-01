@@ -447,7 +447,7 @@ Zwei Phasen können ein Issue in Sub-Issues zerlegen: `intake` mit dem Ergebnis 
 
 Je Teil: `key`, `title`, bei `plans` der Pfad `plan`, bei `intake` ein `body`, optional `depends_on` (Keys anderer Teile), `repo` und `workflow`. Trägt kein Teil eines Plansatzes `depends_on`, gilt die Reihenfolge der Liste als Kette. Die Backstube prüft das Manifest, bevor sie etwas schreibt: Keys eindeutig, Abhängigkeiten nur auf vorhandene Keys und ohne Zyklus, jeder Plan liegt im Branch, höchstens `limits.split_parts` Teile. Ein Manifest mit genau einem Teil ist kein Split; die Arbeit geht im selben Issue weiter, bei `plans` mit dessen Plan in `backstube.plan`. Ein ungültiges Manifest setzt die teilende Phase mit `attempts + 1` auf `failed`, mit der Begründung als Kommentar.
 
-**Manifest verbrauchen.** Die Backstube entfernt `split.json` (`attach.rm`) im Batch, der darauf handelt: Split, Teil-Anzahl eins, ungültiges Manifest, `revise`. Startet eine Phase, während `split.json` am Issue hängt, ist der Anhang veraltet und fällt im Start-Batch weg; sonst scheiterte das nächste `attachment_add` am vergebenen Namen (BK §2.8).
+**Manifest verbrauchen.** Die Backstube entfernt `split.json` (`attach.rm`) im Batch, der darauf handelt: Split, Teil-Anzahl eins, ungültiges Manifest, `revise`. Startet eine Phase, während `split.json` am Issue hängt, ist der Anhang veraltet und fällt im Start-Batch weg; sonst scheiterte das nächste `attachment_add` am vergebenen Namen (BK §2.8). Das gilt nicht, solange der jüngste Merge-Job des Issues ein Doku-Job ist: Dann gehört das Manifest diesem Job, auch durch `integrate` und das folgende Review.
 
 **Ablauf.**
 

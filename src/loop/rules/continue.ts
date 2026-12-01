@@ -1,7 +1,7 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
 import { holdText } from '../backlog-texts.ts';
-import { SPLIT_FILE } from '../split.ts';
+import { inDocsLoop, SPLIT_FILE } from '../split.ts';
 import { backstubeView, INTEGRATE_PHASE, pickWorkflow, resolveStart } from '../workflows.ts';
 import {
   busyIdentities,
@@ -35,7 +35,8 @@ import {
  *
  * Hängt `split.json` an einem Issue mit `backstube.status: done`, dessen Phase nicht `merge`,
  * `integrate` oder `close` ist, handelt statt eines Starts der Split darauf (`split`,
- * `backstube.md §2.5.5`); ein offener Merge-Job lässt ihn warten. Er belegt keine Identität.
+ * `backstube.md §2.5.5`); ein offener Merge-Job lässt ihn warten. Er belegt keine Identität. In
+ * der Doku-Merge-Schleife (`inDocsLoop`) gehört das Manifest dem Doku-Job, und es gibt keinen Split.
  *
  * Im Modus `repo` startet die Phase nur, wenn kein anderes Issue desselben Repos eine Session hat
  * oder in diesem Tick startet (`repoModeBusy`); sie wartet auf den nächsten Tick.
@@ -50,9 +51,10 @@ export const continuePhases: Rule = (s, p) => {
     if (hasSession(s, id) || dispatchPaused(s, issue, p)) continue;
     const view = backstubeView(issue);
     if (view.status === 'running') continue;
-    if (splitPending(issue)) {
+    const { workflow } = pickWorkflow(view, orderOf(s, id), p.cfg);
+    // Ein unbekannter Workflow fällt durch: `resolveStart` hält das Issue mit `unknown_workflow` an.
+    if (splitPending(issue) && !inDocsLoop(s.mergeJobs, id) && p.workflows.has(workflow)) {
       if (hasOpenMergeJob(s, id)) continue;
-      const { workflow } = pickWorkflow(view, orderOf(s, id), p.cfg);
       out.push({ rule: '3.1', kind: 'split', issue: id, workflow });
       continue;
     }
