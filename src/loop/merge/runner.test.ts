@@ -37,7 +37,7 @@ import { buildSnapshot } from '../snapshot.ts';
 import { parseManifest } from '../split.ts';
 import { BUILTIN_WORKFLOWS } from '../workflows.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
-import { type JobPoint, runMergeJob } from './runner.ts';
+import { askMergeApproval, type JobPoint, runMergeJob } from './runner.ts';
 import type { Timers } from './verify.ts';
 import { mergeWorktreePath } from './worktree.ts';
 
@@ -69,28 +69,48 @@ const at = (point: JobPoint, fn: () => unknown) => {
 
 /**
  * Der Mensch setzt das Issue fort, der Planer schaut es an (Sync, Snapshot, Regeln) und stellt
- * einen Merge-Job ein, der dann läuft. Liefert die Aktionen des Planers für das Issue und das
- * Ergebnis des neuen Jobs.
+ * einen Merge-Job ein, der dann läuft. Liefert die Aktionen des Planers für das Issue, die der
+ * Queue im Tick danach (`queue`, Regel 3.3) und das Ergebnis des neuen Jobs.
  */
 async function resumeAndMerge(f: MergeFixture) {
   await resumeIssue(await f.b.context(), f.id);
   await f.refresh();
   f.order('issue', f.id);
   const d = f.deps();
-  const snapshot = await buildSnapshot(d, d.tick);
-  const actions = planTick(snapshot, { now: d.now(), cfg: d.cfg, workflows: d.workflows }).filter(
-    (a) => 'issue' in a && a.issue === f.id,
-  );
+  const planFor = async () =>
+    planTick(await buildSnapshot(d, d.tick), {
+      now: d.now(),
+      cfg: d.cfg,
+      workflows: d.workflows,
+    }).filter((a) => 'issue' in a && a.issue === f.id);
+  const actions = await planFor();
   const enqueue = actions.find((a) => a.kind === 'enqueue_merge');
   if (enqueue !== undefined) await executeAction(enqueue, d);
   const job = listMergeJobs(f.db, { issues: [f.id] })
     .sort((x, y) => x.id - y.id)
     .at(-1) as MergeJobRow;
+  const queue = (await planFor()).filter((a) => a.rule === '3.3').map((a) => a.kind);
   const out =
     enqueue === undefined
       ? undefined
       : await runMergeJob(job, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
-  return { kinds: actions.map((a) => a.kind), job, out };
+  return { kinds: actions.map((a) => a.kind), queue, job, out };
+}
+
+/**
+ * Die Frage »Mergen?« für den Job der Fixture, vom Menschen mit `merge` beantwortet; das Issue ist
+ * danach fortgesetzt und der Job wieder `pending` (`backstube.md §2.6.5`, Freigabe je Job).
+ */
+async function approved(f: MergeFixture): Promise<string> {
+  const decision = await askMergeApproval(f.deps(), f.job(), { issue: f.id }, []);
+  await f.refresh();
+  const owner = await f.b.context();
+  await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
+  await moveIssue(owner, decision, { to: 'done' });
+  await resumeIssue(owner, f.id);
+  await f.refresh();
+  updateMergeJob(f.db, f.jobId, { status: 'pending' });
+  return decision;
 }
 
 const hasBranch = async (f: MergeFixture, branch: string) =>
@@ -1343,6 +1363,64 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     const issue = await f.read(f.id);
     expect(issue).toMatchObject({ state: 'blocked', blocked_by: [blocker] });
     expect(issue.repos).toEqual([`webapp@${await tipOf(f)}`]);
+  });
+
+  test('backstube.merge manual, held after publishing: after resume the queue does not ask again, the new job finds the commit and closes', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1', props: ['backstube.merge=manual'] });
+    const first = await approved(f);
+
+    const out = await run(
+      f,
+      at('published', async () => {
+        await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+        await f.refresh();
+      }),
+    );
+
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    expect(await f.read(f.id)).toMatchObject({ state: 'on_hold' });
+
+    const again = await resumeAndMerge(f);
+
+    expect(again.kinds).toEqual(['enqueue_merge']);
+    expect(again.queue).toEqual(['start_job']);
+    expect(again.out).toEqual({ status: 'merged', newSha: tip });
+    await f.refresh();
+    expect(await f.read(f.id)).toMatchObject({ state: 'done' });
+    expect(await tipOf(f)).toBe(tip);
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    const asked = [...snapshot.issues.values()].filter(
+      (i) => i.data.props?.['backstube.asked_by'] === f.id,
+    );
+    expect(asked.map((i) => i.data.id)).toEqual([first]);
+  });
+
+  test('backstube.merge manual without an approval for this job: step 3 asks, nothing is published; once approved the next run merges', async () => {
+    const f = await mergeFixture({ props: ['backstube.merge=manual'] });
+    const before = await tipOf(f);
+
+    expect(await run(f)).toEqual({ status: 'gated' });
+
+    expect(f.job()).toMatchObject({ status: 'gated', step: null });
+    const decision = kvGet(f.db, `merge_gate:${f.jobId}`) as string;
+    expect(await f.read(decision)).toMatchObject({
+      title: `Merge ${f.id}?`,
+      props: { kind: 'decision', 'backstube.asked_by': f.id },
+    });
+    expect(await f.read(f.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
+    expect(await tipOf(f)).toBe(before);
+
+    await f.refresh();
+    const owner = await f.b.context();
+    await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
+    await moveIssue(owner, decision, { to: 'done' });
+    await resumeIssue(owner, f.id);
+    await f.refresh();
+    updateMergeJob(f.db, f.jobId, { status: 'pending' });
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    expect((await f.read(f.id)).state).toBe('done');
   });
 
   test('a parent with an open sub-issue added by hand completes its own docs job and waits on it', async () => {

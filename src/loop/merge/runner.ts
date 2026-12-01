@@ -94,7 +94,7 @@ import {
   splitGateKey,
   splitOps,
 } from '../split.ts';
-import { backstubeView, type HoldReason, onBackstubePhase } from '../workflows.ts';
+import { backstubeView, type HoldReason, mergeDue } from '../workflows.ts';
 import { branchExists, resolveBase } from '../worktree.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
 import { approvalOf, gatedPaths, isMergeApproval, MERGE_GATE_PREFIX } from './gates.ts';
@@ -485,7 +485,9 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   await point(r, 'applied');
 
   // 3 · Gates: `gates.paths` für Issue- und Doku-Jobs; `backstube.merge: manual` fragt die Queue
-  // vorher, und nur für Issue-Jobs (Regel 3.3).
+  // vorher, und nur für Issue-Jobs (Regel 3.3). Hat sie einen Issue-Job unter `manual` ohne
+  // Freigabe gestartet, weil sein voriger Job schon veröffentlicht hatte, Schritt 1 den Commit aber
+  // nicht fand (etwa nach neuer Arbeit am Branch), fragt dieser Schritt (`backstube.md §2.6.5`).
   if (deps.signal.aborted) return pend(r);
   if (!revert) {
     step(r, 'gate');
@@ -494,7 +496,7 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
         await changedPaths(r.worktree, baseSha, newSha),
         deps.cfg.gates.paths,
       );
-      if (paths.length === 0) return { paths };
+      if (paths.length === 0 && !(await manualJob(r))) return { paths };
       const asked = kvGet(deps.db, `${MERGE_GATE_PREFIX}${r.job.id}`);
       const decision = asked === undefined ? undefined : await issueOrUndefined(deps, asked);
       const approval = approvalOf(decision);
@@ -881,6 +883,12 @@ function leftOf(issue: Issue): string {
   return issue.state === 'done' ? 'done' : (backstubeView(issue).phase ?? issue.state);
 }
 
+/** Ein Issue-Job, dessen Issue im frischen Stand `backstube.merge: manual` trägt (Freigabe je Job). */
+async function manualJob(r: Run): Promise<boolean> {
+  if (r.job.kind !== 'issue') return false;
+  return backstubeView(await readIssue(r.deps, r.id)).merge === 'manual';
+}
+
 /**
  * Der Abschluss-Batch eines Doku-Jobs aus dem frischen Stand (`finishDocs`); `keep` lässt Worktree
  * und Branch stehen, weil das Issue in Phase `merge` bleibt.
@@ -988,7 +996,7 @@ function holdWaitingOps(issue: Issue, strict: boolean, reason: string): Operatio
  * Kriterium ist die Rolle, nicht der Name `merge`: Wie Regel 3.1 folgt es dem Workflow des Issues.
  */
 function finishDue(r: JobRef, issue: Issue, order: OrderRow | undefined): boolean {
-  return issue.state !== 'done' && onBackstubePhase(issue, order, r.deps.cfg, r.deps.workflows);
+  return mergeDue(issue, order, r.deps.cfg, r.deps.workflows);
 }
 
 /**

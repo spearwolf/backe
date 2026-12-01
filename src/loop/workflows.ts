@@ -273,6 +273,21 @@ export function onBackstubePhase(
   return phase?.role === 'backstube';
 }
 
+/**
+ * Steht der Merge eines Issue- oder Doku-Jobs noch aus (`backstube.md §2.6.3`, Wiederaufnahme)?
+ * Nur, solange sein Issue nicht `done` ist und auf der Phase mit `role: backstube` seines Workflows
+ * steht (`onBackstubePhase`). Sonst schreibt sein Abschluss nichts, und Regel 3.3 fragt für ihn
+ * nicht nach der Freigabe.
+ */
+export function mergeDue(
+  issue: Issue,
+  order: OrderRow | undefined,
+  cfg: LoopConfig,
+  workflows: Map<string, WorkflowDef>,
+): boolean {
+  return issue.state !== 'done' && onBackstubePhase(issue, order, cfg, workflows);
+}
+
 export function nextPhase(wf: WorkflowDef, name: string): PhaseDef | undefined {
   const i = wf.phases.findIndex((p) => p.name === name);
   return i < 0 ? undefined : wf.phases[i + 1];

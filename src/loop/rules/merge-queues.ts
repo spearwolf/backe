@@ -4,7 +4,7 @@ import { mergeHeldText } from '../backlog-texts.ts';
 import type { MergeJobRow } from '../db/tables.ts';
 import { approvalOf } from '../merge/gates.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
-import { backstubeView, onBackstubePhase } from '../workflows.ts';
+import { backstubeView, mergeDue } from '../workflows.ts';
 import { orderOf } from './shared.ts';
 
 /** States, in denen die Queue die Jobs eines Issues weder startet noch fragt (Regel 2.1 gilt). */
@@ -22,6 +22,29 @@ function occupies(s: LoopSnapshot, j: MergeJobRow): boolean {
  * danach abgebrochener Job muss in der Wiederaufnahme noch abschließen.
  */
 const REVERT_HALTED = ['cancelled', 'rejected'];
+
+/**
+ * Hat der vorige Job des Issues in derselben Queue (Repo und Ziel) schon veröffentlicht? Das ist
+ * sein jüngster älterer Job, ein Issue-Job auf `merged` mit `new_sha`; ein Revert oder ein Job
+ * ohne Commit dazwischen zählt dagegen. So steht es nach einem Abschluss, den der Mensch durch
+ * einen Hold oder Block vor `done` angehalten hat: Der neue Job findet den Commit in Schritt 1 über
+ * den Trailer und schreibt nur den Abschluss (`backstube.md §2.6.3`, Wiederaufnahme). Findet er ihn
+ * nicht, fragt der Runner in Schritt 3.
+ */
+function published(s: LoopSnapshot, head: MergeJobRow): boolean {
+  let previous: MergeJobRow | undefined;
+  for (const j of s.mergeJobs) {
+    if (j.issue_id !== head.issue_id || j.id >= head.id) continue;
+    if (previous === undefined || previous.id < j.id) previous = j;
+  }
+  return (
+    previous?.kind === 'issue' &&
+    previous.status === 'merged' &&
+    previous.new_sha !== null &&
+    previous.repo === head.repo &&
+    previous.target === head.target
+  );
+}
 
 /** Darf die Queue diesen Job starten oder für ihn fragen? Sonst wird er übergangen. */
 function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
@@ -43,9 +66,10 @@ function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
  *   per `backstube.skip` ausgenommen noch weg ist, ist der Kopf; die übrigen überspringt die Queue.
  *   Für Revert-Jobs zählen nur abgebrochen, abgelehnt, `skip` und weg (`REVERT_HALTED`).
  *   Bei `backstube.merge: manual` ohne Freigabe für genau diesen Job folgt die Frage (`gate_job`),
- *   außer bei einem Revert- oder Doku-Job und bei einem Issue, das nicht mehr auf der Phase mit
- *   `role: backstube` seines Workflows steht (`onBackstubePhase`; der Runner beendet den Job dann in
- *   Schritt 1, ohne zu veröffentlichen),
+ *   außer bei einem Revert- oder Doku-Job, bei einem Issue, das `done` ist oder nicht mehr auf der
+ *   Phase mit `role: backstube` seines Workflows steht (`mergeDue`; der Runner beendet den Job dann
+ *   in Schritt 1, ohne zu veröffentlichen), und bei einem Job, dessen voriger Job schon
+ *   veröffentlicht hat (`published`; Schritt 1 findet den Commit, sonst fragt Schritt 3),
  *   sonst der Start, solange laufende Jobs aller Queues plus Starts dieses Ticks unter
  *   `limits.verify_concurrency` bleiben. Plant eine frühere Regel schon etwas für sein Issue,
  *   wartet die Queue bis zum nächsten Tick, statt ihn zu überholen; ebenso, wenn dieser Tick einen
@@ -94,13 +118,15 @@ export const mergeQueues: Rule = (s, p) => {
     // des Menschen, und ein erledigtes Issue kann nicht nach `blocked` (§2.6.5). Ein Doku-Job auch
     // nicht: Die Freigabe gilt dem Code der Teile, die das Feld erben; für ihn gilt nur
     // `gates.paths`, und das prüft der Runner (§2.5.5, Schritt 2).
-    // Steht das Issue nicht mehr auf seiner Merge-Phase, fragt sie auch nicht: Der Job endet beim
-    // Start, ohne etwas zu veröffentlichen (Schritt 1, §2.6.3).
+    // Ist das Issue `done` oder steht es nicht mehr auf seiner Merge-Phase, fragt sie auch nicht:
+    // Der Job endet beim Start, ohne etwas zu veröffentlichen (Schritt 1, §2.6.3). Ebenso wenig
+    // für Code, den der vorige Job schon veröffentlicht hat (`published`).
     const issue = s.issues.get(head.issue_id) as Issue;
     const manual =
       head.kind === 'issue' &&
       backstubeView(issue).merge === 'manual' &&
-      onBackstubePhase(issue, orderOf(s, head.issue_id), p.cfg, p.workflows);
+      mergeDue(issue, orderOf(s, head.issue_id), p.cfg, p.workflows) &&
+      !published(s, head);
     if (manual && approvalOf(s.gates.get(head.id)) !== 'approved') {
       // Die Frage belegt den Semaphor nicht.
       out.push({ ...base, kind: 'gate_job', paths: [] });
