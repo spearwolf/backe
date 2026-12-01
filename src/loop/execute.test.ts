@@ -2720,6 +2720,31 @@ describe('merge and slots', () => {
     expect((await seen('backstube', without)).state).toBe('on_hold');
   });
 
+  test('enqueue_merge queues a docs job for an issue with split.json or with sub-issues', async () => {
+    const manifest = await heldIssue(['backstube.repo=webapp']);
+    const parent = await heldIssue(['backstube.repo=webapp']);
+    const plain = await heldIssue(['backstube.repo=webapp']);
+    const owner = await f.b.context();
+    await addAttachment(owner, manifest, {
+      name: 'split.json',
+      source: { kind: 'json', text: '{}' },
+    });
+    await f.issue({ title: 'Part', parent });
+    await syncNow(owner, noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+    const d = deps();
+
+    for (const issue of [manifest, parent, plain]) {
+      await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue }, d);
+    }
+
+    expect(listMergeJobs(f.db).map((j) => [j.issue_id, j.kind])).toEqual([
+      [manifest, 'docs'],
+      [parent, 'docs'],
+      [plain, 'issue'],
+    ]);
+  });
+
   test('requeue_job puts a running job back to pending', async () => {
     const id = await heldIssue();
     const job = insertMergeJob(f.db, { issue_id: id, repo: 'r', target: 'default', branch: 'b' });

@@ -152,6 +152,23 @@ export function mergeEmptyBranchText(branch: string, target: string): string {
   return `The branch ${branch} has no changes against the target ${target}; nothing was merged.`;
 }
 
+/**
+ * Commit-Titel eines Doku-Jobs (`backstube.md §2.5.5`, Schritt 2): vor dem Split »Spec und Pläne«,
+ * aus `close` »Doku«. Wie jedes Commit-Subject fest und locale-unabhängig.
+ */
+export function docsTitle(title: string, split: boolean): string {
+  return `${split ? 'Spec und Pläne' : 'Doku'}: ${title}`;
+}
+
+/**
+ * Grund für `on_hold`, wenn das Manifest nach dem Veröffentlichen des Doku-Jobs nicht mehr gilt:
+ * Spec und Pläne stehen im Ziel, Sub-Issues legt die Backstube keine an.
+ */
+export function docsManifestInvalidText(sha: string | undefined, reason: string): string {
+  const merged = sha === undefined ? 'The docs job had nothing to merge' : `Docs merged as ${sha}`;
+  return `${merged}, but the split was not written: ${reason}. Fix or remove split.json, then resume the issue.`;
+}
+
 /** Grund für `on_hold`: ohne Remote ist der Ziel-Branch im Clone ausgecheckt (`backstube.md §2.6.3`). */
 export function mergeCheckedOutText(target: string, path: string): string {
   return `Auto-merge refused: the repository has no remote and the target ${target} is checked out in ${path}. Check out another branch there, then resume the issue.`;

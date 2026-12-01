@@ -42,7 +42,7 @@ function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
  *   per `backstube.skip` ausgenommen noch weg ist, ist der Kopf; die übrigen überspringt die Queue.
  *   Für Revert-Jobs zählen nur abgebrochen, abgelehnt, `skip` und weg (`REVERT_HALTED`).
  *   Bei `backstube.merge: manual` ohne Freigabe für genau diesen Job folgt die Frage (`gate_job`),
- *   außer bei einem Revert-Job,
+ *   außer bei einem Revert- oder Doku-Job,
  *   sonst der Start, solange laufende Jobs aller Queues plus Starts dieses Ticks unter
  *   `limits.verify_concurrency` bleiben. Plant eine frühere Regel schon etwas für sein Issue,
  *   wartet die Queue bis zum nächsten Tick, statt ihn zu überholen; ebenso, wenn dieser Tick einen
@@ -87,10 +87,12 @@ export const mergeQueues: Rule = (s, p) => {
     // (`ungate_job` lässt gleich weiterticken), ein jüngerer überholt ihn nicht.
     if (ungated !== undefined && ungated < head.id) continue;
     const base = { rule: '3.3', job: head.id, issue: head.issue_id } as const;
-    // Ein Revert-Job fragt nie: `backe loop revert` ist schon die Entscheidung des Menschen, und
-    // ein erledigtes Issue kann nicht nach `blocked` (§2.6.5).
+    // Nur ein Issue-Job fragt. Ein Revert-Job nie: `backe loop revert` ist schon die Entscheidung
+    // des Menschen, und ein erledigtes Issue kann nicht nach `blocked` (§2.6.5). Ein Doku-Job auch
+    // nicht: Die Freigabe gilt dem Code der Teile, die das Feld erben; für ihn gilt nur
+    // `gates.paths`, und das prüft der Runner (§2.5.5, Schritt 2).
     const manual =
-      head.kind !== 'revert' &&
+      head.kind === 'issue' &&
       backstubeView(s.issues.get(head.issue_id) as Issue).merge === 'manual';
     if (manual && approvalOf(s.gates.get(head.id)) !== 'approved') {
       // Die Frage belegt den Semaphor nicht.

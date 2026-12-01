@@ -11,8 +11,7 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue } from '../core/schemas.ts';
-import type { State } from '../core/state.ts';
-import type { Operation, OpOf } from '../ops/operation.ts';
+import type { OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
 import { listIssues } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
@@ -21,8 +20,6 @@ import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action, Expect } from './actions.ts';
 import {
-  type ClosePart,
-  closeComment,
   escalationBody,
   escalationComment,
   escalationTitle,
@@ -47,6 +44,7 @@ import {
   writeProps,
 } from './backlog-writes.ts';
 import { planGateActive } from './choices.ts';
+import { childrenIn, closeOps, closeParts } from './close-batch.ts';
 import type { WorkflowDef } from './config.ts';
 import {
   getRun,
@@ -104,7 +102,7 @@ import {
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
-import { inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
+import { hasManifest, inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -539,11 +537,14 @@ async function enqueueMerge(
   const issue = await readIssue(deps, id);
   const ref = mainRepoRef(issue);
   if (ref === undefined) return hold(deps, a, mergeWithoutRepoText());
+  // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split oder nach `close`.
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  const docs = hasManifest(issue) || childrenIn(snapshot, id).length > 0;
   const job = insertMergeJob(
     deps.db,
     {
       issue_id: id,
-      kind: 'issue',
+      kind: docs ? 'docs' : 'issue',
       repo: parseRepoRef(ref).name,
       target: 'default',
       branch: `backstube/${id}`,
@@ -1037,7 +1038,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
  * `split.json` dem Doku-Job, auch durch `integrate` und das folgende Review.
  */
 function staleManifest(deps: EngineDeps, issue: Issue): OpOf<'attach.rm'>[] {
-  if (!(issue.attachments ?? []).some((x) => x.name === SPLIT_FILE)) return [];
+  if (!hasManifest(issue)) return [];
   if (inDocsLoop(listMergeJobs(deps.db, { issues: [issue.id] }), issue.id)) return [];
   return [{ op: 'attach.rm', id: issue.id, name: SPLIT_FILE }];
 }
@@ -1317,20 +1318,6 @@ async function startAfterClaim(
 
 // --- Regel 2.6: Abschluss eines aufgeteilten Issues ---------------------------------------------
 
-/** Der Merge-Commit eines Teils: der Eintrag in `repos` `<repo>@<sha>`, sofern `<sha>` ein Commit ist. */
-function closePartOf(part: Issue): ClosePart {
-  // `issue.link` schreibt den Commit in den `repos`-Eintrag desselben Namens, nicht nach `backstube.repo`.
-  const repo = mainRepoRef(part)?.split('@')[0];
-  const entry = (part.repos ?? []).find((r) => r.split('@')[0] === repo);
-  const sha = entry?.includes('@') === true ? entry.slice(entry.indexOf('@') + 1) : undefined;
-  const merged = sha !== undefined && /^[0-9a-f]{7,64}$/.test(sha);
-  return {
-    id: part.id as string,
-    title: part.title,
-    ...(merged ? { repo: repo as string, sha } : {}),
-  };
-}
-
 /** Claimt `issue` als `role`, blockierend mit Push; `Skipped`, wenn es nicht (mehr) claimbar ist. */
 async function claimAs(
   deps: EngineDeps,
@@ -1362,21 +1349,7 @@ async function closeIssue(
   await writeBackstube(deps, (snapshot) => {
     const issue = issueIn(snapshot, a.issue);
     if (issue.state === 'done') return [];
-    const parts = [...snapshot.issues.values()]
-      .map((stored) => stored.data)
-      .filter((i) => i.parent === a.issue)
-      .map(closePartOf)
-      .sort((x, y) => x.id.localeCompare(y.id));
-    const move = (from: Exclude<State, 'done'>, to: State) =>
-      ({ op: 'issue.move', id: a.issue, from, to }) as OpOf<'issue.move'>;
-    const moves: Operation[] = snapshot.config.workflow.strict
-      ? [move(issue.state, 'review'), move('review', 'done')]
-      : [move(issue.state, 'done')];
-    return [
-      { op: 'comment.add', id: a.issue, body: closeComment(parts) },
-      ...editProps(issue, { 'backstube.phase': null, 'backstube.status': null }),
-      ...moves,
-    ];
+    return closeOps(issue, closeParts(snapshot, a.issue), snapshot.config.workflow.strict);
   });
   return { closed: a.issue };
 }

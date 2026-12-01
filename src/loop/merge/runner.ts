@@ -8,6 +8,10 @@
  * Hat ein früherer Versuch schon veröffentlicht, findet Schritt 1 den Commit über den Trailer
  * `Backe-Issue` (bei einem Revert-Job `Backe-Revert`) und schreibt nur noch den Abschluss.
  *
+ * Doku-Jobs (`backstube.md §2.5.5`, Schritt 2): Commit-Titel »Spec und Pläne: <Titel>« bzw.
+ * »Doku: <Titel>«, Schritt 3 prüft nur `gates.paths`, ein leerer Branch endet ohne Commit, und der
+ * Abschluss-Batch legt statt `done` die Sub-Issues an (Split) bzw. schließt nach `close` ab.
+ *
  * Revert-Jobs (`backstube.md §2.6.5`, »Rückgängig«): `branch` trägt den Squash-Commit des Issues.
  * Schritt 2 ist `git revert`, Schritt 3 entfällt, Schritt 6 ist der Reopen-Batch. Was einen
  * Issue-Job nach `integrate` oder auf `on_hold` schickte, beendet einen Revert-Job mit einem
@@ -22,7 +26,10 @@ import { addAttachment } from '../../services/attachments.ts';
 import { authorOf } from '../../services/env.ts';
 import { openSnapshot } from '../../services/read.ts';
 import { locateRepo } from '../../services/repo-local.ts';
+import type { BacklogSnapshot } from '../../store/snapshot.ts';
 import {
+  docsManifestInvalidText,
+  docsTitle,
   holdText,
   mergeApprovalBody,
   mergeApprovalTitle,
@@ -53,8 +60,10 @@ import {
   readIssue,
   type Target,
   type WriteDeps,
+  writeBackstube,
   writeIssue,
 } from '../backlog-writes.ts';
+import { childrenIn, closeOps, closeParts } from '../close-batch.ts';
 import {
   insertFailure,
   kvDelete,
@@ -69,6 +78,7 @@ import type { EngineDeps } from '../execute.ts';
 import { journaled, Skipped } from '../journal.ts';
 import { mergePortBase, ownHome } from '../session.ts';
 import { readPaused } from '../snapshot.ts';
+import { attachedManifest, hasManifest, type Manifest, maxRank, splitOps } from '../split.ts';
 import { backstubeView, type HoldReason } from '../workflows.ts';
 import { branchExists, resolveBase } from '../worktree.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
@@ -119,6 +129,7 @@ type Run = {
   verify: string[];
   prepare: { run: string[]; when_changed: string[] } | undefined;
   author: GitAuthor;
+  /** Titel des Issues, bei einem Doku-Job `docsTitle` (`backstube.md §2.5.5`, Schritt 2). */
   title: string;
   /** `base_sha` des letzten Versuchs: Ab dort sucht die Wiederaufnahme den Trailer. */
   lastBase: string | null;
@@ -220,7 +231,7 @@ async function setup(
     verify,
     prepare: settings?.prepare,
     author: authorOf('backstube', name),
-    title: issue.title,
+    title: job.kind === 'docs' ? docsTitle(issue.title, hasManifest(issue)) : issue.title,
     lastBase: job.base_sha,
     pushAttempts: job.push_attempts,
   };
@@ -415,6 +426,8 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   }
   if ('empty' in applied) {
     if (revert) return stopRevert(r, revertEmptyReason());
+    // Ein Doku-Job ohne Änderungen endet ohne Commit mit demselben Abschluss-Batch (§2.6.3, 6).
+    if (r.job.kind === 'docs') return finishDocs(r, undefined, undefined);
     return held(r.job, deps, mergeEmptyBranchText(r.job.branch, r.target));
   }
   if (!applied.ok) {
@@ -427,9 +440,10 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   patch(r.job, deps, { new_sha: newSha });
   await point(r, 'applied');
 
-  // 3 · Gates (nur Issue-Jobs)
+  // 3 · Gates: `gates.paths` für Issue- und Doku-Jobs; `backstube.merge: manual` fragt die Queue
+  // vorher, und nur für Issue-Jobs (Regel 3.3).
   if (deps.signal.aborted) return pend(r);
-  if (r.job.kind === 'issue') {
+  if (!revert) {
     step(r, 'gate');
     const gate = await journal(r, 'gate', async () => {
       const paths = gatedPaths(
@@ -676,6 +690,7 @@ async function verifyFailed(r: Run, v: Extract<VerifyResult, { ok: false }>): Pr
  * Wiederaufnahme nicht den alten Commit findet, aber nur nach dem eigenen Reopen (`ownReopen`).
  */
 async function finish(r: Run, sha: string, verify: number | undefined): Promise<JobOutcome> {
+  if (r.job.kind === 'docs') return finishDocs(r, sha, verify);
   const { deps } = r;
   step(r, 'finish', { new_sha: sha });
   const verified = verify === undefined ? {} : { verify };
@@ -697,13 +712,97 @@ async function finish(r: Run, sha: string, verify: number | undefined): Promise<
     },
     { new_sha: sha },
   );
+  return merged(r, sha, cleanup);
+}
+
+/** Worktree und Branch des Issues abräumen (die Branches hält das Journal fest), Job `merged`. */
+async function merged(r: Run, sha: string | undefined, cleanup = true): Promise<JobOutcome> {
   if (cleanup) {
-    await journal(r, 'cleanup', async () => ({ branches: await deps.workdirs.cleanup(r.id) }), {
+    await journal(r, 'cleanup', async () => ({ branches: await r.deps.workdirs.cleanup(r.id) }), {
       issue: r.id,
     });
   }
-  end(r, 'merged', { new_sha: sha });
-  return { status: 'merged', newSha: sha };
+  end(r, 'merged', { new_sha: sha ?? null });
+  return sha === undefined ? { status: 'merged' } : { status: 'merged', newSha: sha };
+}
+
+/**
+ * 6 · Abschluss eines Doku-Jobs (`backstube.md §2.5.5`, Schritte 2, 3 und 5), ein Batch als
+ * `backstube`; `sha` fehlt, wenn der Branch nichts mitbrachte (dann kein Link und kein
+ * Merge-Kommentar). Mit `split.json` der Split-Batch samt Link auf den Merge-Commit; ein Manifest,
+ * das `parseManifest` jetzt abweist, hält das Issue an, und nichts entsteht. Ohne `split.json`
+ * schließt er nach `close` ab wie Regel 2.6 (Kommentar mit den Teilen, `done`). Steht das Issue
+ * schon auf `done` oder hat es offene Teile (der Split-Batch stand schon, ein Abbruch danach),
+ * schreibt er nichts. Danach Worktree und Branch abräumen wie jeder Merge-Job.
+ */
+async function finishDocs(
+  r: Run,
+  sha: string | undefined,
+  verify: number | undefined,
+): Promise<JobOutcome> {
+  const { deps } = r;
+  step(r, 'finish', { new_sha: sha ?? null });
+  // Erst lesen, dann schreiben: Der Batch leitet sich unter dem Write-Lock nur aus dem Snapshot ab.
+  const manifest = hasManifest(await readIssue(deps, r.id))
+    ? await attachedManifest(deps, r.id)
+    : undefined;
+  if (manifest !== undefined && 'invalid' in manifest) {
+    return held(r.job, deps, docsManifestInvalidText(sha, manifest.invalid));
+  }
+  await journal(
+    r,
+    'backe.batch',
+    async () => {
+      await writeBackstube(deps, (snapshot) => docsOps(r, snapshot, manifest, sha, verify));
+      return sha === undefined ? { docs: 'without_commit' } : { merged: sha };
+    },
+    sha === undefined ? {} : { new_sha: sha },
+  );
+  return merged(r, sha);
+}
+
+/** States, in denen ein Teil nicht mehr offen ist. */
+const CLOSED_PARTS = ['done', 'cancelled', 'rejected'];
+
+/** Der Abschluss-Batch eines Doku-Jobs aus dem frischen Stand (`finishDocs`). */
+function docsOps(
+  r: Run,
+  snapshot: BacklogSnapshot,
+  manifest: Manifest | undefined,
+  sha: string | undefined,
+  verify: number | undefined,
+): Operation[] {
+  const issue = issueIn(snapshot, r.id);
+  if (issue.state === 'done') return [];
+  const verified = verify === undefined ? {} : { verify };
+  const comment: Operation[] =
+    sha === undefined
+      ? []
+      : [
+          {
+            op: 'comment.add',
+            id: r.id,
+            body: mergedComment({ sha, target: r.target, ...verified }),
+          },
+        ];
+  if (hasManifest(issue)) {
+    // Erst nach dem Lesen angehängt: Der nächste Versuch liest es.
+    if (manifest === undefined) throw new Error(`${r.id}: split.json appeared during the finish`);
+    const rankAfter = maxRank(snapshot.issues.values());
+    return [
+      ...comment,
+      ...splitOps(issue, manifest, { ...(sha === undefined ? {} : { sha }), rankAfter }),
+    ];
+  }
+  const parts = childrenIn(snapshot, r.id);
+  if (parts.some((p) => !CLOSED_PARTS.includes(p.state))) return [];
+  const link: Operation[] =
+    sha === undefined ? [] : [{ op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha }];
+  return [
+    ...link,
+    ...comment,
+    ...closeOps(issue, closeParts(snapshot, r.id), snapshot.config.workflow.strict),
+  ];
 }
 
 /**

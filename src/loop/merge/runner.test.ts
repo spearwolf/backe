@@ -2,11 +2,14 @@ import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type MergeFixture, mergeFixture } from '../../../test/helpers/loop.ts';
-import { getAttachment } from '../../services/attachments.ts';
+import type { Issue } from '../../core/schemas.ts';
+import { addAttachment, getAttachment } from '../../services/attachments.ts';
 import { listIssueComments } from '../../services/comments.ts';
 import { editIssue, moveIssue, resumeIssue } from '../../services/issues.ts';
 import { openSnapshot } from '../../services/read.ts';
-import { mergeHeldText } from '../backlog-texts.ts';
+import { executeWrite } from '../../services/write.ts';
+import { BACKLOG_CONFIG } from '../../store/layout.ts';
+import { closeComment, mergedComment, mergeHeldText, splitComment } from '../backlog-texts.ts';
 import { LoopConfigSchema } from '../config.ts';
 import {
   insertMergeJob,
@@ -16,6 +19,7 @@ import {
   selectStepEvents,
   updateMergeJob,
 } from '../db/tables.ts';
+import { parseManifest } from '../split.ts';
 import { BUILTIN_WORKFLOWS } from '../workflows.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
 import { type JobPoint, runMergeJob } from './runner.ts';
@@ -592,5 +596,285 @@ describe('runMergeJob', () => {
     expect((await f.read(f.id)).state).toBe('on_hold');
     const comments = await listIssueComments(await f.as('backstube'), f.id);
     expect(comments.at(-1)?.body).toContain('has no verify commands');
+  });
+});
+
+describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
+  const PLAN_FILES = {
+    'docs/spec.md': 'spec\n',
+    'docs/plans/p1.md': '# Part one\n',
+    'docs/plans/p2.md': '# Part two\n',
+  };
+  const twoPlans = {
+    source: 'plans',
+    parts: [
+      { key: 'p1', title: 'Part one', plan: 'docs/plans/p1.md' },
+      { key: 'p2', title: 'Part two', plan: 'docs/plans/p2.md' },
+    ],
+  };
+  const SHA = 'abc1234def';
+
+  /** Ein Issue mit Doku-Job: der Merge-Job der Fixture als `kind: docs`, `manifest` als `split.json`. */
+  async function docsFixture(
+    opts: Parameters<typeof mergeFixture>[0] & { manifest?: unknown } = {},
+  ): Promise<MergeFixture> {
+    const { manifest, ...rest } = opts;
+    const f = await mergeFixture({ assignee: 'bs-w1', files: PLAN_FILES, ...rest });
+    updateMergeJob(f.db, f.jobId, { kind: 'docs' });
+    if (manifest !== undefined) {
+      await addAttachment(await f.b.context(), f.id, {
+        name: 'split.json',
+        source: { kind: 'json', text: JSON.stringify(manifest) },
+      });
+      await f.refresh();
+    }
+    return f;
+  }
+
+  /** Zwei erledigte Teile des Issues; der erste trägt seinen Merge-Commit. */
+  async function doneParts(f: MergeFixture): Promise<string[]> {
+    const owner = await f.b.context();
+    const one = await f.issue({ title: 'Part one', parent: f.id, repos: [`webapp@${SHA}`] });
+    const two = await f.issue({ title: 'Part two', parent: f.id });
+    for (const part of [one, two]) await moveIssue(owner, part, { to: 'done', force: true });
+    await f.refresh();
+    return [one, two];
+  }
+
+  async function strict(f: MergeFixture): Promise<void> {
+    const config = await readFile(join(f.b.root, BACKLOG_CONFIG), 'utf8');
+    await executeWrite(await f.b.context(), {
+      kind: 'manual',
+      subject: 'strict',
+      changes: [
+        {
+          path: BACKLOG_CONFIG,
+          content: config.replace(/\n}\n$/, ',\n  "workflow": { "strict": true }\n}\n'),
+        },
+      ],
+    });
+    await f.refresh();
+  }
+
+  const childrenOf = async (f: MergeFixture): Promise<Issue[]> => {
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    return [...snapshot.issues.values()]
+      .map((s) => s.data)
+      .filter((i) => i.parent === f.id)
+      .sort((x, y) => (x.rank ?? 0) - (y.rank ?? 0));
+  };
+  const hasManifest = (i: Issue) => (i.attachments ?? []).some((a) => a.name === 'split.json');
+  const bodies = async (f: MergeFixture) =>
+    (await listIssueComments(await f.as('backstube'), f.id)).map((c) => c.body.trim());
+  const subject = (f: MergeFixture, sha: string) =>
+    f.git(f.remote as string, 'log', '-1', '--format=%s', sha);
+  const trailer = (f: MergeFixture, sha: string) =>
+    f.git(f.remote as string, 'log', '-1', '--format=%(trailers:key=Backe-Issue,valueonly)', sha);
+
+  test('a docs job squashes spec and plans with the docs title and splits in the same batch', async () => {
+    const f = await docsFixture({ manifest: twoPlans });
+    const before = await tipOf(f);
+
+    const out = await run(f);
+
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    expect(await f.git(f.remote as string, 'rev-list', '--count', `${before}..${tip}`)).toBe('1');
+    expect(await subject(f, tip)).toBe('Spec und Pläne: Add feature');
+    expect(await trailer(f, tip)).toBe(f.id);
+    expect(await f.git(f.remote as string, 'show', `${tip}:docs/plans/p2.md`)).toBe('# Part two');
+
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('todo');
+    expect(issue.assignee).toBeUndefined();
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'close', 'backstube.status': 'done' });
+    expect(hasManifest(issue)).toBe(false);
+    const parts = await childrenOf(f);
+    expect(parts.map((p) => p.title)).toEqual(['Part one', 'Part two']);
+    expect(parts.map((p) => p.rank)).toEqual([1, 2]);
+    expect(parts[1]?.depends_on).toEqual([parts[0]?.id]);
+    expect(parts.map((p) => p.props?.['backstube.plan'])).toEqual([
+      'docs/plans/p1.md',
+      'docs/plans/p2.md',
+    ]);
+    expect(parts.map((p) => p.props?.['backstube.phase'])).toEqual(['build', 'build']);
+    const manifest = parseManifest(twoPlans, f.cfg.limits);
+    if ('invalid' in manifest) throw new Error(manifest.invalid);
+    // Beide Kommentare aus demselben Batch; ihre Reihenfolge legt der Commit nicht fest.
+    expect((await bodies(f)).slice(-2).sort()).toEqual(
+      [mergedComment({ sha: tip, target: 'main', verify: 1 }), splitComment(manifest.parts)].sort(),
+    );
+    // Ein Batch: Merge-Commit, Teile und Parent zusammen, kein Zwischenstand.
+    expect(journalActions(f)).toEqual([
+      '3.3 git.fetch',
+      '3.3 git.merge',
+      '3.3 gate',
+      '3.3 verify',
+      '3.3 publish',
+      '3.3 backe.batch',
+      '3.3 cleanup',
+    ]);
+    expect(await hasBranch(f, `backstube/${f.id}`)).toBe(false);
+    expect(existsSync(f.worktree)).toBe(false);
+    expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: tip });
+  });
+
+  test('a docs job after close moves the parent to done with the close comment', async () => {
+    const f = await docsFixture({ state: 'in_progress', files: { 'docs/spec.md': 'built\n' } });
+    const parts = await doneParts(f);
+    await strict(f);
+
+    const out = await run(f);
+
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    expect(await subject(f, tip)).toBe('Doku: Add feature');
+    expect(await trailer(f, tip)).toBe(f.id);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('done');
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+    expect(issue.props?.['backstube.phase']).toBeUndefined();
+    expect(issue.props?.['backstube.status']).toBeUndefined();
+    const close = closeComment(
+      [
+        { id: parts[0] as string, title: 'Part one', repo: 'webapp', sha: SHA },
+        { id: parts[1] as string, title: 'Part two' },
+      ].sort((x, y) => x.id.localeCompare(y.id)),
+    );
+    expect((await bodies(f)).slice(-2).sort()).toEqual(
+      [mergedComment({ sha: tip, target: 'main', verify: 1 }), close].sort(),
+    );
+    expect(await childrenOf(f)).toHaveLength(2);
+    expect(existsSync(f.worktree)).toBe(false);
+  });
+
+  test('an empty docs job finishes without a commit', async () => {
+    const f = await docsFixture({ files: {} });
+    await doneParts(f);
+    const before = await tipOf(f);
+
+    const out = await run(f);
+
+    expect(out).toEqual({ status: 'merged' });
+    expect(await tipOf(f)).toBe(before);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('done');
+    // Ohne Commit kein Link: der Eintrag bleibt beim Branch des Issues.
+    expect(issue.repos).toEqual([`webapp@backstube/${f.id}`]);
+    expect((await bodies(f)).at(-1)).toContain('All parts are done; closing the issue.');
+    expect(journalActions(f)).toEqual([
+      '3.3 git.fetch',
+      '3.3 git.merge',
+      '3.3 backe.batch',
+      '3.3 cleanup',
+    ]);
+    expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: null });
+    expect(existsSync(f.worktree)).toBe(false);
+  });
+
+  test('gates.paths gates a docs job, backstube.merge manual does not', async () => {
+    // Nur `backstube.merge: manual` vom Menschen: kein Pfad-Gate, der Runner fragt nicht.
+    const manual = await docsFixture({ manifest: twoPlans, props: ['backstube.merge=manual'] });
+    expect(await run(manual)).toMatchObject({ status: 'merged' });
+    // Die Teile erben das Feld: Die Freigabe gilt ihrem Code.
+    expect((await childrenOf(manual)).map((p) => p.props?.['backstube.merge'])).toEqual([
+      'manual',
+      'manual',
+    ]);
+
+    const f = await docsFixture({ manifest: twoPlans, config: { gates: { paths: ['docs/**'] } } });
+    const before = await tipOf(f);
+
+    expect(await run(f)).toEqual({ status: 'gated' });
+
+    expect(f.job()).toMatchObject({ status: 'gated', step: null });
+    const decision = kvGet(f.db, `merge_gate:${f.jobId}`) as string;
+    const { snapshot: asking } = await openSnapshot(await f.as('backstube'));
+    expect(asking.issues.get(decision)?.body).toContain('- docs/plans/p1.md');
+    expect((await f.read(f.id)).state).toBe('blocked');
+    expect(await tipOf(f)).toBe(before);
+    expect(await childrenOf(f)).toEqual([]);
+
+    await f.refresh();
+    const owner = await f.b.context();
+    await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
+    await moveIssue(owner, decision, { to: 'done' });
+    await resumeIssue(owner, f.id);
+    await f.refresh();
+    updateMergeJob(f.db, f.jobId, { status: 'pending' });
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    expect((await f.read(f.id)).state).toBe('todo');
+    expect(await childrenOf(f)).toHaveLength(2);
+  });
+
+  test('a crash after publish resumes via the trailer and creates the parts once', async () => {
+    const f = await docsFixture({ manifest: twoPlans });
+    const before = await tipOf(f);
+
+    await expect(
+      run(
+        f,
+        at('published', () => {
+          throw new Error('crash');
+        }),
+      ),
+    ).rejects.toThrow('crash');
+    const published = await tipOf(f);
+    expect(await childrenOf(f)).toEqual([]);
+    expect(hasManifest(await f.read(f.id))).toBe(true);
+    updateMergeJob(f.db, f.jobId, { status: 'pending', step: null });
+
+    expect(await run(f)).toEqual({ status: 'merged', newSha: published });
+    expect(await childrenOf(f)).toHaveLength(2);
+    const issue = await f.read(f.id);
+    expect(issue).toMatchObject({ state: 'todo', repos: [`webapp@${published}`] });
+    expect((await bodies(f)).some((b) => b.includes('found after a restart'))).toBe(true);
+
+    // Noch ein Abbruch nach dem Batch: Die Wiederaufnahme findet den Commit, schreibt aber nichts.
+    updateMergeJob(f.db, f.jobId, { status: 'pending', step: null });
+    expect(await run(f)).toEqual({ status: 'merged', newSha: published });
+    expect(await childrenOf(f)).toHaveLength(2);
+    expect(await f.git(f.remote as string, 'rev-list', '--count', `${before}..main`)).toBe('1');
+    expect((await f.read(f.id)).state).toBe('todo');
+  });
+
+  test('a conflicting docs job records a failure like an issue job', async () => {
+    const f = await docsFixture({ manifest: twoPlans });
+    const human = await f.humanCommit('docs/spec.md', 'human\n');
+
+    expect(await run(f)).toEqual({ status: 'conflict' });
+
+    expect(f.job()).toMatchObject({ status: 'conflict', step: null });
+    expect(listFailures(f.db, f.id)).toMatchObject([
+      {
+        round: 1,
+        kind: 'conflict',
+        fingerprint: conflictFingerprint(['docs/spec.md']),
+        merge_job_id: f.jobId,
+      },
+    ]);
+    expect(await tipOf(f)).toBe(human);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(hasManifest(issue)).toBe(true);
+    expect(await childrenOf(f)).toEqual([]);
+  });
+
+  test('an invalid manifest after publishing holds the issue and creates nothing', async () => {
+    const f = await docsFixture({ manifest: { source: 'plans', parts: [] } });
+
+    expect(await run(f)).toEqual({ status: 'held' });
+
+    const tip = await tipOf(f);
+    expect(await trailer(f, tip)).toBe(f.id);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('on_hold');
+    expect(hasManifest(issue)).toBe(true);
+    expect(await childrenOf(f)).toEqual([]);
+    expect((await bodies(f)).at(-1)).toContain('split.json is malformed');
+    expect(f.job()).toMatchObject({ status: 'pending', step: null });
+    expect(existsSync(f.worktree)).toBe(true);
   });
 });

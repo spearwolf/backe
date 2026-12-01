@@ -1650,6 +1650,14 @@ describe('3.3 merge queues', () => {
       },
     ],
     [
+      "backstube.merge manual does not hold a docs job: start_job (gates.paths is the runner's)",
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [{ ...job(1, A, 'webapp'), kind: 'docs' }],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    [
       'backstube.merge manual, the question to this job still open: gate_job (it is reused)',
       {
         issues: [merging(A, 'webapp', { merge: 'manual' })],

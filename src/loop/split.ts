@@ -48,6 +48,11 @@ import { matchingRemote, resolveBase } from './worktree.ts';
 /** Name des Manifest-Anhangs am Issue. */
 export const SPLIT_FILE = 'split.json';
 
+/** Hängt das Manifest `split.json` am Issue? */
+export function hasManifest(issue: Issue): boolean {
+  return (issue.attachments ?? []).some((x) => x.name === SPLIT_FILE);
+}
+
 export type SplitPart = {
   key: string;
   title: string;
@@ -389,11 +394,13 @@ function splittingPhase(deps: SplitDeps, a: SplitAction, issue: Issue): string |
   return latestRun(runs, a.issue)?.phase ?? backstubeView(issue).phase;
 }
 
-/** Das Manifest aus dem Anhang, geprüft samt der Pläne im Issue-Branch. */
-async function readManifest(
-  deps: SplitDeps,
+/**
+ * Das Manifest aus dem Anhang `split.json` am Issue, geprüft mit `parseManifest`. Der Split und der
+ * Abschluss-Batch eines Doku-Jobs lesen es so.
+ */
+export async function attachedManifest(
+  deps: Pick<EngineDeps, 'as' | 'cfg'>,
   id: string,
-  repo: Repo | undefined,
 ): Promise<Manifest | { invalid: string }> {
   const att = await getAttachment(await deps.as('backstube'), id, SPLIT_FILE);
   if (!('path' in att)) return { invalid: `${SPLIT_FILE} is a link, not a JSON file` };
@@ -404,7 +411,16 @@ async function readManifest(
     if (!(error instanceof SyntaxError)) throw error;
     return { invalid: `${SPLIT_FILE} is not valid JSON (${error.message})` };
   }
-  const m = parseManifest(json, deps.cfg.limits);
+  return parseManifest(json, deps.cfg.limits);
+}
+
+/** Das Manifest aus dem Anhang, geprüft samt der Pläne im Issue-Branch. */
+async function readManifest(
+  deps: SplitDeps,
+  id: string,
+  repo: Repo | undefined,
+): Promise<Manifest | { invalid: string }> {
+  const m = await attachedManifest(deps, id);
   if ('invalid' in m || m.source !== 'plans') return m;
   const paths = m.parts.map((p) => p.plan as string);
   const branch = issueBranch(id);
@@ -459,7 +475,7 @@ async function commitsOverTarget(repo: Repo | undefined, id: string): Promise<nu
 }
 
 /** Größter `rank` im Backlog, `0` ohne gerantes Issue (`splitOps`, `rankAfter`). */
-function maxRank(issues: Iterable<{ data: Issue }>): number {
+export function maxRank(issues: Iterable<{ data: Issue }>): number {
   let max = 0;
   for (const { data } of issues) if (data.rank !== undefined && data.rank > max) max = data.rank;
   return max;
@@ -482,9 +498,7 @@ function maxRank(issues: Iterable<{ data: Issue }>): number {
 export async function runSplit(a: SplitAction, deps: SplitDeps): Promise<SplitResult | Skipped> {
   const issue = await readIssue(deps, a.issue);
   checkExpect(issue, a.expect);
-  if (!(issue.attachments ?? []).some((x) => x.name === SPLIT_FILE)) {
-    return new Skipped('no_manifest');
-  }
+  if (!hasManifest(issue)) return new Skipped('no_manifest');
   // Eine offene Frage zuerst: Ein fortgesetztes, unbeantwortetes Issue liest und prüft sonst
   // jeden Tick das Manifest samt Plänen im Branch.
   const key = splitGateKey(a.issue);
