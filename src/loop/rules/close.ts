@@ -39,8 +39,13 @@ export const close: Rule = (s, p) => {
     if (p.touched.has(id) || view.phase !== 'close' || view.skip) continue;
     if (!closable(issue, view.proposal !== undefined)) continue;
     const parts = s.parts.get(id) ?? [];
-    if (parts.length === 0 || !parts.every((part) => isSettled(part.state))) continue;
+    if (parts.length === 0) continue;
     if (dispatchPaused(s, issue, p)) continue;
+    if (!parts.every((part) => isSettled(part.state))) {
+      // Ein eigener Claim mit inzwischen offenem Teil: `close_issue` gibt ihn zurück (§2.5.5, Punkt 5).
+      if (issue.state === 'in_progress') out.push({ rule: '2.6', kind: 'close_issue', issue: id });
+      continue;
+    }
     const stopped = parts.find((part) => part.state === 'cancelled' || part.state === 'rejected');
     if (stopped !== undefined) {
       const reason = closePartStoppedText(stopped.id as string, stopped.state);

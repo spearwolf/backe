@@ -1421,6 +1421,21 @@ async function claimAs(
 const stoppedText = (part: Issue): string => closePartStoppedText(part.id as string, part.state);
 
 /**
+ * Ein Claim der Backstube, den ein abgebrochener Tick liegen ließ (`in_progress`, Assignee
+ * `backstube`), geht bei einem offenen Teil zurück: wartend wie nach dem Split (`awaitPartsOps`).
+ * Unter dem Write-Lock gilt der frische Stand; sonst bleibt das Issue, wie es ist.
+ */
+async function releaseOwnClaim(id: string, deps: EngineDeps): Promise<void> {
+  await writeBackstube(deps, (snapshot) => {
+    const issue = issueIn(snapshot, id);
+    if (issue.state !== 'in_progress' || issue.assignee !== 'backstube') return [];
+    const late = closeBlocker(snapshot, id);
+    if (late === undefined || !('open' in late)) return [];
+    return awaitPartsOps(issue, snapshot.config.workflow.strict);
+  });
+}
+
+/**
  * Vor dem Claim nach Regel 2.6: Steht das Issue noch wie geplant da, und ist jeder Teil im ganzen
  * Backlog erledigt (`closeBlocker`)? Der Snapshot des Planers kennt nur die Teile im Umfang des
  * Auftrags; einen Teil, den der Mensch in einen anderen Sprint oder ein anderes Projekt verschoben
@@ -1435,7 +1450,10 @@ async function closeReady(
   checkExpect(issueIn(snapshot, a.issue), a.expect);
   const blocker = closeBlocker(snapshot, a.issue);
   if (blocker === undefined) return undefined;
-  if ('open' in blocker) return new Skipped('part_open');
+  if ('open' in blocker) {
+    await releaseOwnClaim(a.issue, deps);
+    return new Skipped('part_open');
+  }
   return hold(deps, a, stoppedText(blocker.stopped));
 }
 

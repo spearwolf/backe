@@ -2513,6 +2513,32 @@ describe('close (backstube.md §2.5.5)', () => {
       },
     );
 
+    test('an own claim left behind with an open part is released, then closed once the part is done', async () => {
+      const { id, part } = await outside('todo');
+      await claimIssue(await f.as('backstube'), id, noSpawn, { sync: 'always' });
+      await syncNow(await f.as('backstube'), noSpawn);
+      const d = deps();
+      const actions = forIssue(await plan(d), id);
+      expect(actions).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+
+      await runAll(actions, d);
+
+      const waiting = await seen('backstube', id);
+      expect(waiting.state).toBe('todo');
+      expect(waiting.assignee).toBeUndefined();
+      expect(backstubeView(waiting)).toMatchObject({ phase: 'close', status: 'done' });
+      expect(statuses('close_issue')).toEqual(['started', 'skipped']);
+      expect(forIssue(await plan(deps()), id)).toEqual([]);
+
+      const owner = await f.b.context();
+      await moveIssue(owner, part, { to: 'done', force: true });
+      await syncNow(owner, noSpawn);
+      await syncNow(await f.as('backstube'), noSpawn);
+      const d2 = deps();
+      await runAll(forIssue(await plan(d2), id), d2);
+      expect((await seen('backstube', id)).state).toBe('done');
+    });
+
     test('a cancelled part outside the scope holds the issue naming it', async () => {
       const { id, part } = await outside('cancelled');
       const d = deps();

@@ -1256,6 +1256,16 @@ describe('2.6 close (backstube.md §2.5.5, §2.9.3)', () => {
     expect(closing(plan(s))).toMatchObject([{ kind: 'close_issue' }]);
   });
 
+  test('an own claim of the Backstube with an open part plans close_issue to release it', () => {
+    const own = parent({}, { state: 'in_progress', assignee: 'backstube' });
+    const inside = snapshot({ issues: [own, part(A, 'done'), part(B, 'todo')] });
+    expect(closing(plan(inside))).toEqual([{ rule: '2.6', kind: 'close_issue', issue: P }]);
+    const outside = snapshot({ issues: [own, part(A, 'done')], parts: [part(B, 'todo')] });
+    expect(closing(plan(outside))).toEqual([{ rule: '2.6', kind: 'close_issue', issue: P }]);
+    const waiting = snapshot({ issues: [parent(), part(A, 'done')], parts: [part(B, 'todo')] });
+    expect(closing(plan(waiting))).toEqual([]);
+  });
+
   test('settled parts count: done, cancelled and rejected all end the wait', () => {
     const s = snapshot({ issues: [parent(), part(A, 'done'), part(B, 'cancelled')] });
     expect(closing(plan(s))).toMatchObject([{ kind: 'hold' }]);
