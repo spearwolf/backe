@@ -10,9 +10,11 @@ import type { LockOptions } from '../context/lock.ts';
 import type { Homes } from '../context/paths.ts';
 import { type ResolvedContext, requireUser } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
+import { parseRepoRef } from '../core/names.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import type { WatchFn } from '../services/watch.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import {
   hasKvTable,
@@ -32,6 +34,7 @@ import {
 } from './db/tables.ts';
 import { type Engine, type EngineInput, startEngine, type TickResult } from './engine.ts';
 import { type InstanceStatus, instanceStatus, NO_INSTANCE } from './instance.ts';
+import { backstubeView } from './issue-view.ts';
 import {
   ignoredOptions,
   liveOrder,
@@ -44,11 +47,12 @@ import {
 } from './orders.ts';
 import { loopPaths } from './paths.ts';
 import { buildPreview, type LocalRepo, type Preview } from './preview.ts';
+import { checkProposal } from './proposal.ts';
 import { runLoop } from './run-loop.ts';
 import { missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 import { readPaused } from './snapshot.ts';
 import { m } from './start.messages.ts';
-import { resolveWorkflows } from './workflows.ts';
+import { type HoldReason, resolveWorkflows } from './workflows.ts';
 
 export type StartUi = SetupAsk & {
   /**
@@ -117,9 +121,14 @@ function draftOrder(target: OrderTarget, args: OrderArgs, at: Date): OrderRow {
   };
 }
 
-type PreviewState = { paused: Preview['paused']; live?: OrderRow };
+type PreviewState = {
+  paused: Preview['paused'];
+  live?: OrderRow;
+  /** Issues mit einem Run in `runs`: ihr Proposal-Bezug wird nicht mehr geprüft (`backstube.md §2.5.7`). */
+  ran: ReadonlySet<string>;
+};
 
-const NOTHING: PreviewState = { paused: { all: false, repos: [] } };
+const NOTHING: PreviewState = { paused: { all: false, repos: [] }, ran: new Set() };
 
 /**
  * Was die Vorschau aus `state.db` liest, ohne sie anzulegen: den Stand der Notbremse und den
@@ -137,7 +146,8 @@ function previewState(stateDb: string, target: OrderTarget): PreviewState {
     try {
       if (!hasKvTable(db)) return NOTHING;
       const live = liveOrder(db, target);
-      return { paused: readPaused(db), ...(live === undefined ? {} : { live }) };
+      const ran = new Set(listRuns(db).map((r) => r.issue_id));
+      return { paused: readPaused(db), ran, ...(live === undefined ? {} : { live }) };
     } finally {
       db.close();
     }
@@ -154,6 +164,43 @@ function orderRepos(p: Preview): string[] {
 }
 
 /**
+ * Proposal-Hindernisse der Vorschau (`backstube.md §2.5.7` Punkt 2): je Issue mit
+ * `backstube.proposal`, ohne früheren Run und mit Repo samt lokalem Pfad und `default_ref` der
+ * Status des Proposals im Ziel-Branch. Ein Repo ohne lokalen Pfad ist ein Repo-Hindernis, kein
+ * Proposal-Hindernis.
+ */
+async function proposalObstacles(
+  snapshot: BacklogSnapshot,
+  items: Preview['items'],
+  local: ReadonlyMap<string, LocalRepo>,
+  ran: ReadonlySet<string>,
+): Promise<Map<string, HoldReason>> {
+  const found = new Map<string, HoldReason>();
+  for (const item of items) {
+    const issue = snapshot.issues.get(item.id)?.data;
+    const path = issue === undefined ? undefined : backstubeView(issue).proposal;
+    if (path === undefined || ran.has(item.id) || item.repo === undefined) continue;
+    let name: string;
+    try {
+      name = parseRepoRef(item.repo).name;
+    } catch (error) {
+      if (!(error instanceof BackeError)) throw error;
+      continue;
+    }
+    const repo = local.get(name);
+    if (repo?.defaultRef === undefined) continue;
+    const hold = await checkProposal({
+      clone: repo.path,
+      ...(repo.canonical === undefined ? {} : { canonical: repo.canonical }),
+      defaultRef: repo.defaultRef,
+      path,
+    });
+    if (hold !== undefined) found.set(item.id, hold);
+  }
+  return found;
+}
+
+/**
  * Lokaler Pfad je Repo über `locateRepo`; ein Repo ohne brauchbaren Pfad (`noLocalPath`) fehlt
  * und ist ein Hindernis.
  */
@@ -164,8 +211,11 @@ async function localPaths(
   const local = new Map<string, LocalRepo>();
   for (const name of repos) {
     try {
-      const { path, defaultRef } = await locateRepo(ctx, name);
-      local.set(name, defaultRef === undefined ? { path } : { path, defaultRef });
+      const { path, defaultRef, canonical } = await locateRepo(ctx, name);
+      local.set(
+        name,
+        defaultRef === undefined ? { path, canonical } : { path, defaultRef, canonical },
+      );
     } catch (error) {
       if (!noLocalPath(error)) throw error;
     }
@@ -233,7 +283,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   checkWorkflow(cfg, args.workflow);
 
   // Läuft für das Ziel schon ein Auftrag, bleibt er, wie er ist: Die Vorschau rechnet mit ihm.
-  const { paused, live } = previewState(paths.stateDb, target);
+  const { paused, live, ran } = previewState(paths.stateDb, target);
   const basis = live ?? draftOrder(target, args, now());
   const repos = orderRepos(buildPreview({ ctx, snapshot, cfg, order: basis, local: new Map() }));
   let setup: SetupStep[] | undefined;
@@ -253,7 +303,9 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   }
 
   const local = await localPaths(ctx, repos);
-  const preview = buildPreview({ ctx, snapshot, cfg, order: basis, local, paused });
+  const first = buildPreview({ ctx, snapshot, cfg, order: basis, local, paused });
+  const proposals = await proposalObstacles(snapshot, first.items, local, ran);
+  const preview = buildPreview({ ctx, snapshot, cfg, order: basis, local, paused, proposals });
   ui.showPreview(preview);
   const shown: StartOutcome = setup === undefined ? { preview } : { preview, setup };
   if (input.dryRun) return { ...shown, ...ignoredBy(live, args) };

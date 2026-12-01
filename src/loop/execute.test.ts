@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  addCodeRepo,
   type LoopFixture,
   loopFixture,
   type MergeFixture,
@@ -484,6 +485,91 @@ describe('start_phase', () => {
     expect((await seen('backstube', id)).state).toBe('on_hold');
     const comments = await listIssueComments(await f.as('backstube'), id);
     expect(comments.at(-1)?.body).toContain("Repository 'webapp' has no local path");
+  });
+
+  describe('proposal reference (backstube.md §2.5.7)', () => {
+    const PROPOSAL = 'docs/proposals/sessions.md';
+
+    /** Ein von `bs-w1` gehaltenes Issue mit Proposal-Bezug auf ein Proposal mit dem Status `status`. */
+    async function proposalIssue(status: string): Promise<string> {
+      await addCodeRepo(f, 'webapp', {
+        files: { [PROPOSAL]: `# Sessions\n\n> **Status: ${status}.** Kopf.\n\n## 1 Ziel\n` },
+      });
+      const id = await f.issue({
+        title: 'proposal',
+        assignee: 'bs-w1',
+        state: 'in_progress',
+        repos: ['webapp'],
+        props: [`backstube.proposal=${PROPOSAL}`],
+      });
+      await syncNow(await f.b.context(), noSpawn);
+      return id;
+    }
+
+    test('a draft proposal holds the issue on its first start with the hint to specify it', async () => {
+      const id = await proposalIssue('Entwurf');
+      const d = deps();
+
+      await runAll(await plan(d), d);
+
+      expect(listRuns(f.db)).toEqual([]);
+      expect(f.runtime.spawned).toEqual([]);
+      expect((await seen('backstube', id)).state).toBe('on_hold');
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.at(-1)?.body).toContain(
+        `Proposal '${PROPOSAL}' has status 'entwurf'; specify the proposal first`,
+      );
+    });
+
+    test('a later phase does not check the proposal again', async () => {
+      const id = await proposalIssue('Entwurf');
+      runRow(id, { phase: 'spec', status: 'failed' });
+      const d = deps({
+        workdirs: {
+          prepare: async () => ({ cwd: '/x', addDirs: [], repo: 'webapp' }),
+          cleanup: async () => [],
+          traces: async () => ({ dirs: new Set(), branches: new Set() }),
+        },
+      });
+
+      await runAll(await plan(d), d);
+
+      expect((await seen('backstube', id)).state).toBe('in_progress');
+      expect(f.runtime.spawned).toHaveLength(1);
+    });
+
+    test('a specified proposal starts', async () => {
+      const id = await proposalIssue('spezifiziert');
+      const d = deps({
+        workdirs: {
+          prepare: async () => ({ cwd: '/x', addDirs: [], repo: 'webapp' }),
+          cleanup: async () => [],
+          traces: async () => ({ dirs: new Set(), branches: new Set() }),
+        },
+      });
+      await runAll(await plan(d), d);
+      expect((await seen('backstube', id)).state).toBe('in_progress');
+      expect(f.runtime.spawned).toHaveLength(1);
+    });
+
+    test('a repo without a local path is left to the working directory hold', async () => {
+      await addCodeRepo(f, 'webapp', { local: false });
+      const id = await f.issue({
+        title: 'proposal',
+        assignee: 'bs-w1',
+        state: 'in_progress',
+        repos: ['webapp'],
+        props: [`backstube.proposal=${PROPOSAL}`],
+      });
+      await syncNow(await f.b.context(), noSpawn);
+      const d = deps();
+
+      await runAll(await plan(d), d);
+
+      expect((await seen('backstube', id)).state).toBe('on_hold');
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.at(-1)?.body).toContain("Repository 'webapp' has no local path");
+    });
   });
 
   test('a failing spawn closes the run as failed and books the crash', async () => {

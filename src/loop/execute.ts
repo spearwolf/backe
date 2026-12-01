@@ -16,7 +16,7 @@ import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../ser
 import { listIssues } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
-import { locateRepo } from '../services/repo-local.ts';
+import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action, Expect } from './actions.ts';
 import {
@@ -83,6 +83,7 @@ import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
+import { checkProposal } from './proposal.ts';
 import type { ReaperMemory } from './reaper.ts';
 import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
@@ -98,6 +99,7 @@ import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
   type Hold,
+  type HoldReason,
   INTEGRATE_PHASE,
   mainRepoRef,
   resolveStart,
@@ -826,6 +828,41 @@ async function prepareCounted(
 }
 
 /**
+ * Proposal-Bezug beim ersten Start eines Issues (`backstube.md §2.5.7` Punkt 2): nur mit
+ * `backstube.proposal` und ohne früheren Run; spätere Phasen prüfen nicht erneut. Ein Repo ohne
+ * lokalen Pfad oder `default_ref` ist Sache des Arbeitsverzeichnisses, nicht dieser Prüfung.
+ */
+async function proposalOf(deps: EngineDeps, issue: Issue): Promise<HoldReason | undefined> {
+  const path = backstubeView(issue).proposal;
+  if (path === undefined || listRuns(deps.db, { issues: [issue.id as string] }).length > 0) {
+    return undefined;
+  }
+  const ref = mainRepoRef(issue);
+  if (ref === undefined) return undefined;
+  let name: string;
+  try {
+    name = parseRepoRef(ref).name;
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    return undefined;
+  }
+  let repo: Awaited<ReturnType<typeof locateRepo>>;
+  try {
+    repo = await locateRepo(await deps.as('backstube'), name);
+  } catch (error) {
+    if (noLocalPath(error)) return undefined;
+    throw error;
+  }
+  if (repo.defaultRef === undefined) return undefined;
+  return checkProposal({
+    clone: repo.path,
+    canonical: repo.canonical,
+    defaultRef: repo.defaultRef,
+    path,
+  });
+}
+
+/**
  * Startet eine Phase: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Run-Zeile ohne Handle,
  * Props als `backstube`, gepusht und in die Arbeitskopie von `s.slot` geholt (`publishStart`),
  * Env, MCP-Server und Allowlist (`session.ts`), `spawn`, Handle.
@@ -847,6 +884,12 @@ async function startPhase(
   // Überholt, bevor etwas entsteht: keine Run-Zeile, der ersetzte Run bleibt, wie er ist.
   checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
+  const proposal = await proposalOf(deps, issue);
+  if (proposal !== undefined) {
+    const held = await hold(deps, s, holdText(proposal));
+    if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
+    return held;
+  }
   const prepared = s.prepared ?? (await prepareCounted(deps, s, issue, workflow));
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));

@@ -29,6 +29,16 @@ export function holdText(r: HoldReason): string {
       return `local_files entry '${d.file}' of repository '${d.repo}' leads out of the worktree`;
     case 'prepare_failed':
       return `Preparing the working directory failed ${d.attempts} times in a row; last error: ${d.message}`;
+    case 'proposal_not_specified':
+      return `Proposal '${d.path}' has status '${d.status}'; specify the proposal first, then resume the issue`;
+    case 'proposal_built':
+      return `Proposal '${d.path}' is already built; for an extension, add the target state first, then resume the issue`;
+    case 'proposal_rejected':
+      return `Proposal '${d.path}' is rejected; it cannot be implemented`;
+    case 'proposal_missing':
+      return `Proposal '${d.path}' does not exist in the target branch; check backstube.proposal`;
+    case 'proposal_unreadable':
+      return `The status in the head of proposal '${d.path}' is not readable; fix the Status line`;
   }
 }
 

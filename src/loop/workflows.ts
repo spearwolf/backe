@@ -177,7 +177,12 @@ export type HoldReason = {
     | 'dir_outside'
     | 'dir_missing'
     | 'local_file_outside'
-    | 'prepare_failed';
+    | 'prepare_failed'
+    | 'proposal_not_specified'
+    | 'proposal_built'
+    | 'proposal_rejected'
+    | 'proposal_missing'
+    | 'proposal_unreadable';
   detail: Record<string, string>;
 };
 

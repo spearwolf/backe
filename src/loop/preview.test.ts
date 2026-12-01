@@ -5,7 +5,7 @@ import { holdText } from './backlog-texts.ts';
 import { type LoopConfig, LoopConfigSchema } from './config.ts';
 import type { OrderRow } from './db/tables.ts';
 import { buildPreview, type LocalRepo, repoObstacle } from './preview.ts';
-import { resolveWorkflows } from './workflows.ts';
+import { type HoldReason, resolveWorkflows } from './workflows.ts';
 
 const ctx = {
   user: { value: 'spw' },
@@ -56,6 +56,7 @@ function preview(
     order?: OrderRow;
     local?: Map<string, LocalRepo>;
     paused?: { all: boolean; repos: string[] };
+    proposals?: Map<string, HoldReason>;
   } = {},
 ) {
   return buildPreview({
@@ -65,6 +66,7 @@ function preview(
     order: opts.order ?? order(),
     local: opts.local ?? local,
     ...(opts.paused === undefined ? {} : { paused: opts.paused }),
+    ...(opts.proposals === undefined ? {} : { proposals: opts.proposals }),
   });
 }
 
@@ -97,6 +99,31 @@ describe('buildPreview', () => {
       local,
     });
     expect(p.items.map((i) => i.id)).toEqual([I(1)]);
+  });
+
+  it('the preview announces a draft proposal as obstacle', () => {
+    const hold: HoldReason = {
+      code: 'proposal_not_specified',
+      detail: { path: 'docs/proposals/a.md', status: 'entwurf' },
+    };
+    const issues = [
+      { id: I(1), repos: ['web'], props: { 'backstube.proposal': 'docs/proposals/a.md' } },
+      { id: I(2), repos: ['web'] },
+    ];
+    const p = preview(issues, { proposals: new Map([[I(1), hold]]) });
+    expect(p.items.map((i) => [i.id, i.obstacle?.code])).toEqual([
+      [I(1), 'proposal_not_specified'],
+      [I(2), undefined],
+    ]);
+    expect(p.obstacles).toBe(1);
+  });
+
+  it('a repo obstacle precedes the proposal obstacle', () => {
+    const hold: HoldReason = { code: 'proposal_built', detail: { path: 'p.md', status: 'gebaut' } };
+    const p = preview([{ id: I(1), repos: ['gone'], props: { 'backstube.proposal': 'p.md' } }], {
+      proposals: new Map([[I(1), hold]]),
+    });
+    expect(p.items[0]?.obstacle?.code).toBe('repo_not_local');
   });
 
   it('lists ready issues in the order next delivers, then the rest', () => {
