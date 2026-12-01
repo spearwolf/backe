@@ -15,7 +15,7 @@ import { git } from '../git/exec.ts';
 import { addAttachment, getAttachment } from '../services/attachments.ts';
 import { claimIssue } from '../services/claim.ts';
 import { listIssueComments } from '../services/comments.ts';
-import { editIssue, moveIssue, resumeIssue } from '../services/issues.ts';
+import { editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issues.ts';
 import { createProject } from '../services/projects.ts';
 import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
@@ -23,7 +23,13 @@ import { syncNow } from '../services/sync.ts';
 import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
 import type { Action } from './actions.ts';
-import { closeComment, closePartStoppedText, mergeHeldText } from './backlog-texts.ts';
+import {
+  closeComment,
+  closePartStoppedText,
+  docsChangesText,
+  docsWithoutPartsText,
+  mergeHeldText,
+} from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
 import {
   insertFailure,
@@ -43,6 +49,7 @@ import {
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
 import { conflictFingerprint } from './merge/fingerprint.ts';
+import { runMergeJob } from './merge/runner.ts';
 import type { Notice } from './notify.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
@@ -3693,4 +3700,243 @@ describe('errors', () => {
       error: { code: 'not_found' },
     });
   });
+});
+
+describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
+  let mf: MergeFixture;
+
+  /**
+   * Ein Issue in `superpowers` auf Phase `merge`, das `bs-w1` hält, mit einem Doku-Job in der
+   * Queue; mit `close` nach einer `close`-Session.
+   */
+  async function docsMerge(opts: { close?: boolean } = {}): Promise<void> {
+    mf = await mergeFixture({
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      phase: 'merge',
+      props: ['backstube.workflow=superpowers', 'backstube.status=done'],
+      files: { 'docs/spec.md': 'spec\n' },
+    });
+    f = mf;
+    mf.order('issue', mf.id);
+    updateMergeJob(mf.db, mf.jobId, { kind: 'docs' });
+    if (opts.close === true) {
+      insertRun(mf.db, {
+        issue_id: mf.id,
+        phase: 'close',
+        slot: 'bs-w1',
+        harness: 'fake',
+        cwd: mf.worktree,
+        handle: 'h-close',
+        status: 'done',
+        started_at: T1,
+        heartbeat_at: T1,
+      });
+    }
+  }
+
+  const runJob = async () => {
+    await runMergeJob(mf.job(), mf.jobDeps() as Parameters<typeof runMergeJob>[1]);
+    await mf.refresh();
+  };
+
+  async function planOf(d: EngineDeps): Promise<Action[]> {
+    await mf.refresh();
+    const s = await buildSnapshot(d, d.tick);
+    return planTick(s, { now: d.now(), cfg: d.cfg, workflows: d.workflows });
+  }
+
+  /** Der Mensch fortsetzt `id`, nachdem seine Arbeitskopie den Hold der Backstube geholt hat. */
+  async function humanResume(id: string): Promise<void> {
+    await syncNow(await f.as('backstube'), noSpawn);
+    const owner = await f.b.context();
+    await syncNow(owner, noSpawn);
+    await resumeIssue(owner, id);
+    await syncNow(owner, noSpawn);
+  }
+
+  const lastComment = async (id: string) =>
+    (await listIssueComments(await f.as('backstube'), id)).at(-1)?.body.trimEnd();
+  /** Alle Kommentare: Merge-Kommentar und Hinweis stehen im selben Batch. */
+  const bodies = async (id: string) =>
+    (await listIssueComments(await f.as('backstube'), id)).map((c) => c.body.trimEnd());
+
+  /** Der Wartezustand nach dem Split, auf `on_hold` gesetzt: `resume` führt zurück nach `todo`. */
+  function expectHeldWaiting(issue: Issue): void {
+    expect(issue).toMatchObject({ state: 'on_hold', paused_from: 'todo' });
+    expect(issue.assignee).toBeUndefined();
+    expect(backstubeView(issue)).toMatchObject({ phase: 'close', status: 'done' });
+  }
+
+  test('a docs job without split.json and sub-issues holds from the waiting state; resumed, Rule 2.6 closes it once parts are done', async () => {
+    await docsMerge();
+
+    await runJob();
+
+    const held = await mf.read(mf.id);
+    expectHeldWaiting(held);
+    expect(await bodies(mf.id)).toContain(docsWithoutPartsText(mf.job().new_sha ?? undefined));
+
+    const owner = await mf.b.context();
+    await humanResume(mf.id);
+    // Ohne Teile wartet es, statt einen Merge-Job auf dem abgeräumten Branch einzustellen.
+    expect(forIssue(await planOf(mf.deps()), mf.id)).toEqual([]);
+    const waiting = await mf.read(mf.id);
+    expect(waiting.state).toBe('todo');
+    expect(waiting.assignee).toBeUndefined();
+
+    const part = await mf.issue({ title: 'Part', parent: mf.id });
+    await moveIssue(owner, part, { to: 'done', force: true });
+    const d = mf.deps();
+    const actions = forIssue(await planOf(d), mf.id);
+    expect(actions).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+    await runAll(actions, d);
+    await mf.refresh();
+    expect((await mf.read(mf.id)).state).toBe('done');
+  });
+
+  test('a docs job after close with a cancelled part holds from the waiting state; resumed, Rule 2.6 holds until the part is reopened', async () => {
+    await docsMerge({ close: true });
+    const owner = await mf.b.context();
+    const stopped = await mf.issue({ title: 'Stopped', parent: mf.id });
+    await moveIssue(owner, stopped, { to: 'cancelled' });
+    await mf.refresh();
+    const reason = closePartStoppedText(stopped, 'cancelled');
+
+    await runJob();
+
+    expectHeldWaiting(await mf.read(mf.id));
+    expect(await bodies(mf.id)).toContain(reason);
+
+    // Ein bloßes Fortsetzen hält erneut an, solange der Teil so steht; der Hinweis sagt warum.
+    await humanResume(mf.id);
+    const d = mf.deps();
+    const again = forIssue(await planOf(d), mf.id);
+    expect(again).toMatchObject([{ rule: '2.6', kind: 'hold', reason }]);
+    await runAll(again, d);
+    await mf.refresh();
+    expectHeldWaiting(await mf.read(mf.id));
+
+    // Der Ausweg aus dem Hinweis: den Teil wieder öffnen und das Issue fortsetzen.
+    await reopenIssue(owner, stopped);
+    await humanResume(mf.id);
+    expect(forIssue(await planOf(mf.deps()), mf.id)).toEqual([]);
+    expect((await mf.read(mf.id)).state).toBe('todo');
+
+    await moveIssue(owner, stopped, { to: 'done', force: true });
+    const d2 = mf.deps();
+    const close = forIssue(await planOf(d2), mf.id);
+    expect(close).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+    await runAll(close, d2);
+    await mf.refresh();
+    expect((await mf.read(mf.id)).state).toBe('done');
+  });
+
+  test('review changes in the docs merge loop: resume alone holds again, phase review and resume restart the review', async () => {
+    const workflows = new Map(f.deps().workflows);
+    const phase = { skills: [], proposal_skills: [], fresh_base: false };
+    workflows.set('docsloop', {
+      repo: 'none',
+      cwd: 'scratch',
+      choices: {},
+      phases: [
+        { name: 'build', role: 'slot', ...phase },
+        { name: 'review', role: 'reviewer', ...phase },
+        { name: 'merge', role: 'backstube', ...phase },
+      ],
+    });
+    const id = await heldIssue([
+      'backstube.workflow=docsloop',
+      'backstube.phase=build',
+      'backstube.status=done',
+    ]);
+    insertMergeJob(f.db, {
+      issue_id: id,
+      kind: 'docs',
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${id}`,
+      status: 'conflict',
+    });
+    const d = deps({ workflows });
+    const reason = docsChangesText('build');
+    const hold = forIssue(await plan(d), id);
+    expect(hold).toMatchObject([{ rule: '3.1', kind: 'hold', reason }]);
+    await runAll(hold, d);
+
+    const owner = await f.b.context();
+    await humanResume(id);
+    const again = forIssue(await plan(d), id);
+    expect(again).toMatchObject([{ rule: '3.1', kind: 'hold', reason }]);
+    await runAll(again, d);
+    expect((await seen('backstube', id)).state).toBe('on_hold');
+
+    // Der Weg aus dem Hinweis: Phase zurück auf `review`, dann fortsetzen.
+    await syncNow(await f.as('backstube'), noSpawn);
+    await syncNow(owner, noSpawn);
+    await editIssue(owner, id, { props: ['backstube.phase=review'] });
+    await humanResume(id);
+    expect(forIssue(await plan(deps({ workflows })), id)).toMatchObject([
+      { rule: '3.1', kind: 'start_phase', plan: { phase: { name: 'review' } } },
+    ]);
+  });
+
+  test.each([
+    ['waiting', false],
+    ['own claim', true],
+  ])(
+    'Rule 2.6 with a cancelled part (%s): resume alone holds again, reopening the part waits, then closes',
+    async (_, claimed) => {
+      await addCodeRepo(f, 'webapp');
+      const owner = await f.b.context();
+      const id = await f.issue({
+        title: 'Parent',
+        state: 'todo',
+        repos: ['webapp'],
+        props: ['backstube.workflow=superpowers', 'backstube.phase=close', 'backstube.status=done'],
+      });
+      const done = await f.issue({ title: 'Done', parent: id });
+      await moveIssue(owner, done, { to: 'done', force: true });
+      const stopped = await f.issue({ title: 'Stopped', parent: id });
+      await moveIssue(owner, stopped, { to: 'cancelled' });
+      await syncNow(owner, noSpawn);
+      f.order('issue', id);
+      if (claimed) await claimIssue(await f.as('backstube'), id, noSpawn, { sync: 'always' });
+      const reason = closePartStoppedText(stopped, 'cancelled');
+      const from = claimed ? 'in_progress' : 'todo';
+
+      for (let round = 0; round < 2; round++) {
+        if (round > 0) await humanResume(id);
+        const d = deps();
+        const hold = forIssue(await plan(d), id);
+        expect(hold).toMatchObject([{ rule: '2.6', kind: 'hold', reason }]);
+        await runAll(hold, d);
+        expect(await seen('backstube', id)).toMatchObject({ state: 'on_hold', paused_from: from });
+        expect(await lastComment(id)).toBe(reason);
+      }
+
+      await reopenIssue(owner, stopped);
+      await humanResume(id);
+      // Ein eigener Claim geht zurück in den Wartezustand (`close_issue`), dann wartet das Issue.
+      if (claimed) {
+        const d = deps();
+        const release = forIssue(await plan(d), id);
+        expect(release).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+        await runAll(release, d);
+      }
+      expect(forIssue(await plan(deps()), id)).toEqual([]);
+      const waiting = await seen('backstube', id);
+      expect(waiting.state).toBe('todo');
+      expect(waiting.assignee).toBeUndefined();
+      expect(backstubeView(waiting)).toMatchObject({ phase: 'close', status: 'done' });
+
+      await moveIssue(owner, stopped, { to: 'done', force: true });
+      await syncNow(owner, noSpawn);
+      const d = deps();
+      const close = forIssue(await plan(d), id);
+      expect(close).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+      await runAll(close, d);
+      expect((await seen('backstube', id)).state).toBe('done');
+    },
+  );
 });

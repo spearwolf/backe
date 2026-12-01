@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   closeComment,
   closePartStoppedText,
+  docsChangesText,
+  docsWithoutPartsText,
   mergeApprovalBody,
   mergeApprovalTitle,
   mergeHeldText,
@@ -64,5 +66,20 @@ describe('Abschluss eines aufgeteilten Issues', () => {
     expect(t).toContain('Reopen bck-3');
     expect(t).toContain('close this issue by hand');
     expect(t).not.toMatch(/resume it/);
+  });
+
+  it('docsWithoutPartsText nennt die Schritte, die nach dem Fortsetzen weiterführen', () => {
+    const t = docsWithoutPartsText('abc1234');
+    expect(t).toContain('Docs merged as abc1234');
+    expect(t).toContain('add sub-issues and resume this issue');
+    expect(t).toContain('set backstube.phase to the phase to run next and resume this issue');
+    expect(t).toContain('close it by hand');
+  });
+
+  it('docsChangesText verlangt Phase review und Fortsetzen, ein bloßes Fortsetzen hält erneut', () => {
+    const t = docsChangesText('build');
+    expect(t).toContain("phase 'build' after changes");
+    expect(t).toContain('set backstube.phase to review and resume this issue');
+    expect(t).toContain('Resuming it as it is holds it again');
   });
 });
