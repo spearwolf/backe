@@ -69,6 +69,8 @@ function actionRow(a: Action): ActionRow {
         slot: a.slot,
         detail: `${a.plan.workflow}/${a.plan.phase.name} (${a.plan.harness})`,
       };
+    case 'reset_phase':
+      return { ...base, issue: a.issue, detail: `${a.workflow}: ${a.from} -> ${a.to}` };
     case 'requeue_job':
       return { ...base, detail: `job ${a.job}` };
     case 'start_job':

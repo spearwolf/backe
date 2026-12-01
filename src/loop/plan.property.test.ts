@@ -115,7 +115,8 @@ describe('planTick properties', () => {
           // Die Identität, die das Issue bräuchte, ist belegt: Es wartet auf den nächsten Tick.
           const order = snapshot.orders.find((o) => snapshot.orderIssues.get(o.id)?.includes(id));
           const start = resolveStart(issue, order, cfg, resolveWorkflows(cfg));
-          const reviewer = !('hold' in start) && start.phase.role === 'reviewer';
+          const reviewer =
+            !('hold' in start) && !('reset' in start) && start.phase.role === 'reviewer';
           if (occ.has(reviewer ? cfg.reviewer : (issue.assignee as string))) continue;
           // Ein offener Merge-Job läuft für das Issue; die Merge-Queue ist am Zug. Offen ist auch
           // ein Job, dessen Strang noch aktiv ist, obwohl sein Status schon ein Endstand ist.

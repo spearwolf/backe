@@ -7,8 +7,6 @@ export function holdText(r: HoldReason): string {
   switch (r.code) {
     case 'unknown_workflow':
       return `Unknown workflow '${d.workflow}'; known: ${d.known}`;
-    case 'unknown_phase':
-      return `Unknown phase '${d.phase}' in workflow '${d.workflow}'`;
     case 'unknown_choice':
       return `Unknown value '${d.value}' for process choice '${d.choice}' in backstube.choices; known: ${d.known}`;
     case 'unknown_harness':
@@ -32,6 +30,11 @@ export function holdText(r: HoldReason): string {
     case 'prepare_failed':
       return `Preparing the working directory failed ${d.attempts} times in a row; last error: ${d.message}`;
   }
+}
+
+/** Kommentar am Issue, wenn die Backstube eine unbekannte Phase zurücksetzt (`backstube.md §2.5.1`). */
+export function phaseResetComment(from: string, to: string, workflow: string): string {
+  return `Phase '${from}' does not exist in workflow '${workflow}'; reset to its first phase '${to}'. No attempt was counted.`;
 }
 
 export type EscalationText = {

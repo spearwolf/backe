@@ -11,6 +11,7 @@ import {
   INTEGRATE_PHASE,
   nextPhase,
   previousPhase,
+  type Reset,
   resolveStart,
   resolveWorkflows,
   type StartPlan,
@@ -34,18 +35,28 @@ function order(workflow: string | null): OrderRow {
   return { id: 1, kind: 'issue', ref: 'bck-aaaaa', workflow } as unknown as OrderRow;
 }
 
-function start(i: Issue, o: OrderRow | undefined = undefined, cfg = config()): StartPlan | Hold {
+function start(
+  i: Issue,
+  o: OrderRow | undefined = undefined,
+  cfg = config(),
+): StartPlan | Hold | Reset {
   return resolveStart(i, o, cfg, resolveWorkflows(cfg));
 }
 
-function plan(r: StartPlan | Hold): StartPlan {
+function plan(r: StartPlan | Hold | Reset): StartPlan {
   if ('hold' in r) throw new Error(`unexpected hold ${r.hold.code}`);
+  if ('reset' in r) throw new Error(`unexpected reset of ${r.reset.from}`);
   return r;
 }
 
-function hold(r: StartPlan | Hold): Hold['hold'] {
+function hold(r: StartPlan | Hold | Reset): Hold['hold'] {
   if (!('hold' in r)) throw new Error('expected a hold');
   return r.hold;
+}
+
+function reset(r: StartPlan | Hold | Reset): Reset['reset'] {
+  if (!('reset' in r)) throw new Error('expected a reset');
+  return r.reset;
 }
 
 describe('workflow resolution', () => {
@@ -97,10 +108,12 @@ describe('phase resolution', () => {
     expect(r.phase).toMatchObject({ name: 'review', role: 'reviewer' });
   });
 
-  test('an unknown phase holds with phase and workflow in the text', () => {
-    const h = hold(start(issue({ 'backstube.phase': 'spec' })));
-    expect(h.code).toBe('unknown_phase');
-    expect(holdText(h)).toBe("Unknown phase 'spec' in workflow 'direct'");
+  test('an unknown phase resets to the first phase of the workflow', () => {
+    expect(reset(start(issue({ 'backstube.phase': 'spec' })))).toEqual({
+      from: 'spec',
+      to: 'build',
+      workflow: 'direct',
+    });
   });
 
   test('the implicit phase integrate resolves to a slot phase with the usual harness', () => {
@@ -117,16 +130,16 @@ describe('phase resolution', () => {
   });
 
   test('integrate in a workflow without merge phase is unknown', () => {
-    const h = hold(start(issue({ 'backstube.phase': 'integrate', 'backstube.workflow': 'task' })));
-    expect(h).toEqual({ code: 'unknown_phase', detail: { phase: 'integrate', workflow: 'task' } });
+    const r = reset(start(issue({ 'backstube.phase': 'integrate', 'backstube.workflow': 'task' })));
+    expect(r).toEqual({ from: 'integrate', to: 'run', workflow: 'task' });
   });
 
   test('close resolves to CLOSE_PHASE in a workflow with merge and is unknown without', () => {
     const r = plan(start(issue({ 'backstube.phase': 'close' })));
     expect(r.phase).toEqual(CLOSE_PHASE);
     expect(r.skills).toEqual(['project-harness-dev-docs']);
-    const h = hold(start(issue({ 'backstube.phase': 'close', 'backstube.workflow': 'task' })));
-    expect(h.code).toBe('unknown_phase');
+    const r2 = reset(start(issue({ 'backstube.phase': 'close', 'backstube.workflow': 'task' })));
+    expect(r2.from).toBe('close');
   });
 
   test('the plan carries the phase skills and the resolved choices', () => {

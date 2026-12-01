@@ -52,6 +52,10 @@ export const continuePhases: Rule = (s, p) => {
       out.push({ rule: '3.1', kind: 'hold', issue: id, reason: holdText(plan.hold) });
       continue;
     }
+    if ('reset' in plan) {
+      out.push({ rule: '3.1', kind: 'reset_phase', issue: id, ...plan.reset });
+      continue;
+    }
     const integrating = plan.phase.role === 'backstube' || plan.phase.name === 'integrate';
     if (integrating && hasOpenMergeJob(s, id)) continue;
     const failure = pendingFailure(s, id);
@@ -63,6 +67,9 @@ export const continuePhases: Rule = (s, p) => {
         out.push({ rule: '3.1', kind: 'hold', issue: id, reason: holdText(integrate.hold) });
         continue;
       }
+      // `integrate` löst nur in einem Workflow mit `merge` auf; der Plan der Phase `integrate`
+      // stand oben schon, ein Rücksetzer hier ist daher nicht erreichbar.
+      if ('reset' in integrate) continue;
       const slot = issue.assignee as string;
       if (busy.has(slot) || repoModeBusy(s, issue, { ...p, planned: [...p.planned, ...out] }))
         continue;

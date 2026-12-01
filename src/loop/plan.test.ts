@@ -351,11 +351,11 @@ describe('2.8 restart of the Backstube', () => {
     expect(forIssue(actions, A)).toEqual([]);
   });
 
-  test('an unresolvable phase on restart → hold, which closes the stale run', () => {
+  test('an unknown phase on restart → reset_phase, which closes the stale run', () => {
     const i = held(A, { status: 'running', phase: 'bogus' });
     const r = run(A, { phase: 'bogus', started_at: STALE });
     expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toMatchObject([
-      { rule: '2.8', kind: 'hold', run: r.id },
+      { rule: '2.8', kind: 'reset_phase', from: 'bogus', to: 'build', run: r.id },
     ]);
   });
 
@@ -899,6 +899,13 @@ describe('3.1 continue', () => {
     });
     expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([
       { rule: '3.1', kind: 'hold', issue: A, reason },
+    ]);
+  });
+
+  test('a phase unknown to the new workflow is reset to its first phase', () => {
+    const i = held(A, { workflow: 'direct', phase: 'spec', status: 'failed', attempts: 1 });
+    expect(forIssue(plan(snapshot({ issues: [i] })), A)).toMatchObject([
+      { rule: '3.1', kind: 'reset_phase', issue: A, from: 'spec', to: 'build', workflow: 'direct' },
     ]);
   });
 

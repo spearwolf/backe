@@ -333,6 +333,13 @@ describe('obstacles', () => {
       'verify_missing',
       'bare',
     ],
+    [
+      'an unknown phase is no obstacle in the preview',
+      { id: I(1), repos: ['web'], props: { 'backstube.phase': 'spec' } },
+      direct,
+      local,
+      undefined,
+    ],
     ['direct with local repo and verify', { id: I(1), repos: ['web'] }, direct, local, undefined],
     [
       'worktree workflow on a repo without default_ref',

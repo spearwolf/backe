@@ -28,6 +28,7 @@ import {
   integrateOverwrittenText,
   integrateWithoutWorktreeText,
   mergeWithoutRepoText,
+  phaseResetComment,
 } from './backlog-texts.ts';
 import {
   checkExpect,
@@ -266,6 +267,11 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     }
     case 'enqueue_merge':
       return enqueueMerge(a, deps);
+    case 'reset_phase': {
+      const reset = await resetPhase(deps, a);
+      if (a.run !== undefined) closeReplaced(deps, a.run);
+      return reset;
+    }
     case 'hold': {
       const held = await hold(deps, a, a.reason);
       if (a.run !== undefined) closeReplaced(deps, a.run);
@@ -627,6 +633,25 @@ function runtimeFor(deps: EngineDeps, harness: string | null): HarnessRuntime {
 
 function closeRun(deps: EngineDeps, run: string, status: RunStatus): void {
   updateRun(deps.db, run, { status, ended_at: deps.now().toISOString() });
+}
+
+/**
+ * Setzt die unbekannte Phase auf die erste des Workflows zurück: `backstube.phase` neu, `status`
+ * weg, Kommentar mit dem Grund; ein Fehlversuch wird nicht gebucht (`backstube.md §2.5.1`).
+ */
+async function resetPhase(
+  deps: EngineDeps,
+  a: Extract<Action, { kind: 'reset_phase' }>,
+): Promise<undefined> {
+  await writeIssue(deps, a, (issue) => [
+    ...editProps(issue, { 'backstube.phase': a.to, 'backstube.status': null }),
+    {
+      op: 'comment.add',
+      id: a.issue,
+      body: phaseResetComment(a.from, a.to, a.workflow),
+    },
+  ]);
+  return undefined;
 }
 
 /**
@@ -1074,6 +1099,7 @@ async function startAfterClaim(
   if ('hold' in plan) {
     return { rule: '3.2', kind: 'hold', issue: issue.id, reason: holdText(plan.hold) };
   }
+  if ('reset' in plan) return { rule: '3.2', kind: 'reset_phase', issue: issue.id, ...plan.reset };
   if (plan.phase.role !== 'slot') return undefined;
   if (cloneRepoOf(issue, order, deps.cfg, deps.workflows) !== undefined) {
     const snapshot = await buildSnapshot(deps, deps.tick);

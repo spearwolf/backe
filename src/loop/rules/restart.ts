@@ -78,6 +78,10 @@ export const restart: Rule = (s, p) => {
       });
       continue;
     }
+    if ('reset' in plan) {
+      out.push({ rule: '2.8', kind: 'reset_phase', issue: id, run: stale.id, ...plan.reset });
+      continue;
+    }
     if (dispatchPaused(s, issue, p)) continue;
     if (plan.phase.role === 'backstube') {
       if (!hasOpenMergeJob(s, id)) out.push({ rule: '2.8', kind: 'enqueue_merge', issue: id });

@@ -216,8 +216,9 @@ export function buildPreview(input: {
   const items = issues.map((issue): PreviewItem => {
     const { workflow, workflowSource } = pickWorkflow(backstubeView(issue), order, cfg);
     const reason = held.get(issue.id);
-    // Phase `close` übernimmt die Backstube selbst; `resolveStart` kennt sie nicht und fände
-    // `unknown_phase`, obwohl kein Start ansteht.
+    // Phase `close` übernimmt die Backstube selbst; ohne `merge` im Workflow löste `resolveStart`
+    // sie zurück, obwohl kein Start ansteht. Eine unbekannte Phase ist kein Hindernis: Der
+    // Dispatch setzt sie auf die erste zurück.
     const plan =
       reason?.code === 'phase_close' ? undefined : resolveStart(issue, order, cfg, workflows);
     const obstacle =
@@ -225,7 +226,9 @@ export function buildPreview(input: {
         ? undefined
         : 'hold' in plan
           ? plan.hold
-          : startObstacle(issue, plan, cfg, workflows, local);
+          : 'reset' in plan
+            ? undefined
+            : startObstacle(issue, plan, cfg, workflows, local);
     const repo = mainRepoRef(issue);
     return {
       id: issue.id,

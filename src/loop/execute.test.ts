@@ -818,6 +818,37 @@ describe('restart', () => {
     expect((await seen('backstube', id)).state).toBe('on_hold');
   });
 
+  test('reset_phase writes the first phase, clears the status and comments', async () => {
+    const id = await heldIssue([
+      'backstube.workflow=direct',
+      'backstube.phase=spec',
+      'backstube.status=failed',
+      'backstube.attempts=1',
+    ]);
+
+    await executeAction(
+      {
+        rule: '3.1',
+        kind: 'reset_phase',
+        issue: id,
+        from: 'spec',
+        to: 'build',
+        workflow: 'direct',
+      },
+      deps(),
+    );
+
+    await syncNow(await f.as('backstube'), noSpawn);
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('in_progress');
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build', 'backstube.attempts': '1' });
+    expect(issue.props).not.toHaveProperty('backstube.status');
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body.trim()).toBe(
+      "Phase 'spec' does not exist in workflow 'direct'; reset to its first phase 'build'. No attempt was counted.",
+    );
+  });
+
   test('a hold of 2.8 closes the stale run as killed once the hold stands', async () => {
     const id = await heldIssue();
     await syncNow(await f.as('backstube'), noSpawn);

@@ -136,6 +136,11 @@ export type Action = { rule: RuleId; expect?: Expect } & (
    */
   | { kind: 'start_integrate'; issue: string; slot: string; plan: StartPlan; failure: number }
   | { kind: 'enqueue_merge'; issue: string }
+  /**
+   * Regel 3.1/3.2/2.8: die Phase `from` gibt es im Workflow nicht (`backstube.md §2.5.1`); das Issue
+   * geht auf die erste Phase `to` zurück, ohne Fehlversuch. Bei Regel 2.8 wird der alte Run `killed`.
+   */
+  | { kind: 'reset_phase'; issue: string; from: string; to: string; workflow: string; run?: string }
   | {
       kind: 'hold';
       issue: string;

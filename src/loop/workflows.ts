@@ -167,7 +167,6 @@ export type StartPlan = {
 export type HoldReason = {
   code:
     | 'unknown_workflow'
-    | 'unknown_phase'
     | 'unknown_choice'
     | 'unknown_harness'
     | 'repo_missing'
@@ -184,6 +183,12 @@ export type HoldReason = {
 
 export type Hold = { hold: HoldReason };
 
+/**
+ * Die Phase des Issues gibt es im Workflow nicht: Die Backstube setzt es auf die erste Phase zurück
+ * (`backstube.md §2.5.1`, »Workflow wechseln«); der Rücksetzer bucht keinen Fehlversuch.
+ */
+export type Reset = { reset: { from: string; to: string; workflow: string } };
+
 /** Name und Herkunft des Workflows eines Issues: Issue, Proposal-Bezug, Auftrag, Host-Config. */
 export function pickWorkflow(
   view: BackstubeView,
@@ -199,14 +204,14 @@ export function pickWorkflow(
 /**
  * Löst Workflow, Phase und Harness eines Issues auf (`backstube.md §2.3.5`). `integrate` ist in
  * jedem Workflow mit Phase `merge` auflösbar (`INTEGRATE_PHASE`), ebenso `close` (`CLOSE_PHASE`);
- * ohne `merge` bleiben beide unbekannt.
+ * ohne `merge` bleiben beide unbekannt und setzen auf die erste Phase zurück (`Reset`).
  */
 export function resolveStart(
   issue: Issue,
   order: OrderRow | undefined,
   cfg: LoopConfig,
   workflows: Map<string, WorkflowDef>,
-): StartPlan | Hold {
+): StartPlan | Hold | Reset {
   const view = backstubeView(issue);
   const { workflow, workflowSource } = pickWorkflow(view, order, cfg);
   const wf = workflows.get(workflow);
@@ -228,7 +233,7 @@ export function resolveStart(
         ? wf.phases[0]
         : wf.phases.find((p) => p.name === view.phase);
   if (!phase) {
-    return { hold: { code: 'unknown_phase', detail: { phase: view.phase ?? '', workflow } } };
+    return { reset: { from: view.phase ?? '', to: wf.phases[0]?.name ?? '', workflow } };
   }
   const choices = resolveChoices(wf, view);
   if ('hold' in choices) return choices;
