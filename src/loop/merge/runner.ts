@@ -381,6 +381,26 @@ async function publishedSince(r: Run, ref: string): Promise<string | undefined> 
 }
 
 /**
+ * Trägt der veröffentlichte Commit `sha` alles, was der Branch des Jobs heute bringt? Nur dann ist
+ * ein Treffer über den Trailer die Arbeit dieses Jobs. Der Branch, auf den Schritt 2 angewendet
+ * würde, ergibt auf dem Elternteil von `sha` denselben Baum wie `sha` selbst (`git merge-tree`,
+ * dieselbe Zusammenführung wie Schritt 2, ohne Commit). Hat der Branch seither neue Arbeit, etwa
+ * nach einem Hold vor `done` und einer Runde über eine frühere Phase, weicht der Baum ab, und der
+ * Job läuft weiter wie ohne Treffer; sonst schlösse er mit dem alten Commit ab, und das Abräumen
+ * löschte die neue Arbeit (`backstube.md §2.6.3`, Wiederaufnahme). Ohne Branch gibt es nichts,
+ * was verloren ginge.
+ */
+async function covers(r: Run, sha: string): Promise<boolean> {
+  if (!(await branchExists(r.clone, r.job.branch))) return true;
+  const tree = (await git(['rev-parse', `${sha}^{tree}`], { cwd: r.clone })).stdout.trim();
+  const merged = await git(
+    ['merge-tree', '--write-tree', `${sha}^`, `refs/heads/${r.job.branch}`],
+    { cwd: r.clone, okExitCodes: [1] },
+  );
+  return merged.exitCode === 0 && merged.stdout.split('\n')[0]?.trim() === tree;
+}
+
+/**
  * Ist `newSha` ein echter Nachfolger von `baseSha` mit Änderungen? Sonst schriebe das
  * Veröffentlichen die Historie des Ziels um (ein umgeschriebener Tip, ohne Remote per
  * `update-ref`) oder legte einen leeren Commit ab.
@@ -417,7 +437,7 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     if (since !== undefined) {
       const trailer = revert ? 'Backe-Revert' : 'Backe-Issue';
       const sha = await findTrailer(r.clone, base.ref, trailer, r.id, since);
-      if (sha !== undefined) return { published: sha };
+      if (sha !== undefined && (revert || (await covers(r, sha)))) return { published: sha };
     }
     // Ein Issue- oder Doku-Job, dessen Issue die Merge-Phase verlassen hat (`finishDue`), wendet
     // nichts mehr an: Sein Abschluss ist geschrieben (ein Abbruch danach), oder der Mensch hat das

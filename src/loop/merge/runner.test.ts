@@ -540,7 +540,9 @@ describe('runMergeJob', () => {
     await f.git(cwd, 'add', '-A');
     await f.git(cwd, 'commit', '-q', '-m', 'next');
 
-    expect(await run(f)).toEqual({ status: 'merged', newSha: published });
+    // Der Commit im Ziel trägt die neue Arbeit nicht: kein Treffer, der Job endet wie in Schritt 1
+    // ohne Commit (`left`).
+    expect(await run(f)).toEqual({ status: 'merged' });
     expect(await tipOf(f)).toBe(published);
     const issue = await f.read(f.id);
     expect(issue).toMatchObject({ state: 'in_progress', assignee: 'bs-w1' });
@@ -556,7 +558,7 @@ describe('runMergeJob', () => {
       'started',
       'skipped',
     ]);
-    expect(f.job()).toMatchObject({ status: 'merged', new_sha: published });
+    expect(f.job()).toMatchObject({ status: 'merged', new_sha: null });
   });
 
   test('an issue job whose issue leaves its merge phase after publishing writes nothing', async () => {
@@ -800,6 +802,67 @@ describe('runMergeJob', () => {
     const issue = await f.read(f.id);
     expect(issue.state).toBe('done');
     expect(issue.repos).toEqual([`webapp@${tip}`]);
+  });
+
+  test('new work on a branch whose earlier commit is published is merged, not closed with the old commit and deleted', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    // Abschluss vom Menschen angehalten: Link und Kommentar, Phase `merge`, Branch bleibt.
+    await run(
+      f,
+      at('published', async () => {
+        await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+        await f.refresh();
+      }),
+    );
+    const first = await tipOf(f);
+    expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+    // Zurück nach `build`, neue Arbeit auf demselben Branch, dann wieder `merge`.
+    await movedOn(f, 'build', false);
+    await slotCommit(f, f.worktree, 'more.txt');
+    await movedOn(f, 'merge', false);
+    const again = insertMergeJob(f.db, {
+      issue_id: f.id,
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${f.id}`,
+    });
+
+    const out = await runMergeJob(again, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
+
+    const tip = await tipOf(f);
+    expect(tip).not.toBe(first);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    expect(await f.git(f.remote as string, 'show', `${tip}:more.txt`)).toBe('more.txt');
+    expect(await f.git(f.remote as string, 'rev-parse', `${tip}^`)).toBe(first);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('done');
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+  });
+
+  test('a published commit whose branch is unchanged closes via the trailer without applying again', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    await run(
+      f,
+      at('published', async () => {
+        await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+        await f.refresh();
+      }),
+    );
+    const first = await tipOf(f);
+    await movedOn(f, 'merge', false);
+    const again = insertMergeJob(f.db, {
+      issue_id: f.id,
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${f.id}`,
+    });
+
+    const out = await runMergeJob(again, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
+
+    expect(out).toEqual({ status: 'merged', newSha: first });
+    expect(await tipOf(f)).toBe(first);
+    expect(listMergeJobs(f.db).find((j) => j.id === again.id)?.base_sha).toBeNull();
+    expect((await f.read(f.id)).state).toBe('done');
   });
 
   test('a repository without verify commands is held before anything runs', async () => {
