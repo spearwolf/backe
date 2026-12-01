@@ -420,7 +420,7 @@ function queueLines(q: LoopState['queues'][number]): string[] {
     ...(q.last_merge === undefined
       ? []
       : [
-          `  ${m.lastMerge}: ${q.last_merge.issue}, ${q.last_merge.new_sha?.slice(0, SHORT_SHA) ?? '-'} (${q.last_merge.updated_at})`,
+          `  ${m.lastMerge}: ${q.last_merge.issue}, ${q.last_merge.new_sha.slice(0, SHORT_SHA)} (${q.last_merge.updated_at})`,
         ]),
   ];
 }

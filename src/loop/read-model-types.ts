@@ -74,7 +74,7 @@ export type LoopState = {
       verify_started_at?: string;
     };
     pending: { id: number; issue: string; kind: MergeJobKind }[];
-    last_merge?: { issue: string; new_sha: string | null; updated_at: string };
+    last_merge?: { issue: string; new_sha: string; updated_at: string };
   }[];
   attention: { issue: string; kind: AttentionKind; reason: string }[];
 };

@@ -3709,8 +3709,14 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
    * Ein Issue in `superpowers` auf Phase `merge`, das `bs-w1` hält, mit einem Doku-Job in der
    * Queue; mit `close` nach einer `close`-Session.
    */
-  async function docsMerge(opts: { close?: boolean } = {}): Promise<void> {
+  async function docsMerge(
+    opts: {
+      close?: boolean;
+      script?: NonNullable<Parameters<typeof mergeFixture>[0]>['script'];
+    } = {},
+  ): Promise<void> {
     mf = await mergeFixture({
+      ...(opts.script === undefined ? {} : { script: opts.script }),
       assignee: 'bs-w1',
       state: 'in_progress',
       phase: 'merge',
@@ -3847,6 +3853,34 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     expect(forIssue(await planOf(mf.deps()), mf.id)).toMatchObject([
       { rule: '3.1', kind: 'split', workflow: 'superpowers' },
     ]);
+  });
+
+  test('a crash between the hold of a docs job and its end: phase plan and resume start plan, the requeued job writes nothing and keeps the fresh worktree', async () => {
+    await docsMerge({ script: () => ({ kind: 'hang' }) });
+    await runJob();
+    expectHeldWaiting(await mf.read(mf.id));
+    const count = (await bodies(mf.id)).length;
+    // Abbruch zwischen Hold-Batch und Jobende: Der Neustart stellt den Job zurück auf `pending`.
+    updateMergeJob(mf.db, mf.jobId, { status: 'pending', step: null });
+
+    await editIssue(await mf.b.context(), mf.id, { props: ['backstube.phase=plan'] });
+    await humanResume(mf.id);
+    // Die Queue plant den alten Job schon im Tick des Claims, sobald das Issue nicht mehr angehalten
+    // ist; steht es beim Start schon geclaimt da, startet er im nächsten Tick.
+    for (let tick = 0; tick < 2 && mf.job().status === 'pending'; tick++) {
+      const d = mf.deps();
+      await runAll(await planOf(d), d);
+      await d.jobs.running.get(mf.jobId)?.done;
+    }
+
+    expect(mf.job().status).toBe('merged');
+    expect(f.runtime.spawned.map((x) => x.issue)).toEqual([mf.id]);
+    await mf.refresh();
+    const started = await mf.read(mf.id);
+    expect(started).toMatchObject({ state: 'in_progress', assignee: 'bs-w1' });
+    expect(backstubeView(started)).toMatchObject({ phase: 'plan', status: 'running' });
+    expect(await bodies(mf.id)).toHaveLength(count);
+    expect(existsSync(f.runtime.spawned[0]?.cwd as string)).toBe(true);
   });
 
   test('a docs job after close with a cancelled part holds from the waiting state; resumed, Rule 2.6 holds until the part is reopened', async () => {

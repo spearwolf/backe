@@ -256,11 +256,14 @@ export async function mergeFixture(
     /** State und `backstube.phase` des Issues; ohne Angabe `review` und `merge`. */
     state?: 'review' | 'in_progress';
     phase?: string;
+    /** Was die Sessions der Fake-Runtime tun; ohne Angabe enden sie sofort ohne Write. */
+    script?: (spec: SpawnSpec) => FakeStep;
   } = {},
 ): Promise<MergeFixture> {
   const f = await loopFixture({
     slots: ['bs-w1'],
     remote: false,
+    ...(opts.script === undefined ? {} : { script: opts.script }),
     ...(opts.limits === undefined ? {} : { limits: opts.limits }),
     config: { repos: { webapp: { verify: ['true'], ...opts.repo } }, ...opts.config },
   });

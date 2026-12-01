@@ -157,7 +157,9 @@ function roundEntry(f: FailureRow): LoopState['rounds'][number] {
 /**
  * Queues je Repo und Ziel. `running` nur bei einem Job auf `running`; `pending` sind die wartenden Jobs
  * (ID, Issue, Art) in ID-Reihenfolge; `last_merge` ist der zuletzt aktualisierte Job auf `merged`
- * (bei gleichem Zeitstempel der mit der größeren ID) und fehlt, wenn es keinen gibt.
+ * mit Commit (bei gleichem Zeitstempel der mit der größeren ID) und fehlt, wenn es keinen gibt. Ein
+ * Job ohne `new_sha` hat nichts gemergt: ein Doku-Job ohne Änderungen oder einer, dessen Issue die
+ * Merge-Phase verlassen hatte (`backstube.md §2.5.5`, Schritt 3).
  */
 function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState['queues'] {
   const groups = new Map<string, ReturnType<typeof listMergeJobs>>();
@@ -169,7 +171,7 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
     const first = jobs[0] as (typeof jobs)[number];
     const running = jobs.find((j) => j.status === 'running');
     const merged = jobs
-      .filter((j) => j.status === 'merged')
+      .filter((j) => j.status === 'merged' && j.new_sha !== null)
       .reduce<(typeof jobs)[number] | undefined>(
         (best, j) =>
           best === undefined ||
@@ -205,7 +207,7 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
         : {
             last_merge: {
               issue: merged.issue_id,
-              new_sha: merged.new_sha,
+              new_sha: merged.new_sha as string,
               updated_at: merged.updated_at,
             },
           }),
