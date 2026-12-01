@@ -89,7 +89,13 @@ test('repos, harnesses and workflows are parsed with their defaults', async () =
     add_dirs: [],
     sources: {},
   });
-  expect(config?.workflows.w?.phases[0]).toEqual({ name: 'run', role: 'slot', skills: [] });
+  expect(config?.workflows.w?.phases[0]).toEqual({
+    name: 'run',
+    role: 'slot',
+    skills: [],
+    proposal_skills: [],
+    fresh_base: false,
+  });
   expect(config?.notify).toEqual({ command: ['ntfy'] });
 });
 

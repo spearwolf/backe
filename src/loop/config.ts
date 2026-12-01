@@ -15,6 +15,21 @@ export const PhaseDefSchema = z.strictObject({
   model: z.string().optional(),
   state_after: z.enum(STATES).optional(),
   gate: z.string().optional(),
+  /** Skills, die der Start-Prompt nur bei Proposal-Bezug nennt (`backstube.md §2.5.7`). */
+  proposal_skills: z.array(z.string()).default([]),
+  /** Vor jedem ersten Start der Phase den Ziel-Branch in den Issue-Branch mergen (`backstube.md §2.6.1`). */
+  fresh_base: z.boolean().default(false),
+});
+
+/** Eine Prozessfrage eines Workflows (`backstube.md §2.5.6`). */
+export const ChoiceSchema = z.strictObject({
+  asked_by: z.string().min(1),
+  policy: z.enum(['recommended', 'fixed', 'ask']),
+  default: z.string().min(1),
+  values: z.record(
+    z.string(),
+    z.strictObject({ skills: z.array(z.string()).default([]), note: z.string().optional() }),
+  ),
 });
 
 /** Ein Workflow; die Querprüfung (Merge-Phase, reservierte Namen) geschieht bei der Auflösung. */
@@ -22,10 +37,11 @@ export const WorkflowDefSchema = z.strictObject({
   repo: z.enum(['required', 'optional', 'none']),
   cwd: z.enum(['worktree', 'repo', 'scratch']),
   phases: z.array(PhaseDefSchema).min(1),
-  choices: z.record(z.string(), z.unknown()).optional(),
+  choices: z.record(z.string(), ChoiceSchema).default({}),
 });
 
 export type PhaseDef = z.infer<typeof PhaseDefSchema>;
+export type ChoiceDef = z.infer<typeof ChoiceSchema>;
 export type WorkflowDef = z.infer<typeof WorkflowDefSchema>;
 
 const HarnessSchema = z.strictObject({

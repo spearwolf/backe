@@ -439,7 +439,13 @@ describe('start_phase', () => {
     const plan = {
       workflow: 'task',
       workflowSource: 'issue' as const,
-      phase: { name: 'run', role: 'slot' as const, skills: [] },
+      phase: {
+        name: 'run',
+        role: 'slot' as const,
+        skills: [],
+        proposal_skills: [],
+        fresh_base: false,
+      },
       harness: 'fake',
     };
     expect(backstubeView(issue).round).toBe(1);
@@ -633,9 +639,10 @@ describe('crash before the backlog write', () => {
     workflows.set('two', {
       repo: 'none',
       cwd: 'scratch',
+      choices: {},
       phases: [
-        { name: 'a', role: 'slot', skills: [] },
-        { name: 'b', role: 'slot', skills: [] },
+        { name: 'a', role: 'slot', skills: [], proposal_skills: [], fresh_base: false },
+        { name: 'b', role: 'slot', skills: [], proposal_skills: [], fresh_base: false },
       ],
     });
     const id = await heldIssue([
@@ -747,7 +754,13 @@ describe('expect', () => {
     const plan = {
       workflow: 'task',
       workflowSource: 'issue' as const,
-      phase: { name: 'run', role: 'slot' as const, skills: [] },
+      phase: {
+        name: 'run',
+        role: 'slot' as const,
+        skills: [],
+        proposal_skills: [],
+        fresh_base: false,
+      },
       harness: 'fake',
     };
     const expect0 = { state: 'in_progress' as const, status: 'running' as const, round: 0 };
@@ -779,7 +792,13 @@ describe('restart', () => {
     const plan = {
       workflow: 'direct',
       workflowSource: 'issue' as const,
-      phase: { name: 'build', role: 'slot' as const, skills: [] },
+      phase: {
+        name: 'build',
+        role: 'slot' as const,
+        skills: [],
+        proposal_skills: [],
+        fresh_base: false,
+      },
       harness: 'fake',
     };
 
@@ -815,7 +834,13 @@ describe('restart', () => {
     const plan = {
       workflow: 'task',
       workflowSource: 'issue' as const,
-      phase: { name: 'run', role: 'slot' as const, skills: [] },
+      phase: {
+        name: 'run',
+        role: 'slot' as const,
+        skills: [],
+        proposal_skills: [],
+        fresh_base: false,
+      },
       harness: 'fake',
     };
 
@@ -1641,7 +1666,13 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
         plan: {
           workflow: 'direct',
           workflowSource: 'config',
-          phase: { name: 'integrate', role: 'slot', skills: [] },
+          phase: {
+            name: 'integrate',
+            role: 'slot',
+            skills: [],
+            proposal_skills: [],
+            fresh_base: false,
+          },
           harness: 'fake',
         },
         failure: row.id,

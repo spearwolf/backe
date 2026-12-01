@@ -895,7 +895,7 @@ describe('3.1 continue', () => {
     const i = held(A, { workflow: 'nope' });
     const reason = holdText({
       code: 'unknown_workflow',
-      detail: { workflow: 'nope', known: 'direct, task' },
+      detail: { workflow: 'nope', known: 'superpowers, direct, task' },
     });
     expect(forIssue(plan(snapshot({ issues: [i] })), A)).toEqual([
       { rule: '3.1', kind: 'hold', issue: A, reason },

@@ -582,6 +582,7 @@ describe('workflows and limits', () => {
     const state = await read();
 
     expect(state?.workflows).toEqual({
+      superpowers: BUILTIN_WORKFLOWS.superpowers.phases.map((p) => p.name),
       direct: BUILTIN_WORKFLOWS.direct.phases.map((p) => p.name),
       task: BUILTIN_WORKFLOWS.task.phases.map((p) => p.name),
       custom: ['draft', 'polish'],
@@ -602,7 +603,7 @@ describe('workflows and limits', () => {
     const ordered = await f.issue({ title: 'ordered', state: 'todo' });
     const own = await f.issue({ title: 'own', ...held, props: ['backstube.workflow=task'] });
     const plain = await f.issue({ title: 'plain', ...held });
-    // `superpowers` (Proposal-Bezug) und ein unbekannter Name hielten das Issue an: Sie fehlen.
+    // Ein unbekannter Name hält das Issue an: Er fehlt.
     const proposal = await f.issue({ title: 'p', ...held, props: ['backstube.proposal=x.md'] });
     const unknown = await f.issue({ title: 'u', ...held, props: ['backstube.workflow=nope'] });
     // Zwei Aufträge: Es gilt der mit der kleinsten ID, wie in der Engine.
@@ -617,6 +618,7 @@ describe('workflows and limits', () => {
       [ordered]: 'custom',
       [own]: 'task',
       [plain]: 'direct',
+      [proposal]: 'superpowers',
     });
   });
 

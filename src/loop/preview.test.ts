@@ -302,11 +302,11 @@ describe('obstacles', () => {
       'unknown_workflow',
     ],
     [
-      'proposal while superpowers is missing',
+      'proposal selects superpowers, which needs a repo',
       { id: I(1), props: { 'backstube.proposal': 'p.md' } },
       config(),
       local,
-      'unknown_workflow',
+      'repo_missing',
     ],
     [
       'unknown harness',

@@ -1,6 +1,12 @@
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
-import type { LoopConfig, PhaseDef, WorkflowDef } from './config.ts';
+import {
+  type LoopConfig,
+  type PhaseDef,
+  PhaseDefSchema,
+  type WorkflowDef,
+  WorkflowDefSchema,
+} from './config.ts';
 import type { OrderRow } from './db/tables.ts';
 import { type BackstubeView, backstubeView } from './issue-view.ts';
 import { m } from './workflows.messages.ts';
@@ -13,22 +19,75 @@ export {
   type PhaseStatus,
 } from './issue-view.ts';
 
-/** Eingebaute Workflows nach `backstube.md §2.5.1`; `superpowers` folgt mit Modul 6. */
-export const BUILTIN_WORKFLOWS: Record<'direct' | 'task', WorkflowDef> = {
-  direct: {
+/** Eingebaute Workflows nach `backstube.md §2.5.1`, `superpowers` nach §2.5.2 und §2.5.6. */
+export const BUILTIN_WORKFLOWS: Record<'superpowers' | 'direct' | 'task', WorkflowDef> = {
+  superpowers: WorkflowDefSchema.parse({
     repo: 'required',
     cwd: 'worktree',
     phases: [
-      { name: 'build', role: 'slot', skills: [], state_after: 'review' },
-      { name: 'review', role: 'reviewer', skills: [] },
-      { name: 'merge', role: 'backstube', skills: [] },
+      { name: 'spec', skills: ['brainstorming', 'backstube-clarify'] },
+      { name: 'plan', skills: ['writing-plans'], gate: 'plan' },
+      {
+        name: 'build',
+        skills: [
+          'test-driven-development',
+          'systematic-debugging',
+          'verification-before-completion',
+        ],
+        skills_from: 'execution',
+        proposal_skills: ['project-harness-dev-docs'],
+        fresh_base: true,
+        state_after: 'review',
+      },
+      {
+        name: 'review',
+        role: 'reviewer',
+        skills: ['requesting-code-review', 'verification-before-completion'],
+      },
+      { name: 'merge', role: 'backstube' },
     ],
-  },
-  task: {
+    choices: {
+      execution: {
+        asked_by: 'writing-plans',
+        policy: 'recommended',
+        default: 'subagent',
+        values: {
+          subagent: { skills: ['subagent-driven-development'] },
+          inline: { skills: ['executing-plans'] },
+        },
+      },
+      worktree: {
+        asked_by: 'using-git-worktrees',
+        policy: 'fixed',
+        default: 'existing',
+        values: {
+          existing: { note: 'The worktree exists already; do not create another one.' },
+        },
+      },
+      finish: {
+        asked_by: 'finishing-a-development-branch',
+        policy: 'fixed',
+        default: 'keep',
+        values: {
+          keep: { note: 'Keep the branch; merging happens only through the merge queue.' },
+        },
+      },
+    },
+  }),
+  direct: WorkflowDefSchema.parse({
+    repo: 'required',
+    cwd: 'worktree',
+    phases: [
+      { name: 'build', state_after: 'review' },
+      { name: 'review', role: 'reviewer' },
+      { name: 'merge', role: 'backstube' },
+    ],
+  }),
+  task: WorkflowDefSchema.parse({
     repo: 'optional',
     cwd: 'repo',
-    phases: [{ name: 'run', role: 'slot', skills: [], state_after: 'done' }],
-  },
+    phases: [{ name: 'run', state_after: 'done' }],
+  }),
 };
 
 const RESERVED_PHASES = ['integrate', 'close'];
@@ -38,7 +97,17 @@ const RESERVED_PHASES = ['integrate', 'close'];
  * hält, nach einem Merge-Job mit `conflict` oder `verify_failed`. Sie gehört zu jedem Workflow mit
  * Phase `merge`; Workflows der Host-Config dürfen sie nicht selbst definieren.
  */
-export const INTEGRATE_PHASE: PhaseDef = { name: 'integrate', role: 'slot', skills: [] };
+export const INTEGRATE_PHASE: PhaseDef = PhaseDefSchema.parse({ name: 'integrate' });
+
+/**
+ * Die implizite Phase `close` (`backstube.md §2.5.1`, `§2.5.5`): Abschluss eines aufgeteilten
+ * Issues, eine Session im Slot mit dem Skill `project-harness-dev-docs`. Ihre Übergänge (nach
+ * `merge` mit State `review`) legt die Engine fest, nicht diese Definition.
+ */
+export const CLOSE_PHASE: PhaseDef = PhaseDefSchema.parse({
+  name: 'close',
+  skills: ['project-harness-dev-docs'],
+});
 
 /**
  * Wohin `integrate` führt: zur Phase mit `role: reviewer` vor `merge`, ohne eine solche direkt zu
@@ -62,6 +131,16 @@ function validate(name: string, wf: WorkflowDef): void {
   }
   if (wf.cwd === 'worktree' && !seen.has('merge')) {
     throw new BackeError('validation', m.worktreeWithoutMerge(name));
+  }
+  for (const [choice, def] of Object.entries(wf.choices)) {
+    if (!(def.default in def.values)) {
+      throw new BackeError('validation', m.choiceDefaultUnknown(name, choice, def.default));
+    }
+  }
+  for (const p of wf.phases) {
+    if (p.skills_from !== undefined && !(p.skills_from in wf.choices)) {
+      throw new BackeError('validation', m.skillsFromUnknown(name, p.name, p.skills_from));
+    }
   }
 }
 

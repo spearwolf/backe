@@ -102,9 +102,10 @@ test('a reviewer as first phase has no way back; an unknown phase has no transit
   const wf: WorkflowDef = {
     repo: 'none',
     cwd: 'scratch',
+    choices: {},
     phases: [
-      { name: 'check', role: 'reviewer', skills: [] },
-      { name: 'run', role: 'slot', skills: [] },
+      { name: 'check', role: 'reviewer', skills: [], proposal_skills: [], fresh_base: false },
+      { name: 'run', role: 'slot', skills: [], proposal_skills: [], fresh_base: false },
     ],
   };
   expect(phaseTransitions(wf, 'check')).toEqual({ next: 'run', stateAfter: undefined });
@@ -115,9 +116,10 @@ test('integrate without a reviewer before merge goes straight to merge; without 
   const plain: WorkflowDef = {
     repo: 'required',
     cwd: 'worktree',
+    choices: {},
     phases: [
-      { name: 'build', role: 'slot', skills: [] },
-      { name: 'merge', role: 'backstube', skills: [] },
+      { name: 'build', role: 'slot', skills: [], proposal_skills: [], fresh_base: false },
+      { name: 'merge', role: 'backstube', skills: [], proposal_skills: [], fresh_base: false },
     ],
   };
   expect(phaseTransitions(plain, 'integrate')).toEqual({ next: 'merge', stateAfter: 'review' });

@@ -6,6 +6,7 @@ import { type LoopConfig, LoopConfigSchema, type WorkflowDef } from './config.ts
 import type { OrderRow } from './db/tables.ts';
 import {
   BUILTIN_WORKFLOWS,
+  CLOSE_PHASE,
   type Hold,
   INTEGRATE_PHASE,
   nextPhase,
@@ -53,13 +54,19 @@ describe('workflow resolution', () => {
     expect(r).toMatchObject({ workflow: 'task', workflowSource: 'issue' });
   });
 
-  test('a proposal reference selects superpowers, which is unknown until module 6', () => {
-    const h = hold(start(issue({ 'backstube.proposal': 'docs/p.md' })));
+  test('a proposal reference selects the built-in superpowers workflow', () => {
+    const r = plan(start(issue({ 'backstube.proposal': 'docs/p.md' })));
+    expect(r).toMatchObject({ workflow: 'superpowers', workflowSource: 'proposal' });
+    expect(r.phase.name).toBe('spec');
+  });
+
+  test('an unknown workflow name holds the issue and lists the known ones', () => {
+    const h = hold(start(issue({ 'backstube.workflow': 'nope' })));
     expect(h).toEqual({
       code: 'unknown_workflow',
-      detail: { workflow: 'superpowers', known: 'direct, task' },
+      detail: { workflow: 'nope', known: 'superpowers, direct, task' },
     });
-    expect(holdText(h)).toBe("Unknown workflow 'superpowers'; known: direct, task");
+    expect(holdText(h)).toBe("Unknown workflow 'nope'; known: superpowers, direct, task");
   });
 
   test('a configured superpowers workflow is used for a proposal reference', () => {
@@ -99,7 +106,13 @@ describe('phase resolution', () => {
   test('the implicit phase integrate resolves to a slot phase with the usual harness', () => {
     const r = plan(start(issue({ 'backstube.phase': 'integrate' })));
     expect(r.phase).toEqual(INTEGRATE_PHASE);
-    expect(INTEGRATE_PHASE).toEqual({ name: 'integrate', role: 'slot', skills: [] });
+    expect(INTEGRATE_PHASE).toEqual({
+      name: 'integrate',
+      role: 'slot',
+      skills: [],
+      proposal_skills: [],
+      fresh_base: false,
+    });
     expect(r).toMatchObject({ workflow: 'direct', harness: 'claude-acp' });
   });
 
@@ -124,7 +137,17 @@ describe('harness resolution', () => {
     p: {
       repo: 'none',
       cwd: 'scratch',
-      phases: [{ name: 'run', role: 'slot', skills: [], harness: 'phased' }],
+      choices: {},
+      phases: [
+        {
+          name: 'run',
+          role: 'slot',
+          skills: [],
+          proposal_skills: [],
+          fresh_base: false,
+          harness: 'phased',
+        },
+      ],
     },
   };
 
@@ -157,10 +180,11 @@ describe('resolveWorkflows', () => {
     const custom: WorkflowDef = {
       repo: 'none',
       cwd: 'scratch',
-      phases: [{ name: 'a', role: 'slot', skills: [] }],
+      choices: {},
+      phases: [{ name: 'a', role: 'slot', skills: [], proposal_skills: [], fresh_base: false }],
     };
     const all = resolveWorkflows(config({ workflows: { task: custom, mine: custom } }));
-    expect([...all.keys()].sort()).toEqual(['direct', 'mine', 'task']);
+    expect([...all.keys()].sort()).toEqual(['direct', 'mine', 'superpowers', 'task']);
     expect(all.get('task')).toEqual(custom);
     expect(all.get('direct')).toEqual(BUILTIN_WORKFLOWS.direct);
   });
@@ -236,4 +260,88 @@ test.each([
 ] as const)('holdText names the details of %j', (reason, parts) => {
   const text = holdText({ code: reason.code, detail: { ...reason.detail } });
   for (const part of parts) expect(text).toContain(part);
+});
+
+describe('built-in superpowers', () => {
+  const sp = () => BUILTIN_WORKFLOWS.superpowers;
+
+  test('superpowers is built in with spec, plan, build, review, merge', () => {
+    expect(sp()).toMatchObject({ repo: 'required', cwd: 'worktree' });
+    expect(sp().phases.map((p) => [p.name, p.role])).toEqual([
+      ['spec', 'slot'],
+      ['plan', 'slot'],
+      ['build', 'slot'],
+      ['review', 'reviewer'],
+      ['merge', 'backstube'],
+    ]);
+    expect(sp().phases[0]?.skills).toEqual(['brainstorming', 'backstube-clarify']);
+    expect(sp().phases[1]).toMatchObject({ skills: ['writing-plans'], gate: 'plan' });
+    expect(sp().phases[3]?.skills).toEqual([
+      'requesting-code-review',
+      'verification-before-completion',
+    ]);
+    expect(Object.keys(sp().choices)).toEqual(['execution', 'worktree', 'finish']);
+    expect(sp().choices.execution?.values.subagent?.skills).toEqual([
+      'subagent-driven-development',
+    ]);
+    expect(sp().choices.worktree?.values.existing?.note).toBe(
+      'The worktree exists already; do not create another one.',
+    );
+    expect(sp().choices.finish?.values.keep?.note).toBe(
+      'Keep the branch; merging happens only through the merge queue.',
+    );
+    expect(resolveWorkflows(config()).has('superpowers')).toBe(true);
+  });
+
+  test('superpowers build takes skills from execution and has fresh_base', () => {
+    expect(sp().phases[2]).toMatchObject({
+      name: 'build',
+      skills_from: 'execution',
+      skills: ['test-driven-development', 'systematic-debugging', 'verification-before-completion'],
+      proposal_skills: ['project-harness-dev-docs'],
+      fresh_base: true,
+      state_after: 'review',
+    });
+  });
+
+  test('close is a slot phase with the dev-docs skill', () => {
+    expect(CLOSE_PHASE).toMatchObject({
+      name: 'close',
+      role: 'slot',
+      skills: ['project-harness-dev-docs'],
+      proposal_skills: [],
+      fresh_base: false,
+    });
+  });
+
+  test('a choice whose default is not among its values is rejected', () => {
+    const wf: WorkflowDef = {
+      ...sp(),
+      choices: {
+        c: { asked_by: 's', policy: 'fixed', default: 'x', values: { y: { skills: [] } } },
+      },
+    };
+    const cfg = config({ workflows: { w: wf } });
+    expect(() => resolveWorkflows(cfg)).toThrow(expect.objectContaining({ code: 'validation' }));
+    expect(() => resolveWorkflows(cfg)).toThrow(/»x«/);
+  });
+
+  test('skills_from naming an undeclared choice is rejected', () => {
+    const wf: WorkflowDef = {
+      ...sp(),
+      phases: sp().phases.map((p) => (p.name === 'build' ? { ...p, skills_from: 'nope' } : p)),
+    };
+    const cfg = config({ workflows: { w: wf } });
+    expect(() => resolveWorkflows(cfg)).toThrow(expect.objectContaining({ code: 'validation' }));
+    expect(() => resolveWorkflows(cfg)).toThrow(/»nope«/);
+  });
+
+  test('the config can override superpowers', () => {
+    const cfg = config({ workflows: { superpowers: BUILTIN_WORKFLOWS.direct } });
+    expect(
+      resolveWorkflows(cfg)
+        .get('superpowers')
+        ?.phases.map((p) => p.name),
+    ).toEqual(['build', 'review', 'merge']);
+  });
 });
