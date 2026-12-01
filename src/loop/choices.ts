@@ -1,0 +1,69 @@
+import type { PhaseDef, WorkflowDef } from './config.ts';
+import type { BackstubeView } from './issue-view.ts';
+import type { Hold } from './workflows.ts';
+
+/** Eine aufgelöste Prozessfrage (`backstube.md §2.5.6`). */
+export type ChoiceState = {
+  name: string;
+  /** Gesetzt bei `issue` und `fixed`; bei `recommended` und `ask` entscheidet die Session bzw. der Mensch. */
+  value?: string;
+  source: 'issue' | 'fixed' | 'recommended' | 'ask';
+  default: string;
+  /** `note` des geltenden Werts, sonst des Defaults. */
+  note?: string;
+};
+
+/**
+ * Löst die Prozessfragen eines Workflows gegen `backstube.choices` (`backstube.md §2.5.6`, »Wer
+ * antwortet«): ein Wert am Issue gilt, sonst entscheidet `policy`. Ein Wert, den `values` nicht
+ * kennt, ist ein Hold `unknown_choice`.
+ */
+export function resolveChoices(wf: WorkflowDef, view: BackstubeView): ChoiceState[] | Hold {
+  const out: ChoiceState[] = [];
+  for (const [name, def] of Object.entries(wf.choices)) {
+    const given = view.choices?.[name];
+    const state: ChoiceState = { name, source: def.policy, default: def.default };
+    if (given !== undefined) {
+      const value = typeof given === 'string' ? given : JSON.stringify(given);
+      if (typeof given !== 'string' || !Object.hasOwn(def.values, given)) {
+        return {
+          hold: {
+            code: 'unknown_choice',
+            detail: { choice: name, value, known: Object.keys(def.values).join(', ') },
+          },
+        };
+      }
+      state.source = 'issue';
+      state.value = value;
+    } else if (def.policy === 'fixed') {
+      state.value = def.default;
+    }
+    const note = def.values[state.value ?? def.default]?.note;
+    if (note !== undefined) state.note = note;
+    out.push(state);
+  }
+  return out;
+}
+
+/**
+ * Skills einer Phase beim Start: `phase.skills`, die Skills des Werts aus `skills_from` (Wert am
+ * Issue, sonst `default`), bei Proposal-Bezug `proposal_skills`; ohne Duplikate, stabile Reihenfolge.
+ */
+export function phaseSkills(
+  wf: WorkflowDef,
+  phase: PhaseDef,
+  view: BackstubeView,
+  choices: ChoiceState[],
+): string[] {
+  const skills = [...phase.skills];
+  if (phase.skills_from !== undefined) {
+    const state = choices.find((c) => c.name === phase.skills_from);
+    const def = wf.choices[phase.skills_from];
+    if (state && def) {
+      const value = state.source === 'issue' ? (state.value ?? state.default) : state.default;
+      skills.push(...(def.values[value]?.skills ?? []));
+    }
+  }
+  if (view.proposal !== undefined) skills.push(...phase.proposal_skills);
+  return [...new Set(skills)];
+}

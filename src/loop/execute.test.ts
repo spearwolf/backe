@@ -447,6 +447,8 @@ describe('start_phase', () => {
         fresh_base: false,
       },
       harness: 'fake',
+      skills: [],
+      choices: [],
     };
     expect(backstubeView(issue).round).toBe(1);
 
@@ -762,6 +764,8 @@ describe('expect', () => {
         fresh_base: false,
       },
       harness: 'fake',
+      skills: [],
+      choices: [],
     };
     const expect0 = { state: 'in_progress' as const, status: 'running' as const, round: 0 };
 
@@ -800,6 +804,8 @@ describe('restart', () => {
         fresh_base: false,
       },
       harness: 'fake',
+      skills: [],
+      choices: [],
     };
 
     await executeAction(
@@ -842,6 +848,8 @@ describe('restart', () => {
         fresh_base: false,
       },
       harness: 'fake',
+      skills: [],
+      choices: [],
     };
 
     await executeAction(
@@ -1674,6 +1682,8 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
             fresh_base: false,
           },
           harness: 'fake',
+          skills: [],
+          choices: [],
         },
         failure: row.id,
       },

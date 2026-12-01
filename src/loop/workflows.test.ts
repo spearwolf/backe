@@ -121,8 +121,39 @@ describe('phase resolution', () => {
     expect(h).toEqual({ code: 'unknown_phase', detail: { phase: 'integrate', workflow: 'task' } });
   });
 
-  test('the implicit phase close is not resolvable yet', () => {
-    expect(hold(start(issue({ 'backstube.phase': 'close' }))).code).toBe('unknown_phase');
+  test('close resolves to CLOSE_PHASE in a workflow with merge and is unknown without', () => {
+    const r = plan(start(issue({ 'backstube.phase': 'close' })));
+    expect(r.phase).toEqual(CLOSE_PHASE);
+    expect(r.skills).toEqual(['project-harness-dev-docs']);
+    const h = hold(start(issue({ 'backstube.phase': 'close', 'backstube.workflow': 'task' })));
+    expect(h.code).toBe('unknown_phase');
+  });
+
+  test('the plan carries the phase skills and the resolved choices', () => {
+    const r = plan(
+      start(issue({ 'backstube.workflow': 'superpowers', 'backstube.phase': 'build' })),
+    );
+    expect(r.skills).toContain('subagent-driven-development');
+    expect(r.choices.map((c) => c.name)).toEqual(['execution', 'worktree', 'finish']);
+    const m = plan(
+      start(issue({ 'backstube.workflow': 'superpowers', 'backstube.phase': 'merge' })),
+    );
+    expect(m.skills).toEqual([]);
+    expect(m.choices).toHaveLength(3);
+  });
+
+  test('an unknown choice value holds with a readable text', () => {
+    const h = hold(
+      start(
+        issue({
+          'backstube.workflow': 'superpowers',
+          'backstube.choices': { execution: 'nope' },
+        }),
+      ),
+    );
+    expect(holdText(h)).toBe(
+      "Unknown value 'nope' for process choice 'execution' in backstube.choices; known: subagent, inline",
+    );
   });
 
   test('the merge phase needs no harness and yields an empty one', () => {

@@ -9,6 +9,8 @@ export function holdText(r: HoldReason): string {
       return `Unknown workflow '${d.workflow}'; known: ${d.known}`;
     case 'unknown_phase':
       return `Unknown phase '${d.phase}' in workflow '${d.workflow}'`;
+    case 'unknown_choice':
+      return `Unknown value '${d.value}' for process choice '${d.choice}' in backstube.choices; known: ${d.known}`;
     case 'unknown_harness':
       return `Unknown harness '${d.harness}'; it is not defined in harnesses`;
     case 'repo_missing':

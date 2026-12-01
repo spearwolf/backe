@@ -1,5 +1,6 @@
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
+import { type ChoiceState, phaseSkills, resolveChoices } from './choices.ts';
 import {
   type LoopConfig,
   type PhaseDef,
@@ -157,12 +158,17 @@ export type StartPlan = {
   workflowSource: 'issue' | 'proposal' | 'order' | 'config';
   phase: PhaseDef;
   harness: string;
+  /** Skills der Phase samt gewähltem `skills_from`-Wert und `proposal_skills` (`backstube.md §2.5.6`). */
+  skills: string[];
+  /** Alle Prozessfragen des Workflows, aufgelöst (`backstube.md §2.5.6`). */
+  choices: ChoiceState[];
 };
 
 export type HoldReason = {
   code:
     | 'unknown_workflow'
     | 'unknown_phase'
+    | 'unknown_choice'
     | 'unknown_harness'
     | 'repo_missing'
     | 'repo_not_local'
@@ -192,8 +198,8 @@ export function pickWorkflow(
 
 /**
  * Löst Workflow, Phase und Harness eines Issues auf (`backstube.md §2.3.5`). `integrate` ist in
- * jedem Workflow mit Phase `merge` auflösbar (`INTEGRATE_PHASE`); `close` ist in diesem Modul
- * keine auflösbare Phase und gilt als unbekannt.
+ * jedem Workflow mit Phase `merge` auflösbar (`INTEGRATE_PHASE`), ebenso `close` (`CLOSE_PHASE`);
+ * ohne `merge` bleiben beide unbekannt.
  */
 export function resolveStart(
   issue: Issue,
@@ -213,20 +219,28 @@ export function resolveStart(
     };
   }
   const integrate = view.phase === INTEGRATE_PHASE.name && integrateTarget(wf) !== undefined;
+  const close = view.phase === CLOSE_PHASE.name && integrateTarget(wf) !== undefined;
   const phase = integrate
     ? INTEGRATE_PHASE
-    : view.phase === undefined
-      ? wf.phases[0]
-      : wf.phases.find((p) => p.name === view.phase);
+    : close
+      ? CLOSE_PHASE
+      : view.phase === undefined
+        ? wf.phases[0]
+        : wf.phases.find((p) => p.name === view.phase);
   if (!phase) {
     return { hold: { code: 'unknown_phase', detail: { phase: view.phase ?? '', workflow } } };
   }
-  if (phase.role === 'backstube') return { workflow, workflowSource, phase, harness: '' };
+  const choices = resolveChoices(wf, view);
+  if ('hold' in choices) return choices;
+  if (phase.role === 'backstube') {
+    return { workflow, workflowSource, phase, harness: '', skills: [], choices };
+  }
   const harness = view.harness ?? phase.harness ?? cfg.harness;
   if (!(harness in cfg.harnesses)) {
     return { hold: { code: 'unknown_harness', detail: { harness } } };
   }
-  return { workflow, workflowSource, phase, harness };
+  const skills = phaseSkills(wf, phase, view, choices);
+  return { workflow, workflowSource, phase, harness, skills, choices };
 }
 
 export function nextPhase(wf: WorkflowDef, name: string): PhaseDef | undefined {
