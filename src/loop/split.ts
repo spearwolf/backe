@@ -259,7 +259,10 @@ function movesTo(id: string, from: State, to: State, strict: boolean): Operation
  * Das Issue wartet auf seine Teile (`backstube.md §2.5.5`, Schritt 3 und »Warum `todo` ohne
  * Assignee«): Assignee entfernt, `todo`, `backstube.phase: close`, `backstube.status: done`. Sind
  * alle Teile erledigt, schließt Regel 2.6 es ab. Im strikten Modus geht der Move über die Nachbarn,
- * nach einer `integrate`-Runde also von `review` über `in_progress`.
+ * nach einer `integrate`-Runde also von `review` über `in_progress`. Hat der Mensch das Issue
+ * angehalten (`on_hold`), gewinnt sein Hold: Der Batch verlässt ihn über `paused_from` (im strikten
+ * Modus darüber hinweg bis `todo`) und hält das Issue danach wieder an, sodass ein `resume` in den
+ * Wartezustand führt statt in die Phase vor dem Abschluss.
  */
 export function awaitPartsOps(issue: Issue, strict: boolean): Operation[] {
   const ops: Operation[] = [];
@@ -270,10 +273,29 @@ export function awaitPartsOps(issue: Issue, strict: boolean): Operation[] {
       set: { assignee: { from: issue.assignee, to: null } },
     });
   }
-  if (issue.state !== 'todo') ops.push(...movesTo(issue.id, issue.state, 'todo', strict));
+  const held = issue.state === 'on_hold';
+  if (held) ops.push(...leaveHoldOps(issue, strict));
+  else if (issue.state !== 'todo') ops.push(...movesTo(issue.id, issue.state, 'todo', strict));
   const done: Props = { 'backstube.phase': 'close', 'backstube.status': 'done' };
   ops.push(...editProps(issue, done));
+  if (held) ops.push({ op: 'issue.move', id: issue.id, from: 'todo', to: 'on_hold' });
   return ops;
+}
+
+/**
+ * Von `on_hold` nach `todo`. Im strikten Modus erlaubt der Move aus dem Hold nur `paused_from` und
+ * dessen Nachbarn (`planTransition`); der Weg geht deshalb erst nach `paused_from`, dann Schritt
+ * für Schritt weiter (`movesTo`).
+ */
+function leaveHoldOps(issue: Issue, strict: boolean): Operation[] {
+  const anchor = issue.paused_from;
+  if (!strict || anchor === undefined || anchor === 'todo') {
+    return [{ op: 'issue.move', id: issue.id, from: 'on_hold', to: 'todo' }];
+  }
+  return [
+    { op: 'issue.move', id: issue.id, from: 'on_hold', to: anchor },
+    ...movesTo(issue.id, anchor, 'todo', true),
+  ];
 }
 
 /** Der Split als ein Batch von `backstube` (`backstube.md §2.5.5`, Schritt 3). */

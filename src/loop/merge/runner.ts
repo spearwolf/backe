@@ -724,7 +724,15 @@ async function finish(r: Run, sha: string, verify: number | undefined): Promise<
     async () => {
       await writeIssue(deps, { issue: r.id }, (issue) => {
         if (!revert) {
-          return mergedOps(r, issue, sha, mergedComment({ sha, target: r.target, ...verified }));
+          const ops = mergedOps(
+            r,
+            issue,
+            sha,
+            mergedComment({ sha, target: r.target, ...verified }),
+          );
+          // Ein angehaltenes Issue behält Worktree und Branch für den Wiedereinstieg.
+          cleanup = issue.state !== 'on_hold';
+          return ops;
         }
         const ops = reopenOps(issue, revertedComment({ sha, target: r.target, ...verified }));
         cleanup = ops.length > 0 || ownReopen(issue);
@@ -875,6 +883,9 @@ function docsOps(
     const reason = closePartStoppedText(stopped.id, stopped.state);
     return [...link, ...comment, ...holdWaitingOps(issue, strict, reason)];
   }
+  // Der Mensch hat das Issue angehalten: Sein Hold gewinnt gegen `done`. Es wartet angehalten wie
+  // nach dem Split, und Regel 2.6 schließt es nach einem `resume` mit dem Kommentar der Teile ab.
+  if (issue.state === 'on_hold') return [...link, ...comment, ...awaitPartsOps(issue, strict)];
   return [...link, ...comment, ...closeOps(issue, closeParts(snapshot, r.id), strict)];
 }
 
@@ -887,8 +898,11 @@ function docsOps(
  */
 function holdWaitingOps(issue: Issue, strict: boolean, reason: string): Operation[] {
   return [
+    // Steht das Issue schon auf `on_hold`, hält `awaitPartsOps` es wieder an.
     ...awaitPartsOps(issue, strict),
-    { op: 'issue.move', id: issue.id, from: 'todo', to: 'on_hold' },
+    ...(issue.state === 'on_hold'
+      ? []
+      : [{ op: 'issue.move', id: issue.id, from: 'todo', to: 'on_hold' } as const]),
     { op: 'comment.add', id: issue.id, body: reason },
   ];
 }
@@ -930,9 +944,16 @@ function ownReopen(issue: Issue): boolean {
 /** Der Abschluss-Batch eines Issue-Jobs; steht das Issue schon auf `done`, nichts. */
 function mergedOps(r: Run, issue: Issue, sha: string, comment: string): Operation[] {
   if (issue.state === 'done') return [];
-  return [
+  const record: Operation[] = [
     { op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha },
     { op: 'comment.add', id: r.id, body: comment },
+  ];
+  // Der Mensch hat das Issue nach dem Veröffentlichen angehalten: Sein Hold gewinnt gegen `done`
+  // (im strikten Modus wäre der Move auch kein erlaubter Übergang). Der Batch hält nur Link und
+  // Kommentar fest; Phase und Status bleiben, ein `resume` findet den Commit im Ziel.
+  if (issue.state === 'on_hold') return record;
+  return [
+    ...record,
     ...editProps(issue, { 'backstube.status': null }),
     { op: 'issue.move', id: r.id, from: issue.state, to: 'done' },
   ];

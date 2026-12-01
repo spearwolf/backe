@@ -896,6 +896,131 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     expectHeldWaiting(await f.read(f.id));
   });
 
+  /** Der Mensch hält das Issue zwischen dem ersten Lesen des Abschlusses und dem Batch an. */
+  describe.each([false, true])(
+    'human hold before the docs finish batch (strict %s)',
+    (strictMode) => {
+      /** Das Gerüst (Teile) entsteht vor dem strikten Modus, der seine Moves sonst verböte. */
+      async function setup(
+        opts: Parameters<typeof docsFixture>[0],
+        prepare: (f: MergeFixture) => Promise<void> = async () => {},
+      ): Promise<MergeFixture> {
+        const f = await docsFixture(opts);
+        await prepare(f);
+        if (strictMode) await strict(f);
+        return f;
+      }
+      const runHeld = (f: MergeFixture) =>
+        run(
+          f,
+          at('finishing', async () => {
+            await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+            await f.refresh();
+          }),
+        );
+
+      test('a split keeps the hold, records parts and link, and resumes into the waiting state', async () => {
+        const f = await setup({ manifest: twoPlans });
+
+        expect(await runHeld(f)).toMatchObject({ status: 'merged' });
+
+        const tip = await tipOf(f);
+        const issue = await f.read(f.id);
+        expectHeldWaiting(issue);
+        expect(issue.repos).toEqual([`webapp@${tip}`]);
+        expect(hasManifest(issue)).toBe(false);
+        expect(await childrenOf(f)).toHaveLength(2);
+        await resumeIssue(await f.b.context(), f.id);
+        await f.refresh();
+        expect(await f.read(f.id)).toMatchObject({ state: 'todo' });
+      });
+
+      test('no parts: the hold stays, with link, merge comment and hold reason', async () => {
+        const f = await setup({ files: { 'docs/spec.md': 'built\n' } });
+
+        expect(await runHeld(f)).toMatchObject({ status: 'merged' });
+
+        const tip = await tipOf(f);
+        const issue = await f.read(f.id);
+        expectHeldWaiting(issue);
+        expect(issue.repos).toEqual([`webapp@${tip}`]);
+        const all = await bodies(f);
+        expect(all).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
+        expect(all).toContain(docsWithoutPartsText(tip));
+      });
+
+      test('an open part: the hold stays and resume lands in the waiting state', async () => {
+        const f = await setup({ files: { 'docs/spec.md': 'built\n' } });
+        const part = await f.issue({ title: 'Hand-made part', parent: f.id });
+        await f.refresh();
+
+        expect(await runHeld(f)).toMatchObject({ status: 'merged' });
+
+        expectHeldWaiting(await f.read(f.id));
+        expect(await bodies(f)).toContain(docsOpenPartsText([part]));
+        await resumeIssue(await f.b.context(), f.id);
+        await f.refresh();
+        expect(await f.read(f.id)).toMatchObject({ state: 'todo' });
+      });
+
+      test('all parts done: the hold wins over done and resume lands in the waiting state', async () => {
+        const f = await setup(
+          { state: 'in_progress', files: { 'docs/spec.md': 'built\n' } },
+          async (g) => void (await doneParts(g)),
+        );
+
+        expect(await runHeld(f)).toMatchObject({ status: 'merged' });
+
+        const issue = await f.read(f.id);
+        expectHeldWaiting(issue);
+        expect(issue.repos).toEqual([`webapp@${await tipOf(f)}`]);
+        await resumeIssue(await f.b.context(), f.id);
+        await f.refresh();
+        expect(await f.read(f.id)).toMatchObject({ state: 'todo' });
+      });
+
+      test('a stopped part: the hold stays with the hold reason', async () => {
+        const f = await setup(
+          { state: 'in_progress', files: { 'docs/spec.md': 'built\n' } },
+          async (g) => {
+            await doneParts(g);
+            const stopped = await g.issue({ title: 'Stopped part', parent: g.id });
+            await moveIssue(await g.b.context(), stopped, { to: 'cancelled' });
+            await g.refresh();
+          },
+        );
+
+        expect(await runHeld(f)).toMatchObject({ status: 'merged' });
+
+        expectHeldWaiting(await f.read(f.id));
+      });
+    },
+  );
+
+  test.each([false, true])(
+    'an issue job whose issue the human holds after publishing records the merge and keeps the hold (strict %s)',
+    async (strictMode) => {
+      const f = await mergeFixture();
+      if (strictMode) await strict(f);
+
+      const out = await run(
+        f,
+        at('published', async () => {
+          await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+          await f.refresh();
+        }),
+      );
+
+      const tip = await tipOf(f);
+      expect(out).toEqual({ status: 'merged', newSha: tip });
+      const issue = await f.read(f.id);
+      expect(issue).toMatchObject({ state: 'on_hold', paused_from: 'review' });
+      expect(issue.repos).toEqual([`webapp@${tip}`]);
+      expect(await bodies(f)).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
+      expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+    },
+  );
+
   test('a parent with an open sub-issue added by hand completes its own docs job and waits on it', async () => {
     const f = await docsFixture({ files: { 'docs/spec.md': 'built\n' } });
     const part = await f.issue({ title: 'Hand-made part', parent: f.id });
