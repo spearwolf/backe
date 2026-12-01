@@ -3015,6 +3015,28 @@ describe('merge and slots', () => {
     expect(listMergeJobs(f.db).map((j) => j.kind)).toEqual(['docs']);
   });
 
+  test('enqueue_merge keeps a docs job when the failed docs job went through integrate and review', async () => {
+    const id = await heldIssue(['backstube.repo=webapp']);
+    await f.issue({ title: 'Part', parent: id });
+    runRow(id, { phase: 'close', status: 'done', started_at: '2026-06-01T10:00:00.000Z' });
+    const failed = insertMergeJob(f.db, {
+      issue_id: id,
+      kind: 'docs',
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${id}`,
+    });
+    updateMergeJob(f.db, failed.id, { status: 'conflict' });
+    runRow(id, { phase: 'integrate', status: 'done', started_at: '2026-06-01T10:01:00.000Z' });
+    runRow(id, { phase: 'review', status: 'done', started_at: '2026-06-01T10:02:00.000Z' });
+    await syncNow(await f.b.context(), noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: id }, deps());
+
+    expect(listMergeJobs(f.db).map((j) => j.kind)).toEqual(['docs', 'docs']);
+  });
+
   test('an ordinary issue with a hand-made sub-issue queues an issue job that waits for manual', async () => {
     const id = await heldIssue([
       'backstube.workflow=superpowers',

@@ -537,16 +537,23 @@ async function resume(
 }
 
 /**
- * Gehört der Merge zur `close`-Runde (`backstube.md §2.5.5`, Schritt 2)? Ja, wenn der jüngste Run
- * außerhalb von `integrate` ein `close`-Run ist. Ein Doku-Merge, der in Konflikt oder rotes Verify
- * läuft, führt über `integrate` zurück in die Merge-Phase; die `integrate`-Runs dazwischen zählen
- * deshalb nicht, und der erneute Merge bleibt ein Doku-Job. Wird ein abgeschlossenes Issue wieder
- * geöffnet, legt die Arbeit der neuen Runde (`build` und so weiter) einen jüngeren Run an; der alte
- * `close`-Run gehört dann zur Vorrunde. Der Job der Vorrunde taugt als Kriterium nicht: Er steht
- * schon auf `merged`, und ein `close`-Merge folgt ebenfalls auf einen gemergten Doku-Job. `runs`
- * liegt nach `started_at, id` geordnet vor (`listRuns`).
+ * Gehört der Merge zur `close`-Runde (`backstube.md §2.5.5`, Schritt 2)? Zwei Wege führen hinein:
+ *
+ * - Die Doku-Merge-Schleife läuft noch: Der jüngste Merge-Job ist ein Doku-Job, der nicht gemergt
+ *   hat. Scheitert er, führt der Weg über `integrate` und das folgende Review zurück in die
+ *   Merge-Phase; der erneute Merge bleibt ein Doku-Job, obwohl der jüngste Run dann `review` ist.
+ * - Der erste Doku-Versuch nach der Session: Der jüngste Run außerhalb von `integrate` ist ein
+ *   `close`-Run.
+ *
+ * Ein wieder geöffnetes Issue fällt durch beide: Der Doku-Job der Vorrunde steht auf `merged`, und
+ * die neue Arbeit (`build` und so weiter) legt einen jüngeren Run als den alten `close`-Run an. Der
+ * Job allein taugt nicht als Kriterium, denn ein `close`-Merge folgt ebenfalls auf einen gemergten
+ * Doku-Job. `runs` liegt nach `started_at, id` geordnet vor (`listRuns`).
  */
-function inCloseRound(runs: readonly RunRow[]): boolean {
+function inCloseRound(runs: readonly RunRow[], jobs: readonly MergeJobRow[]): boolean {
+  let latest: MergeJobRow | undefined;
+  for (const j of jobs) if ((latest?.id ?? -1) < j.id) latest = j;
+  if (latest?.kind === 'docs' && latest.status !== 'merged') return true;
   for (let i = runs.length - 1; i >= 0; i--) {
     const phase = runs[i]?.phase;
     if (phase !== INTEGRATE_PHASE.name) return phase === CLOSE_PHASE.name;
@@ -565,7 +572,9 @@ async function enqueueMerge(
   // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split (`split.json`) oder nach einer
   // `close`-Session. Sub-Issues allein machen keinen: Ein gewöhnliches Issue mit einem von Hand
   // angelegten Kind ist ein Issue-Job, und `backstube.merge: manual` hält ihn an.
-  const docs = hasManifest(issue) || inCloseRound(listRuns(deps.db, { issues: [id] }));
+  const docs =
+    hasManifest(issue) ||
+    inCloseRound(listRuns(deps.db, { issues: [id] }), listMergeJobs(deps.db, { issues: [id] }));
   const job = insertMergeJob(
     deps.db,
     {
