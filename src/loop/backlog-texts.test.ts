@@ -72,14 +72,18 @@ describe('Abschluss eines aufgeteilten Issues', () => {
     const t = docsWithoutPartsText('abc1234');
     expect(t).toContain('Docs merged as abc1234');
     expect(t).toContain('add sub-issues and resume this issue');
-    expect(t).toContain('set backstube.phase to the phase to run next and resume this issue');
+    expect(t).toContain(
+      'set backstube.phase to a phase before review and merge, such as plan or build, and resume this issue',
+    );
     expect(t).toContain('close it by hand');
   });
 
   it('docsChangesText verlangt Phase review und Fortsetzen, ein bloßes Fortsetzen hält erneut', () => {
     const t = docsChangesText('build');
     expect(t).toContain("phase 'build' after changes");
-    expect(t).toContain('set backstube.phase to review and resume this issue');
+    expect(t).toContain(
+      'Fix the docs in the branch, then set backstube.phase to review and resume this issue; or cancel the issue.',
+    );
     expect(t).toContain('Resuming it as it is holds it again');
   });
 });

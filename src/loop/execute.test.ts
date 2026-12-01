@@ -3795,6 +3795,29 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     expect((await mf.read(mf.id)).state).toBe('done');
   });
 
+  test('a docs job without sub-issues: phase plan and resume let a slot claim it and start plan despite the leftover status done', async () => {
+    await docsMerge();
+    await runJob();
+    expectHeldWaiting(await mf.read(mf.id));
+
+    // Der Weg aus dem Hinweis: eine Phase vor dem Review setzen, dann fortsetzen.
+    await editIssue(await mf.b.context(), mf.id, { props: ['backstube.phase=plan'] });
+    await humanResume(mf.id);
+    const d = mf.deps();
+    const actions = await planOf(d);
+    expect(actions).toMatchObject([{ rule: '3.2', kind: 'claim', slot: 'bs-w1' }]);
+    await runAll(actions, d);
+
+    expect(f.runtime.spawned.map((x) => x.issue)).toEqual([mf.id]);
+    await mf.refresh();
+    const started = await mf.read(mf.id);
+    expect(started).toMatchObject({ state: 'in_progress', assignee: 'bs-w1' });
+    // `backstube.status: done` aus dem Wartezustand stört nicht: Der Start-Batch überschreibt es,
+    // ohne einen Fehlversuch zu buchen.
+    expect(backstubeView(started)).toMatchObject({ phase: 'plan', status: 'running', attempts: 0 });
+    expect(listMergeJobs(mf.db, { issues: [mf.id] })).toHaveLength(1);
+  });
+
   test('a docs job after close with a cancelled part holds from the waiting state; resumed, Rule 2.6 holds until the part is reopened', async () => {
     await docsMerge({ close: true });
     const owner = await mf.b.context();
