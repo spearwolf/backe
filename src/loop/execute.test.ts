@@ -2258,6 +2258,33 @@ describe('close (backstube.md §2.5.5)', () => {
     expect(statuses('close_issue')).toEqual(['started', 'succeeded']);
   });
 
+  test('close_issue finds the merge commit in the repos entry of backstube.repo, not the first one', async () => {
+    await addCodeRepo(f, 'webapp');
+    await addCodeRepo(f, 'docs');
+    const owner = await f.b.context();
+    const id = await f.issue({
+      title: 'Parent',
+      state: 'todo',
+      props: ['backstube.workflow=superpowers', 'backstube.phase=close', 'backstube.status=done'],
+    });
+    const part = await f.issue({
+      title: 'Part',
+      parent: id,
+      repos: ['docs', `webapp@${SHA}`],
+      props: ['backstube.repo=webapp'],
+    });
+    await moveIssue(owner, part, { to: 'done', force: true });
+    await syncNow(owner, noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+    f.order('issue', id);
+    const d = deps();
+
+    await runAll(forIssue(await plan(d), id), d);
+
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body).toContain(`- ${part} Part: merge commit webapp@${SHA}`);
+  });
+
   test('close_issue in strict mode moves via review', async () => {
     const { id } = await splitParent();
     const owner = await f.b.context();

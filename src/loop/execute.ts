@@ -1303,14 +1303,15 @@ async function startAfterClaim(
 
 /** Der Merge-Commit eines Teils: der Eintrag in `repos` `<repo>@<sha>`, sofern `<sha>` ein Commit ist. */
 function closePartOf(part: Issue): ClosePart {
-  const ref = mainRepoRef(part);
-  const at = ref?.indexOf('@') ?? -1;
-  const sha = ref === undefined || at < 0 ? undefined : ref.slice(at + 1);
+  // `issue.link` schreibt den Commit in den `repos`-Eintrag desselben Namens, nicht nach `backstube.repo`.
+  const repo = mainRepoRef(part)?.split('@')[0];
+  const entry = (part.repos ?? []).find((r) => r.split('@')[0] === repo);
+  const sha = entry?.includes('@') === true ? entry.slice(entry.indexOf('@') + 1) : undefined;
   const merged = sha !== undefined && /^[0-9a-f]{7,64}$/.test(sha);
   return {
     id: part.id as string,
     title: part.title,
-    ...(merged ? { repo: (ref as string).slice(0, at), sha } : {}),
+    ...(merged ? { repo: repo as string, sha } : {}),
   };
 }
 
