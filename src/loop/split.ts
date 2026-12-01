@@ -70,9 +70,17 @@ export type SplitPart = {
  * das folgende Review hindurch; Regel 3.1 plant keinen Split, und ein Phasenstart entfernt es nicht.
  */
 export function inDocsLoop(jobs: readonly MergeJobRow[], issue: string): boolean {
+  return latestMergeJob(jobs, issue)?.kind === 'docs';
+}
+
+/** Der jüngste Merge-Job des Issues (höchste `id`), falls es einen gibt. */
+export function latestMergeJob(
+  jobs: readonly MergeJobRow[],
+  issue: string,
+): MergeJobRow | undefined {
   let latest: MergeJobRow | undefined;
   for (const j of jobs) if (j.issue_id === issue && (latest?.id ?? -1) < j.id) latest = j;
-  return latest?.kind === 'docs';
+  return latest;
 }
 
 /** Ein Manifest mit genau einem Teil ist kein Split (`parts.length === 1`); der Aufrufer entscheidet. */

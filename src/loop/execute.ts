@@ -108,7 +108,14 @@ import {
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
-import { awaitPartsOps, hasManifest, inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
+import {
+  awaitPartsOps,
+  hasManifest,
+  inDocsLoop,
+  latestMergeJob,
+  runSplit,
+  SPLIT_FILE,
+} from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -537,22 +544,18 @@ async function resume(
 }
 
 /**
- * Gehört der Merge zur `close`-Runde (`backstube.md §2.5.5`, Schritt 2)? Zwei Wege führen hinein:
- *
- * - Die Doku-Merge-Schleife läuft noch: Der jüngste Merge-Job ist ein Doku-Job, der nicht gemergt
- *   hat. Scheitert er, führt der Weg über `integrate` und das folgende Review zurück in die
- *   Merge-Phase; der erneute Merge bleibt ein Doku-Job, obwohl der jüngste Run dann `review` ist.
- * - Der erste Doku-Versuch nach der Session: Der jüngste Run außerhalb von `integrate` ist ein
- *   `close`-Run.
- *
- * Ein wieder geöffnetes Issue fällt durch beide: Der Doku-Job der Vorrunde steht auf `merged`, und
- * die neue Arbeit (`build` und so weiter) legt einen jüngeren Run als den alten `close`-Run an. Der
- * Job allein taugt nicht als Kriterium, denn ein `close`-Merge folgt ebenfalls auf einen gemergten
- * Doku-Job. `runs` liegt nach `started_at, id` geordnet vor (`listRuns`).
+ * Gehört der Merge zur `close`-Runde (`backstube.md §2.5.5`, Schritt 2)? Ja, wenn der jüngste
+ * Merge-Job des Issues ein Doku-Job ist, der nicht gemergt hat (der Weg über `integrate` und das
+ * Review zurück in die Merge-Phase), oder wenn der jüngste Run außerhalb von `integrate` ein
+ * `close`-Run ist (der erste Doku-Versuch). Nach einem Reopen trifft keins zu: Der Doku-Job der
+ * Vorrunde steht auf `merged`, und die neue Arbeit ist jünger als der alte `close`-Run.
  */
-function inCloseRound(runs: readonly RunRow[], jobs: readonly MergeJobRow[]): boolean {
-  let latest: MergeJobRow | undefined;
-  for (const j of jobs) if ((latest?.id ?? -1) < j.id) latest = j;
+function inCloseRound(
+  runs: readonly RunRow[],
+  jobs: readonly MergeJobRow[],
+  issue: string,
+): boolean {
+  const latest = latestMergeJob(jobs, issue);
   if (latest?.kind === 'docs' && latest.status !== 'merged') return true;
   for (let i = runs.length - 1; i >= 0; i--) {
     const phase = runs[i]?.phase;
@@ -574,7 +577,7 @@ async function enqueueMerge(
   // angelegten Kind ist ein Issue-Job, und `backstube.merge: manual` hält ihn an.
   const docs =
     hasManifest(issue) ||
-    inCloseRound(listRuns(deps.db, { issues: [id] }), listMergeJobs(deps.db, { issues: [id] }));
+    inCloseRound(listRuns(deps.db, { issues: [id] }), listMergeJobs(deps.db, { issues: [id] }), id);
   const job = insertMergeJob(
     deps.db,
     {

@@ -2981,17 +2981,33 @@ describe('merge and slots', () => {
 
   test('enqueue_merge queues an issue job when the close session belongs to an earlier round', async () => {
     const id = await heldIssue(['backstube.repo=webapp']);
+    const previous = insertMergeJob(f.db, {
+      issue_id: id,
+      kind: 'docs',
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${id}`,
+    });
+    updateMergeJob(f.db, previous.id, { status: 'merged' });
     runRow(id, { phase: 'close', status: 'done', started_at: '2026-06-01T10:00:00.000Z' });
     runRow(id, { phase: 'build', status: 'done', started_at: '2026-06-01T10:01:00.000Z' });
     await syncNow(await f.as('backstube'), noSpawn);
 
     await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: id }, deps());
 
-    expect(listMergeJobs(f.db).map((j) => j.kind)).toEqual(['issue']);
+    expect(listMergeJobs(f.db).map((j) => j.kind)).toEqual(['docs', 'issue']);
   });
 
   test('enqueue_merge queues an issue job after a reopen even when integrate ran in the new round', async () => {
     const id = await heldIssue(['backstube.repo=webapp']);
+    const previous = insertMergeJob(f.db, {
+      issue_id: id,
+      kind: 'docs',
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${id}`,
+    });
+    updateMergeJob(f.db, previous.id, { status: 'merged' });
     runRow(id, { phase: 'close', status: 'done', started_at: '2026-06-01T10:00:00.000Z' });
     runRow(id, { phase: 'build', status: 'done', started_at: '2026-06-01T10:01:00.000Z' });
     runRow(id, { phase: 'integrate', status: 'done', started_at: '2026-06-01T10:02:00.000Z' });
@@ -2999,7 +3015,7 @@ describe('merge and slots', () => {
 
     await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: id }, deps());
 
-    expect(listMergeJobs(f.db).map((j) => j.kind)).toEqual(['issue']);
+    expect(listMergeJobs(f.db).map((j) => j.kind)).toEqual(['docs', 'issue']);
   });
 
   test('enqueue_merge keeps a docs job after a close session that went through integrate', async () => {

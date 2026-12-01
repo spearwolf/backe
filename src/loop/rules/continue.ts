@@ -2,7 +2,7 @@ import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
 import { docsChangesText, holdText } from '../backlog-texts.ts';
 import type { MergeJobRow } from '../db/tables.ts';
-import { inDocsLoop, SPLIT_FILE } from '../split.ts';
+import { inDocsLoop, latestMergeJob, SPLIT_FILE } from '../split.ts';
 import { backstubeView, INTEGRATE_PHASE, pickWorkflow, resolveStart } from '../workflows.ts';
 import {
   busyIdentities,
@@ -145,9 +145,8 @@ function docsChangesRequested(
   phase: { name: string; role: string },
 ): boolean {
   if (phase.role !== 'slot' || DOCS_LOOP_PHASES.includes(phase.name)) return false;
-  if (!inDocsLoop(jobs, id)) return false;
-  const latest = jobs.filter((j) => j.issue_id === id).reduce((x, y) => (y.id > x.id ? y : x));
-  return latest.status !== 'merged';
+  const latest = latestMergeJob(jobs, id);
+  return latest?.kind === 'docs' && latest.status !== 'merged';
 }
 
 /** Phasen, in denen `split.json` dem Doku-Job bzw. dem Abschluss gehört, nicht dem Split. */
