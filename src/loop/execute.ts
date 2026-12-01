@@ -11,9 +11,10 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue } from '../core/schemas.ts';
+import { isSettled } from '../core/state.ts';
 import type { OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
-import { listIssues } from '../services/issue-list.ts';
+import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
@@ -99,6 +100,7 @@ import {
   ASK_SEEN_PREFIX,
   buildSnapshot,
   FAILURE_ESCALATED_PREFIX,
+  orderScope,
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
@@ -1231,6 +1233,10 @@ async function claimIn(
     }
     return undefined;
   }
+  if (order.level === 'top') {
+    const hit = await claimPart(ctx, order, a, deps);
+    if (hit !== undefined) return hit;
+  }
   const q: NextQuery = {
     [order.kind]: order.ref,
     exclude: a.exclude,
@@ -1244,6 +1250,48 @@ async function claimIn(
     if (error instanceof BackeError && error.code === 'not_found') return undefined;
     throw error;
   }
+}
+
+/**
+ * Regel 3.2 mit `level: top` in Sprint und Projekt: Die Teile eines aufgeteilten Issues (Phase
+ * `close`, nach Rang) gehen den ganzen Einheiten vor (`backstube.md §2.5.5`). Der erste bereite Teil
+ * ohne `exclude` und ohne fremden Assignee gewinnt, wenn sein Claim gelingt; ein übergangener Claim
+ * (`occupied`, `not_claimable`, `not_found`) führt zum nächsten. Ohne Teil `undefined`, dann gilt
+ * `nextClaim`.
+ */
+async function claimPart(
+  ctx: ResolvedContext,
+  order: OrderRow,
+  a: Extract<Action, { kind: 'claim' }>,
+  deps: EngineDeps,
+): Promise<ClaimHit | undefined> {
+  await syncNow(ctx, deps.sync);
+  const { snapshot } = await openSnapshot(ctx);
+  const all = new Map<string, Issue>();
+  for (const [id, stored] of snapshot.issues) all.set(id, stored.data);
+  const scope = new Set(orderScope(ctx, order, snapshot, all));
+  const splits = listIssuesIn(ctx, snapshot, { states: ['all'], all: true, sort: 'rank' })
+    .items.map((i) => i.issue)
+    .filter((i) => scope.has(i.id) && !isSettled(i.state) && backstubeView(i).phase === 'close');
+  for (const split of splits) {
+    const ready = (
+      await listIssues(ctx, { parent: split.id, mode: 'ready', all: true, sort: 'rank' })
+    ).items
+      .map((i) => i.issue)
+      .filter(
+        (i) => !a.exclude.includes(i.id) && (i.assignee === undefined || i.assignee === a.slot),
+      );
+    for (const part of ready) {
+      try {
+        const outcome = await claimIssue(ctx, part.id, deps.sync, BLOCKING);
+        const issue = (await openSnapshot(ctx)).snapshot.issues.get(part.id)?.data;
+        if (issue !== undefined) return { issue, fresh: outcome.commit !== undefined };
+      } catch (error) {
+        if (!passedOver(error)) throw error;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**

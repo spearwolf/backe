@@ -1132,6 +1132,88 @@ describe('claim', () => {
     expect((await seen('bs-w1', child)).assignee).toBeUndefined();
   });
 
+  describe('level top with a split issue (backstube.md §2.5.5)', () => {
+    /** Ein aufgeteiltes Issue im Sprint `s1`: wartet in Phase `close` auf seine Teile. */
+    async function splitIssue(title = 'split'): Promise<string> {
+      return f.issue({
+        title,
+        state: 'todo',
+        sprints: ['s1'],
+        props: [TASK, 'backstube.phase=close', 'backstube.status=done'],
+      });
+    }
+    const claimTop = async (orderId: number, exclude: string[] = []) =>
+      executeAction(
+        { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [orderId], exclude },
+        deps(),
+      );
+    const topOrder = () => insertOrder(f.db, { kind: 'sprint', ref: 's1', level: 'top' }).id;
+
+    test('level top claims the first ready part of a split issue', async () => {
+      await createSprint(await f.b.context(), { slug: 's1' });
+      const top = await splitIssue();
+      const other = await f.issue({
+        title: 'other',
+        state: 'todo',
+        sprints: ['s1'],
+        props: [TASK],
+      });
+      const part = await f.issue({ title: 'part', state: 'todo', parent: top, props: [TASK] });
+      const order = topOrder();
+
+      await claimTop(order);
+
+      expect((await seen('bs-w1', part)).assignee).toBe('bs-w1');
+      expect((await seen('bs-w1', top)).assignee).toBeUndefined();
+      expect((await seen('bs-w1', other)).assignee).toBeUndefined();
+    });
+
+    test('level top falls back to next when no part is ready', async () => {
+      await createSprint(await f.b.context(), { slug: 's1' });
+      const top = await splitIssue();
+      const part = await f.issue({ title: 'part', state: 'todo', parent: top, props: [TASK] });
+      await moveIssue(await f.b.context(), part, { to: 'done' });
+      const order = topOrder();
+
+      await claimTop(order);
+
+      // Ohne bereiten Teil gilt `nextClaim`: Das aufgeteilte Issue selbst ist die Einheit (Abschluss).
+      expect((await seen('bs-w1', top)).assignee).toBe('bs-w1');
+    });
+
+    test('a part with an open dependency is skipped', async () => {
+      await createSprint(await f.b.context(), { slug: 's1' });
+      const top = await splitIssue();
+      const first = await f.issue({ title: 'first', state: 'todo', parent: top, props: [TASK] });
+      const second = await f.issue({
+        title: 'second',
+        state: 'todo',
+        parent: top,
+        deps: [first],
+        props: [TASK],
+      });
+      const order = topOrder();
+
+      await claimTop(order, [first]);
+
+      expect((await seen('bs-w1', second)).assignee).toBeUndefined();
+      expect((await seen('bs-w1', first)).assignee).toBeUndefined();
+    });
+
+    test('a part is claimed in rank order and excluded parts are passed over', async () => {
+      await createSprint(await f.b.context(), { slug: 's1' });
+      const top = await splitIssue();
+      const first = await f.issue({ title: 'first', state: 'todo', parent: top, props: [TASK] });
+      const second = await f.issue({ title: 'second', state: 'todo', parent: top, props: [TASK] });
+      const order = topOrder();
+
+      await claimTop(order, [first]);
+
+      expect((await seen('bs-w1', second)).assignee).toBe('bs-w1');
+      expect((await seen('bs-w1', first)).assignee).toBeUndefined();
+    });
+  });
+
   test('a sub-issue below a human-held ancestor is passed over, the next order claims', async () => {
     const owner = await f.b.context();
     await createSprint(owner, { slug: 's1' });
