@@ -9,7 +9,14 @@ import { editIssue, moveIssue, resumeIssue } from '../../services/issues.ts';
 import { openSnapshot } from '../../services/read.ts';
 import { executeWrite } from '../../services/write.ts';
 import { BACKLOG_CONFIG } from '../../store/layout.ts';
-import { closeComment, mergedComment, mergeHeldText, splitComment } from '../backlog-texts.ts';
+import {
+  closeComment,
+  docsOpenPartsText,
+  docsWithoutPartsText,
+  mergedComment,
+  mergeHeldText,
+  splitComment,
+} from '../backlog-texts.ts';
 import { LoopConfigSchema } from '../config.ts';
 import {
   insertMergeJob,
@@ -805,8 +812,47 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     updateMergeJob(f.db, f.jobId, { status: 'pending' });
 
     expect(await run(f)).toMatchObject({ status: 'merged' });
-    expect((await f.read(f.id)).state).toBe('todo');
-    expect(await childrenOf(f)).toHaveLength(2);
+    const parent = await f.read(f.id);
+    expect(parent.state).toBe('todo');
+    // Das Pfad-Gate eines Doku-Jobs setzt kein `backstube.merge`; die Teile erben nichts.
+    expect(parent.props?.['backstube.merge']).toBeUndefined();
+    const parts = await childrenOf(f);
+    expect(parts).toHaveLength(2);
+    expect(parts.map((p) => p.props?.['backstube.merge'])).toEqual([undefined, undefined]);
+  });
+
+  test('a docs job without split.json and without sub-issues links, comments and holds instead of done', async () => {
+    const f = await docsFixture();
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+
+    const tip = await tipOf(f);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('on_hold');
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+    const all = await bodies(f);
+    expect(all).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
+    expect(all).toContain(docsWithoutPartsText(tip));
+    expect(await childrenOf(f)).toEqual([]);
+  });
+
+  test('a parent with an open sub-issue added by hand completes its own docs job and waits on it', async () => {
+    const f = await docsFixture({ files: { 'docs/spec.md': 'built\n' } });
+    const part = await f.issue({ title: 'Hand-made part', parent: f.id });
+    await f.refresh();
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+
+    // Nicht `done` (offene Teile), sondern wartend wie nach dem Split; Regel 2.6 schließt es ab.
+    const tip = await tipOf(f);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('todo');
+    expect(issue.assignee).toBeUndefined();
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'close', 'backstube.status': 'done' });
+    const all = await bodies(f);
+    expect(all).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
+    expect(all).toContain(docsOpenPartsText([part]));
   });
 
   test('a crash after publish resumes via the trailer and creates the parts once', async () => {
@@ -874,6 +920,7 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     expect(hasManifest(issue)).toBe(true);
     expect(await childrenOf(f)).toEqual([]);
     expect((await bodies(f)).at(-1)).toContain('split.json is malformed');
+    expect((await bodies(f)).at(-1)).toContain('Fix split.json (remove it and attach a valid one)');
     expect(f.job()).toMatchObject({ status: 'pending', step: null });
     expect(existsSync(f.worktree)).toBe(true);
   });

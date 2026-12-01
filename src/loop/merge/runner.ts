@@ -29,7 +29,9 @@ import { locateRepo } from '../../services/repo-local.ts';
 import type { BacklogSnapshot } from '../../store/snapshot.ts';
 import {
   docsManifestInvalidText,
+  docsOpenPartsText,
   docsTitle,
+  docsWithoutPartsText,
   holdText,
   mergeApprovalBody,
   mergeApprovalTitle,
@@ -78,7 +80,14 @@ import type { EngineDeps } from '../execute.ts';
 import { journaled, Skipped } from '../journal.ts';
 import { mergePortBase, ownHome } from '../session.ts';
 import { readPaused } from '../snapshot.ts';
-import { attachedManifest, hasManifest, type Manifest, maxRank, splitOps } from '../split.ts';
+import {
+  attachedManifest,
+  awaitPartsOps,
+  hasManifest,
+  type Manifest,
+  maxRank,
+  splitOps,
+} from '../split.ts';
 import { backstubeView, type HoldReason } from '../workflows.ts';
 import { branchExists, resolveBase } from '../worktree.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
@@ -731,9 +740,9 @@ async function merged(r: Run, sha: string | undefined, cleanup = true): Promise<
  * `backstube`; `sha` fehlt, wenn der Branch nichts mitbrachte (dann kein Link und kein
  * Merge-Kommentar). Mit `split.json` der Split-Batch samt Link auf den Merge-Commit; ein Manifest,
  * das `parseManifest` jetzt abweist, hält das Issue an, und nichts entsteht. Ohne `split.json`
- * schließt er nach `close` ab wie Regel 2.6 (Kommentar mit den Teilen, `done`). Steht das Issue
- * schon auf `done` oder hat es offene Teile (der Split-Batch stand schon, ein Abbruch danach),
- * schreibt er nichts. Danach Worktree und Branch abräumen wie jeder Merge-Job.
+ * schließt er nach `close` ab wie Regel 2.6 (Kommentar mit den Teilen, `done`); mit offenen Teilen
+ * wartet das Issue wie nach dem Split auf `close`, ohne Teile hält er es mit Begründung an. Steht das Issue schon auf `done` oder so, wie der eigene
+ * Split-Batch es hinterlässt (ein Abbruch danach), schreibt er nichts. Danach Worktree und Branch abräumen wie jeder Merge-Job.
  */
 async function finishDocs(
   r: Run,
@@ -794,15 +803,51 @@ function docsOps(
       ...splitOps(issue, manifest, { ...(sha === undefined ? {} : { sha }), rankAfter }),
     ];
   }
-  const parts = childrenIn(snapshot, r.id);
-  if (parts.some((p) => !CLOSED_PARTS.includes(p.state))) return [];
+  if (splitWritten(issue)) return [];
   const link: Operation[] =
     sha === undefined ? [] : [{ op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha }];
+  // Weder Manifest noch Teile: kein Split und kein Abschluss nach `close`; das Issue ginge sonst
+  // mit gemergter Spec, aber ungebauten Plänen auf `done` (§2.5.5, Punkt 5).
+  const parts = childrenIn(snapshot, r.id);
+  if (parts.length === 0) {
+    return [
+      ...link,
+      ...comment,
+      { op: 'issue.move', id: r.id, from: issue.state, to: 'on_hold' },
+      { op: 'comment.add', id: r.id, body: docsWithoutPartsText(sha) },
+    ];
+  }
+  // Offene Teile (etwa von Hand angelegt): Das Issue ist nicht bereit, es wartet wie nach dem
+  // Split auf `close`, und Regel 2.6 schließt es ab, sobald sie erledigt sind.
+  const open = parts.filter((p) => !CLOSED_PARTS.includes(p.state)).map((p) => p.id);
+  if (open.length > 0) {
+    return [
+      ...link,
+      ...comment,
+      ...awaitPartsOps(issue),
+      { op: 'comment.add', id: r.id, body: docsOpenPartsText(open.sort()) },
+    ];
+  }
   return [
     ...link,
     ...comment,
     ...closeOps(issue, closeParts(snapshot, r.id), snapshot.config.workflow.strict),
   ];
+}
+
+/**
+ * Steht das Issue so da, wie der eigene Split-Batch es hinterlässt (`todo`, `backstube.phase:
+ * close`, `backstube.status: done`, ohne Manifest)? Dann war es ein Abbruch nach dem Batch, und der
+ * Abschluss schreibt nichts mehr (wie `ownReopen` beim Revert).
+ */
+function splitWritten(issue: Issue): boolean {
+  const view = backstubeView(issue);
+  return (
+    issue.state === 'todo' &&
+    view.phase === 'close' &&
+    view.status === 'done' &&
+    !hasManifest(issue)
+  );
 }
 
 /**
@@ -869,8 +914,8 @@ async function openApproval(deps: WriteDeps, issue: string): Promise<string | un
 
 /**
  * Stellt die Frage »Mergen?« (`backstube.md §2.6.5`, Freigabe je Job) in einem Batch als
- * `backstube`: `backstube.merge: manual`, die Entscheidung an den Menschen (`manual`, wenn keine
- * Pfade das Gate auslösten) und `blocked` mit `blocked_by` darauf. Danach `merge_gate:<job>` und
+ * `backstube`: `backstube.merge: manual` (nicht bei einem Doku-Job), die Entscheidung an den
+ * Menschen (`manual`, wenn keine Pfade das Gate auslösten) und `blocked` mit `blocked_by` darauf. Danach `merge_gate:<job>` und
  * der Job auf `gated`. Steht schon eine offene Frage des Issues, gilt sie für diesen Job, und
  * nichts wird geschrieben: Ein Abbruch zwischen Batch und Zuordnung fragte sonst ein zweites Mal.
  * Liefert die ID der Entscheidung.
@@ -897,7 +942,9 @@ export async function askMergeApproval(
       if ((current.projects ?? []).length > 0) decision.projects = current.projects;
       if ((current.sprints ?? []).length > 0) decision.sprints = current.sprints;
       return [
-        ...editProps(current, { 'backstube.merge': 'manual' }),
+        // Ein Doku-Job setzt das Feld nicht: Regel 3.3 liest es für ihn nie, und die Teile erbten
+        // es über den Split (`backstube.md §2.5.5`, Schritt 2).
+        ...(job.kind === 'docs' ? [] : editProps(current, { 'backstube.merge': 'manual' })),
         decision,
         { op: 'issue.move', id: issue, from: current.state, to: 'blocked', blocked_by: ['$d1'] },
       ];

@@ -166,7 +166,25 @@ export function docsTitle(title: string, split: boolean): string {
  */
 export function docsManifestInvalidText(sha: string | undefined, reason: string): string {
   const merged = sha === undefined ? 'The docs job had nothing to merge' : `Docs merged as ${sha}`;
-  return `${merged}, but the split was not written: ${reason}. Fix or remove split.json, then resume the issue.`;
+  return `${merged}, but the split was not written: ${reason}. Fix split.json (remove it and attach a valid one), then resume the issue.`;
+}
+
+/**
+ * Kommentar, wenn ein Doku-Job offene Sub-Issues vorfindet: Das Issue wartet auf `close` und wird
+ * abgeschlossen, sobald sie erledigt sind (`backstube.md §2.5.5`, Punkt 5).
+ */
+export function docsOpenPartsText(parts: readonly string[]): string {
+  return `The issue waits on its open sub-issues ${parts.join(', ')}; it is closed once they are done.`;
+}
+
+/**
+ * Grund für `on_hold`, wenn ein Doku-Job weder `split.json` noch Sub-Issues vorfindet: kein Split
+ * und kein Abschluss nach `close`, und das Issue geht nicht stillschweigend auf `done`
+ * (`backstube.md §2.5.5`, Punkt 5).
+ */
+export function docsWithoutPartsText(sha: string | undefined): string {
+  const merged = sha === undefined ? 'The docs job had nothing to merge' : `Docs merged as ${sha}`;
+  return `${merged}, but the issue has neither split.json nor sub-issues, so it was neither split nor closed. Set backstube.phase to continue it, or close the issue.`;
 }
 
 /** Grund für `on_hold`: ohne Remote ist der Ziel-Branch im Clone ausgecheckt (`backstube.md §2.6.3`). */

@@ -220,6 +220,28 @@ export type SplitOpts = {
   rankAfter?: number;
 };
 
+/**
+ * Das Issue wartet auf seine Teile (`backstube.md §2.5.5`, Schritt 3 und »Warum `todo` ohne
+ * Assignee«): Assignee entfernt, `todo`, `backstube.phase: close`, `backstube.status: done`. Sind
+ * alle Teile erledigt, schließt Regel 2.6 es ab.
+ */
+export function awaitPartsOps(issue: Issue): Operation[] {
+  const ops: Operation[] = [];
+  if (issue.assignee !== undefined) {
+    ops.push({
+      op: 'issue.edit',
+      id: issue.id,
+      set: { assignee: { from: issue.assignee, to: null } },
+    });
+  }
+  if (issue.state !== 'todo') {
+    ops.push({ op: 'issue.move', id: issue.id, from: issue.state, to: 'todo' });
+  }
+  const done: Props = { 'backstube.phase': 'close', 'backstube.status': 'done' };
+  ops.push(...editProps(issue, done));
+  return ops;
+}
+
 /** Der Split als ein Batch von `backstube` (`backstube.md §2.5.5`, Schritt 3). */
 export function splitOps(issue: Issue, m: Manifest, opts: SplitOpts = {}): Operation[] {
   const { sha } = opts;
@@ -243,18 +265,7 @@ export function splitOps(issue: Issue, m: Manifest, opts: SplitOpts = {}): Opera
   if (sha !== undefined && repo !== undefined) {
     ops.push({ op: 'issue.link', id: issue.id, repo, ref: sha });
   }
-  if (issue.assignee !== undefined) {
-    ops.push({
-      op: 'issue.edit',
-      id: issue.id,
-      set: { assignee: { from: issue.assignee, to: null } },
-    });
-  }
-  if (issue.state !== 'todo') {
-    ops.push({ op: 'issue.move', id: issue.id, from: issue.state, to: 'todo' });
-  }
-  const done: Props = { 'backstube.phase': 'close', 'backstube.status': 'done' };
-  ops.push(...editProps(issue, done));
+  ops.push(...awaitPartsOps(issue));
   ops.push({ op: 'attach.rm', id: issue.id, name: SPLIT_FILE });
   ops.push({ op: 'comment.add', id: issue.id, body: splitComment(m.parts) });
   return ops;
