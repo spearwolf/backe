@@ -794,6 +794,45 @@ describe('runMergeJob', () => {
     const comments = await listIssueComments(await f.as('backstube'), f.id);
     expect(comments.at(-1)?.body).toContain('has no verify commands');
   });
+
+  test('a job held before its first step whose issue the human resumes on another phase ends without holding it again', async () => {
+    const f = await mergeFixture();
+    const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { webapp: { verify: [] } } });
+    expect(await run(f, { cfg })).toEqual({ status: 'held' });
+    const count = (await bodies(f)).length;
+
+    await movedOn(f, 'build', false);
+
+    expect(await run(f, { cfg })).toEqual({ status: 'merged' });
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build' });
+    expect(await bodies(f)).toHaveLength(count);
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: null });
+  });
+
+  test('the error that reaches limits.attempts does not hold an issue that left its merge phase', async () => {
+    const f = await mergeFixture({ limits: { attempts: 1 } });
+    const before = await tipOf(f);
+
+    const out = await run(
+      f,
+      at('applied', async () => {
+        await editIssue(await f.b.context(), f.id, { props: ['backstube.phase=build'] });
+        await f.refresh();
+        throw new Error('boom');
+      }),
+    );
+
+    expect(out).toEqual({ status: 'merged' });
+    expect(await tipOf(f)).toBe(before);
+    expect(kvGet(f.db, `job_errors:${f.jobId}`)).toBeUndefined();
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(await bodies(f)).toEqual([]);
+    expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: null });
+  });
 });
 
 describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
