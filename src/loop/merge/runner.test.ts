@@ -865,6 +865,103 @@ describe('runMergeJob', () => {
     expect((await f.read(f.id)).state).toBe('done');
   });
 
+  test('backstube.merge manual, held after publishing: after resume the queue does not ask again, the new job finds the commit and closes', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1', props: ['backstube.merge=manual'] });
+    const first = await approved(f);
+
+    const out = await run(
+      f,
+      at('published', async () => {
+        await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+        await f.refresh();
+      }),
+    );
+
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    expect(await f.read(f.id)).toMatchObject({ state: 'on_hold' });
+
+    const again = await resumeAndMerge(f);
+
+    expect(again.kinds).toEqual(['enqueue_merge']);
+    expect(again.queue).toEqual(['start_job']);
+    expect(again.out).toEqual({ status: 'merged', newSha: tip });
+    await f.refresh();
+    expect(await f.read(f.id)).toMatchObject({ state: 'done' });
+    expect(await tipOf(f)).toBe(tip);
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    const asked = [...snapshot.issues.values()].filter(
+      (i) => i.data.props?.['backstube.asked_by'] === f.id,
+    );
+    expect(asked.map((i) => i.data.id)).toEqual([first]);
+  });
+
+  test('backstube.merge manual without an approval for this job: step 3 asks, nothing is published; once approved the next run merges', async () => {
+    const f = await mergeFixture({ props: ['backstube.merge=manual'] });
+    const before = await tipOf(f);
+
+    expect(await run(f)).toEqual({ status: 'gated' });
+
+    expect(f.job()).toMatchObject({ status: 'gated', step: null });
+    const decision = kvGet(f.db, `merge_gate:${f.jobId}`) as string;
+    expect(await f.read(decision)).toMatchObject({
+      title: `Merge ${f.id}?`,
+      props: { kind: 'decision', 'backstube.asked_by': f.id },
+    });
+    expect(await f.read(f.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
+    expect(await tipOf(f)).toBe(before);
+
+    await f.refresh();
+    const owner = await f.b.context();
+    await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
+    await moveIssue(owner, decision, { to: 'done' });
+    await resumeIssue(owner, f.id);
+    await f.refresh();
+    updateMergeJob(f.db, f.jobId, { status: 'pending' });
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    expect((await f.read(f.id)).state).toBe('done');
+  });
+
+  test('backstube.merge manual after a hand reopen of a done issue: the queue starts the new job, step 1 finds no commit of its branch, step 3 asks', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    const first = await tipOf(f);
+    await f.refresh();
+    await reopenIssue(await f.b.context(), f.id, { to: 'todo' });
+    const cwd = await movedOn(f, 'build', true);
+    await editIssue(await f.b.context(), f.id, { props: ['backstube.merge=manual'] });
+    await slotCommit(f, cwd, 'again.txt');
+    await movedOn(f, 'merge', false);
+    f.order('issue', f.id);
+    const again = insertMergeJob(f.db, {
+      issue_id: f.id,
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${f.id}`,
+    });
+    const d = f.deps();
+    const queue = planTick(await buildSnapshot(d, d.tick), {
+      now: d.now(),
+      cfg: d.cfg,
+      workflows: d.workflows,
+    }).filter((a) => a.rule === '3.3');
+    // Der vorige Job hat mit `new_sha` gemergt: Die Queue fragt nicht vorab.
+    expect(queue).toMatchObject([{ rule: '3.3', kind: 'start_job', job: again.id, issue: f.id }]);
+
+    const out = await runMergeJob(again, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
+
+    expect(out).toEqual({ status: 'gated' });
+    expect(await tipOf(f)).toBe(first);
+    const decision = kvGet(f.db, `merge_gate:${again.id}`) as string;
+    expect(await f.read(decision)).toMatchObject({
+      title: `Merge ${f.id}?`,
+      props: { kind: 'decision', 'backstube.asked_by': f.id },
+    });
+    expect(await f.read(f.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
+    expect(listMergeJobs(f.db).find((j) => j.id === again.id)).toMatchObject({ status: 'gated' });
+  });
+
   test('a repository without verify commands is held before anything runs', async () => {
     const f = await mergeFixture();
     const before = await tipOf(f);
@@ -1426,64 +1523,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     const issue = await f.read(f.id);
     expect(issue).toMatchObject({ state: 'blocked', blocked_by: [blocker] });
     expect(issue.repos).toEqual([`webapp@${await tipOf(f)}`]);
-  });
-
-  test('backstube.merge manual, held after publishing: after resume the queue does not ask again, the new job finds the commit and closes', async () => {
-    const f = await mergeFixture({ assignee: 'bs-w1', props: ['backstube.merge=manual'] });
-    const first = await approved(f);
-
-    const out = await run(
-      f,
-      at('published', async () => {
-        await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
-        await f.refresh();
-      }),
-    );
-
-    const tip = await tipOf(f);
-    expect(out).toEqual({ status: 'merged', newSha: tip });
-    expect(await f.read(f.id)).toMatchObject({ state: 'on_hold' });
-
-    const again = await resumeAndMerge(f);
-
-    expect(again.kinds).toEqual(['enqueue_merge']);
-    expect(again.queue).toEqual(['start_job']);
-    expect(again.out).toEqual({ status: 'merged', newSha: tip });
-    await f.refresh();
-    expect(await f.read(f.id)).toMatchObject({ state: 'done' });
-    expect(await tipOf(f)).toBe(tip);
-    const { snapshot } = await openSnapshot(await f.as('backstube'));
-    const asked = [...snapshot.issues.values()].filter(
-      (i) => i.data.props?.['backstube.asked_by'] === f.id,
-    );
-    expect(asked.map((i) => i.data.id)).toEqual([first]);
-  });
-
-  test('backstube.merge manual without an approval for this job: step 3 asks, nothing is published; once approved the next run merges', async () => {
-    const f = await mergeFixture({ props: ['backstube.merge=manual'] });
-    const before = await tipOf(f);
-
-    expect(await run(f)).toEqual({ status: 'gated' });
-
-    expect(f.job()).toMatchObject({ status: 'gated', step: null });
-    const decision = kvGet(f.db, `merge_gate:${f.jobId}`) as string;
-    expect(await f.read(decision)).toMatchObject({
-      title: `Merge ${f.id}?`,
-      props: { kind: 'decision', 'backstube.asked_by': f.id },
-    });
-    expect(await f.read(f.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
-    expect(await tipOf(f)).toBe(before);
-
-    await f.refresh();
-    const owner = await f.b.context();
-    await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
-    await moveIssue(owner, decision, { to: 'done' });
-    await resumeIssue(owner, f.id);
-    await f.refresh();
-    updateMergeJob(f.db, f.jobId, { status: 'pending' });
-
-    expect(await run(f)).toMatchObject({ status: 'merged' });
-    expect((await f.read(f.id)).state).toBe('done');
   });
 
   test('a parent with an open sub-issue added by hand completes its own docs job and waits on it', async () => {
