@@ -182,12 +182,27 @@ export type SnapInput = {
   gates?: Record<number, Issue>;
   slotViews?: Issue[];
   blockers?: Issue[];
+  /**
+   * Sub-Issues außerhalb des Umfangs: Mit den Sub-Issues in `issues` bilden sie `parts` für jedes
+   * Issue in `issues`.
+   */
+  parts?: Issue[];
   /** Issue-ID → sortierte IDs aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12). */
   askSeen?: Record<string, string[]>;
   unblockable?: string[];
   /** Pause-Zustand aus `kv` (`backstube.md §2.6.5`); ohne Angabe ist nichts pausiert. */
   paused?: { all?: boolean; repos?: readonly string[] };
 };
+
+function partsOf(issues: readonly Issue[], outside: readonly Issue[]): Map<string, Issue[]> {
+  const all = [...issues, ...outside];
+  const out = new Map<string, Issue[]>();
+  for (const issue of issues) {
+    const children = all.filter((x) => x.parent === issue.id);
+    if (children.length > 0) out.set(issue.id as string, children);
+  }
+  return out;
+}
 
 export function snapshot(i: SnapInput = {}): LoopSnapshot {
   const issues = i.issues ?? [];
@@ -202,6 +217,7 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     orderIssues: new Map(Object.entries(orderIssues).map(([k, v]) => [Number(k), v])),
     unblockable: new Set(i.unblockable ?? []),
     blockers: new Map((i.blockers ?? []).map((x) => [x.id as string, x])),
+    parts: partsOf(issues, i.parts ?? []),
     runs,
     live: new Set(
       i.live ?? runs.filter((r) => r.status === 'running' && r.handle !== null).map((r) => r.id),

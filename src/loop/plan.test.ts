@@ -1209,6 +1209,26 @@ describe('2.6 close (backstube.md §2.5.5, §2.9.3)', () => {
     expect(closing(plan(s))).toEqual([]);
   });
 
+  test('an open part outside the order scope keeps the parent waiting, without a slot', () => {
+    for (const p of [parent(), parent({ proposal: 'docs/proposals/x.md' })]) {
+      const s = snapshot({ issues: [p, part(A, 'done')], parts: [part(B, 'todo')] });
+      expect(s.issues.has(B)).toBe(false);
+      expect(closing(plan(s))).toEqual([]);
+    }
+  });
+
+  test('settled parts outside the order scope count like the ones inside', () => {
+    const done = snapshot({ issues: [parent(), part(A, 'done')], parts: [part(B, 'done')] });
+    expect(closing(plan(done))).toEqual([{ rule: '2.6', kind: 'close_issue', issue: P }]);
+    const stopped = snapshot({
+      issues: [parent(), part(A, 'done')],
+      parts: [part(B, 'cancelled')],
+    });
+    expect(closing(plan(stopped))).toEqual([
+      { rule: '2.6', kind: 'hold', issue: P, reason: closePartStoppedText(B, 'cancelled') },
+    ]);
+  });
+
   test('a parent without any part gets nothing', () => {
     expect(closing(plan(snapshot({ issues: [parent()] })))).toEqual([]);
   });

@@ -2497,26 +2497,27 @@ describe('close (backstube.md §2.5.5)', () => {
       return { id, part };
     }
 
-    test('close_issue with an open part outside the scope skips and claims nothing', async () => {
-      const { id } = await outside('todo');
-      const d = deps();
-      const actions = forIssue(await plan(d), id);
-      expect(actions).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+    test.each([
+      ['without', undefined],
+      ['with', ['backstube.proposal=docs/proposals/x.md']],
+    ])(
+      'an open part outside the scope, %s proposal: nothing planned, the issue waits',
+      async (_, props) => {
+        const { id } = await outside('todo', props);
+        expect(forIssue(await plan(deps()), id)).toEqual([]);
 
-      await runAll(actions, d);
+        const issue = await seen('backstube', id);
+        expect(issue.state).toBe('todo');
+        expect(issue.assignee).toBeUndefined();
+        expect(backstubeView(issue)).toMatchObject({ phase: 'close', status: 'done' });
+      },
+    );
 
-      const issue = await seen('backstube', id);
-      expect(issue.state).toBe('todo');
-      expect(issue.assignee).toBeUndefined();
-      expect(backstubeView(issue)).toMatchObject({ phase: 'close', status: 'done' });
-      expect(statuses('close_issue')).toEqual(['started', 'skipped']);
-    });
-
-    test('close_issue with a cancelled part outside the scope holds the issue naming it', async () => {
+    test('a cancelled part outside the scope holds the issue naming it', async () => {
       const { id, part } = await outside('cancelled');
       const d = deps();
       const actions = forIssue(await plan(d), id);
-      expect(actions).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+      expect(actions).toMatchObject([{ rule: '2.6', kind: 'hold' }]);
 
       await runAll(actions, d);
 

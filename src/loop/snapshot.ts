@@ -38,6 +38,11 @@ export type LoopSnapshot = {
   unblockable: Set<string>;
   /** Blocker-ID → das Issue, für jedes Ziel in `blocked_by` eines beobachteten Issues. */
   blockers: Map<string, Issue>;
+  /**
+   * Issue-ID → seine Sub-Issues aus dem ganzen Backlog, für jedes beobachtete Issue mit Sub-Issues:
+   * Regel 2.6 wartet auch auf Teile außerhalb des Auftrags (`backstube.md §2.5.5`, Punkt 5).
+   */
+  parts: Map<string, Issue[]>;
   runs: RunRow[];
   /** IDs der Runs, deren Session lebt. */
   live: Set<string>;
@@ -237,6 +242,13 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     }
   }
 
+  // Ein aufgeteiltes Issue wartet auf alle Teile, auch auf die, die ein Auftrag nicht umfasst.
+  const children = new Map<string, Issue[]>();
+  for (const issue of all.values()) {
+    if (issue.parent === undefined || !issues.has(issue.parent)) continue;
+    children.set(issue.parent, [...(children.get(issue.parent) ?? []), issue]);
+  }
+
   // Ein Abschluss steht zuerst in der Arbeitskopie der Identität, die die Phase ausgeführt hat.
   const runs = listRuns(db);
   const byRole = new Map<string, Issue[]>();
@@ -262,6 +274,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     orderIssues,
     unblockable,
     blockers,
+    parts: children,
     runs,
     live: await liveRuns(deps, runs),
     mergeJobs,

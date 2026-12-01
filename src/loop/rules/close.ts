@@ -21,9 +21,9 @@ function closable(issue: Issue, withProposal: boolean): boolean {
 
 /**
  * Regel 2.6 aus `backstube.md §2.9.3`: abschlussreif. Ein Issue auf Phase `close` mit mindestens
- * einem Sub-Issue im Snapshot, dessen Sub-Issues alle erledigt sind (`done`, `cancelled`,
- * `rejected`), schließt die Backstube nach §2.5.5 ab. Ist ein Teil `cancelled` oder `rejected`,
- * schließt sie nicht stillschweigend: `hold` mit Hinweis auf den ersten solchen Teil; auf
+ * einem Sub-Issue im ganzen Backlog (`parts`, auch außerhalb des Auftrags), dessen Sub-Issues alle
+ * erledigt sind (`done`, `cancelled`, `rejected`), schließt die Backstube nach §2.5.5 ab. Ist ein
+ * Teil `cancelled` oder `rejected`, schließt sie nicht stillschweigend: `hold` mit Hinweis auf den ersten solchen Teil; auf
  * `on_hold` passt das Issue nicht mehr auf `todo`, der Hold kommt also nur einmal. Sonst ohne
  * Proposal-Bezug `close_issue` (ohne Slot), mit Proposal-Bezug `claim_close` im ersten freien Slot
  * (nicht belegt, kein eigenes Issue; wie Regel 3.2). Hält die Notbremse den Dispatch für das Issue
@@ -31,11 +31,6 @@ function closable(issue: Issue, withProposal: boolean): boolean {
  * (`backe.md §2.22`).
  */
 export const close: Rule = (s, p) => {
-  const children = new Map<string, Issue[]>();
-  for (const issue of s.issues.values()) {
-    if (issue.parent === undefined) continue;
-    children.set(issue.parent, [...(children.get(issue.parent) ?? []), issue]);
-  }
   const out: Action[] = [];
   const busy = busyIdentities(s, p.planned);
   const reserved = reservedSlots(s, p.planned);
@@ -43,7 +38,7 @@ export const close: Rule = (s, p) => {
     const view = backstubeView(issue);
     if (p.touched.has(id) || view.phase !== 'close' || view.skip) continue;
     if (!closable(issue, view.proposal !== undefined)) continue;
-    const parts = children.get(id) ?? [];
+    const parts = s.parts.get(id) ?? [];
     if (parts.length === 0 || !parts.every((part) => isSettled(part.state))) continue;
     if (dispatchPaused(s, issue, p)) continue;
     const stopped = parts.find((part) => part.state === 'cancelled' || part.state === 'rejected');
