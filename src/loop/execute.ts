@@ -104,6 +104,7 @@ import {
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
+import { runSplit, SPLIT_FILE } from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -280,6 +281,8 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     }
     case 'enqueue_merge':
       return enqueueMerge(a, deps);
+    case 'split':
+      return runSplit(a, deps);
     case 'reset_phase': {
       const reset = await resetPhase(deps, a);
       if (a.run !== undefined) closeReplaced(deps, a.run);
@@ -953,14 +956,15 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
   if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
   deps.hooks?.crashPoint?.(a, 'run_inserted');
   try {
-    await writeIssue(deps, s, (current) =>
-      editProps(current, {
+    await writeIssue(deps, s, (current) => [
+      ...editProps(current, {
         'backstube.status': 'running',
         'backstube.session': run.id,
         ...(s.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(s.bumpRound ? { 'backstube.round': backstubeView(current).round + 1 } : {}),
       }),
-    );
+      ...staleManifest(current, phase),
+    ]);
   } catch (error) {
     closeRun(deps, run.id, 'failed');
     throw error;
@@ -1024,6 +1028,18 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
   }
   updateRun(deps.db, run.id, { handle });
   return { run: run.id, handle, ...fresh };
+}
+
+/**
+ * Ein Manifest, das beim Start einer Phase noch hängt, ist veraltet und fällt im Start-Batch weg
+ * (`backstube.md §2.5.5`, »Manifest verbrauchen«); sonst scheiterte das nächste `attachment_add`
+ * am vergebenen Namen. Ausgenommen ist `integrate`: Dort gehört `split.json` dem Doku-Job, der
+ * nach der Runde erneut in die Queue geht (§2.9.3 Punkt 3.1 nimmt die Phase vom Split aus).
+ */
+function staleManifest(issue: Issue, phase: string): OpOf<'attach.rm'>[] {
+  if (phase === INTEGRATE_PHASE.name) return [];
+  if (!(issue.attachments ?? []).some((x) => x.name === SPLIT_FILE)) return [];
+  return [{ op: 'attach.rm', id: issue.id, name: SPLIT_FILE }];
 }
 
 /**

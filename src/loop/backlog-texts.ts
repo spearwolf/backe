@@ -307,3 +307,66 @@ export function splitComment(parts: readonly SplitCommentPart[]): string {
   });
   return `Split into ${parts.length} parts:\n${lines.join('\n')}`;
 }
+
+/** Kommentar, wenn das Manifest ungültig ist (`backstube.md §2.5.5`): Grund und Folge. */
+export function splitInvalidText(reason: string, phase: string): string {
+  return `The split manifest split.json is invalid: ${reason}. It was removed, and phase '${phase}' counts as failed.`;
+}
+
+/** Grund für `splitInvalidText`: Pläne des Manifests, die im Issue-Branch fehlen. */
+export function splitMissingPlansReason(branch: string, missing: readonly string[]): string {
+  return `${missing.length === 1 ? 'the plan' : 'the plans'} ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in branch ${branch}`;
+}
+
+/** Kommentar bei einem Manifest mit genau einem Teil: kein Split, die Arbeit geht im Issue weiter. */
+export function splitSinglePartText(plan?: string): string {
+  const rest = plan === undefined ? '' : ` with the plan ${plan} in backstube.plan`;
+  return `The split manifest has a single part, so nothing is split; work continues in this issue${rest}.`;
+}
+
+/** Titel der Freigabe »Plansatz freigeben?« (`backstube.md §2.5.5`, Schritt 1). */
+export function splitApprovalTitle(issue: string): string {
+  return `Split ${issue} into sub-issues?`;
+}
+
+/** Ein Teil der Freigabe: Titel, Abhängigkeiten und ein Satz Inhalt. */
+export type SplitApprovalPart = {
+  key: string;
+  title: string;
+  depends_on: readonly string[];
+  summary: string;
+};
+
+/** Body der Freigabe im Format der Entscheidungsvorlage (`backe.md §2.25`). */
+export function splitApprovalBody(a: {
+  issue: string;
+  source: 'plans' | 'intake';
+  parts: readonly SplitApprovalPart[];
+}): string {
+  const what = a.source === 'plans' ? 'plan set' : 'intake split';
+  const lines = a.parts.map((p) => {
+    const deps = p.depends_on.length === 0 ? '' : ` (depends on ${p.depends_on.join(', ')})`;
+    return `- ${p.key} ${p.title}${deps}: ${p.summary}`;
+  });
+  return [
+    `Question: Split ${a.issue} into ${a.parts.length} sub-issues as proposed by its ${what}?`,
+    `Parts:\n${lines.join('\n')}`,
+    [
+      'Options:',
+      '- approve: create the sub-issues as listed; the approval covers the whole set.',
+      `- revise: send it back; add your hint as a comment here, and ${a.issue} returns to the phase that wrote the manifest.`,
+      `- cancel: split nothing; ${a.issue} goes on_hold until you resume it.`,
+    ].join('\n'),
+    'Answer: set decision.chosen to approve, revise or cancel, then mark this decision done.',
+  ].join('\n\n');
+}
+
+/** Kommentar bei `revise`: zurück auf die teilende Phase, der Hinweis steht an der Entscheidung. */
+export function splitRevisedText(decision: string, phase: string): string {
+  return `The split was sent back for revision by decision ${decision}; its hint is there. split.json was removed, and phase '${phase}' runs again.`;
+}
+
+/** Kommentar am Issue, wenn die Freigabe abgelehnt wurde (`backstube.md §2.5.5`, wie §2.6.5). */
+export function splitHeldText(issue: string, decision: string): string {
+  return `Split of ${issue} not approved by decision ${decision}; the issue is on_hold and nothing was split. Resuming it asks again.`;
+}

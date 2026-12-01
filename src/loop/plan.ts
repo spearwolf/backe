@@ -67,6 +67,7 @@ function afterBooking(e: Expect, a: Action): Expect {
     case 'start_phase':
     case 'start_integrate':
     case 'enqueue_merge':
+    case 'split':
     case 'reset_phase':
     case 'hold':
     case 'announce_questions':

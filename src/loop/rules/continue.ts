@@ -1,7 +1,8 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
 import { holdText } from '../backlog-texts.ts';
-import { backstubeView, INTEGRATE_PHASE, resolveStart } from '../workflows.ts';
+import { SPLIT_FILE } from '../split.ts';
+import { backstubeView, INTEGRATE_PHASE, pickWorkflow, resolveStart } from '../workflows.ts';
 import {
   busyIdentities,
   dispatchPaused,
@@ -32,6 +33,10 @@ import {
  * in Phase `merge` und in Phase `integrate`, falls ein Abbruch zwischen dem Batch der Runde und
  * `failures.feedback` lag.
  *
+ * Hängt `split.json` an einem Issue mit `backstube.status: done`, dessen Phase nicht `merge`,
+ * `integrate` oder `close` ist, handelt statt eines Starts der Split darauf (`split`,
+ * `backstube.md §2.5.5`); ein offener Merge-Job lässt ihn warten. Er belegt keine Identität.
+ *
  * Im Modus `repo` startet die Phase nur, wenn kein anderes Issue desselben Repos eine Session hat
  * oder in diesem Tick startet (`repoModeBusy`); sie wartet auf den nächsten Tick.
  *
@@ -45,6 +50,12 @@ export const continuePhases: Rule = (s, p) => {
     if (hasSession(s, id) || dispatchPaused(s, issue, p)) continue;
     const view = backstubeView(issue);
     if (view.status === 'running') continue;
+    if (splitPending(issue)) {
+      if (hasOpenMergeJob(s, id)) continue;
+      const { workflow } = pickWorkflow(view, orderOf(s, id), p.cfg);
+      out.push({ rule: '3.1', kind: 'split', issue: id, workflow });
+      continue;
+    }
     const failed = view.status === 'failed' || view.status === 'stalled';
     if (failed && view.attempts >= p.cfg.limits.attempts) continue;
     const plan = resolveStart(issue, orderOf(s, id), p.cfg, p.workflows);
@@ -107,4 +118,17 @@ export const continuePhases: Rule = (s, p) => {
 /** Das Issue, wie es mit `backstube.phase: integrate` dastünde: für den Plan der Runde. */
 function withIntegrate(issue: Issue): Issue {
   return { ...issue, props: { ...issue.props, 'backstube.phase': INTEGRATE_PHASE.name } };
+}
+
+/** Phasen, in denen `split.json` dem Doku-Job bzw. dem Abschluss gehört, nicht dem Split. */
+const NO_SPLIT = ['merge', INTEGRATE_PHASE.name, 'close'];
+
+/** Wartet ein Manifest auf den Split (`backstube.md §2.9.3`, Punkt 3.1)? */
+function splitPending(issue: Issue): boolean {
+  const view = backstubeView(issue);
+  return (
+    view.status === 'done' &&
+    !NO_SPLIT.includes(view.phase ?? '') &&
+    (issue.attachments ?? []).some((a) => a.name === SPLIT_FILE)
+  );
 }

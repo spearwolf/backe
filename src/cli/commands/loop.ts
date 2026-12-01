@@ -86,6 +86,8 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: `job ${a.job}: ${a.reason}` };
     case 'enqueue_merge':
       return { ...base, issue: a.issue, detail: '' };
+    case 'split':
+      return { ...base, issue: a.issue, detail: a.workflow };
     case 'hold':
       return { ...base, issue: a.issue, detail: a.reason };
     case 'announce_questions':

@@ -2908,6 +2908,329 @@ describe('merge queue actions (backstube.md §2.6.5)', () => {
   });
 });
 
+describe('split (backstube.md §2.5.5)', () => {
+  let mf: MergeFixture;
+  const PLAN_FILES = { 'docs/plans/p1.md': 'one\n', 'docs/plans/p2.md': 'two\n' };
+  const planPart = (key: string, extra: Record<string, unknown> = {}) => ({
+    key,
+    title: `Part ${key}`,
+    plan: `docs/plans/${key}.md`,
+    ...extra,
+  });
+  const twoPlans = { source: 'plans', parts: [planPart('p1'), planPart('p2')] };
+
+  /**
+   * Ein Issue in `superpowers`, das `bs-w1` hält: die teilende Phase (`splitting`) ist als Run
+   * beendet, der Worker hat auf `build` mit `done` weitergesetzt und `split.json` angehängt. Der
+   * Merge-Job der Fixture ist erledigt, damit er den Split nicht aufhält.
+   */
+  async function splitting(
+    manifest: unknown,
+    opts: {
+      files?: Record<string, string>;
+      config?: Record<string, unknown>;
+      splitting?: string;
+    } = {},
+  ): Promise<void> {
+    mf = await mergeFixture({
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      phase: 'build',
+      props: ['backstube.workflow=superpowers', 'backstube.status=done'],
+      files: opts.files ?? PLAN_FILES,
+      ...(opts.config === undefined ? {} : { config: opts.config }),
+    });
+    f = mf;
+    updateMergeJob(mf.db, mf.jobId, { status: 'merged' });
+    insertRun(mf.db, {
+      issue_id: mf.id,
+      phase: opts.splitting ?? 'plan',
+      slot: 'bs-w1',
+      harness: 'fake',
+      cwd: mf.worktree,
+      handle: 'h-plan',
+      status: 'done',
+      started_at: T1,
+      heartbeat_at: T1,
+    });
+    await attachManifest(manifest);
+  }
+
+  /** Hängt `manifest` als JSON an, Bytes unverändert als Datei. */
+  async function attachManifest(manifest: unknown): Promise<void> {
+    await addAttachment(await mf.b.context(), mf.id, {
+      name: 'split.json',
+      source:
+        manifest instanceof Uint8Array
+          ? { kind: 'file', fileName: 'split.json', content: manifest }
+          : { kind: 'json', text: JSON.stringify(manifest) },
+    });
+    await mf.refresh();
+  }
+
+  const splitAction = (): Action => ({
+    rule: '3.1',
+    kind: 'split',
+    issue: mf.id,
+    workflow: 'superpowers',
+  });
+  const hasManifest = (i: Issue) => (i.attachments ?? []).some((a) => a.name === 'split.json');
+  const lastComment = async () =>
+    (await listIssueComments(await mf.as('backstube'), mf.id)).at(-1)?.body.trim();
+  const gateKey = () => `split_gate:${mf.id}`;
+  const decisions = async () => {
+    const { snapshot } = await openSnapshot(await mf.as('backstube'));
+    return [...snapshot.issues.values()]
+      .map((s) => s.data)
+      .filter((i) => i.props?.['backstube.asked_by'] === mf.id);
+  };
+
+  /** Der Mensch beantwortet die Freigabe; `resume` steht für Regel 2.5. */
+  async function answer(chosen: 'approve' | 'revise' | 'cancel' | 'cancelled'): Promise<void> {
+    const decision = kvGet(mf.db, gateKey()) as string;
+    await mf.refresh();
+    const owner = await mf.b.context();
+    if (chosen === 'cancelled') await moveIssue(owner, decision, { to: 'cancelled' });
+    else {
+      await editIssue(owner, decision, { props: [`decision.chosen=${chosen}`] });
+      await moveIssue(owner, decision, { to: 'done' });
+    }
+    await resumeIssue(owner, mf.id);
+    await mf.refresh();
+  }
+
+  test('an invalid manifest fails the plan phase with a comment and removes split.json', async () => {
+    await splitting({ source: 'plans', parts: [planPart('p1'), planPart('p1')] });
+
+    expect(await executeAction(splitAction(), mf.deps())).toBe(true);
+
+    const issue = await mf.read(mf.id);
+    expect(hasManifest(issue)).toBe(false);
+    expect(issue.props).toMatchObject({
+      'backstube.phase': 'plan',
+      'backstube.status': 'failed',
+      'backstube.attempts': 1,
+    });
+    expect(await lastComment()).toContain("Duplicate key 'p1'");
+    expect(await decisions()).toEqual([]);
+  });
+
+  test('a missing plan in the branch is invalid', async () => {
+    await splitting({ source: 'plans', parts: [planPart('p1'), planPart('p3')] });
+
+    await executeAction(splitAction(), mf.deps());
+
+    const issue = await mf.read(mf.id);
+    expect(hasManifest(issue)).toBe(false);
+    expect(issue.props).toMatchObject({ 'backstube.status': 'failed', 'backstube.attempts': 1 });
+    expect(await lastComment()).toContain('docs/plans/p3.md');
+    expect(await lastComment()).not.toContain('docs/plans/p1.md');
+  });
+
+  test('a single part continues in the issue with backstube.plan', async () => {
+    await splitting({ source: 'plans', parts: [planPart('p1')] });
+
+    await executeAction(splitAction(), mf.deps());
+
+    const issue = await mf.read(mf.id);
+    expect(hasManifest(issue)).toBe(false);
+    expect(issue.props).toMatchObject({
+      'backstube.phase': 'build',
+      'backstube.status': 'done',
+      'backstube.plan': 'docs/plans/p1.md',
+    });
+    expect(await lastComment()).toContain('single part');
+    expect(await decisions()).toEqual([]);
+    expect(kinds(forIssue(await planOf(mf.deps()), mf.id))).toEqual(['start_phase']);
+  });
+
+  test('with gates.split the split asks once and blocks the issue', async () => {
+    await splitting(twoPlans);
+    const d = mf.deps();
+    const planned = forIssue(await planOf(d), mf.id);
+    expect(planned).toMatchObject([{ rule: '3.1', kind: 'split', workflow: 'superpowers' }]);
+
+    await runAll(planned, d);
+
+    const [decision] = await decisions();
+    expect(decision).toMatchObject({
+      title: `Split ${mf.id} into sub-issues?`,
+      assignee: mf.b.handle,
+      props: { kind: 'decision', 'backstube.asked_by': mf.id },
+    });
+    const { snapshot } = await openSnapshot(await mf.as('backstube'));
+    const body = snapshot.issues.get(decision?.id as string)?.body ?? '';
+    expect(body).toContain('- p2 Part p2 (depends on p1)');
+    expect(body).toMatch(/- approve.*\n- revise.*\n- cancel/);
+    expect(kvGet(mf.db, gateKey())).toBe(decision?.id);
+    const issue = await mf.read(mf.id);
+    expect(issue).toMatchObject({ state: 'blocked', blocked_by: [decision?.id] });
+    expect(hasManifest(issue)).toBe(true);
+
+    expect(forIssue(await planOf(d), mf.id).map((a) => a.kind)).not.toContain('split');
+    await executeAction(splitAction(), d);
+    expect(await decisions()).toHaveLength(1);
+  });
+
+  test('revise returns to plan, removes split.json and forgets the gate; the next manifest asks again', async () => {
+    await splitting(twoPlans);
+    await executeAction(splitAction(), mf.deps());
+    const first = kvGet(mf.db, gateKey());
+    await answer('revise');
+
+    await executeAction(splitAction(), mf.deps());
+
+    const issue = await mf.read(mf.id);
+    expect(issue.state).toBe('in_progress');
+    expect(issue.props?.['backstube.phase']).toBe('plan');
+    expect(issue.props).not.toHaveProperty(['backstube.status']);
+    expect(hasManifest(issue)).toBe(false);
+    expect(kvGet(mf.db, gateKey())).toBeUndefined();
+    expect(await lastComment()).toContain(first as string);
+
+    // Die neue `plan`-Session schreibt ein neues Manifest und schließt mit `done` ab.
+    await mf.refresh();
+    await editIssue(await mf.b.context(), mf.id, {
+      props: ['backstube.phase=build', 'backstube.status=done'],
+    });
+    await attachManifest(twoPlans);
+    await executeAction(splitAction(), mf.deps());
+
+    expect(await decisions()).toHaveLength(2);
+    expect(kvGet(mf.db, gateKey())).not.toBe(first);
+    expect((await mf.read(mf.id)).state).toBe('blocked');
+  });
+
+  test.each(['cancel', 'cancelled'] as const)('cancel holds the issue (%s)', async (how) => {
+    await splitting(twoPlans);
+    await executeAction(splitAction(), mf.deps());
+    const decision = kvGet(mf.db, gateKey()) as string;
+    await answer(how);
+
+    await executeAction(splitAction(), mf.deps());
+
+    const issue = await mf.read(mf.id);
+    expect(issue.state).toBe('on_hold');
+    expect(issue.props?.['backstube.phase']).toBe('build');
+    expect(await lastComment()).toContain(decision);
+    expect(kvGet(mf.db, gateKey())).toBeUndefined();
+  });
+
+  test('approved with commits sets phase merge', async () => {
+    await splitting(twoPlans);
+    await executeAction(splitAction(), mf.deps());
+    await answer('approve');
+
+    await executeAction(splitAction(), mf.deps());
+
+    const issue = await mf.read(mf.id);
+    expect(issue.state).toBe('in_progress');
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'merge', 'backstube.status': 'done' });
+    expect(hasManifest(issue)).toBe(true);
+    expect(kvGet(mf.db, gateKey())).toBeUndefined();
+    const { snapshot } = await openSnapshot(await mf.as('backstube'));
+    expect([...snapshot.issues.values()].filter((s) => s.data.parent === mf.id)).toEqual([]);
+  });
+
+  test('an intake split without commits writes the split batch directly', async () => {
+    const intake = {
+      source: 'intake',
+      parts: [
+        { key: 'a', title: 'Part a', body: 'Does a. More detail.' },
+        { key: 'b', title: 'Part b', body: 'Does b.', depends_on: ['a'] },
+      ],
+    };
+    await splitting(intake, {
+      files: {},
+      config: { gates: { split: false } },
+      splitting: 'intake',
+    });
+
+    expect(await executeAction(splitAction(), mf.deps())).toBe(true);
+
+    const issue = await mf.read(mf.id);
+    expect(issue).toMatchObject({ state: 'todo' });
+    expect(issue.assignee).toBeUndefined();
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'close', 'backstube.status': 'done' });
+    expect(hasManifest(issue)).toBe(false);
+    const { snapshot } = await openSnapshot(await mf.as('backstube'));
+    const parts = [...snapshot.issues.values()]
+      .map((s) => s.data)
+      .filter((i) => i.parent === mf.id)
+      .sort((x, y) => (x.rank ?? 0) - (y.rank ?? 0));
+    expect(parts.map((p) => p.title)).toEqual(['Part a', 'Part b']);
+    expect(parts.map((p) => p.rank)).toEqual([1, 2]);
+    expect(parts[1]?.depends_on).toEqual([parts[0]?.id]);
+    expect(await decisions()).toEqual([]);
+    expect(existsSync(mf.worktree)).toBe(false);
+    expect(await mf.git(mf.clone, 'branch', '--list', `backstube/${mf.id}`)).toBe('');
+  });
+
+  test('without gates.split the plan gate of the splitting phase asks; without both it goes to merge', async () => {
+    await splitting(twoPlans, { config: { gates: { split: false, plan: true } } });
+    await executeAction(splitAction(), mf.deps());
+    expect(await decisions()).toHaveLength(1);
+
+    await splitting(twoPlans, { config: { gates: { split: false } } });
+    await executeAction(splitAction(), mf.deps());
+    expect(await decisions()).toEqual([]);
+    expect((await mf.read(mf.id)).props?.['backstube.phase']).toBe('merge');
+  });
+
+  test('an open question is not asked twice: pending skips, a lost gate key finds it again', async () => {
+    await splitting(twoPlans);
+    await executeAction(splitAction(), mf.deps());
+    const first = kvGet(mf.db, gateKey());
+
+    await executeAction(splitAction(), mf.deps());
+    expect(statuses('split').at(-1)).toBe('skipped');
+
+    // Abbruch zwischen Batch und `kvSet`: die Frage steht, die Zuordnung fehlt.
+    kvDelete(mf.db, gateKey());
+    await executeAction(splitAction(), mf.deps());
+    expect(kvGet(mf.db, gateKey())).toBe(first);
+    expect(await decisions()).toHaveLength(1);
+  });
+
+  test('a manifest that is not JSON is invalid', async () => {
+    await splitting(new TextEncoder().encode('{nope'));
+
+    await executeAction(splitAction(), mf.deps());
+
+    expect(await lastComment()).toContain('not valid JSON');
+    expect(hasManifest(await mf.read(mf.id))).toBe(false);
+  });
+
+  /** Ein Tick ohne Ausführung gegen die Fixture des Splits. */
+  async function planOf(d: EngineDeps): Promise<Action[]> {
+    await mf.refresh();
+    const s = await buildSnapshot(d, d.tick);
+    return planTick(s, { now: d.now(), cfg: d.cfg, workflows: d.workflows });
+  }
+  const kinds = (actions: Action[]) => actions.map((a) => a.kind);
+});
+
+describe('split.json at a phase start (backstube.md §2.5.5, »Manifest verbrauchen«)', () => {
+  test('a phase start removes a stale split.json in the start batch', async () => {
+    const id = await heldIssue();
+    await addAttachment(await f.b.context(), id, {
+      name: 'split.json',
+      source: { kind: 'json', text: '{"source":"plans","parts":[]}' },
+    });
+    await syncNow(await f.b.context(), noSpawn);
+    const d = deps();
+    const actions = forIssue(await plan(d), id);
+    expect(actions).toMatchObject([{ kind: 'start_phase' }]);
+
+    await runAll(actions, d);
+
+    const issue = await seen('backstube', id);
+    expect(issue.props?.['backstube.status']).toBe('running');
+    expect((issue.attachments ?? []).map((a) => a.name)).not.toContain('split.json');
+    expect(f.runtime.spawned).toHaveLength(1);
+  });
+});
+
 describe('errors', () => {
   test('a BackeError is journalled as failed and does not abort executeAction', async () => {
     await expect(

@@ -929,6 +929,40 @@ describe('3.1 continue', () => {
     ]);
   });
 
+  const manifest = { attachments: [{ name: 'split.json', file: 'split.json' }] };
+
+  test('a done plan phase with split.json plans split instead of build', () => {
+    const i = held(A, { workflow: 'superpowers', status: 'done', phase: 'build' }, manifest);
+    const r = run(A, { phase: 'plan', status: 'done' });
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+      { rule: '3.1', kind: 'split', issue: A, workflow: 'superpowers' },
+    ]);
+    // Ohne `done` ist der Anhang kein Ergebnis: Die Phase startet (und räumt ihn dabei ab).
+    const failed = held(A, { workflow: 'superpowers', status: 'failed', phase: 'plan' }, manifest);
+    expect(kinds(forIssue(plan(snapshot({ issues: [failed], runs: [r], live: [] })), A))).toEqual([
+      'start_phase',
+    ]);
+  });
+
+  test('split waits while a merge job is open', () => {
+    const i = held(A, { workflow: 'superpowers', status: 'done', phase: 'build' }, manifest);
+    const s = snapshot({ issues: [i], mergeJobs: [mergeJob(1, A, 'pending')] });
+    expect(forIssue(plan(s), A).filter((a) => a.rule === '3.1')).toEqual([]);
+  });
+
+  test('no split on phase merge or integrate', () => {
+    for (const phase of ['merge', 'integrate']) {
+      const i = held(A, { workflow: 'superpowers', status: 'done', phase }, manifest);
+      expect(kinds(forIssue(plan(snapshot({ issues: [i] })), A))).not.toContain('split');
+    }
+  });
+
+  test('the emergency brake holds the split', () => {
+    const i = held(A, { workflow: 'superpowers', status: 'done', phase: 'build' }, manifest);
+    const s = snapshot({ issues: [i], paused: { all: true, repos: [] } });
+    expect(forIssue(plan(s), A)).toEqual([]);
+  });
+
   test('the order of the issue picks the workflow', () => {
     const i = held(A, { phase: 'run' });
     const s = snapshot({ issues: [i], orders: [{ ...order(1), workflow: 'task' }] });

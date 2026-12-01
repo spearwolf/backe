@@ -11,7 +11,14 @@ import { rankIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { executeWrite } from '../services/write.ts';
 import { splitComment } from './backlog-texts.ts';
-import { type Manifest, parseManifest, plansInBranch, SPLIT_FILE, splitOps } from './split.ts';
+import {
+  type Manifest,
+  parseManifest,
+  plansInBranch,
+  SPLIT_FILE,
+  splitApprovalOf,
+  splitOps,
+} from './split.ts';
 
 const limits = { split_parts: 12 };
 const part = (key: string, extra: Record<string, unknown> = {}) => ({
@@ -258,5 +265,30 @@ describe('plansInBranch', () => {
     await run('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'x');
 
     expect(await plansInBranch(dir, 'main', ['docs/a.md', 'docs/b.md'])).toEqual(['docs/b.md']);
+  });
+});
+
+describe('splitApprovalOf', () => {
+  const decision = (state: Issue['state'], chosen?: string): Issue =>
+    ({
+      id: 'bck-d0001',
+      title: 'd',
+      state,
+      creator: 'spw',
+      created: '2026-06-01T08:00:00.000Z',
+      props: { kind: 'decision', ...(chosen === undefined ? {} : { 'decision.chosen': chosen }) },
+    }) as Issue;
+
+  test.each([
+    [undefined, 'none'],
+    [decision('todo'), 'pending'],
+    [decision('done', 'approve'), 'approve'],
+    [decision('done', 'revise'), 'revise'],
+    [decision('done', 'cancel'), 'cancel'],
+    [decision('done'), 'cancel'],
+    [decision('cancelled', 'approve'), 'cancel'],
+    [decision('rejected'), 'cancel'],
+  ] as const)('%o → %s', (d, expected) => {
+    expect(splitApprovalOf(d)).toBe(expected);
   });
 });
