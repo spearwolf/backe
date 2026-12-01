@@ -39,6 +39,7 @@ import {
 } from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
+import { conflictFingerprint } from './merge/fingerprint.ts';
 import type { Notice } from './notify.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
@@ -1862,6 +1863,274 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
     expect(mf.runtime.spawned[0]?.prompt).toContain(
       ', after integrate: feedback `integrate-1.json`, diff since `abc1234`. Skills',
     );
+  });
+});
+
+describe('fresh base before build (backstube.md §2.6.1)', () => {
+  let mf: MergeFixture;
+
+  /** Issue im Workflow `superpowers` auf Phase `build`, im Slot `bs-w1`, ohne Merge-Job. */
+  async function building(props: string[] = ['backstube.status=done']): Promise<void> {
+    mf = await mergeFixture({
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      phase: 'build',
+      props: ['backstube.workflow=superpowers', ...props],
+    });
+    f = mf;
+    mf.db.prepare('DELETE FROM merge_jobs WHERE id = ?').run(mf.jobId);
+  }
+
+  /** Der geplante Start der Phase `phase`, als einzige Aktion des Issues. */
+  async function startOf(d: EngineDeps, phase = 'build'): Promise<Action> {
+    const actions = forIssue(await plan(d), mf.id);
+    expect(actions).toMatchObject([
+      { rule: '3.1', kind: 'start_phase', plan: { phase: { name: phase } } },
+    ]);
+    return actions[0] as Action;
+  }
+
+  const inWorktree = (file: string) => existsSync(join(mf.worktree, file));
+  const lastStart = () =>
+    JSON.parse(
+      journal()
+        .filter((e) => e.action === 'start_phase' && e.status === 'succeeded')
+        .at(-1)?.payload_json ?? 'null',
+    );
+
+  /** Konflikt beim frischen Stand: `feature.txt` auf beiden Seiten, gebucht von `start_phase`. */
+  async function conflicted(d: EngineDeps): Promise<number> {
+    await mf.humanCommit('feature.txt', 'human\n');
+    await mf.refresh();
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+    const [row] = listFailures(mf.db, mf.id);
+    return (row as { id: number }).id;
+  }
+
+  test('build after plan merges the target into the issue branch before the session', async () => {
+    await building();
+    runRow(mf.id, { phase: 'plan', status: 'done', handle: 'h-plan' });
+    await mf.humanCommit('other.txt');
+    await mf.refresh();
+    let mergedAtRun: boolean | undefined;
+    const d = mf.deps({
+      hooks: {
+        crashPoint: (_a, point) => {
+          if (point === 'run_inserted') mergedAtRun = inWorktree('other.txt');
+        },
+      },
+    });
+
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+
+    expect(mergedAtRun).toBe(true);
+    const target = await mf.git(mf.clone, 'rev-parse', 'refs/remotes/origin/main');
+    expect(await mf.git(mf.worktree, 'rev-parse', 'HEAD^2')).toBe(target);
+    expect(mf.runtime.spawned).toMatchObject([{ phase: 'build', cwd: mf.worktree }]);
+    expect(listFailures(mf.db, mf.id)).toEqual([]);
+    expect(lastStart()).toMatchObject({ fresh_base: 'merged' });
+  });
+
+  test('a restarted build does not merge again', async () => {
+    await building(['backstube.status=failed', 'backstube.attempts:=1']);
+    const earlier = runRow(mf.id, { phase: 'build', status: 'failed', handle: 'h-build' });
+    updateRun(mf.db, earlier.id, { ended_at: T1 });
+    await mf.humanCommit('other.txt');
+    await mf.refresh();
+    const d = mf.deps();
+
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+
+    expect(inWorktree('other.txt')).toBe(false);
+    expect(mf.runtime.spawned).toMatchObject([{ phase: 'build' }]);
+    expect(lastStart()).not.toHaveProperty('fresh_base');
+  });
+
+  test('a fresh-base conflict books a failure without job and sets phase integrate', async () => {
+    await building();
+    const d = mf.deps();
+    await mf.humanCommit('feature.txt', 'human\n');
+    await mf.refresh();
+    const before = await mf.git(mf.worktree, 'rev-parse', 'HEAD');
+
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+
+    // `git merge --abort`: kein Merge, keine Konfliktmarker.
+    expect(await mf.git(mf.worktree, 'rev-parse', 'HEAD')).toBe(before);
+    expect(await mf.git(mf.worktree, 'status', '--porcelain')).toBe('');
+    const rows = listFailures(mf.db, mf.id);
+    expect(rows).toMatchObject([
+      {
+        round: 1,
+        kind: 'conflict',
+        fingerprint: conflictFingerprint(['feature.txt']),
+        merge_job_id: null,
+        feedback: null,
+      },
+    ]);
+    const row = (rows[0] as { id: number }).id;
+    expect(kvGet(mf.db, `integrate_return:${mf.id}`)).toBe('build');
+    const issue = await mf.read(mf.id);
+    expect(issue.state).toBe('in_progress');
+    expect(issue.props?.['backstube.phase']).toBe('integrate');
+    expect(issue.props).not.toHaveProperty(['backstube.status']);
+    expect(listRuns(mf.db)).toEqual([]);
+    expect(mf.runtime.spawned).toEqual([]);
+    expect(lastStart()).toEqual({ integrate: row, conflicts: ['feature.txt'] });
+    // Regel 3.1 startet die Runde für die anstehende Zeile ohne Job.
+    expect(forIssue(await plan(d), mf.id)).toMatchObject([
+      {
+        rule: '3.1',
+        kind: 'start_integrate',
+        failure: row,
+        plan: { phase: { name: 'integrate' } },
+      },
+    ]);
+  });
+
+  test('after integrate the build starts and integrate_return is gone', async () => {
+    await building();
+    const d = mf.deps();
+    const row = await conflicted(d);
+    const [integrate] = forIssue(await plan(d), mf.id);
+
+    expect(await executeAction(integrate as Action, d)).toBe(true);
+
+    expect(mf.runtime.spawned[0]?.prompt).toContain(
+      'phase `integrate`, next phase `build`, state after `in_progress`',
+    );
+    expect(listFailures(mf.db, mf.id)[0]).toMatchObject({ id: row, feedback: 'integrate-1.json' });
+    const target = await mf.git(mf.clone, 'rev-parse', 'refs/remotes/origin/main');
+    const attachment = await getAttachment(await mf.as('backstube'), mf.id, 'integrate-1.json');
+    const feedback = JSON.parse(await readFile((attachment as { path: string }).path, 'utf8'));
+    expect(feedback).toMatchObject({
+      kind: 'conflict',
+      base: target.slice(0, 7),
+      files: ['feature.txt'],
+    });
+    // Die Session löst den Konflikt und führt zurück zu `build`.
+    await writeFile(join(mf.worktree, 'feature.txt'), 'resolved\n');
+    await mf.git(mf.worktree, 'commit', '-q', '-am', 'resolve');
+    for (const r of listRuns(mf.db)) updateRun(mf.db, r.id, { status: 'done', ended_at: T1 });
+    await mf.refresh();
+    await editIssue(await mf.b.context(), mf.id, {
+      props: ['backstube.phase=build', 'backstube.status=done'],
+    });
+    await mf.humanCommit('later.txt');
+    await mf.refresh();
+
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+
+    // Die Rückkehr merged erneut (`backstube.md §2.6.1`).
+    expect(inWorktree('later.txt')).toBe(true);
+    expect(kvGet(mf.db, `integrate_return:${mf.id}`)).toBeUndefined();
+    expect(mf.runtime.spawned.map((s) => s.phase)).toEqual(['integrate', 'build']);
+    expect((await mf.read(mf.id)).props).toMatchObject({
+      'backstube.phase': 'build',
+      'backstube.status': 'running',
+      'backstube.round': 1,
+    });
+  });
+
+  test('an integrate restart with integrate_return leads back to that phase in state in_progress', async () => {
+    await building(['backstube.status=failed', 'backstube.attempts:=1', 'backstube.round:=1']);
+    await editIssue(await mf.b.context(), mf.id, { props: ['backstube.phase=integrate'] });
+    insertFailure(mf.db, {
+      issue_id: mf.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+      feedback: 'integrate-1.json',
+    });
+    const earlier = runRow(mf.id, { phase: 'integrate', status: 'failed', handle: 'h-old' });
+    updateRun(mf.db, earlier.id, { ended_at: T1 });
+    kvSet(mf.db, `integrate_return:${mf.id}`, 'build');
+    await mf.refresh();
+    const d = mf.deps();
+
+    expect(await executeAction(await startOf(d, 'integrate'), d)).toBe(true);
+
+    expect(mf.runtime.spawned[0]?.prompt).toContain(
+      'phase `integrate`, next phase `build`, state after `in_progress`',
+    );
+    expect((await mf.read(mf.id)).props).toMatchObject({ 'backstube.status': 'running' });
+    expect(kvGet(mf.db, `integrate_return:${mf.id}`)).toBe('build');
+  });
+
+  test('a conflict booked before a crash is not booked twice', async () => {
+    await building();
+    const d = mf.deps();
+    const row = await conflicted(d);
+    // Der Abbruch zwischen der Zeile und dem Batch: Das Issue steht noch auf `build`.
+    await mf.refresh();
+    await editIssue(await mf.b.context(), mf.id, {
+      props: ['backstube.phase=build', 'backstube.status=done'],
+    });
+    kvDelete(mf.db, `integrate_return:${mf.id}`);
+    await mf.refresh();
+
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+
+    expect(listFailures(mf.db, mf.id).map((r) => r.id)).toEqual([row]);
+    expect(kvGet(mf.db, `integrate_return:${mf.id}`)).toBe('build');
+    expect((await mf.read(mf.id)).props?.['backstube.phase']).toBe('integrate');
+  });
+
+  test('a failed fetch holds nothing: the build starts without merge', async () => {
+    await building();
+    await mf.humanCommit('other.txt');
+    await mf.refresh();
+    const remote = mf.remote as string;
+    await rename(remote, `${remote}.off`);
+    const d = mf.deps();
+
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+
+    expect(inWorktree('other.txt')).toBe(false);
+    expect(mf.runtime.spawned).toMatchObject([{ phase: 'build' }]);
+    expect(listFailures(mf.db, mf.id)).toEqual([]);
+    expect(lastStart()).toMatchObject({ fresh_base: 'fetch_failed' });
+  });
+
+  test('files the merge would overwrite: on_hold naming them, nothing merged, no session', async () => {
+    await building();
+    await mf.humanCommit('new.txt', 'main\n');
+    await writeFile(join(mf.worktree, 'new.txt'), 'plan leftover\n');
+    await mf.refresh();
+    const before = await mf.git(mf.worktree, 'rev-parse', 'HEAD');
+    const d = mf.deps();
+
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+
+    expect(await mf.git(mf.worktree, 'rev-parse', 'HEAD')).toBe(before);
+    expect((await mf.read(mf.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
+    expect(comments.at(-1)?.body).toContain('would overwrite files in its worktree: new.txt');
+    expect(listFailures(mf.db, mf.id)).toEqual([]);
+    expect(mf.runtime.spawned).toEqual([]);
+  });
+
+  test('a workflow outside a worktree does not merge', async () => {
+    mf = await mergeFixture({
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      phase: 'build',
+      props: ['backstube.workflow=reading', 'backstube.status=done'],
+      config: {
+        workflows: {
+          reading: {
+            repo: 'required',
+            cwd: 'repo',
+            phases: [{ name: 'build', fresh_base: true, state_after: 'done' }],
+          },
+        },
+      },
+    });
+    f = mf;
+    const d = mf.deps();
+    expect(await executeAction(await startOf(d), d)).toBe(true);
+    expect(lastStart()).not.toHaveProperty('fresh_base');
+    expect(mf.runtime.spawned).toMatchObject([{ phase: 'build', cwd: mf.clone }]);
   });
 });
 

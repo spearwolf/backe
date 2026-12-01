@@ -96,6 +96,31 @@ describe('syncIntegrate', () => {
     expect((await f.read(f.id)).attachments ?? []).toEqual([]);
   });
 
+  test('a row without job (fresh base) names the tip of the target branch as base', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    await f.humanCommit('feature.txt', 'human\n');
+    const row = insertFailure(f.db, {
+      issue_id: f.id,
+      round: 1,
+      kind: 'conflict',
+      fingerprint: 'sha256:aaa',
+    });
+    await f.refresh();
+
+    const feedback = await syncIntegrate({
+      deps: f.deps(),
+      issue: await f.read(f.id),
+      cwd: f.worktree,
+      repo: await locateRepo(await f.as('backstube'), 'webapp'),
+      failure: row,
+      round: 1,
+      name: 'integrate-1.json',
+    });
+
+    const tip = await f.git(f.clone, 'rev-parse', 'refs/remotes/origin/main');
+    expect(feedback).toMatchObject({ base: tip.slice(0, 7), files: ['feature.txt'] });
+  });
+
   test('verify_failed without its log attachment has an empty summary', async () => {
     const f = await mergeFixture({ assignee: 'bs-w1' });
     updateMergeJob(f.db, f.jobId, { status: 'verify_failed', log_ref: 'verify-gone.log' });

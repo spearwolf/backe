@@ -1731,6 +1731,53 @@ describe('3.1 merge phase after a job ended', () => {
   });
 });
 
+describe('3.1 a fresh-base conflict without job (backstube.md §2.6.1)', () => {
+  test('on phase integrate the row without job starts the round', () => {
+    const s = snapshot({
+      issues: [held(A, { phase: 'integrate' })],
+      failures: [failure(1, A, null)],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      { rule: '3.1', kind: 'start_integrate', slot: 'bs-w1', failure: 1 },
+    ]);
+  });
+
+  test('a repeated fingerprint of a row without job escalates', () => {
+    const s = snapshot({
+      issues: [held(A, { phase: 'integrate', round: 1 })],
+      failures: [
+        failure(1, A, null, { fingerprint: 'X', feedback: 'integrate-1.json' }),
+        failure(2, A, null, { round: 2, fingerprint: 'X' }),
+      ],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      { rule: '2.4', kind: 'escalate', reason: 'repeated' },
+    ]);
+  });
+
+  test('on another phase the row without job is not pending: the merge phase enqueues', () => {
+    const i = held(A, { status: 'done', phase: 'merge' }, { state: 'review' });
+    const s = snapshot({ issues: [i], failures: [failure(1, A, null)] });
+    expect(kinds(forIssue(plan(s), A))).toEqual(['enqueue_merge']);
+  });
+
+  test('a later merge job overtakes the row without job', () => {
+    const i = held(A, { status: 'failed', phase: 'integrate', attempts: 1, round: 2 });
+    const s = snapshot({
+      issues: [i],
+      runs: [run(A, { phase: 'integrate', status: 'failed' })],
+      mergeJobs: [mergeJob(1, A, 'conflict', { created_at: RECENT })],
+      failures: [
+        failure(1, A, null, { created_at: STALE }),
+        failure(2, A, 1, { round: 2, feedback: 'integrate-2.json' }),
+      ],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      { rule: '3.1', kind: 'start_phase', plan: { phase: { name: 'integrate' } } },
+    ]);
+  });
+});
+
 describe('2.4 and 3.1 circuit breaker (backstube.md §2.7.4)', () => {
   /** Issue nach einem gescheiterten Job: Phase `merge`, `done`, State `review`. */
   const failed = (round: number) =>

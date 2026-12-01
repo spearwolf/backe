@@ -212,7 +212,10 @@ export type MergeFixture = LoopFixture & {
   clone: string;
   /** Bare-Remote `origin`; fehlt mit `remote: false`. */
   remote?: string;
-  /** Das Arbeits-Issue: State `review`, Phase `merge`, Branch `backstube/<id>` mit einem Commit. */
+  /**
+   * Das Arbeits-Issue: ohne andere Angabe State `review`, Phase `merge`; Branch `backstube/<id>`
+   * mit einem Commit.
+   */
   id: string;
   /** Worktree des Issues. */
   worktree: string;
@@ -250,6 +253,9 @@ export async function mergeFixture(
     assignee?: string;
     /** Weitere Properties des Issues (`key=value`). */
     props?: string[];
+    /** State und `backstube.phase` des Issues; ohne Angabe `review` und `merge`. */
+    state?: 'review' | 'in_progress';
+    phase?: string;
   } = {},
 ): Promise<MergeFixture> {
   const f = await loopFixture({
@@ -275,9 +281,9 @@ export async function mergeFixture(
   };
   const id = await f.issue({
     title: 'Add feature',
-    state: 'review',
+    state: opts.state ?? 'review',
     repos: ['webapp'],
-    props: ['backstube.phase=merge', ...(opts.props ?? [])],
+    props: [`backstube.phase=${opts.phase ?? 'merge'}`, ...(opts.props ?? [])],
     ...(opts.assignee === undefined ? {} : { assignee: opts.assignee }),
   });
   await refresh();

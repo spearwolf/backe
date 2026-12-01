@@ -6,6 +6,7 @@ import { classify } from '../merge/fingerprint.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import {
   backstubeView,
+  INTEGRATE_PHASE,
   mainRepoRef,
   pickWorkflow,
   previousPhase,
@@ -215,15 +216,24 @@ export function hasOpenMergeJob(s: LoopSnapshot, issueId: string): boolean {
 /**
  * Die anstehende `integrate`-Runde eines Issues (`backstube.md §2.7.1`): die jüngste Zeile in
  * `failures` ohne `feedback`, die zum jüngsten Merge-Job des Issues gehört. Eine Zeile eines
- * älteren Jobs ist überholt.
+ * älteren Jobs ist überholt. Eine Zeile ohne Job (Konflikt beim frischen Stand, §2.6.1) steht nur
+ * an, solange das Issue auf Phase `integrate` steht und kein später eingestellter Job sie überholt
+ * hat: Hat der Mensch das Issue an der Runde vorbei weitergesetzt, hielte sie sonst die Phase
+ * `merge` und jede spätere `integrate`-Runde fest.
  */
 export function pendingFailure(s: LoopSnapshot, issueId: string): FailureRow | undefined {
-  let job: number | undefined;
-  for (const j of s.mergeJobs) if (j.issue_id === issueId && (job ?? -1) < j.id) job = j.id;
-  if (job === undefined) return undefined;
+  let job: { id: number; created_at: string } | undefined;
+  for (const j of s.mergeJobs) if (j.issue_id === issueId && (job?.id ?? -1) < j.id) job = j;
+  const issue = s.issues.get(issueId);
+  const integrating = issue !== undefined && backstubeView(issue).phase === INTEGRATE_PHASE.name;
   let found: FailureRow | undefined;
   for (const f of s.failures) {
-    if (f.issue_id !== issueId || f.feedback !== null || f.merge_job_id !== job) continue;
+    if (f.issue_id !== issueId || f.feedback !== null) continue;
+    const current =
+      f.merge_job_id === null
+        ? integrating && (job === undefined || job.created_at <= f.created_at)
+        : f.merge_job_id === job?.id;
+    if (!current) continue;
     if (found === undefined || f.id > found.id) found = f;
   }
   return found;

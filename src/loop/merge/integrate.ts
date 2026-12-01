@@ -8,6 +8,9 @@
  * setzt die Vorbereitung auf ihm auf, statt neu zu mergen, und `integrate_head:<issue>` bleibt.
  * Ein Anhang gleichen Namens, auf den keine andere Zeile in `failures` verweist, stammt von einem
  * solchen Versuch derselben Runde und wird nicht ein zweites Mal angehängt.
+ *
+ * Dazu der frische Stand vor einer Phase mit `fresh_base` (`mergeFreshBase`, §2.6.1): derselbe
+ * Merge des Ziel-Branches, aber ein Konflikt wird abgebrochen und als Runde ohne Merge-Job gebucht.
  */
 import { readFile } from 'node:fs/promises';
 import { BackeError } from '../../core/errors.ts';
@@ -77,6 +80,12 @@ async function stdout(args: string[], cwd: string, okExitCodes?: number[]) {
   return r.exitCode === 0 ? r.stdout.trim() : undefined;
 }
 
+/** Autor der Merge-Commits der Backstube: die Identität `backstube` mit ihrem Namen im Backlog. */
+async function backstubeAuthor(deps: EngineDeps) {
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  return authorOf('backstube', snapshot.users.get('backstube')?.data.name ?? 'backstube');
+}
+
 /** Inhalt der Verify-Ausgabe `name` am Issue; fehlt sie, ist sie leer. */
 async function verifyLog(deps: EngineDeps, issue: string, name: string | null): Promise<string> {
   if (name === null) return '';
@@ -114,8 +123,7 @@ export async function syncIntegrate(
   if (conflicts === undefined) {
     const before = kvGet(deps.db, integrateHeadKey(id));
     kvSet(deps.db, integrateHeadKey(id), tip);
-    const { snapshot } = await openSnapshot(ctx);
-    const author = authorOf('backstube', snapshot.users.get('backstube')?.data.name ?? 'backstube');
+    const author = await backstubeAuthor(i.deps);
     let merged: Awaited<ReturnType<typeof mergeTargetInto>>;
     try {
       merged = await mergeTargetInto({ worktree, ref: base.ref, author });
@@ -151,10 +159,15 @@ export async function syncIntegrate(
       '\n',
     );
   }
+  // Ohne Job (Konflikt beim frischen Stand, `backstube.md §2.6.1`) die Spitze des Ziel-Branches.
+  const baseSha =
+    failure.merge_job_id === null
+      ? ((await stdout(['rev-parse', base.ref], worktree)) ?? '')
+      : (job?.base_sha ?? '');
   const feedback = buildFeedback({
     kind: failure.kind,
     round: i.round,
-    base: (job?.base_sha ?? '').slice(0, SHORT_SHA),
+    base: baseSha.slice(0, SHORT_SHA),
     files,
     fingerprint: failure.fingerprint,
     history,
@@ -169,4 +182,52 @@ export async function syncIntegrate(
     });
   }
   return feedback;
+}
+
+/**
+ * Ergebnis des frischen Stands (`mergeFreshBase`): gemerged, Fetch gescheitert (nichts gemerged),
+ * Konflikt (abgebrochen, nichts gemerged) oder Dateien im Worktree, die der Merge überschriebe.
+ */
+export type FreshBase =
+  | { merged: true }
+  | { fetchFailed: string }
+  | { conflicts: string[]; target: string }
+  | { overwritten: string[]; target: string };
+
+/**
+ * Frischer Stand vor einer Phase mit `fresh_base` (`backstube.md §2.6.1`): den frisch geholten
+ * Ziel-Branch (`<basis>` nach §2.5.3, Punkt 2) in den Issue-Branch mergen. Ein Konflikt bricht den
+ * Merge ab (`git merge --abort`), denn die Runde, die ihn löst, merged in `syncIntegrate` neu.
+ * Ein gescheiterter Fetch hält nichts an (§2.5.3): Dann merged nichts. Einen Merge, den ein
+ * abgebrochener Versuch im Worktree stehen ließ (`MERGE_HEAD`), bricht der nächste zuerst ab.
+ */
+export async function mergeFreshBase(i: {
+  deps: EngineDeps;
+  /** Das Arbeitsverzeichnis der Session (mit `backstube.dir` ein Unterverzeichnis des Worktrees). */
+  cwd: string;
+  repo: Repo;
+}): Promise<FreshBase> {
+  const worktree = (await stdout(['rev-parse', '--show-toplevel'], i.cwd)) as string;
+  if ((await pendingMerge(worktree)) !== undefined) {
+    await git(['merge', '--abort'], { cwd: worktree });
+  }
+  let base: Awaited<ReturnType<typeof resolveBase>>;
+  try {
+    base = await resolveBase(i.repo.path, {
+      canonical: i.repo.canonical,
+      defaultRef: i.repo.defaultRef as string,
+    });
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+    return { fetchFailed: error.message };
+  }
+  const merged = await mergeTargetInto({
+    worktree,
+    ref: base.ref,
+    author: await backstubeAuthor(i.deps),
+  });
+  if (merged.ok) return { merged: true };
+  if ('overwritten' in merged) return { overwritten: merged.overwritten, target: base.ref };
+  await git(['merge', '--abort'], { cwd: worktree });
+  return { conflicts: merged.conflicts, target: base.ref };
 }

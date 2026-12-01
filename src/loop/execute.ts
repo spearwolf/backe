@@ -44,6 +44,7 @@ import { planGateActive } from './choices.ts';
 import type { WorkflowDef } from './config.ts';
 import {
   getRun,
+  insertFailure,
   insertMergeJob,
   insertRun,
   kvDelete,
@@ -64,11 +65,13 @@ import {
 } from './db/tables.ts';
 import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, journalFailed, Skipped } from './journal.ts';
+import { conflictFingerprint } from './merge/fingerprint.ts';
 import {
   attached,
   feedbackName,
   integrateHeadKey,
   integrateReturnKey,
+  mergeFreshBase,
   SHORT_SHA,
   syncIntegrate,
 } from './merge/integrate.ts';
@@ -431,7 +434,7 @@ async function tell(deps: EngineDeps, notice: () => Promise<Notice>): Promise<vo
 async function startIntegrate(
   a: Extract<Action, { kind: 'start_integrate' }>,
   deps: EngineDeps,
-): Promise<{ run: string; handle: string; feedback: string } | { held: string } | Skipped> {
+): Promise<(Started & { feedback: string }) | Exclude<StartResult, Started> | Skipped> {
   const issue = await readIssue(deps, a.issue);
   checkExpect(issue, a.expect);
   const rows = listFailures(deps.db, a.issue);
@@ -445,7 +448,7 @@ async function startIntegrate(
   if (view.phase === INTEGRATE_PHASE.name && attached(issue, resumed)) {
     setFailureFeedback(deps.db, failure.id, resumed);
     const r = await startPhase(start, a, deps);
-    return 'held' in r ? r : { ...r, feedback: resumed };
+    return 'run' in r ? { ...r, feedback: resumed } : r;
   }
 
   const workflow = deps.workflows.get(a.plan.workflow) as WorkflowDef;
@@ -490,7 +493,7 @@ async function startIntegrate(
   setFailureFeedback(deps.db, failure.id, name);
   const expect = after === undefined ? {} : { expect: after };
   const r = await startPhase({ ...start, ...expect, prepared }, a, deps);
-  return 'held' in r ? r : { ...r, feedback: name };
+  return 'run' in r ? { ...r, feedback: name } : r;
 }
 
 /**
@@ -679,6 +682,15 @@ async function closeAndBook(
   if (Object.keys(props).length > 0) await writeProps(deps, a, props);
   return undefined;
 }
+
+/** Eine gestartete Session; `fresh_base` nennt, ob vor dem Start der Ziel-Branch gemerged wurde. */
+type Started = { run: string; handle: string; fresh_base?: 'merged' | 'fetch_failed' };
+
+/**
+ * Was ein Start ergibt: eine Session, ein angehaltenes Issue oder, nach einem Konflikt beim
+ * frischen Stand (`backstube.md §2.6.1`), die Zeile in `failures`, aus der `integrate` startet.
+ */
+type StartResult = Started | { held: string } | { integrate: number; conflicts: string[] };
 
 type Start = Target & {
   slot: string;
@@ -875,11 +887,7 @@ async function proposalOf(deps: EngineDeps, issue: Issue): Promise<HoldReason | 
  * `insertRun`: Bräche es dazwischen ab, sähe Regel 2.3 `running` ohne laufenden Run und buchte
  * einen Fehlversuch, den es nicht gab.
  */
-async function startPhase(
-  s: Start,
-  a: Action,
-  deps: EngineDeps,
-): Promise<{ run: string; handle: string } | { held: string }> {
+async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartResult> {
   const issue = await readIssue(deps, s.issue);
   // Überholt, bevor etwas entsteht: keine Run-Zeile, der ersetzte Run bleibt, wie er ist.
   checkExpect(issue, s.expect);
@@ -896,9 +904,16 @@ async function startPhase(
     if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
     return held;
   }
+  const phase = s.plan.phase.name;
+  const fresh = await freshBase(deps, s, issue, workflow, prepared);
+  if (fresh !== undefined && !('fresh_base' in fresh)) {
+    if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
+    return fresh;
+  }
+  // Jede andere Phase als `integrate` beendet eine Rückkehr aus ihr (`backstube.md §2.6.1`).
+  if (phase !== INTEGRATE_PHASE.name) kvDelete(deps.db, integrateReturnKey(s.issue));
   const runtime = runtimeFor(deps, s.plan.harness);
   const stamp = deps.now().toISOString();
-  const phase = s.plan.phase.name;
   const run = insertRun(deps.db, {
     issue_id: s.issue,
     phase,
@@ -983,7 +998,66 @@ async function startPhase(
     throw new BackeError('unexpected', m.spawnFailed(run.id, reason));
   }
   updateRun(deps.db, run.id, { handle });
-  return { run: run.id, handle };
+  return { run: run.id, handle, ...fresh };
+}
+
+/**
+ * Frischer Stand vor dem Start (`backstube.md §2.6.1`): nur für eine Phase mit `fresh_base` ohne
+ * früheren Run dieser Phase, im Modus `worktree`. Gemerged oder nach einem gescheiterten Fetch
+ * ohne Merge (§2.5.3) startet die Phase, und das Ergebnis nennt es (`fresh_base`). Stehen im
+ * Worktree Dateien, die der Merge überschriebe, hält das Issue an wie vor einer `integrate`-Runde
+ * (§2.6.4, Punkt 1).
+ *
+ * Ein Konflikt startet nichts: Zeile in `failures` ohne Merge-Job mit `round = backstube.round +
+ * 1` (wie `recordFailure` im Runner), `integrate_return:<issue>` mit der Phase, dann ein Batch
+ * `backstube.phase: integrate` ohne `backstube.status`. Regel 3.1 startet daraus die Runde.
+ * Bräche es zwischen Zeile und Batch ab, stünde das Issue noch auf dieser Phase, und ihr nächster
+ * Start fände denselben Konflikt: Eine anstehende Zeile ohne Job mit seinem Fingerprint wird
+ * dann wiederverwendet, denn eine zweite hielte Regel 2.4 für eine Wiederholung.
+ */
+async function freshBase(
+  deps: EngineDeps,
+  s: Start,
+  issue: Issue,
+  workflow: WorkflowDef,
+  prepared: Prepared,
+): Promise<{ fresh_base: 'merged' | 'fetch_failed' } | Exclude<StartResult, Started> | undefined> {
+  const phase = s.plan.phase.name;
+  if (!s.plan.phase.fresh_base || workflow.cwd !== 'worktree' || prepared.repo === undefined) {
+    return undefined;
+  }
+  if (listRuns(deps.db, { issues: [s.issue] }).some((r) => r.phase === phase)) return undefined;
+  const repo = await locateRepo(await deps.as('backstube'), prepared.repo);
+  if (repo.defaultRef === undefined) return undefined;
+  const out = await mergeFreshBase({ deps, cwd: prepared.cwd, repo });
+  if ('merged' in out) return { fresh_base: 'merged' };
+  if ('fetchFailed' in out) return { fresh_base: 'fetch_failed' };
+  if ('overwritten' in out) {
+    const branch = issueBranch(s.issue);
+    return hold(deps, s, integrateOverwrittenText(branch, out.target, out.overwritten));
+  }
+  const fingerprint = conflictFingerprint(out.conflicts);
+  const booked = listFailures(deps.db, s.issue).find(
+    (f) => f.merge_job_id === null && f.feedback === null && f.fingerprint === fingerprint,
+  );
+  const row =
+    booked ??
+    insertFailure(
+      deps.db,
+      {
+        issue_id: s.issue,
+        round: backstubeView(issue).round + 1,
+        kind: 'conflict',
+        fingerprint,
+        merge_job_id: null,
+      },
+      deps.now(),
+    );
+  kvSet(deps.db, integrateReturnKey(s.issue), phase);
+  await writeIssue(deps, s, (current) =>
+    editProps(current, { 'backstube.phase': INTEGRATE_PHASE.name, 'backstube.status': null }),
+  );
+  return { integrate: row.id, conflicts: out.conflicts };
 }
 
 /**
