@@ -23,6 +23,7 @@ import {
   escalationBody,
   escalationComment,
   escalationTitle,
+  freshBaseErrorText,
   holdText,
   integrateErrorText,
   integrateOverwrittenText,
@@ -461,7 +462,7 @@ async function startIntegrate(
   }
   const round = view.round + 1;
   const name = feedbackName(rows, failure, round);
-  const synced = await syncCounted(deps, a, failure.id, () =>
+  const synced = await counted(deps, a, integrateErrorsKey(failure.id), integrateErrorText, () =>
     syncIntegrate({ deps, issue, cwd: prepared.cwd, repo, failure, round, name }),
   );
   if ('held' in synced) return synced;
@@ -683,8 +684,15 @@ async function closeAndBook(
   return undefined;
 }
 
-/** Eine gestartete Session; `fresh_base` nennt, ob vor dem Start der Ziel-Branch gemerged wurde. */
-type Started = { run: string; handle: string; fresh_base?: 'merged' | 'fetch_failed' };
+/**
+ * Der frische Stand vor dem Start (`backstube.md §2.6.1`): gemerged oder mangels Ziel-Ref
+ * übersprungen; `fetch_failed` nennt einen gescheiterten Fetch (gemerged dann der zuletzt geholte
+ * Stand).
+ */
+type FreshStart = { fresh_base: 'merged' | 'skipped'; fetch_failed?: string };
+
+/** Eine gestartete Session, mit dem frischen Stand, falls einer vor ihr lag. */
+type Started = { run: string; handle: string } & Partial<FreshStart>;
 
 /**
  * Was ein Start ergibt: eine Session, ein angehaltenes Issue oder, nach einem Konflikt beim
@@ -731,19 +739,23 @@ async function publishStart(
 /** `kv`-Schlüssel der unerwarteten Fehler beim Sync einer `integrate`-Runde in Folge, je Zeile. */
 const integrateErrorsKey = (failure: number): string => `integrate_errors:${failure}`;
 
+/** `kv`-Schlüssel der unerwarteten Fehler des frischen Stands in Folge, je Issue (§2.6.1). */
+const freshBaseErrorsKey = (issue: string): string => `fresh_base_errors:${issue}`;
+
 /**
- * `syncIntegrate` mit Zähler (`backstube.md §2.6.4`, Punkt 1): Unter `limits.attempts` Fehlern in
- * Folge zählt `integrate_errors:<failure-id>` einen Wurf und wirft weiter; der nächste Tick
- * versucht es neu. Der Fehler, der die Grenze erreicht, hält das Issue mit seiner ersten Zeile an.
- * Ein Ergebnis setzt den Zähler zurück.
+ * Ein Merge des Ziel-Branches mit Zähler: der Sync einer `integrate`-Runde (`backstube.md §2.6.4`,
+ * Punkt 1, `integrate_errors:<failure-id>`) und der frische Stand (§2.6.1,
+ * `fresh_base_errors:<issue>`). Unter `limits.attempts` Fehlern in Folge zählt `key` einen Wurf
+ * und wirft weiter; der nächste Tick versucht es neu. Der Fehler, der die Grenze erreicht, hält das
+ * Issue mit seiner ersten Zeile an (`text`). Ein Ergebnis setzt den Zähler zurück.
  */
-async function syncCounted<T extends object>(
+async function counted<T extends object>(
   deps: EngineDeps,
   a: Target,
-  failure: number,
+  key: string,
+  text: (count: number, line: string) => string,
   sync: () => Promise<T>,
 ): Promise<T | { held: string }> {
-  const key = integrateErrorsKey(failure);
   try {
     const out = await sync();
     kvDelete(deps.db, key);
@@ -754,7 +766,7 @@ async function syncCounted<T extends object>(
       kvSet(deps.db, key, String(count));
       throw error;
     }
-    const held = await hold(deps, a, integrateErrorText(count, errorLine(error)));
+    const held = await hold(deps, a, text(count, errorLine(error)));
     kvDelete(deps.db, key);
     return held;
   }
@@ -764,9 +776,13 @@ async function syncCounted<T extends object>(
 const prepareFailuresKey = (issue: string, phase: string): string =>
   `prepare_failures:${issue}:${phase}`;
 
-/** Löscht die Fehlschlag-Zähler von `prepare` eines Issues, aller Phasen (Reaper, Issue erledigt). */
+/**
+ * Löscht die Fehlschlag-Zähler von `prepare` eines Issues, aller Phasen, und den des frischen
+ * Stands (Reaper, Issue erledigt).
+ */
 export function clearPrepareFailures(deps: Pick<EngineDeps, 'db'>, issue: string): void {
   kvDeletePrefix(deps.db, `prepare_failures:${issue}:`);
+  kvDelete(deps.db, freshBaseErrorsKey(issue));
 }
 
 /** Wie viele Fehlschläge in Folge, seit wann und wann zuletzt (ISO). */
@@ -1003,10 +1019,11 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
 
 /**
  * Frischer Stand vor dem Start (`backstube.md §2.6.1`): nur für eine Phase mit `fresh_base` ohne
- * früheren Run dieser Phase, im Modus `worktree`. Gemerged oder nach einem gescheiterten Fetch
- * ohne Merge (§2.5.3) startet die Phase, und das Ergebnis nennt es (`fresh_base`). Stehen im
- * Worktree Dateien, die der Merge überschriebe, hält das Issue an wie vor einer `integrate`-Runde
- * (§2.6.4, Punkt 1).
+ * früheren Run dieser Phase, im Modus `worktree`. Nach dem Merge startet die Phase, auch nach
+ * einem gescheiterten Fetch mit dem zuletzt geholten Stand (§2.5.3); das Ergebnis nennt es
+ * (`fresh_base`, `fetch_failed`). Stehen im Worktree Dateien, die der Merge überschriebe, hält das
+ * Issue an wie vor einer `integrate`-Runde (§2.6.4, Punkt 1). Unerwartete Fehler des Merges zählt
+ * `fresh_base_errors:<issue>` wie `integrate_errors` (`counted`).
  *
  * Ein Konflikt startet nichts: Zeile in `failures` ohne Merge-Job mit `round = backstube.round +
  * 1` (wie `recordFailure` im Runner), `integrate_return:<issue>` mit der Phase, dann ein Batch
@@ -1021,7 +1038,7 @@ async function freshBase(
   issue: Issue,
   workflow: WorkflowDef,
   prepared: Prepared,
-): Promise<{ fresh_base: 'merged' | 'fetch_failed' } | Exclude<StartResult, Started> | undefined> {
+): Promise<FreshStart | Exclude<StartResult, Started> | undefined> {
   const phase = s.plan.phase.name;
   if (!s.plan.phase.fresh_base || workflow.cwd !== 'worktree' || prepared.repo === undefined) {
     return undefined;
@@ -1029,11 +1046,19 @@ async function freshBase(
   if (listRuns(deps.db, { issues: [s.issue] }).some((r) => r.phase === phase)) return undefined;
   const repo = await locateRepo(await deps.as('backstube'), prepared.repo);
   if (repo.defaultRef === undefined) return undefined;
-  const out = await mergeFreshBase({ deps, cwd: prepared.cwd, repo });
-  if ('merged' in out) return { fresh_base: 'merged' };
-  if ('fetchFailed' in out) return { fresh_base: 'fetch_failed' };
+  const branch = issueBranch(s.issue);
+  const out = await counted(
+    deps,
+    s,
+    freshBaseErrorsKey(s.issue),
+    (count, line) => freshBaseErrorText(phase, count, line),
+    () => mergeFreshBase({ deps, cwd: prepared.cwd, repo, branch }),
+  );
+  if ('held' in out) return out;
+  const fetch = out.fetchFailed === undefined ? {} : { fetch_failed: out.fetchFailed };
+  if ('merged' in out) return { fresh_base: 'merged', ...fetch };
+  if ('skipped' in out) return { fresh_base: 'skipped', ...fetch };
   if ('overwritten' in out) {
-    const branch = issueBranch(s.issue);
     return hold(deps, s, integrateOverwrittenText(branch, out.target, out.overwritten));
   }
   const fingerprint = conflictFingerprint(out.conflicts);

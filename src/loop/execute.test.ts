@@ -2076,9 +2076,13 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     expect((await mf.read(mf.id)).props?.['backstube.phase']).toBe('integrate');
   });
 
-  test('a failed fetch holds nothing: the build starts without merge', async () => {
+  test('a failed fetch holds nothing: the build merges the last fetched state and starts', async () => {
     await building();
+    // Gepusht, also im Remote-Tracking-Ref; danach ein Commit nur im lokalen `main` des Menschen.
     await mf.humanCommit('other.txt');
+    await writeFile(join(mf.clone, 'local.txt'), 'local\n');
+    await mf.git(mf.clone, 'add', 'local.txt');
+    await mf.git(mf.clone, 'commit', '-q', '-m', 'local only');
     await mf.refresh();
     const remote = mf.remote as string;
     await rename(remote, `${remote}.off`);
@@ -2086,10 +2090,72 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
 
     expect(await executeAction(await startOf(d), d)).toBe(true);
 
-    expect(inWorktree('other.txt')).toBe(false);
+    expect(inWorktree('other.txt')).toBe(true);
+    expect(inWorktree('local.txt')).toBe(false);
     expect(mf.runtime.spawned).toMatchObject([{ phase: 'build' }]);
     expect(listFailures(mf.db, mf.id)).toEqual([]);
-    expect(lastStart()).toMatchObject({ fresh_base: 'fetch_failed' });
+    expect(lastStart()).toMatchObject({ fresh_base: 'merged' });
+    expect(lastStart().fetch_failed).toContain('git fetch');
+  });
+
+  test('unexpected merge errors in a row: counted per issue, on_hold at limits.attempts with the first line', async () => {
+    mf = await mergeFixture({
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      phase: 'build',
+      props: ['backstube.workflow=superpowers', 'backstube.status=done'],
+      limits: { attempts: 2 },
+    });
+    f = mf;
+    mf.db.prepare('DELETE FROM merge_jobs WHERE id = ?').run(mf.jobId);
+    await mf.humanCommit('other.txt');
+    // Ein Hook, der den Merge-Commit verweigert: `git merge` endet mit 1, ohne Konfliktdateien.
+    const hook = join(mf.clone, '.git', 'hooks', 'pre-merge-commit');
+    await mkdir(join(mf.clone, '.git', 'hooks'), { recursive: true });
+    await writeFile(hook, '#!/bin/sh\necho "hook says no" >&2\nexit 1\n', { mode: 0o755 });
+    await mf.refresh();
+    const d = mf.deps();
+    const action = await startOf(d);
+    const before = await mf.git(mf.worktree, 'rev-parse', 'HEAD');
+
+    expect(await executeAction(action, d)).toBe(false);
+
+    expect(kvGet(mf.db, `fresh_base_errors:${mf.id}`)).toBe('1');
+    expect((await mf.read(mf.id)).state).toBe('in_progress');
+    expect(await mf.git(mf.worktree, 'status', '--porcelain')).toBe('');
+    expect(listRuns(mf.db)).toEqual([]);
+
+    expect(await executeAction(action, d)).toBe(true);
+
+    expect(kvGet(mf.db, `fresh_base_errors:${mf.id}`)).toBeUndefined();
+    expect(await mf.git(mf.worktree, 'rev-parse', 'HEAD')).toBe(before);
+    expect((await mf.read(mf.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
+    expect(comments.at(-1)?.body).toContain(
+      "Merging the target branch before phase 'build' failed 2 times in a row (limits.attempts)",
+    );
+    expect(comments.at(-1)?.body).toContain(`backstube/${mf.id}`);
+    expect(listFailures(mf.db, mf.id)).toEqual([]);
+    expect(mf.runtime.spawned).toEqual([]);
+  });
+
+  test('a successful merge resets the error count of the fresh base', async () => {
+    await building();
+    await mf.humanCommit('other.txt');
+    const hook = join(mf.clone, '.git', 'hooks', 'pre-merge-commit');
+    await mkdir(join(mf.clone, '.git', 'hooks'), { recursive: true });
+    await writeFile(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await mf.refresh();
+    const d = mf.deps();
+    const action = await startOf(d);
+    expect(await executeAction(action, d)).toBe(false);
+    await rename(hook, `${hook}.off`);
+
+    expect(await executeAction(action, d)).toBe(true);
+
+    expect(kvGet(mf.db, `fresh_base_errors:${mf.id}`)).toBeUndefined();
+    expect(inWorktree('other.txt')).toBe(true);
+    expect(mf.runtime.spawned).toMatchObject([{ phase: 'build' }]);
   });
 
   test('files the merge would overwrite: on_hold naming them, nothing merged, no session', async () => {

@@ -30,7 +30,7 @@ import {
 } from '../db/tables.ts';
 import type { EngineDeps } from '../execute.ts';
 import { issueBranch } from '../workdirs.ts';
-import { resolveBase } from '../worktree.ts';
+import { matchingRemote, resolveBase } from '../worktree.ts';
 import { buildFeedback, type FeedbackObject, filesFromOutput } from './feedback.ts';
 import { issuesSince, mergeTargetInto, pendingMerge } from './git.ts';
 import { m } from './integrate.messages.ts';
@@ -185,49 +185,68 @@ export async function syncIntegrate(
 }
 
 /**
- * Ergebnis des frischen Stands (`mergeFreshBase`): gemerged, Fetch gescheitert (nichts gemerged),
- * Konflikt (abgebrochen, nichts gemerged) oder Dateien im Worktree, die der Merge überschriebe.
+ * Ergebnis des frischen Stands (`mergeFreshBase`): gemerged, ohne Ziel-Ref nichts zu mergen
+ * (`skipped`), Konflikt (abgebrochen, nichts gemerged) oder Dateien im Worktree, die der Merge
+ * überschriebe. `fetchFailed` nennt einen gescheiterten Fetch; gemerged wurde dann der zuletzt
+ * geholte Stand.
  */
-export type FreshBase =
+export type FreshBase = (
   | { merged: true }
-  | { fetchFailed: string }
+  | { skipped: true }
   | { conflicts: string[]; target: string }
-  | { overwritten: string[]; target: string };
+  | { overwritten: string[]; target: string }
+) & { fetchFailed?: string };
 
 /**
  * Frischer Stand vor einer Phase mit `fresh_base` (`backstube.md §2.6.1`): den frisch geholten
  * Ziel-Branch (`<basis>` nach §2.5.3, Punkt 2) in den Issue-Branch mergen. Ein Konflikt bricht den
  * Merge ab (`git merge --abort`), denn die Runde, die ihn löst, merged in `syncIntegrate` neu.
- * Ein gescheiterter Fetch hält nichts an (§2.5.3): Dann merged nichts. Einen Merge, den ein
- * abgebrochener Versuch im Worktree stehen ließ (`MERGE_HEAD`), bricht der nächste zuerst ab.
+ * Ein gescheiterter Fetch hält nichts an (§2.5.3): Dann merged der zuletzt geholte Stand des
+ * Remote-Tracking-Refs; fehlt der, merged nichts. Einen Merge, den ein abgebrochener Versuch im
+ * Worktree stehen ließ (`MERGE_HEAD`), bricht der nächste zuerst ab. Scheitert `git merge` sonst
+ * (etwa an einem Hook), wirft das `unexpected`, ohne einen Merge stehen zu lassen; der Executor
+ * zählt die Fehler (`fresh_base_errors:<issue>`).
  */
 export async function mergeFreshBase(i: {
   deps: EngineDeps;
   /** Das Arbeitsverzeichnis der Session (mit `backstube.dir` ein Unterverzeichnis des Worktrees). */
   cwd: string;
   repo: Repo;
+  /** Der Issue-Branch, für die Fehlermeldung. */
+  branch: string;
 }): Promise<FreshBase> {
   const worktree = (await stdout(['rev-parse', '--show-toplevel'], i.cwd)) as string;
-  if ((await pendingMerge(worktree)) !== undefined) {
-    await git(['merge', '--abort'], { cwd: worktree });
-  }
-  let base: Awaited<ReturnType<typeof resolveBase>>;
+  const abortLeftover = async () => {
+    if ((await pendingMerge(worktree)) !== undefined) {
+      await git(['merge', '--abort'], { cwd: worktree });
+    }
+  };
+  await abortLeftover();
+  const defaultRef = i.repo.defaultRef as string;
+  let ref: string;
+  let fetch: { fetchFailed?: string } = {};
   try {
-    base = await resolveBase(i.repo.path, {
-      canonical: i.repo.canonical,
-      defaultRef: i.repo.defaultRef as string,
-    });
+    ref = (await resolveBase(i.repo.path, { canonical: i.repo.canonical, defaultRef })).ref;
   } catch (error) {
     if (!(error instanceof BackeError)) throw error;
-    return { fetchFailed: error.message };
+    fetch = { fetchFailed: error.message };
+    const remote = await matchingRemote(i.repo.path, i.repo.canonical);
+    ref =
+      remote === undefined ? `refs/heads/${defaultRef}` : `refs/remotes/${remote}/${defaultRef}`;
+    if ((await stdout(['rev-parse', '-q', '--verify', ref], worktree, [1])) === undefined) {
+      return { skipped: true, ...fetch };
+    }
   }
-  const merged = await mergeTargetInto({
-    worktree,
-    ref: base.ref,
-    author: await backstubeAuthor(i.deps),
-  });
-  if (merged.ok) return { merged: true };
-  if ('overwritten' in merged) return { overwritten: merged.overwritten, target: base.ref };
+  let merged: Awaited<ReturnType<typeof mergeTargetInto>>;
+  try {
+    merged = await mergeTargetInto({ worktree, ref, author: await backstubeAuthor(i.deps) });
+  } catch (error) {
+    await abortLeftover();
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new BackeError('unexpected', m.mergeFailed(i.branch, ref, reason));
+  }
+  if (merged.ok) return { merged: true, ...fetch };
+  if ('overwritten' in merged) return { overwritten: merged.overwritten, target: ref, ...fetch };
   await git(['merge', '--abort'], { cwd: worktree });
-  return { conflicts: merged.conflicts, target: base.ref };
+  return { conflicts: merged.conflicts, target: ref, ...fetch };
 }

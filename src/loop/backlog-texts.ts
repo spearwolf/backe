@@ -195,6 +195,15 @@ export function integrateErrorText(count: number, line: string): string {
 }
 
 /**
+ * Grund für `on_hold` nach `limits.attempts` unerwarteten Fehlern in Folge beim Merge des
+ * Ziel-Branches vor einer Phase mit `fresh_base` (`backstube.md §2.6.1`); `line` ist die erste
+ * Zeile des letzten Fehlers.
+ */
+export function freshBaseErrorText(phase: string, count: number, line: string): string {
+  return `Merging the target branch before phase '${phase}' failed ${count} times in a row (limits.attempts): ${line}. Fix the cause, then resume the issue.`;
+}
+
+/**
  * Kommentar zum Abschluss eines Merge-Jobs: Commit und Verify-Ergebnis. `verify` fehlt, wenn die
  * Wiederaufnahme einen schon veröffentlichten Commit fand; veröffentlicht wird nur nach grünem Verify.
  */
