@@ -5,7 +5,9 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
+import type { Operation } from '../ops/operation.ts';
 import { listIssues } from '../services/issue-list.ts';
+import { rankIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { executeWrite } from '../services/write.ts';
 import { splitComment } from './backlog-texts.ts';
@@ -160,7 +162,7 @@ describe('splitOps', () => {
 
   test('splitOps moves the parent to todo without assignee on phase close', () => {
     const m = ok(plans(part('p1'), part('p2')));
-    const ops = splitOps(issue(), m, 'abc1234');
+    const ops = splitOps(issue(), m, { sha: 'abc1234' });
     const rest = ops.filter((o) => o.op !== 'issue.create');
     expect(rest).toEqual([
       { op: 'issue.link', id: 'bk-aaaaa', repo: 'webapp', ref: 'abc1234' },
@@ -214,10 +216,34 @@ describe('splitOps against a backlog', () => {
     const { snapshot } = await openSnapshot(ctx);
     const parent = snapshot.issues.get(id)?.data as Issue;
     const m = ok(plans(part('p1'), part('p2'), part('p3')));
-    await executeWrite(ctx, { kind: 'batch', ops: splitOps(parent, m).slice(0, 3) });
+    await executeWrite(ctx, {
+      kind: 'batch',
+      ops: splitOps(parent, m, { rankAfter: 0 }).filter((o) => o.op === 'issue.create'),
+    });
 
     const list = await listIssues(ctx, { parent: id, sort: 'rank' });
     expect(list.items.map((i) => i.issue.title)).toEqual(['Part p1', 'Part p2', 'Part p3']);
+  });
+
+  test('parts of an unranked parent sort after ranked unrelated issues, in manifest order', async () => {
+    const other = await f.issue({ title: 'Other', state: 'todo' });
+    const id = await f.issue({ title: 'Big', state: 'todo' });
+    await rankIssue(await f.b.context(), other, { value: 5000 });
+    const ctx = await f.as('backstube');
+    const { snapshot } = await openSnapshot(ctx);
+    const parent = snapshot.issues.get(id)?.data as Issue;
+    const m = ok(plans(part('p1'), part('p2'), part('p3')));
+    const creates = (o: Operation) => o.op === 'issue.create';
+
+    expect(splitOps(parent, m).filter(creates)[0]).not.toHaveProperty('rank');
+    await executeWrite(ctx, {
+      kind: 'batch',
+      ops: splitOps(parent, m, { rankAfter: 5000 }).filter(creates),
+    });
+
+    const list = await listIssues(ctx, { sort: 'rank', states: ['todo', 'backlog'] });
+    const titles = list.items.map((i) => i.issue.title).filter((t) => t !== 'Big');
+    expect(titles).toEqual(['Other', 'Part p1', 'Part p2', 'Part p3']);
   });
 });
 

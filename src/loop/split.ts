@@ -157,11 +157,24 @@ function partProps(issue: Issue, m: Manifest, p: SplitPart): Record<string, Prop
   return props;
 }
 
+export type SplitOpts = {
+  /** Merge-Commit des Doku-Jobs; verlinkt das Issue im selben Batch. */
+  sha?: string;
+  /**
+   * Größter `rank` im Backlog, aus dem Snapshot des Aufrufers. Nur für ein Issue ohne `rank`: Die
+   * Teile folgen ihm in Manifest-Reihenfolge, statt sich vor gerankte, fremde Issues zu schieben.
+   * Der Gleichstand ohne `rank` (`created`, dann zufällige `id`, backe.md §2.18) ergäbe keine
+   * Manifest-Reihenfolge; fehlt `rankAfter`, bekommen die Teile deshalb gar keinen `rank`.
+   */
+  rankAfter?: number;
+};
+
 /** Der Split als ein Batch von `backstube` (`backstube.md §2.5.5`, Schritt 3). */
-export function splitOps(issue: Issue, m: Manifest, sha?: string): Operation[] {
+export function splitOps(issue: Issue, m: Manifest, opts: SplitOpts = {}): Operation[] {
+  const { sha } = opts;
   const ref = (key: string) => `$p${m.parts.findIndex((p) => p.key === key) + 1}`;
-  // Die Teile stehen an der Stelle des Issues; gleiche Ränge fielen auf `created` zurück.
-  const base = issue.rank ?? 0;
+  // Ein gerantes Issue gibt den Teilen seine Stelle; sonst folgen sie dem größten Rang.
+  const base = issue.rank ?? opts.rankAfter;
   const ops: Operation[] = m.parts.map((p, i) => ({
     op: 'issue.create',
     ref: `$p${i + 1}`,
@@ -171,7 +184,7 @@ export function splitOps(issue: Issue, m: Manifest, sha?: string): Operation[] {
     ...(issue.projects === undefined ? {} : { projects: issue.projects }),
     ...(issue.sprints === undefined ? {} : { sprints: issue.sprints }),
     ...(issue.repos === undefined ? {} : { repos: issue.repos }),
-    rank: base + i + 1,
+    ...(base === undefined ? {} : { rank: base + i + 1 }),
     ...(p.depends_on.length === 0 ? {} : { depends_on: p.depends_on.map(ref) }),
     props: partProps(issue, m, p),
   }));
