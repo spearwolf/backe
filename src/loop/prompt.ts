@@ -3,8 +3,15 @@
  * Host-Locale, wie die Ausgaben von `backe mcp`; der Vertrag steckt im Skill. Die Übergänge der
  * Phase stehen im Prompt, weil der Worker die Workflows der Host-Config nicht sieht.
  */
+import type { ChoiceState } from './choices.ts';
 import type { WorkflowDef } from './config.ts';
-import { INTEGRATE_PHASE, integrateTarget, nextPhase, previousPhase } from './workflows.ts';
+import {
+  CLOSE_PHASE,
+  INTEGRATE_PHASE,
+  integrateTarget,
+  nextPhase,
+  previousPhase,
+} from './workflows.ts';
 
 /** Was der Worker im Abschluss-Batch schreibt: nächste Phase, State danach, Rücksprung nach »changes«. */
 export type PhaseTransitions = {
@@ -18,10 +25,18 @@ export type PhaseTransitions = {
 
 /**
  * Übergänge der Phase `phase` in `wf` (`backstube.md §2.5.1`, §2.5.2). `integrate` führt zurück zur
- * Phase mit `role: reviewer` vor `merge`, State danach `review` (§2.6.4, Punkt 4).
+ * Phase mit `role: reviewer` vor `merge`, State danach `review` (§2.6.4, Punkt 4); nach einem
+ * Konflikt beim frischen Stand (`returnTo`, `kv` `integrate_return:<issue>`) in diese Phase mit State
+ * `in_progress` (§2.6.1). `close` führt zu `merge` mit State `review` (§2.5.5).
  */
-export function phaseTransitions(wf: WorkflowDef, phase: string): PhaseTransitions {
+export function phaseTransitions(
+  wf: WorkflowDef,
+  phase: string,
+  returnTo?: string,
+): PhaseTransitions {
+  if (phase === CLOSE_PHASE.name) return { next: 'merge', stateAfter: 'review' };
   if (phase === INTEGRATE_PHASE.name) {
+    if (returnTo !== undefined) return { next: returnTo, stateAfter: 'in_progress' };
     const next = integrateTarget(wf)?.name;
     return { next, stateAfter: next === undefined ? undefined : 'review' };
   }
@@ -35,6 +50,17 @@ export function phaseTransitions(wf: WorkflowDef, phase: string): PhaseTransitio
 }
 
 const code = (s: string) => `\`${s}\``;
+
+/** Eine Prozessfrage im Prompt (`backstube.md §2.8`): Wert am Issue, fest, empfohlen oder offen. */
+function choiceEntry(c: ChoiceState): string {
+  const head =
+    c.source === 'issue' || c.source === 'fixed'
+      ? `${c.name} = ${c.value ?? c.default} (${c.source})`
+      : c.source === 'recommended'
+        ? `${c.name} recommended, default ${c.default}`
+        : `${c.name} ask`;
+  return c.note === undefined ? head : `${head}, note: ${c.note}`;
+}
 
 export function startPrompt(
   i: {
@@ -51,6 +77,12 @@ export function startPrompt(
      * des Issue-Branches vor dem Sync (`kv` `integrate_head:<issue>`, gekürzt).
      */
     afterIntegrate?: { feedback: string; since: string };
+    /** Prozessfragen des Workflows; nur Phasen mit `role: slot` außer `integrate` (§2.8). */
+    choices?: ChoiceState[];
+    /** Split-Grenzen für Phasen `plan` und `intake` (`limits.plan_tasks`, `limits.split_parts`). */
+    split?: { planTasks: number; parts: number };
+    /** Gate der Phase, wenn es für das Issue aktiv ist. */
+    gate?: string;
   } & PhaseTransitions,
 ): string {
   const skills = i.skills.length > 0 ? i.skills.map(code).join(', ') : 'none';
@@ -64,5 +96,14 @@ export function startPrompt(
     i.afterIntegrate === undefined
       ? ''
       : `, after integrate: feedback ${code(i.afterIntegrate.feedback)}, diff since ${code(i.afterIntegrate.since)}`;
-  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}, human ${code(i.human)}${changes}${integrated}. Skills for this phase: ${skills}. Load the skill ${code('backstube-worker')}.`;
+  const split =
+    i.split === undefined
+      ? ''
+      : `, split: at most ${i.split.planTasks} tasks per plan, at most ${i.split.parts} parts`;
+  const gate = i.gate === undefined ? '' : `, gate ${i.gate}`;
+  const choices =
+    i.choices === undefined || i.choices.length === 0
+      ? ''
+      : ` Process choices: ${i.choices.map(choiceEntry).join(' | ')}.`;
+  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}, human ${code(i.human)}${changes}${integrated}${split}${gate}. Skills for this phase: ${skills}.${choices} Load the skill ${code('backstube-worker')}.`;
 }

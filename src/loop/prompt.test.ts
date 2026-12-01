@@ -1,5 +1,7 @@
 import { setLocale } from '../i18n/locale.ts';
-import type { WorkflowDef } from './config.ts';
+import { planGateActive, resolveChoices } from './choices.ts';
+import type { LoopConfig, PhaseDef, WorkflowDef } from './config.ts';
+import { type BackstubeView, backstubeView } from './issue-view.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import { BUILTIN_WORKFLOWS } from './workflows.ts';
 
@@ -126,5 +128,99 @@ test('integrate without a reviewer before merge goes straight to merge; without 
   expect(phaseTransitions(BUILTIN_WORKFLOWS.task, 'integrate')).toEqual({
     next: undefined,
     stateAfter: undefined,
+  });
+});
+
+describe('process choices, split limits and gate (backstube.md §2.8)', () => {
+  const sp = BUILTIN_WORKFLOWS.superpowers;
+  const base = (phase: string) => ({
+    issue: 'bk-1',
+    workflow: 'superpowers',
+    mode: sp.cwd,
+    phase,
+    human: 'spw',
+    ...phaseTransitions(sp, phase),
+  });
+  const choicesFor = (given: Record<string, unknown>) => {
+    const r = resolveChoices(sp, backstubeView({ props: { 'backstube.choices': given } } as never));
+    if ('hold' in r) throw new Error('hold');
+    return r;
+  };
+
+  test('build of superpowers names the skills and the process choices with notes', () => {
+    expect(
+      startPrompt({
+        ...base('build'),
+        skills: ['test-driven-development', 'subagent-driven-development'],
+        choices: choicesFor({ execution: 'inline' }),
+      }),
+    ).toBe(
+      'Backstube worker. Issue `bk-1`, workflow `superpowers`, mode `worktree`, phase `build`, next phase `review`, state after `review`, human `spw`. Skills for this phase: `test-driven-development`, `subagent-driven-development`. Process choices: execution = inline (issue) | worktree = existing (fixed), note: The worktree exists already; do not create another one. | finish = keep (fixed), note: Keep the branch; merging happens only through the merge queue.. Load the skill `backstube-worker`.',
+    );
+  });
+
+  test('a recommended choice names its default, an ask choice just asks', () => {
+    const text = startPrompt({
+      ...base('build'),
+      skills: [],
+      choices: [
+        { name: 'execution', source: 'recommended', default: 'subagent', note: 'n' },
+        { name: 'x', source: 'ask', default: 'a' },
+      ],
+    });
+    expect(text).toContain(
+      'Process choices: execution recommended, default subagent, note: n | x ask. Load',
+    );
+  });
+
+  test('plan names the split limits and, with an active gate, gate plan', () => {
+    const split = { planTasks: 15, parts: 12 };
+    expect(startPrompt({ ...base('plan'), skills: ['writing-plans'], split, gate: 'plan' })).toBe(
+      'Backstube worker. Issue `bk-1`, workflow `superpowers`, mode `worktree`, phase `plan`, next phase `build`, state after unchanged, human `spw`, split: at most 15 tasks per plan, at most 12 parts, gate plan. Skills for this phase: `writing-plans`. Load the skill `backstube-worker`.',
+    );
+    expect(startPrompt({ ...base('plan'), skills: [], split })).toContain(
+      'human `spw`, split: at most 15 tasks per plan, at most 12 parts. Skills',
+    );
+  });
+
+  test('review and integrate name no process choices', () => {
+    expect(startPrompt({ ...base('review'), skills: ['a'], onChanges: 'build' })).not.toContain(
+      'Process choices',
+    );
+    expect(startPrompt({ ...base('integrate'), skills: [] })).toBe(
+      'Backstube worker. Issue `bk-1`, workflow `superpowers`, mode `worktree`, phase `integrate`, next phase `review`, state after `review`, human `spw`. Skills for this phase: none. Load the skill `backstube-worker`.',
+    );
+  });
+
+  test('integrate after a fresh-base conflict returns to build with state in_progress', () => {
+    expect(phaseTransitions(sp, 'integrate', 'build')).toEqual({
+      next: 'build',
+      stateAfter: 'in_progress',
+    });
+    expect(
+      startPrompt({
+        ...base('integrate'),
+        ...phaseTransitions(sp, 'integrate', 'build'),
+        skills: [],
+      }),
+    ).toContain('phase `integrate`, next phase `build`, state after `in_progress`, human');
+  });
+
+  test('close leads to merge with state review', () => {
+    expect(phaseTransitions(sp, 'close')).toEqual({ next: 'merge', stateAfter: 'review' });
+  });
+});
+
+describe('planGateActive', () => {
+  const phase = { ...BUILTIN_WORKFLOWS.superpowers.phases[1] } as PhaseDef;
+  const cfg = (plan: boolean) => ({ gates: { plan } }) as LoopConfig;
+  test('none switches off, a matching issue gate switches on, otherwise gates.plan decides', () => {
+    expect(planGateActive(phase, { gate: 'none' } as BackstubeView, cfg(true))).toBe(false);
+    expect(planGateActive(phase, { gate: 'plan' } as BackstubeView, cfg(false))).toBe(true);
+    expect(planGateActive(phase, {} as BackstubeView, cfg(true))).toBe(true);
+    expect(planGateActive(phase, {} as BackstubeView, cfg(false))).toBe(false);
+    expect(planGateActive({ ...phase, gate: undefined }, {} as BackstubeView, cfg(true))).toBe(
+      false,
+    );
   });
 });

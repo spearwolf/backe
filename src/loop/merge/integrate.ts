@@ -36,6 +36,9 @@ import { mergeWorktreePath } from './worktree.ts';
 /** `kv`-Schlüssel der Spitze des Issue-Branches vor dem Sync (`backstube.md §2.6.4`, Punkt 1). */
 export const integrateHeadKey = (issue: string): string => `integrate_head:${issue}`;
 
+/** `kv`-Schlüssel der Phase, in die `integrate` nach einem Konflikt beim frischen Stand zurückführt. */
+export const integrateReturnKey = (issue: string): string => `integrate_return:${issue}`;
+
 /** Länge der gekürzten Commits im Feedback-Objekt und im Start-Prompt, wie im Beispiel aus §2.7.1. */
 export const SHORT_SHA = 7;
 

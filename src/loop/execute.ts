@@ -40,6 +40,7 @@ import {
   writeIssue,
   writeProps,
 } from './backlog-writes.ts';
+import { planGateActive } from './choices.ts';
 import type { WorkflowDef } from './config.ts';
 import {
   getRun,
@@ -67,6 +68,7 @@ import {
   attached,
   feedbackName,
   integrateHeadKey,
+  integrateReturnKey,
   SHORT_SHA,
   syncIntegrate,
 } from './merge/integrate.ts';
@@ -912,8 +914,13 @@ async function startPhase(
         phase,
         skills: s.plan.skills,
         human: deps.cfg.human,
-        ...phaseTransitions(workflow, phase),
+        ...phaseTransitions(
+          workflow,
+          phase,
+          phase === INTEGRATE_PHASE.name ? kvGet(deps.db, integrateReturnKey(s.issue)) : undefined,
+        ),
         ...afterIntegrate(deps, s, run.id),
+        ...promptClauses(deps, s.plan, issue),
       }),
       cwd: prepared.cwd,
       mode,
@@ -934,6 +941,30 @@ async function startPhase(
   }
   updateRun(deps.db, run.id, { handle });
   return { run: run.id, handle };
+}
+
+/**
+ * Prozessfragen (jede Slot-Phase außer `integrate`), Split-Grenzen (`plan`, `intake`) und aktives
+ * Gate der Phase für den Start-Prompt (`backstube.md §2.8`).
+ */
+function promptClauses(
+  deps: EngineDeps,
+  plan: StartPlan,
+  issue: Issue,
+): Pick<Parameters<typeof startPrompt>[0], 'choices' | 'split' | 'gate'> {
+  const { phase } = plan;
+  const { limits } = deps.cfg;
+  return {
+    ...(phase.role === 'slot' && phase.name !== INTEGRATE_PHASE.name
+      ? { choices: plan.choices }
+      : {}),
+    ...(phase.name === 'plan' || phase.name === 'intake'
+      ? { split: { planTasks: limits.plan_tasks, parts: limits.split_parts } }
+      : {}),
+    ...(phase.gate !== undefined && planGateActive(phase, backstubeView(issue), deps.cfg)
+      ? { gate: phase.gate }
+      : {}),
+  };
 }
 
 /**

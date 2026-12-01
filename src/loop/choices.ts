@@ -1,4 +1,4 @@
-import type { PhaseDef, WorkflowDef } from './config.ts';
+import type { LoopConfig, PhaseDef, WorkflowDef } from './config.ts';
 import type { BackstubeView } from './issue-view.ts';
 import type { Hold } from './workflows.ts';
 
@@ -66,4 +66,14 @@ export function phaseSkills(
   }
   if (view.proposal !== undefined) skills.push(...phase.proposal_skills);
   return [...new Set(skills)];
+}
+
+/**
+ * Ist das Gate der Phase für das Issue aktiv (`backstube.md §2.4`, §2.8)? `backstube.gate: none`
+ * schaltet es ab, ein gleichnamiger Wert an; sonst gilt `gates.plan` für das Plan-Gate.
+ */
+export function planGateActive(phase: PhaseDef, view: BackstubeView, cfg: LoopConfig): boolean {
+  if (phase.gate === undefined || view.gate === 'none') return false;
+  if (view.gate === phase.gate) return true;
+  return phase.gate === 'plan' && cfg.gates.plan;
 }
