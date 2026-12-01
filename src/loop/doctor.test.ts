@@ -634,12 +634,15 @@ describe('loop.skills', () => {
     expect(c.detail).toContain(skill);
   });
 
-  test('doctor reports a missing clarify skill', async () => {
-    await rm(join(skillsDir(), 'backstube-clarify'), { recursive: true });
-    const c = await one('loop.skills.claude-acp');
-    expect(c).toMatchObject({ status: 'warn', hint: 'backe loop doctor --fix' });
-    expect(c.detail).toContain('backstube-clarify');
-  });
+  test.each(['backstube-clarify', 'backstube-intake'])(
+    'doctor reports a missing %s skill',
+    async (name) => {
+      await rm(join(skillsDir(), name), { recursive: true });
+      const c = await one('loop.skills.claude-acp');
+      expect(c).toMatchObject({ status: 'warn', hint: 'backe loop doctor --fix' });
+      expect(c.detail).toContain(name);
+    },
+  );
 
   test('a skill that differs from the package warns as outdated', async () => {
     await writeFile(join(skillsDir(), skill, 'SKILL.md'), 'old\n');
