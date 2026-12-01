@@ -401,10 +401,11 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
       const sha = await findTrailer(r.clone, base.ref, trailer, r.id, since);
       if (sha !== undefined) return { published: sha };
     }
-    // Ein Doku-Job, dessen Issue die Merge-Phase verlassen hat, wendet nichts mehr an: Sein
-    // Abschluss ist geschrieben (ein Abbruch danach), oder der Mensch hat das Issue weitergesetzt,
-    // und auf dem Branch baut womöglich schon eine neue Phase (`backstube.md §2.5.5`, Schritt 3).
-    if (r.job.kind === 'docs') {
+    // Ein Issue- oder Doku-Job, dessen Issue die Merge-Phase verlassen hat (`finishDue`), wendet
+    // nichts mehr an: Sein Abschluss ist geschrieben (ein Abbruch danach), oder der Mensch hat das
+    // Issue weitergesetzt, etwa nach einem Hold auf eine frühere Phase, und auf dem Branch baut
+    // womöglich schon eine neue Phase (`backstube.md §2.6.3`, §2.5.5, Schritt 3).
+    if (!revert) {
       const { issue, due } = await readFinishing(r);
       if (!due(issue)) return { left: leftOf(issue) };
     }

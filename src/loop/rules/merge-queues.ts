@@ -4,7 +4,8 @@ import { mergeHeldText } from '../backlog-texts.ts';
 import type { MergeJobRow } from '../db/tables.ts';
 import { approvalOf } from '../merge/gates.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
-import { backstubeView } from '../workflows.ts';
+import { backstubeView, onBackstubePhase } from '../workflows.ts';
+import { orderOf } from './shared.ts';
 
 /** States, in denen die Queue die Jobs eines Issues weder startet noch fragt (Regel 2.1 gilt). */
 const HALTED = ['blocked', 'on_hold', 'cancelled', 'rejected'];
@@ -42,7 +43,9 @@ function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
  *   per `backstube.skip` ausgenommen noch weg ist, ist der Kopf; die übrigen überspringt die Queue.
  *   Für Revert-Jobs zählen nur abgebrochen, abgelehnt, `skip` und weg (`REVERT_HALTED`).
  *   Bei `backstube.merge: manual` ohne Freigabe für genau diesen Job folgt die Frage (`gate_job`),
- *   außer bei einem Revert- oder Doku-Job,
+ *   außer bei einem Revert- oder Doku-Job und bei einem Issue, das nicht mehr auf der Phase mit
+ *   `role: backstube` seines Workflows steht (`onBackstubePhase`; der Runner beendet den Job dann in
+ *   Schritt 1, ohne zu veröffentlichen),
  *   sonst der Start, solange laufende Jobs aller Queues plus Starts dieses Ticks unter
  *   `limits.verify_concurrency` bleiben. Plant eine frühere Regel schon etwas für sein Issue,
  *   wartet die Queue bis zum nächsten Tick, statt ihn zu überholen; ebenso, wenn dieser Tick einen
@@ -91,9 +94,13 @@ export const mergeQueues: Rule = (s, p) => {
     // des Menschen, und ein erledigtes Issue kann nicht nach `blocked` (§2.6.5). Ein Doku-Job auch
     // nicht: Die Freigabe gilt dem Code der Teile, die das Feld erben; für ihn gilt nur
     // `gates.paths`, und das prüft der Runner (§2.5.5, Schritt 2).
+    // Steht das Issue nicht mehr auf seiner Merge-Phase, fragt sie auch nicht: Der Job endet beim
+    // Start, ohne etwas zu veröffentlichen (Schritt 1, §2.6.3).
+    const issue = s.issues.get(head.issue_id) as Issue;
     const manual =
       head.kind === 'issue' &&
-      backstubeView(s.issues.get(head.issue_id) as Issue).merge === 'manual';
+      backstubeView(issue).merge === 'manual' &&
+      onBackstubePhase(issue, orderOf(s, head.issue_id), p.cfg, p.workflows);
     if (manual && approvalOf(s.gates.get(head.id)) !== 'approved') {
       // Die Frage belegt den Semaphor nicht.
       out.push({ ...base, kind: 'gate_job', paths: [] });

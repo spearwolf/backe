@@ -733,6 +733,55 @@ describe('runMergeJob', () => {
     expect(f.job()).toMatchObject({ status: 'pending', step: null });
   });
 
+  /** Ein Commit des Slots im Worktree des Issues. */
+  async function slotCommit(f: MergeFixture, cwd: string, file: string): Promise<void> {
+    await writeFile(join(cwd, file), `${file}\n`);
+    await f.git(cwd, 'add', '-A');
+    await f.git(cwd, 'commit', '-q', '-m', file);
+  }
+
+  test('a held job whose issue the human resumes on another phase publishes nothing and ends', async () => {
+    const f = await mergeFixture({ files: {} });
+    const before = await tipOf(f);
+    expect(await run(f)).toEqual({ status: 'held' });
+    expect(f.job()).toMatchObject({ status: 'pending', step: null });
+    const count = (await bodies(f)).length;
+
+    await movedOn(f, 'build', false);
+    // Der Slot hat im Branch schon unfertige Arbeit committet.
+    await slotCommit(f, f.worktree, 'half-done.txt');
+
+    expect(await run(f)).toEqual({ status: 'merged' });
+    expect(await tipOf(f)).toBe(before);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build' });
+    expect(await bodies(f)).toHaveLength(count);
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+    expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: null });
+    const events = selectStepEvents(f.db, { issue: f.id, limit: 200 }).reverse();
+    expect(events.filter((e) => e.action === 'finish').map((e) => e.status)).toEqual([
+      'started',
+      'skipped',
+    ]);
+  });
+
+  test('a held job whose issue the human resumes on phase merge runs as usual', async () => {
+    const f = await mergeFixture({ files: {} });
+    expect(await run(f)).toEqual({ status: 'held' });
+
+    await slotCommit(f, f.worktree, 'fix.txt');
+    await movedOn(f, 'merge', false);
+
+    const out = await run(f);
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('done');
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+  });
+
   test('a repository without verify commands is held before anything runs', async () => {
     const f = await mergeFixture();
     const before = await tipOf(f);
