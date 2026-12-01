@@ -1428,7 +1428,9 @@ const stoppedText = (part: Issue): string => closePartStoppedText(part.id as str
 async function releaseOwnClaim(id: string, deps: EngineDeps): Promise<void> {
   await writeBackstube(deps, (snapshot) => {
     const issue = issueIn(snapshot, id);
+    const view = backstubeView(issue);
     if (issue.state !== 'in_progress' || issue.assignee !== 'backstube') return [];
+    if (view.phase !== 'close' || view.proposal !== undefined) return [];
     const late = closeBlocker(snapshot, id);
     if (late === undefined || !('open' in late)) return [];
     return awaitPartsOps(issue, snapshot.config.workflow.strict);

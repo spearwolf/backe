@@ -2539,6 +2539,32 @@ describe('close (backstube.md §2.5.5)', () => {
       expect((await seen('backstube', id)).state).toBe('done');
     });
 
+    test('an own claim left behind with an open part is released in strict mode too', async () => {
+      const { id } = await outside('todo');
+      const owner = await f.b.context();
+      const config = await readFile(join(f.b.root, BACKLOG_CONFIG), 'utf8');
+      await executeWrite(owner, {
+        kind: 'manual',
+        subject: 'strict',
+        changes: [
+          {
+            path: BACKLOG_CONFIG,
+            content: config.replace(/\n}\n$/, ',\n  "workflow": { "strict": true }\n}\n'),
+          },
+        ],
+      });
+      await claimIssue(await f.as('backstube'), id, noSpawn, { sync: 'always' });
+      await syncNow(await f.as('backstube'), noSpawn);
+      const d = deps();
+
+      await runAll(forIssue(await plan(d), id), d);
+
+      const waiting = await seen('backstube', id);
+      expect(waiting.state).toBe('todo');
+      expect(waiting.assignee).toBeUndefined();
+      expect(backstubeView(waiting)).toMatchObject({ phase: 'close', status: 'done' });
+    });
+
     test('a cancelled part outside the scope holds the issue naming it', async () => {
       const { id, part } = await outside('cancelled');
       const d = deps();
