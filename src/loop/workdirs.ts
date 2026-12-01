@@ -4,6 +4,7 @@
  * lokalen Dateien und die zusätzlichen Verzeichnisse. Ein Hindernis ist ein `Hold`; was ein
  * späterer Tick beheben kann (etwa ein gescheiterter Fetch), wirft.
  */
+
 import { constants, type Stats } from 'node:fs';
 import { copyFile, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
@@ -15,6 +16,7 @@ import type { Issue } from '../core/schemas.ts';
 import { linkIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
+import { backlogLineOf } from './backlog-line.ts';
 import type { LoopConfig, WorkflowDef } from './config.ts';
 import { isMissing } from './fs-errors.ts';
 import type { LoopPaths } from './paths.ts';
@@ -330,7 +332,7 @@ export function loopWorkdirs(deps: WorkdirDeps): Workdirs {
       if (!(error instanceof BackeError)) throw error;
       const reason: HoldReason = {
         code: 'worktree_failed',
-        detail: { repo: main.name, message: error.message },
+        detail: { repo: main.name, message: backlogLineOf(error) },
       };
       return { hold: reason };
     }

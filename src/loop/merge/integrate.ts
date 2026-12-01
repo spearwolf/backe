@@ -33,7 +33,13 @@ import type { EngineDeps } from '../execute.ts';
 import { issueBranch } from '../workdirs.ts';
 import { matchingRemote, resolveBase } from '../worktree.ts';
 import { buildFeedback, type FeedbackObject, filesFromOutput } from './feedback.ts';
-import { BacklogLineError, issuesSince, mergeTargetInto, pendingMerge } from './git.ts';
+import {
+  BacklogLineError,
+  backlogLineOf,
+  issuesSince,
+  mergeTargetInto,
+  pendingMerge,
+} from './git.ts';
 import { m } from './integrate.messages.ts';
 import { mergeWorktreePath } from './worktree.ts';
 
@@ -106,14 +112,12 @@ async function verifyLog(deps: EngineDeps, issue: string, name: string | null): 
  */
 function targetMergeError(branch: string, ref: string, cause: unknown): BacklogLineError {
   const reason = cause instanceof Error ? cause.message : String(cause);
-  const line = cause instanceof BacklogLineError ? cause.backlogLine : firstLine(reason);
+  const line = backlogLineOf(cause);
   return new BacklogLineError(
     m.mergeFailed(branch, ref, reason),
     targetMergeFailedText(branch, ref, line),
   );
 }
-
-const firstLine = (text: string): string => text.split('\n').find((l) => l.trim() !== '') ?? text;
 
 /**
  * Merged den frisch geholten Ziel-Branch in den Worktree des Issues, baut das Feedback-Objekt und

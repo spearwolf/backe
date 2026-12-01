@@ -99,8 +99,8 @@ import {
   type Applied,
   applyIssue,
   applyRevert,
-  BacklogLineError,
   type Base,
+  backlogLineOf,
   changedPaths,
   findTrailer,
   type GitAuthor,
@@ -170,15 +170,8 @@ export async function runMergeJob(job: MergeJobRow, deps: JobDeps): Promise<JobO
 /** `kv`-Schlüssel der unerwarteten Fehler eines Merge-Jobs in Folge (`backstube.md §2.6.3`). */
 export const jobErrorsKey = (job: number): string => `job_errors:${job}`;
 
-/**
- * Erste Zeile eines Fehlers für den Kommentar am Issue; ein `BacklogLineError` gibt seine feste
- * englische Zeile, damit der Kommentar nicht dem Locale folgt.
- */
-export function errorLine(error: unknown): string {
-  if (error instanceof BacklogLineError) return error.backlogLine;
-  const text = error instanceof Error ? error.message : String(error);
-  return text.split('\n').find((l) => l.trim() !== '') ?? text;
-}
+/** Erste Zeile eines Fehlers für den Kommentar am Issue, unabhängig vom Locale (`backlogLineOf`). */
+export const errorLine = backlogLineOf;
 
 /**
  * Ein unerwarteter Fehler des Jobs (`backstube.md §2.6.3`, »Unerwartete Fehler«): Unter

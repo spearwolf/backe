@@ -7,6 +7,7 @@
  * bucht. Bricht es dazwischen ab, bucht der nächste Tick ihn nicht doppelt (Regel 2.3 sieht keinen
  * laufenden Run mehr, Regel 2.2 keinen offenen).
  */
+
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
@@ -20,6 +21,7 @@ import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action, Expect } from './actions.ts';
+import { backlogLineOf } from './backlog-line.ts';
 import {
   closePartStoppedText,
   escalationBody,
@@ -868,7 +870,7 @@ async function prepareCounted(
     return {
       hold: {
         code: 'prepare_failed',
-        detail: { attempts: String(failures.count), message: error.message },
+        detail: { attempts: String(failures.count), message: backlogLineOf(error) },
       },
     };
   }

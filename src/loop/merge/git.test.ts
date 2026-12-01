@@ -6,6 +6,8 @@ import { git } from '../../git/exec.ts';
 import {
   applyIssue,
   applyRevert,
+  BacklogLineError,
+  backlogLineOf,
   changedPaths,
   findTrailer,
   type GitAuthor,
@@ -244,8 +246,11 @@ test('publish mit Remote: ein anderer Fehler wirft unexpected', async () => {
     baseSha: sha,
     newSha: sha,
   }).catch((e: unknown) => e);
-  expect(err).toBeInstanceOf(BackeError);
+  expect(err).toBeInstanceOf(BacklogLineError);
   expect((err as BackeError).code).toBe('unexpected');
+  // Die Meldung folgt dem Locale (`BACKE_LANG=de` im Test), die Zeile fürs Backlog nicht.
+  expect((err as BacklogLineError).message).toContain('fehlgeschlagen');
+  expect((err as BacklogLineError).backlogLine).toMatch(/^Publishing to nope\/main failed: \S/);
 });
 
 test('publish ohne Remote: update-ref gelingt nur auf baseSha', async () => {
@@ -428,8 +433,10 @@ test('publish ohne Remote: ein anderer Fehler als der CAS-Fehlschlag wirft unexp
     baseSha,
     newSha: 'e'.repeat(40),
   }).catch((e: unknown) => e);
-  expect(err).toBeInstanceOf(BackeError);
+  expect(err).toBeInstanceOf(BacklogLineError);
   expect((err as BackeError).code).toBe('unexpected');
+  expect((err as BacklogLineError).message).toContain('fehlgeschlagen');
+  expect((err as BacklogLineError).backlogLine).toMatch(/^Updating main failed: \S/);
   expect(await revParse(r.clone, 'main')).toBe(baseSha);
 });
 
@@ -534,4 +541,38 @@ test('applyRevert: Git verweigert den Revert (Exit 128): unrevertable mit der Ze
   expect(await revParse(r.merge, 'HEAD')).toBe(squash);
   expect(await readFile(join(r.merge, 'a'), 'utf8')).toBe('kept cache\n');
   expect(await status(r)).toBe('?? a');
+});
+
+test('backlogLineOf: ein gescheiterter Git-Aufruf gibt eine englische Zeile, unabhängig vom Locale', async () => {
+  const r = await setup();
+  const err = await git(['rev-parse', '--verify', 'refs/heads/nope'], { cwd: r.clone }).catch(
+    (e: unknown) => e,
+  );
+  expect((err as BackeError).message).toContain('fehlgeschlagen');
+  expect(backlogLineOf(err)).toMatch(/^git rev-parse failed \(exit 128\): \S/);
+});
+
+test('backlogLineOf: Zeitüberschreitung, Signal, BacklogLineError und fremde Fehler', () => {
+  const exec = (details: unknown) => new BackeError('unexpected', 'egal', { details });
+  expect(backlogLineOf(exec({ args: ['-c', 'x=y', 'push', 'origin'], timeoutMs: 5 }))).toBe(
+    'git push: timed out after 5 ms',
+  );
+  expect(backlogLineOf(exec({ args: ['merge', 'x'], signal: 'SIGKILL', stderr: '' }))).toBe(
+    'git merge terminated by signal (SIGKILL)',
+  );
+  expect(backlogLineOf(exec({ args: ['merge'], exitCode: 1, stderr: '\n\nfatal: boom\n' }))).toBe(
+    'git merge failed (exit 1): fatal: boom',
+  );
+  expect(backlogLineOf(exec({ args: ['merge'], exitCode: 1, stderr: '' }))).toBe(
+    'git merge failed (exit 1)',
+  );
+  expect(backlogLineOf(exec({ args: ['worktree', 'add'], cwd: '/gone' }))).toBe(
+    'git worktree: working directory not found: /gone',
+  );
+  expect(backlogLineOf(exec({ args: ['fetch'], cause: 'spawn EMFILE\nmore' }))).toBe(
+    'git fetch could not be started: spawn EMFILE',
+  );
+  expect(backlogLineOf(new BacklogLineError('Meldung', 'fixed line'))).toBe('fixed line');
+  expect(backlogLineOf(new Error('\nerste Zeile\nzweite'))).toBe('erste Zeile');
+  expect(backlogLineOf('roh')).toBe('roh');
 });

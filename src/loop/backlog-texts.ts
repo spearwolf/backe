@@ -243,6 +243,45 @@ export function targetMergeFailedText(branch: string, ref: string, reason: strin
   return `Merging ${ref} into ${branch} failed: ${reason}`;
 }
 
+/** Erste Zeile eines Pushes der Merge-Queue, den das Remote weder annimmt noch ablehnt. */
+export function publishFailedText(remote: string, target: string, line: string): string {
+  return `Publishing to ${remote}/${target} failed: ${line}`;
+}
+
+/** Erste Zeile eines `update-ref` der Merge-Queue ohne Remote, das nicht am CAS scheitert. */
+export function updateRefFailedText(target: string, line: string): string {
+  return `Updating ${target} failed: ${line}`;
+}
+
+/** Erste Zeile eines Git-Aufrufs, der mit unerwartetem Exit-Code endet (`command`: etwa `git merge`). */
+export function gitFailedText(command: string, exitCode: number, line: string): string {
+  return line === ''
+    ? `${command} failed (exit ${exitCode})`
+    : `${command} failed (exit ${exitCode}): ${line}`;
+}
+
+/** Erste Zeile eines Git-Aufrufs, dessen Arbeitsverzeichnis fehlt. */
+export function gitCwdMissingText(command: string, cwd: string): string {
+  return `${command}: working directory not found: ${cwd}`;
+}
+
+/** Erste Zeile eines Git-Aufrufs, der nicht starten konnte (`cause`: Meldung des Betriebssystems). */
+export function gitNotStartedText(command: string, cause: string): string {
+  return `${command} could not be started: ${firstLineOf(cause)}`;
+}
+
+const firstLineOf = (text: string): string => text.split('\n').find((l) => l.trim() !== '') ?? text;
+
+/** Erste Zeile eines Git-Aufrufs, den seine Frist abbrach. */
+export function gitTimedOutText(command: string, timeoutMs: number): string {
+  return `${command}: timed out after ${timeoutMs} ms`;
+}
+
+/** Erste Zeile eines Git-Aufrufs, den ein Signal beendete. */
+export function gitKilledText(command: string, signal: string): string {
+  return `${command} terminated by signal (${signal})`;
+}
+
 /** Erste Zeile, wenn ein Git-Befehl ohne Konfliktdateien scheitert (`command`: etwa `git merge`). */
 export function noConflictPathsText(command: string): string {
   return `${command} failed without conflicted files`;
