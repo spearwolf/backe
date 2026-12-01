@@ -195,7 +195,8 @@ export function busyIdentities(s: LoopSnapshot, planned: readonly Action[]): Set
       a.kind === 'start_phase' ||
       a.kind === 'restart' ||
       a.kind === 'start_integrate' ||
-      a.kind === 'claim'
+      a.kind === 'claim' ||
+      a.kind === 'claim_close'
     ) {
       busy.add(a.slot);
     }
@@ -333,7 +334,12 @@ export function repoModeBusy(
   if (repo === undefined) return false;
   const others = new Set(sessions(s).map((r) => r.issue_id));
   for (const a of p.planned) {
-    if (a.kind === 'start_phase' || a.kind === 'restart' || a.kind === 'start_integrate') {
+    if (
+      a.kind === 'start_phase' ||
+      a.kind === 'restart' ||
+      a.kind === 'start_integrate' ||
+      a.kind === 'claim_close'
+    ) {
       others.add(a.issue);
     }
   }
@@ -357,4 +363,22 @@ export function repoModeBusy(
     if (cloneRepoOf(other, orderOf(s, id), p.cfg, p.workflows) === repo) return true;
   }
   return false;
+}
+
+/**
+ * Slots, die ein eigenes Issue noch braucht: ein gehaltenes `in_progress`-Issue (auch ohne Session)
+ * und ein Issue, das dieser Tick fortsetzt. `backe next` lieferte einem solchen Slot sonst sein
+ * eigenes Issue zuerst (`backe.md §2.22`); ein zweites Issue bekäme er nie.
+ */
+export function reservedSlots(s: LoopSnapshot, planned: readonly Action[]): Set<string> {
+  const reserved = new Set<string>();
+  for (const issue of s.issues.values()) {
+    if (issue.assignee === undefined || backstubeView(issue).skip) continue;
+    if (issue.state === 'in_progress') reserved.add(issue.assignee);
+  }
+  for (const a of planned) {
+    const assignee = a.kind === 'resume' ? s.issues.get(a.issue)?.assignee : undefined;
+    if (assignee !== undefined) reserved.add(assignee);
+  }
+  return reserved;
 }

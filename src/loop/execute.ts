@@ -11,7 +11,8 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue } from '../core/schemas.ts';
-import type { OpOf } from '../ops/operation.ts';
+import type { State } from '../core/state.ts';
+import type { Operation, OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
 import { listIssues } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
@@ -20,6 +21,8 @@ import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action, Expect } from './actions.ts';
 import {
+  type ClosePart,
+  closeComment,
   escalationBody,
   escalationComment,
   escalationTitle,
@@ -35,9 +38,11 @@ import {
   checkExpect,
   editProps,
   hold,
+  issueIn,
   type Props,
   readIssue,
   type Target,
+  writeBackstube,
   writeIssue,
   writeProps,
 } from './backlog-writes.ts';
@@ -285,6 +290,10 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       if (a.run !== undefined) closeReplaced(deps, a.run);
       return held;
     }
+    case 'close_issue':
+      return closeIssue(a, deps);
+    case 'claim_close':
+      return claimClose(a, deps);
     default: {
       const unreachable: never = a;
       return unreachable;
@@ -1288,4 +1297,97 @@ async function startAfterClaim(
     plan,
     ...startFlags(issue, runs, plan, deps.workflows),
   };
+}
+
+// --- Regel 2.6: Abschluss eines aufgeteilten Issues ---------------------------------------------
+
+/** Der Merge-Commit eines Teils: der Eintrag in `repos` `<repo>@<sha>`, sofern `<sha>` ein Commit ist. */
+function closePartOf(part: Issue): ClosePart {
+  const ref = mainRepoRef(part);
+  const at = ref?.indexOf('@') ?? -1;
+  const sha = ref === undefined || at < 0 ? undefined : ref.slice(at + 1);
+  const merged = sha !== undefined && /^[0-9a-f]{7,64}$/.test(sha);
+  return {
+    id: part.id as string,
+    title: part.title,
+    ...(merged ? { repo: (ref as string).slice(0, at), sha } : {}),
+  };
+}
+
+/** Claimt `issue` als `role`, blockierend mit Push; `Skipped`, wenn es nicht (mehr) claimbar ist. */
+async function claimAs(
+  deps: EngineDeps,
+  role: string,
+  issue: string,
+): Promise<Skipped | undefined> {
+  try {
+    await claimIssue(await deps.as(role), issue, deps.sync, BLOCKING);
+    return undefined;
+  } catch (error) {
+    if (!passedOver(error)) throw error;
+    return new Skipped('not_claimable');
+  }
+}
+
+/**
+ * Regel 2.6 ohne Proposal-Bezug (`backstube.md §2.5.5`, Punkt 5): `backstube` claimt das Issue und
+ * schreibt ohne Session einen Batch: Kommentar mit jedem Teil und seinem Merge-Commit, `backstube.phase`
+ * und `backstube.status` entfernt, `done`. Im strikten Modus (`workflow.strict`) geht der Move über
+ * `review` im selben Batch (§2.5.2). Steht das Issue schon auf `done`, schreibt er nichts.
+ */
+async function closeIssue(
+  a: Extract<Action, { kind: 'close_issue' }>,
+  deps: EngineDeps,
+): Promise<{ closed: string } | Skipped> {
+  checkExpect(await readIssue(deps, a.issue), a.expect);
+  const lost = await claimAs(deps, 'backstube', a.issue);
+  if (lost !== undefined) return lost;
+  await writeBackstube(deps, (snapshot) => {
+    const issue = issueIn(snapshot, a.issue);
+    if (issue.state === 'done') return [];
+    const parts = [...snapshot.issues.values()]
+      .map((stored) => stored.data)
+      .filter((i) => i.parent === a.issue)
+      .map(closePartOf)
+      .sort((x, y) => x.id.localeCompare(y.id));
+    const move = (from: Exclude<State, 'done'>, to: State) =>
+      ({ op: 'issue.move', id: a.issue, from, to }) as OpOf<'issue.move'>;
+    const moves: Operation[] = snapshot.config.workflow.strict
+      ? [move(issue.state, 'review'), move('review', 'done')]
+      : [move(issue.state, 'done')];
+    return [
+      { op: 'comment.add', id: a.issue, body: closeComment(parts) },
+      ...editProps(issue, { 'backstube.phase': null, 'backstube.status': null }),
+      ...moves,
+    ];
+  });
+  return { closed: a.issue };
+}
+
+/**
+ * Regel 2.6 mit Proposal-Bezug: der Slot claimt das Issue (blockierend, wie Regel 3.2), `backstube`
+ * holt den Stand, dann startet die Phase `close` auf demselben Weg wie jeder Start (`startPhase`).
+ * Scheitert der Start, hält der Slot das Issue, und Regel 3.1 setzt es im nächsten Tick fort.
+ */
+async function claimClose(
+  a: Extract<Action, { kind: 'claim_close' }>,
+  deps: EngineDeps,
+): Promise<StartResult | Skipped> {
+  checkExpect(await readIssue(deps, a.issue), a.expect);
+  const lost = await claimAs(deps, a.slot, a.issue);
+  if (lost !== undefined) return lost;
+  await syncNow(await deps.as('backstube'), deps.sync);
+  const issue = await readIssue(deps, a.issue);
+  const runs = listRuns(deps.db, { issues: [a.issue] });
+  // Ohne `expect`: Der Claim hat den Stand verändert, gegen den geplant wurde.
+  return startPhase(
+    {
+      issue: a.issue,
+      slot: a.slot,
+      plan: a.plan,
+      ...startFlags(issue, runs, a.plan, deps.workflows),
+    },
+    a,
+    deps,
+  );
 }

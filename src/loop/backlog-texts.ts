@@ -272,3 +272,25 @@ export function revertReopenedReason(state: string): string {
 export function revertUnrevertableReason(detail: string): string {
   return `the commit cannot be reverted as a single change (${detail}); only squash merges are revertable`;
 }
+
+/** Ein Teil eines aufgeteilten Issues für `closeComment`; `sha` ist der Merge-Commit aus `repos`. */
+export type ClosePart = { id: string; title: string; repo?: string; sha?: string };
+
+/**
+ * Kommentar am aufgeteilten Issue, wenn alle Teile erledigt sind (`backstube.md §2.5.5`, Punkt 5):
+ * je Teil ID, Titel und Merge-Commit (`repos`-Eintrag `<repo>@<sha>`), sonst der Hinweis, dass keiner
+ * eingetragen ist.
+ */
+export function closeComment(parts: readonly ClosePart[]): string {
+  const lines = parts.map((p) => {
+    const commit =
+      p.sha === undefined ? 'no merge commit recorded' : `merge commit ${p.repo ?? ''}@${p.sha}`;
+    return `- ${p.id} ${p.title}: ${commit}`;
+  });
+  return `All parts are done; closing the issue.\n${lines.join('\n')}`;
+}
+
+/** Hold-Grund, wenn ein Teil `cancelled` oder `rejected` ist: Der Mensch entscheidet (§2.5.5). */
+export function closePartStoppedText(part: string, state: string): string {
+  return `Part ${part} is ${state}; the issue is not closed silently. Decide what happens to it, then resume it.`;
+}

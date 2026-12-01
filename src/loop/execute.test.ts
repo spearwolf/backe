@@ -13,14 +13,17 @@ import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
 import { addAttachment, getAttachment } from '../services/attachments.ts';
+import { claimIssue } from '../services/claim.ts';
 import { listIssueComments } from '../services/comments.ts';
 import { editIssue, moveIssue, resumeIssue } from '../services/issues.ts';
 import { createProject } from '../services/projects.ts';
 import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
+import { executeWrite } from '../services/write.ts';
+import { BACKLOG_CONFIG } from '../store/layout.ts';
 import type { Action } from './actions.ts';
-import { mergeHeldText } from './backlog-texts.ts';
+import { closeComment, mergeHeldText } from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
 import {
   insertFailure,
@@ -45,7 +48,7 @@ import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { buildSnapshot } from './snapshot.ts';
-import { backstubeView } from './workflows.ts';
+import { backstubeView, resolveStart } from './workflows.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 
@@ -2197,6 +2200,161 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     expect(await executeAction(await startOf(d), d)).toBe(true);
     expect(lastStart()).not.toHaveProperty('fresh_base');
     expect(mf.runtime.spawned).toMatchObject([{ phase: 'build', cwd: mf.clone }]);
+  });
+});
+
+describe('close (backstube.md §2.5.5)', () => {
+  const SHA = 'abc1234def';
+
+  /** Ein aufgeteiltes Issue auf Phase `close` mit zwei erledigten Teilen; der erste trägt seinen Merge-Commit. */
+  async function splitParent(props: string[] = []): Promise<{ id: string; parts: string[] }> {
+    await addCodeRepo(f, 'webapp');
+    const owner = await f.b.context();
+    const id = await f.issue({
+      title: 'Parent',
+      state: 'todo',
+      repos: ['webapp'],
+      props: [
+        ...(props.length === 0 ? ['backstube.workflow=superpowers'] : props),
+        'backstube.phase=close',
+        'backstube.status=done',
+      ],
+    });
+    const merged = await f.issue({ title: 'Part one', parent: id, repos: [`webapp@${SHA}`] });
+    const bare = await f.issue({ title: 'Part two', parent: id });
+    for (const part of [merged, bare]) await moveIssue(owner, part, { to: 'done', force: true });
+    await syncNow(owner, noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+    f.order('issue', id);
+    return { id, parts: [merged, bare] };
+  }
+
+  const closeAction = (id: string): Action => ({ rule: '2.6', kind: 'close_issue', issue: id });
+
+  test('close_issue claims as backstube, comments every part with its merge commit and moves to done', async () => {
+    const { id, parts } = await splitParent();
+    const d = deps();
+    const actions = await plan(d);
+    expect(forIssue(actions, id)).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+
+    await runAll(forIssue(actions, id), d);
+
+    const issue = await seen('backstube', id);
+    expect(issue).toMatchObject({ state: 'done', assignee: 'backstube' });
+    expect(issue.props).not.toHaveProperty(['backstube.phase']);
+    expect(issue.props).not.toHaveProperty(['backstube.status']);
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body.trimEnd()).toBe(
+      closeComment(
+        [
+          { id: parts[0] as string, title: 'Part one', repo: 'webapp', sha: SHA },
+          { id: parts[1] as string, title: 'Part two' },
+        ].sort((x, y) => x.id.localeCompare(y.id)),
+      ),
+    );
+    expect(comments.at(-1)?.body).toContain(`- ${parts[0]} Part one: merge commit webapp@${SHA}`);
+    expect(comments.at(-1)?.body).toContain(`- ${parts[1]} Part two: no merge commit recorded`);
+    expect(f.runtime.spawned).toEqual([]);
+    expect(statuses('close_issue')).toEqual(['started', 'succeeded']);
+  });
+
+  test('close_issue in strict mode moves via review', async () => {
+    const { id } = await splitParent();
+    const owner = await f.b.context();
+    const config = await readFile(join(f.b.root, BACKLOG_CONFIG), 'utf8');
+    await executeWrite(owner, {
+      kind: 'manual',
+      subject: 'strict',
+      changes: [
+        {
+          path: BACKLOG_CONFIG,
+          content: config.replace(/\n}\n$/, ',\n  "workflow": { "strict": true }\n}\n'),
+        },
+      ],
+    });
+    await syncNow(await f.as('backstube'), noSpawn);
+    const d = deps();
+
+    await runAll(forIssue(await plan(d), id), d);
+
+    expect((await seen('backstube', id)).state).toBe('done');
+    expect(statuses('close_issue')).toEqual(['started', 'succeeded']);
+  });
+
+  test('close_issue after a crash between claim and batch is resumed and writes once', async () => {
+    const { id } = await splitParent();
+    const claimed = deps();
+    await claimIssue(await f.as('backstube'), id, noSpawn, { sync: 'always' });
+    await syncNow(await f.as('backstube'), noSpawn);
+    const actions = forIssue(await plan(claimed), id);
+    expect(actions).toMatchObject([{ kind: 'close_issue' }]);
+
+    await runAll(actions, claimed);
+
+    expect((await seen('backstube', id)).state).toBe('done');
+  });
+
+  test('close_issue on a changed issue is overtaken', async () => {
+    const { id } = await splitParent();
+    await runAll(
+      [{ ...closeAction(id), expect: { state: 'in_progress', attempts: 0, round: 0 } }],
+      deps(),
+    );
+    expect((await seen('backstube', id)).state).toBe('todo');
+    expect(statuses('close_issue')).toEqual(['started', 'failed']);
+  });
+
+  /** Der Plan der Phase `close` in einem Workflow ohne Repo, damit der Start kein Arbeitsverzeichnis braucht. */
+  async function closeClaim(id: string): Promise<{ action: Action; d: EngineDeps }> {
+    const workflows = new Map(f.deps().workflows);
+    workflows.set('flat', {
+      repo: 'none',
+      cwd: 'scratch',
+      choices: {},
+      phases: [
+        { name: 'spec', role: 'slot', skills: [], proposal_skills: [], fresh_base: false },
+        { name: 'merge', role: 'backstube', skills: [], proposal_skills: [], fresh_base: false },
+      ],
+    });
+    const d = deps({ workflows });
+    const plan = resolveStart(await seen('backstube', id), undefined, d.cfg, d.workflows);
+    if (!('phase' in plan)) throw new Error('no plan');
+    return { action: { rule: '2.6', kind: 'claim_close', issue: id, slot: 'bs-w1', plan }, d };
+  }
+
+  test('claim_close claims as the slot and starts phase close', async () => {
+    const { id } = await splitParent(['backstube.workflow=flat']);
+    const { action, d } = await closeClaim(id);
+
+    await runAll(
+      [{ ...action, expect: { state: 'todo', status: 'done', attempts: 0, round: 0 } }],
+      d,
+    );
+
+    const issue = await seen('backstube', id);
+    expect(issue).toMatchObject({ state: 'in_progress', assignee: 'bs-w1' });
+    expect(backstubeView(issue)).toMatchObject({ phase: 'close', status: 'running' });
+    expect(f.runtime.spawned.map((x) => [x.slot, x.issue, x.phase])).toEqual([
+      ['bs-w1', id, 'close'],
+    ]);
+    expect(listRuns(f.db).map((r) => [r.issue_id, r.phase, r.slot])).toEqual([
+      [id, 'close', 'bs-w1'],
+    ]);
+    expect(statuses('claim_close')).toEqual(['started', 'succeeded']);
+  });
+
+  test('claim_close on an issue somebody else took is skipped', async () => {
+    const { id } = await splitParent(['backstube.workflow=flat']);
+    const { action, d } = await closeClaim(id);
+    const owner = await f.b.context();
+    await claimIssue(owner, id, noSpawn, { sync: 'always' });
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await runAll([action], d);
+
+    expect(f.runtime.spawned).toEqual([]);
+    expect(listRuns(f.db)).toEqual([]);
+    expect(statuses('claim_close')).toEqual(['started', 'skipped']);
   });
 });
 

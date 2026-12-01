@@ -14,7 +14,7 @@ import {
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { holdText, mergeHeldText } from './backlog-texts.ts';
+import { closePartStoppedText, holdText, mergeHeldText } from './backlog-texts.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow } from './db/tables.ts';
 import { planTick } from './plan.ts';
@@ -1112,6 +1112,146 @@ describe('3.2 claim', () => {
     expect(claims(plan(snapshot({ orders: [order(1, 'stuck')], orderIssues: { 1: [] } })))).toEqual(
       [],
     );
+  });
+});
+
+describe('2.6 close (backstube.md §2.5.5, §2.9.3)', () => {
+  const P = 'bck-0000p';
+  const parent = (bs: Record<string, string | number | boolean> = {}, over: Partial<Issue> = {}) =>
+    issue(P, { state: 'todo', bs: { phase: 'close', status: 'done', ...bs }, ...over });
+  const part = (id: string, state: Issue['state']) => issue(id, { state, parent: P });
+  const closing = (actions: Action[]) => forIssue(actions, P).filter((a) => a.rule === '2.6');
+
+  test('a split parent with open parts gets nothing', () => {
+    const s = snapshot({ issues: [parent(), part(A, 'done'), part(B, 'in_progress')] });
+    expect(closing(plan(s))).toEqual([]);
+  });
+
+  test('a parent without any part gets nothing', () => {
+    expect(closing(plan(snapshot({ issues: [parent()] })))).toEqual([]);
+  });
+
+  test('a parent that is not on phase close, not todo or with an assignee or skip gets nothing', () => {
+    const parts = [part(A, 'done')];
+    for (const p of [
+      parent({ phase: 'merge' }),
+      parent({}, { state: 'in_progress', assignee: 'bs-w1' }),
+      parent({}, { assignee: 'spw' }),
+      parent({ skip: true }),
+    ]) {
+      expect(closing(plan(snapshot({ issues: [p, ...parts] })))).toEqual([]);
+    }
+  });
+
+  test('all parts done without proposal: close_issue', () => {
+    const s = snapshot({ issues: [parent(), part(A, 'done'), part(B, 'done')] });
+    expect(closing(plan(s))).toEqual([{ rule: '2.6', kind: 'close_issue', issue: P }]);
+  });
+
+  test('a close_issue claim of the Backstube itself is resumed after a crash', () => {
+    const p = parent({}, { state: 'in_progress', assignee: 'backstube' });
+    const s = snapshot({ issues: [p, part(A, 'done')] });
+    expect(closing(plan(s))).toMatchObject([{ kind: 'close_issue' }]);
+  });
+
+  test('settled parts count: done, cancelled and rejected all end the wait', () => {
+    const s = snapshot({ issues: [parent(), part(A, 'done'), part(B, 'cancelled')] });
+    expect(closing(plan(s))).toMatchObject([{ kind: 'hold' }]);
+  });
+
+  test('all parts done with proposal: claim_close in a free slot', () => {
+    const p = parent({ proposal: 'docs/proposals/x.md' });
+    const s = snapshot({ issues: [p, part(A, 'done')], live: [] });
+    const actions = closing(plan(s));
+    expect(actions).toMatchObject([
+      {
+        rule: '2.6',
+        kind: 'claim_close',
+        issue: P,
+        slot: 'bs-w1',
+        plan: { phase: { name: 'close' } },
+      },
+    ]);
+  });
+
+  test('claim_close takes the first slot that is neither busy nor holding an issue', () => {
+    const p = parent({ proposal: 'docs/proposals/x.md' });
+    const w1 = held(B, { status: 'running', phase: 'build' });
+    const s = snapshot({ issues: [p, part(A, 'done'), w1], runs: [run(B)] });
+    expect(closing(plan(s))).toMatchObject([{ kind: 'claim_close', slot: 'bs-w2' }]);
+    const gap = held(B, { status: 'done', phase: 'build' });
+    expect(closing(plan(snapshot({ issues: [p, part(A, 'done'), gap] })))).toMatchObject([
+      { kind: 'claim_close', slot: 'bs-w2' },
+    ]);
+  });
+
+  test('no free slot: nothing', () => {
+    const p = parent({ proposal: 'docs/proposals/x.md' });
+    const s = snapshot({ issues: [p, part(A, 'done')] });
+    expect(closing(plan(s, planConfig({ slots: ['bs-w1'] })))).toMatchObject([
+      { kind: 'claim_close' },
+    ]);
+    const busy = held(B, { status: 'running', phase: 'build' });
+    const one = snapshot({ issues: [p, part(A, 'done'), busy], runs: [run(B)] });
+    expect(closing(plan(one, planConfig({ slots: ['bs-w1'] })))).toEqual([]);
+  });
+
+  test('two parents with proposal take two different slots', () => {
+    const q = issue('bck-0000q', {
+      state: 'todo',
+      bs: { phase: 'close', status: 'done', proposal: 'docs/proposals/y.md' },
+    });
+    const s = snapshot({
+      issues: [
+        parent({ proposal: 'docs/proposals/x.md' }),
+        q,
+        part(A, 'done'),
+        issue(B, { state: 'done', parent: 'bck-0000q' }),
+      ],
+    });
+    const slots = plan(s).flatMap((a) => (a.kind === 'claim_close' ? [a.slot] : []));
+    expect(slots).toEqual(['bs-w1', 'bs-w2']);
+  });
+
+  test('a cancelled part holds the parent once', () => {
+    const stopped = part(A, 'rejected');
+    const first = closing(plan(snapshot({ issues: [parent(), stopped, part(B, 'done')] })));
+    expect(first).toEqual([
+      { rule: '2.6', kind: 'hold', issue: P, reason: closePartStoppedText(A, 'rejected') },
+    ]);
+    const held = parent({}, { state: 'on_hold' });
+    expect(closing(plan(snapshot({ issues: [held, stopped, part(B, 'done')] })))).toEqual([]);
+  });
+
+  test('an unknown workflow holds a parent with proposal instead of claiming', () => {
+    const p = parent({ proposal: 'docs/proposals/x.md', workflow: 'nope' });
+    expect(closing(plan(snapshot({ issues: [p, part(A, 'done')] })))).toMatchObject([
+      { kind: 'hold' },
+    ]);
+  });
+
+  test('a workflow without merge resets the phase', () => {
+    const p = parent({ proposal: 'docs/proposals/x.md', workflow: 'task' });
+    expect(closing(plan(snapshot({ issues: [p, part(A, 'done')] })))).toMatchObject([
+      { kind: 'reset_phase', from: 'close' },
+    ]);
+  });
+
+  test('paused dispatch: nothing', () => {
+    const s = snapshot({ issues: [parent(), part(A, 'done')], paused: { all: true, repos: [] } });
+    expect(closing(plan(s))).toEqual([]);
+    const repo = snapshot({
+      issues: [parent({ proposal: 'docs/proposals/x.md' }, { repos: ['webapp'] }), part(A, 'done')],
+      paused: { all: false, repos: ['webapp'] },
+    });
+    expect(closing(plan(repo))).toEqual([]);
+  });
+
+  test('the close comes after unblocked and before timeout in the rule order', () => {
+    const s = snapshot({ issues: [parent(), part(A, 'done')] });
+    expect(planTick(s, planCtx()).find((a) => a.kind === 'close_issue')).toMatchObject({
+      expect: { state: 'todo', status: 'done', attempts: 0, round: 0 },
+    });
   });
 });
 

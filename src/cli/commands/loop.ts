@@ -60,6 +60,9 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: '' };
     case 'stall':
       return { ...base, issue: a.issue, detail: `run ${a.run}` };
+    case 'close_issue':
+      return { ...base, issue: a.issue, detail: '' };
+    case 'claim_close':
     case 'restart':
     case 'start_phase':
     case 'start_integrate':

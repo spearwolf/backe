@@ -164,6 +164,10 @@ export type Action = { rule: RuleId; expect?: Expect } & (
   /** Regel 2.12: das Issue ist nicht mehr `blocked`; `ask_seen:<issue>` fällt weg. */
   | { kind: 'forget_questions'; issue: string }
   | { kind: 'claim'; slot: string; orders: number[]; exclude: string[] }
+  /** Regel 2.6 ohne Proposal-Bezug: Abschluss als `backstube`, ohne Session (`backstube.md §2.5.5`). */
+  | { kind: 'close_issue'; issue: string }
+  /** Regel 2.6 mit Proposal-Bezug: `slot` claimt das Issue und startet die Phase `close` (`plan`). */
+  | { kind: 'claim_close'; issue: string; slot: string; plan: StartPlan }
 );
 
 export type PlanContext = {
