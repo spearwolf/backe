@@ -169,6 +169,8 @@ async function startIfDue(
   const handle = ctx.user.value;
   if (wc === undefined || handle === undefined) return false;
   if (!(await exists(join(wc, BACKLOG_CONFIG)))) return false;
+  // Setzt die User-Config den Modus auf `manual`, steht das Ergebnis ohne die Config aus HEAD fest.
+  if (ctx.userConfig.backlogs?.[ctx.backlog.value]?.sync?.mode === 'manual') return false;
   const config = await requireHeadConfig(wc);
   if (effectiveMode(ctx, config) === 'manual') return false;
   if ((await syncRemote(wc, config.sync.remote)) === undefined) return false;
