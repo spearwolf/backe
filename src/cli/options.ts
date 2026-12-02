@@ -352,7 +352,7 @@ async function emitStatusLine(env: CommandEnv, trace: Trace): Promise<void> {
   try {
     const ctx = await trace.ctx;
     if (ctx.backlog.workingCopy === undefined) return;
-    const line = statusLine(await syncStatus(ctx));
+    const line = statusLine(await syncStatus(ctx, {}, { line: true }));
     if (line !== undefined)
       env.io.stderr(lines([safeText(line)]) + renderHints(['backe sync status']));
   } catch {

@@ -633,6 +633,17 @@ describe('syncStatus', () => {
     expect((await syncStatus(agent())).unpushed).toBe(2);
   });
 
+  test('for the status line unpushed counts only where the line shows it', async () => {
+    await syncNow(agent(), deps());
+    await create(agent(), 'B');
+    expect((await syncStatus(agent(), {}, { line: true })).unpushed).toBe(0);
+    expect((await syncStatus(manual(agent()), {}, { line: true })).unpushed).toBe(1);
+    await writeSyncState(agentWc(), {
+      last_error: { code: 'sync', message: 'x', at: '2026-11-20T08:00:00Z' },
+    });
+    expect((await syncStatus(agent(), {}, { line: true })).unpushed).toBe(1);
+  });
+
   test('without upstream unpushed counts against the remote-tracking ref', async () => {
     await create(agent(), 'B');
     await clearLocalState(agentWc(), 'upstream');

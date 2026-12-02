@@ -21,7 +21,7 @@ const BUDGET = {
   new: 19,
   edit: 26,
   mv: 26,
-  claim: 54,
+  claim: 53,
   syncPush: 30,
   syncIdle: 22,
   verify: 15,

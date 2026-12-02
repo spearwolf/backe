@@ -155,10 +155,15 @@ async function countUnpushed(wc: string, remote: string, branch: string): Promis
   return Number(stdout.trim());
 }
 
-/** Zustand des Syncs der Arbeitskopie (`backe sync status`, Kopfzeile). */
+/**
+ * Zustand des Syncs der Arbeitskopie (`backe sync status`, Kopfzeile). Mit `line` nur, was die
+ * Kopfzeile zeigt: Ungepushtes zählt sie nur nach einem Fehler oder im Modus `manual`
+ * (`syncLineParts`), sonst bleibt `unpushed` 0.
+ */
 export async function syncStatus(
   ctx: ResolvedContext,
   deps: Pick<SyncDeps, 'lock'> = {},
+  opts: { line?: boolean } = {},
 ): Promise<SyncStatus> {
   const wc = ctx.backlog.workingCopy;
   if (wc === undefined) {
@@ -173,13 +178,18 @@ export async function syncStatus(
   }
   const config = await requireHeadConfig(wc);
   const remote = await syncRemote(wc, config.sync.remote);
+  const mode = effectiveMode(ctx, config);
+  const state = await readSyncState(wc);
+  const shown = opts.line !== true || mode === 'manual' || state.last_error != null;
   return {
     remote,
-    mode: effectiveMode(ctx, config),
+    mode,
     unpushed:
-      remote === undefined ? 0 : await countUnpushed(wc, config.sync.remote, config.sync.branch),
+      remote === undefined || !shown
+        ? 0
+        : await countUnpushed(wc, config.sync.remote, config.sync.branch),
     running: await lockHeld(await syncFile(wc, 'sync.lock'), deps.lock),
-    state: await readSyncState(wc),
+    state,
     conflicts: await listConflicts(wc),
   };
 }
