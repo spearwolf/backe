@@ -32,6 +32,7 @@ import {
 } from '../git/message.ts';
 import { assertOnBranch, dirtyPaths, headState, rollbackPaths } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
+import { gitTreeSource } from '../git/tree-source.ts';
 import {
   type ApplyContext,
   applyOperation,
@@ -70,6 +71,7 @@ import {
   type BacklogSnapshot,
   listComments,
   loadSnapshot,
+  loadSnapshotFrom,
   type StoredEntity,
 } from '../store/snapshot.ts';
 import { authorOf, isoNow } from './env.ts';
@@ -428,17 +430,18 @@ async function checkSigningKey(
 }
 
 /**
- * Liest `version` roh, bevor das Schema greift: ein neueres Format schreibt dieses backe nicht.
- * Ohne `rev` aus der Arbeitskopie, sonst aus `rev` — bei Hand-Edits aus HEAD, denn eine von Hand
- * geänderte Config ist selbst erst ein Teil des Writes.
+ * Liest `version` aus HEAD roh, bevor das Schema greift: ein neueres Format schreibt dieses backe
+ * nicht. Eine von Hand geänderte Config ist selbst erst ein Teil des Writes.
  */
-async function checkFormatVersion(wc: string, rev?: string): Promise<void> {
-  const spec = `${rev}:${BACKLOG_CONFIG}`;
-  const text =
-    rev === undefined
-      ? await readFile(join(wc, BACKLOG_CONFIG), 'utf8')
-      : (await readBlobs(wc, [spec])).get(spec)?.toString('utf8');
-  // Ohne Config in `rev` scheitert schon das Laden der Arbeitskopie.
+async function checkFormatVersion(wc: string): Promise<void> {
+  const head = await resolveCommit(wc, 'HEAD').catch((error: unknown) => {
+    if (error instanceof BackeError && error.code === 'not_found') return undefined;
+    throw error;
+  });
+  // Ohne Commit oder Config in HEAD scheitert schon `requireHeadConfig`.
+  if (head === undefined) return;
+  const spec = `${head}:${BACKLOG_CONFIG}`;
+  const text = (await readBlobs(wc, [spec])).get(spec)?.toString('utf8');
   if (text === undefined) return;
   const raw = readJsonc(text, BACKLOG_CONFIG);
   const version = (raw as { version?: unknown } | null)?.version;
@@ -910,12 +913,13 @@ async function settleWorkingCopy(
  * geklont; dann Lock, Journal-Recovery, Formatversion, Branch, Änderungen berechnen,
  * Schutz ungesicherter Änderungen, Dateien schreiben und signiert committen — bei Hand-Edits als
  * Kette, bei der HEAD einmal springt. Scheitert etwas nach dem Schreiben, kommt der Inhalt vor
- * dem Write zurück (Hand-Edits bleiben Hand-Edits). Geprüft wird gegen den Stand, gegen den
- * `verify` den Commit beurteilt (`writeCommitBasis`, einmal je Write): Solange ungültige Commits
- * offen sind, ist das der eingefrorene Stand — für Signier-Key, Policy (auch von Operationen) und
- * verseuchte Pfade. Sonst merkt sich der Write seinen Commit als `written` (`recordWritten`), wenn
- * `verify` ihn annimmt; der nächste Write prüft erst ab dort. Quarantäne-Writes (`manual` mit
- * `signers`) bringen ihren Stand selbst mit. SIGINT/SIGTERM im kritischen Abschnitt werden
+ * dem Write zurück (Hand-Edits bleiben Hand-Edits). Zustand, Config und Users kommen aus HEAD,
+ * nie aus ungesicherten Dateien der Arbeitskopie: Die gelten erst, wenn `backe commit` sie geprüft
+ * hat. Geprüft wird gegen den Stand, gegen den `verify` den Commit beurteilt (`writeCommitBasis`,
+ * einmal je Write): Solange ungültige Commits offen sind, ist das der eingefrorene Stand — für
+ * Signier-Key, Policy (auch von Operationen) und verseuchte Pfade. Sonst merkt sich der Write
+ * seinen Commit als `written` (`recordWritten`), wenn `verify` ihn annimmt; der nächste Write
+ * prüft erst ab dort. Quarantäne-Writes (`manual` mit `signers`) bringen ihren Stand selbst mit. SIGINT/SIGTERM im kritischen Abschnitt werden
  * aufgeschoben (`withDeferredSignals`) und, wenn dieser Write der äußerste Abschnitt ist, erst nach
  * Freigabe des Locks ausgelöst.
  */
@@ -932,11 +936,9 @@ export async function executeWrite(
 
   async function locked(): Promise<WriteResult> {
     await recoverJournal(wc);
-    await checkFormatVersion(wc, input.kind === 'edits' ? 'HEAD' : undefined);
-    const wcSnapshot = await loadSnapshot(wc);
-    // Hand-Edits gelten erst nach ihrer Prüfung; bis dahin regiert die Config aus HEAD.
-    const config =
-      input.kind === 'edits' ? ((await headConfig(wc)) ?? wcSnapshot.config) : wcSnapshot.config;
+    await checkFormatVersion(wc);
+    // Hand-Edits gelten erst nach ihrer Prüfung; bis dahin regieren Config und Users aus HEAD.
+    const config = await requireHeadConfig(wc);
     const head = await assertOnBranch(wc, config.sync.branch);
     const lfs = config.attachments.lfs;
     if (lfs) await setUpLfs(wc);
@@ -945,10 +947,11 @@ export async function executeWrite(
     }
     const edits =
       input.kind === 'edits'
-        ? await readHandEdits(wc, { ...wcSnapshot, config }, head, handle)
+        ? await readHandEdits(wc, { ...(await loadSnapshot(wc)), config }, head, handle)
         : undefined;
-    // Hand-Edits prüft backe gegen HEAD; die Arbeitskopie trägt ja gerade die Änderungen.
-    const snapshot = edits?.base ?? wcSnapshot;
+    // Der Stand von HEAD: bei Hand-Edits aus der Arbeitskopie zurückgerechnet, sonst im Prozess
+    // aus den Objekten gelesen (backe.md §2.26) — ungesicherte Dateien zählen so nie mit.
+    const snapshot = edits?.base ?? (await loadSnapshotFrom(await gitTreeSource(wc, head), wc));
     assertActorIsUser(snapshot, handle);
     const resolved: ResolvedInput | undefined =
       input.kind === 'derive' ? resolveDerived(await input.derive(snapshot, handle)) : input;
@@ -958,11 +961,12 @@ export async function executeWrite(
     const basis = quarantineSigners === undefined ? await writeCommitBasis(wc, head) : undefined;
     const frozen =
       basis?.frozen === undefined ? undefined : { ...basis.frozen, state: basis.state };
-    const signers =
-      quarantineSigners ??
-      frozen?.state.users ??
-      new Map([...snapshot.users].map(([h, u]) => [h, u.data]));
-    await checkSigningKey(ctx, key, handle, signers);
+    await checkSigningKey(
+      ctx,
+      key,
+      handle,
+      quarantineSigners ?? (basis as { state: State }).state.users,
+    );
 
     const empty: WriteResult = {
       commit: undefined,

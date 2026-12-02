@@ -1120,29 +1120,65 @@ describe('written', () => {
     expect((await writeCommitBasis(b.root)).frozen?.firstOpen).toBe(bad);
   });
 
-  test('a write that verify would reject does not become written', async () => {
-    const first = await freshWrite();
-    // Ein ungesicherter Hand-Edit trägt mallorys Key bei spw ein; der Commit trägt ihn nicht mit.
-    const path = userFile('spw');
+  /** Ein ungesicherter Hand-Edit an `users/<handle>.md`: `keys` neu gesetzt. */
+  async function editKeys(handle: Name, keys: (user: User) => string[]): Promise<string> {
+    const path = userFile(handle);
     const { data, body } = parseEntityFile(await readFile(join(b.root, path), 'utf8'), path);
     const user = data as User;
-    await writeFile(
-      join(b.root, path),
-      serializeEntityFile(
-        'user',
-        { ...user, keys: [...(user.keys ?? []), KEYS.mallory.line] },
-        body,
-      ),
-    );
+    const text = serializeEntityFile('user', { ...user, keys: keys(user) }, body);
+    await writeFile(join(b.root, path), text);
+    return text;
+  }
+
+  test('a key only in an uncommitted user file signs no write', async () => {
+    const first = await freshWrite();
+    // Der Hand-Edit trägt mallorys Key bei spw ein; `verify` beurteilt gegen HEAD, wo er fehlt.
+    const edited = await editKeys('spw', (u) => [...(u.keys ?? []), KEYS.mallory.line]);
     const asMallory = { ...ctx, user: { ...ctx.user, key: KEYS.mallory.priv } };
 
-    const { commit } = await executeWrite(asMallory, {
-      kind: 'op',
-      op: { op: 'issue.create', title: 'X' },
-    });
+    const err = await catchErrAsync(() =>
+      executeWrite(asMallory, { kind: 'op', op: { op: 'issue.create', title: 'X' } }),
+    );
 
+    expect(err.code).toBe('usage');
+    expect(await revParse(b.root, 'HEAD')).toBe(first.commit);
     expect(await readLocalState(b.root, 'written')).toBe(first.commit);
-    expect((await verifyRange(b.root)).invalid.map((f) => f.sha)).toEqual([commit]);
+    expect(await readFile(join(b.root, userFile('spw')), 'utf8')).toBe(edited);
+  });
+
+  test('a key removed only in the working copy still signs, and verify accepts the commit', async () => {
+    await freshWrite();
+    const edited = await editKeys('spw', () => []);
+
+    const w = await freshWrite();
+
+    expect((await verifyRange(b.root)).invalid).toEqual([]);
+    expect(await readLocalState(b.root, 'written')).toBe(w.commit);
+    expect(await readFile(join(b.root, userFile('spw')), 'utf8')).toBe(edited);
+  });
+
+  test('an uncommitted config grants and revokes no rights', async () => {
+    await addUser('bob');
+    const config = await readFile(join(b.root, BACKLOG_CONFIG), 'utf8');
+    // Von Hand wäre bob statt spw Admin; HEAD sagt das Gegenteil.
+    const edited = config.replace('"admins": [\n    "spw"\n  ]', '"admins": [\n    "bob"\n  ]');
+    expect(edited).not.toBe(config);
+    await writeFile(join(b.root, BACKLOG_CONFIG), edited);
+    const asBob = { ...ctx, user: { ...ctx.user, value: 'bob', key: KEYS.bob.priv } };
+    const before = await revParse(b.root, 'HEAD');
+
+    const err = await catchErrAsync(() =>
+      executeWrite(asBob, {
+        kind: 'op',
+        op: { op: 'user.add', handle: 'mallory', name: 'mallory', kind: 'human', keys: [] },
+      }),
+    );
+    expect(err).toMatchObject({ code: 'validation', details: { reason: 'policy' } });
+    expect(await revParse(b.root, 'HEAD')).toBe(before);
+
+    await addUser('mallory');
+    expect((await verifyRange(b.root)).invalid).toEqual([]);
+    expect(await readFile(join(b.root, BACKLOG_CONFIG), 'utf8')).toBe(edited);
   });
 
   test('builtSignature names the only user holding the key, else nobody', async () => {
