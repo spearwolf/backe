@@ -52,14 +52,17 @@ export function parseJsoncAs<T>(schema: z.ZodType<T>, text: string, file: string
   }
 }
 
-async function readUsers(wc: string, tree: string): Promise<Map<string, User>> {
-  const files = (await listTree(wc, tree)).filter(
+/** Die regulären User-Dateien eines Users-Baums. */
+async function userFiles(wc: string, tree: string) {
+  return (await listTree(wc, tree)).filter(
     (e) => REGULAR_FILE.test(e.mode) && classifyPath(`users/${e.name}`).kind === 'user',
   );
-  const blobs = await readBlobs(
-    wc,
-    files.map((e) => e.oid),
-  );
+}
+
+function parseUsers(
+  files: readonly { name: string; oid: string }[],
+  blobs: Map<string, Buffer | null>,
+): Map<string, User> {
   const users = new Map<string, User>();
   for (const { name, oid } of files) {
     const path = `users/${name}`;
@@ -74,32 +77,45 @@ async function readUsers(wc: string, tree: string): Promise<Map<string, User>> {
   return users;
 }
 
-/** Stände je Commit; Users-Bäume und Config-Blobs werden je Objekt-ID nur einmal gelesen. */
+/**
+ * Stände je Commit; Users-Bäume und Config-Blobs werden je Objekt-ID nur einmal gelesen, alle
+ * User-Dateien und Configs zusammen mit einem `cat-file`.
+ */
 export async function loadStates(wc: string, shas: readonly string[]): Promise<Map<string, State>> {
   const info = await objectInfo(
     wc,
     shas.flatMap((s) => [`${s}:users`, `${s}:${BACKLOG_CONFIG}`]),
   );
+  const usersTreeOf = (sha: string) => {
+    const users = info.get(`${sha}:users`);
+    return users?.type === 'tree' ? users.oid : 'none';
+  };
+  const configBlobOf = (sha: string) => {
+    const config = info.get(`${sha}:${BACKLOG_CONFIG}`);
+    return config?.type === 'blob' ? config.oid : 'none';
+  };
+  const trees = [...new Set(shas.map(usersTreeOf))].filter((t) => t !== 'none');
+  const configBlobs = [...new Set(shas.map(configBlobOf))].filter((b) => b !== 'none');
+  const files = new Map<string, Awaited<ReturnType<typeof userFiles>>>();
+  for (const tree of trees) files.set(tree, await userFiles(wc, tree));
+  const blobs = await readBlobs(wc, [
+    ...[...files.values()].flatMap((list) => list.map((e) => e.oid)),
+    ...configBlobs,
+  ]);
   const usersByTree = new Map<string, Map<string, User>>([['none', new Map()]]);
+  for (const [tree, list] of files) usersByTree.set(tree, parseUsers(list, blobs));
   const configs = new Map<string, BacklogConfig | string>([['none', m.configMissing]]);
+  for (const blob of configBlobs) {
+    const text = (blobs.get(blob) as Buffer).toString('utf8');
+    configs.set(blob, parseJsoncAs(BacklogConfigSchema, text, BACKLOG_CONFIG));
+  }
   const states = new Map<string, State>();
   for (const sha of shas) {
-    const users = info.get(`${sha}:users`);
-    const usersTree = users?.type === 'tree' ? users.oid : 'none';
-    if (!usersByTree.has(usersTree)) usersByTree.set(usersTree, await readUsers(wc, usersTree));
-    const config = info.get(`${sha}:${BACKLOG_CONFIG}`);
-    const configBlob = config?.type === 'blob' ? config.oid : 'none';
-    if (!configs.has(configBlob)) {
-      const text = (await readBlobs(wc, [configBlob])).get(configBlob) as Buffer;
-      configs.set(
-        configBlob,
-        parseJsoncAs(BacklogConfigSchema, text.toString('utf8'), BACKLOG_CONFIG),
-      );
-    }
+    const usersTree = usersTreeOf(sha);
     states.set(sha, {
       usersTree,
       users: usersByTree.get(usersTree) as Map<string, User>,
-      config: configs.get(configBlob) as BacklogConfig | string,
+      config: configs.get(configBlobOf(sha)) as BacklogConfig | string,
     });
   }
   return states;
