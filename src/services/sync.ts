@@ -17,6 +17,8 @@ import { countCommits, isAncestor, readBlobs, resolveCommit, treeChanges } from 
 import { clearLocalState, readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
 import { assertOnBranch, dirtyPaths } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
+import { openRepo } from '../git/store/profile.ts';
+import { isValidName, resolveRef } from '../git/store/refs.ts';
 import { exists } from '../store/files.ts';
 import { parseEntityFile } from '../store/frontmatter.ts';
 import { BACKLOG_CONFIG, userFile } from '../store/layout.ts';
@@ -434,7 +436,12 @@ async function pushSha(
     if (stderrMatches(err, /\[rejected\]|non-fast-forward|fetch first/)) return 'rejected';
     throw new BackeError('sync', m.pushFailed(remote, firstStderrLine(err)));
   }
-  await git(['update-ref', `refs/remotes/${remote}/${branch}`, sha], { cwd: wc });
+  // Bildet die Fetch-Refspec des Remotes den Branch ab, zieht `push` die Remote-Tracking-Ref
+  // schon selbst nach (backe.md §2.26); nur sonst setzt backe sie.
+  const tracking = `refs/remotes/${remote}/${branch}`;
+  const profile = openRepo(wc);
+  const tracked = profile && isValidName(tracking) ? resolveRef(profile, tracking) : undefined;
+  if (tracked !== sha) await git(['update-ref', tracking, sha], { cwd: wc });
   return 'pushed';
 }
 

@@ -123,6 +123,15 @@ test('a round pushes local commits when the remote did not move', async () => {
   expect(await revParse(agentWc(), 'refs/remotes/origin/main')).toBe(head);
 });
 
+test('without a fetch refspec backe moves the remote-tracking ref itself', async () => {
+  await git(['config', '--unset-all', 'remote.origin.fetch'], { cwd: agentWc() });
+  await create(agent(), 'B');
+  const head = await revParse(agentWc(), 'HEAD');
+
+  expect(await syncNow(agent(), deps())).toMatchObject({ pushed: head });
+  expect(await revParse(agentWc(), 'refs/remotes/origin/main')).toBe(head);
+});
+
 test('a round replays local commits onto a moved remote and pushes', async () => {
   const a = await create(spw(), 'A');
   await pushSpw();
