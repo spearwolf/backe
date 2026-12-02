@@ -11,7 +11,6 @@ import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import type { UserConfig } from '../core/schemas.ts';
-import { git } from '../git/exec.ts';
 import { readLocalState, stateDir } from '../git/local-state.ts';
 import { headState } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
@@ -19,6 +18,7 @@ import { exists } from '../store/files.ts';
 import { hasLfsRule, projectFile } from '../store/layout.ts';
 import { type BacklogSnapshot, loadSnapshot } from '../store/snapshot.ts';
 import { m } from './doctor.messages.ts';
+import { hasLfsFilter } from './lfs.ts';
 import { activeFingerprints } from './verify-state.ts';
 
 export type DoctorCheck = {
@@ -269,16 +269,13 @@ async function checkLfsRule(snapshot: BacklogSnapshot, root: string): Promise<Do
   if (!hasLfsRule(snapshot.attributes)) {
     return check('lfs-rule', 'warn', m.lfsRuleMissing, m.lfsRuleMissingHint);
   }
-  let filter: Awaited<ReturnType<typeof git>>;
+  let filter: boolean;
   try {
-    filter = await git(['config', '--local', '--get', 'filter.lfs.process'], {
-      cwd: root,
-      okExitCodes: [1],
-    });
+    filter = await hasLfsFilter(root);
   } catch (error) {
     return check('lfs-rule', 'warn', message(error));
   }
-  return filter.exitCode === 0
+  return filter
     ? check('lfs-rule', 'ok', m.lfsRuleOk)
     : check('lfs-rule', 'warn', m.lfsFilterMissing, m.lfsFilterMissingHint);
 }
