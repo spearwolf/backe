@@ -69,7 +69,8 @@ describe('commitPaths', () => {
     const tree = await revParse(wc, `${sha}^{tree}`);
     const other = await realpath(await tempDir());
     expect(await treeOf(other, sha)).toBe(tree);
-    expect(await treeOf(other, input.parent).catch(() => 'git')).toBe('git');
+    // Was dieser Prozess nie gelesen hat, fragt git, und das scheitert hier.
+    expect(await treeOf(other, 'f'.repeat(40)).catch(() => 'git')).toBe('git');
   });
 
   test('a root commit without parent', async () => {

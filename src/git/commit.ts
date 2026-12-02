@@ -5,7 +5,7 @@ import { BackeError } from '../core/errors.ts';
 import { m } from './commit.messages.ts';
 import { m as changesMessages } from './commit-changes.messages.ts';
 import { type GitEnv, git, transportEnv } from './exec.ts';
-import { cached, remember } from './history.ts';
+import { cached, objectInfo, remember } from './history.ts';
 import { stateDir } from './local-state.ts';
 
 export type CommitInput = {
@@ -45,6 +45,11 @@ const treeKey = (commit: string) => `committree\0${commit}`;
 export async function treeOf(wc: string, parent: string | undefined): Promise<string> {
   const known = parent === undefined ? undefined : cached<string>(treeKey(parent));
   if (known !== undefined) return known;
+  if (parent !== undefined) {
+    // `<commit>:` ist sein Baum; mit Store ohne Prozess. Fehlt er, meldet `rev-parse` den Fehler.
+    const tree = (await objectInfo(wc, [`${parent}:`])).get(`${parent}:`);
+    if (tree?.type === 'tree') return tree.oid;
+  }
   const { stdout } =
     parent === undefined
       ? await git(['hash-object', '-t', 'tree', '--stdin'], { cwd: wc })

@@ -23,7 +23,7 @@ import {
 } from '../core/schemas.ts';
 import { commitPaths } from '../git/commit.ts';
 import { git } from '../git/exec.ts';
-import { listFiles, objectInfo, readBlobs, removedHandles } from '../git/history.ts';
+import { listFiles, objectInfo, readBlobs, removedHandles, resolveCommit } from '../git/history.ts';
 import { readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
 import {
   formatCommitMessage,
@@ -858,10 +858,17 @@ async function markRenormalization(
   }
 }
 
-/** Die Backlog-Config in `HEAD`; `undefined` ohne Commit oder Datei. */
-/** Die Backlog-Config im `HEAD` von `wc`; ohne eine `undefined`. */
+/**
+ * Die Backlog-Config im `HEAD` von `wc`; ohne Commit oder Datei `undefined`. HEAD wird zuerst zur
+ * ID, damit der Store die Datei liest (backe.md §2.26).
+ */
 export async function headConfig(wc: string): Promise<BacklogConfig | undefined> {
-  const spec = `HEAD:${BACKLOG_CONFIG}`;
+  const head = await resolveCommit(wc, 'HEAD').catch((error: unknown) => {
+    if (error instanceof BackeError && error.code === 'not_found') return undefined;
+    throw error;
+  });
+  if (head === undefined) return undefined;
+  const spec = `${head}:${BACKLOG_CONFIG}`;
   const blob = (await readBlobs(wc, [spec])).get(spec);
   return blob == null
     ? undefined
