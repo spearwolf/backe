@@ -35,7 +35,7 @@ import {
   writeConflicts,
   writeSyncState,
 } from './sync-state.ts';
-import { builtCommitReasons, verifyRange, writeCommitBasis } from './verify.ts';
+import { builtCommitReasons, fromClean, verifyRange, writeCommitBasis } from './verify.ts';
 import { activeFingerprints } from './verify-state.ts';
 import { descentBase, ensureWorkingCopy, judgeReportOnce } from './working-copy.ts';
 import { headConfig, recoverJournal, requireHeadConfig } from './write.ts';
@@ -132,12 +132,13 @@ async function fetchTip(
 }
 
 /** Bestandene Prüfung ohne ungültigen Commit: aufzuzeichnen, sobald HEAD `tip` enthält. */
-type Passed = { tip: string; since: string | undefined };
+type Passed = { tip: string };
 
 /**
  * Prüft Eingehendes bis `tip` (backe.md §2.13), ohne aufzuzeichnen: Abstammung von `descent`
  * (`descentBase` vor dem Fetch: `upstream`, sonst wie beim Clone; ohne beides genügt der Anker),
- * dann die Commits — ab `clean`, wenn das ein Vorfahre von `tip` ist, sonst ab dem Anker.
+ * dann die Commits ab dem geprüften Stand wie beim Schreibpfad (`fromClean`: `clean` oder die
+ * Kette von `written`, sonst der Anker) — eben gepushte eigene Commits nicht noch einmal.
  * Ungültige Commits beurteilt der Modus (`judgeReportOnce`): Im Modus `warn` warnt er nur zu
  * Commits, die nicht in `warned` stehen, und `warned` im Ergebnis ist das neue Gedächtnis. Nur ohne
  * ungültige Commits gibt es `passed`.
@@ -149,18 +150,12 @@ async function verifyIncoming(
   warned: ReadonlySet<string>,
 ): Promise<{ notices: string[]; warned: string[]; passed?: Passed }> {
   const ancestor = descent ?? (await readLocalState(wc, 'anchor'));
-  const clean = await readLocalState(wc, 'clean');
-  const since =
-    clean !== undefined && (await isAncestor(wc, clean, tip).catch(() => false))
-      ? clean
-      : undefined;
   const report = await verifyRange(wc, {
-    to: tip,
+    ...(await fromClean(wc, tip)),
     ...(ancestor === undefined ? {} : { ancestor }),
-    ...(since === undefined ? {} : { since }),
   });
   const judged = await judgeReportOnce(wc, report, tip, warned);
-  return report.invalid.length === 0 ? { ...judged, passed: { tip, since } } : judged;
+  return report.invalid.length === 0 ? { ...judged, passed: { tip } } : judged;
 }
 
 /** Die schon gemeldeten ungültigen Commits (`warned` in `.git/backe`). */
@@ -176,16 +171,13 @@ async function writeWarned(wc: string, warned: ReadonlySet<string>): Promise<voi
 
 /**
  * Zeichnet den geprüften Stand auf, wenn `head` (HEAD nach dem lokalen Abschnitt) ihn enthält:
- * `verified` = `tip`, und `clean` = `tip`, wenn der Gang bei `clean` begann (oder beim Anker) —
- * wie `verifyRange` mit `record`.
+ * `verified` und `clean` = `tip`. Der Gang begann bei einem nie eingefrorenen Stand (`fromClean`)
+ * oder beim Anker und fand keinen ungültigen Commit, also ist auch `tip` nie eingefroren.
  */
 async function recordPassed(wc: string, passed: Passed, head: string): Promise<void> {
   if (!(await isAncestor(wc, passed.tip, head))) return;
   await writeLocalState(wc, 'verified', passed.tip);
-  const clean = await readLocalState(wc, 'clean');
-  if (passed.since === undefined || passed.since === clean) {
-    await writeLocalState(wc, 'clean', passed.tip);
-  }
+  await writeLocalState(wc, 'clean', passed.tip);
 }
 
 /** Commit-Autor aus `users/<handle>.md` in `rev`; ohne lesbaren Namen der Handle. */

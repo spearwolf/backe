@@ -22,9 +22,9 @@ const BUDGET = {
   new: 5,
   edit: 5,
   mv: 5,
-  claim: 10,
-  syncPush: 4,
-  syncIdle: 3,
+  claim: 9,
+  syncPush: 3,
+  syncIdle: 2,
   verify: 2,
 };
 
@@ -73,7 +73,7 @@ test('each command stays within its process budget', async () => {
   await run(['config', 'set', 'backlogs.acme.sync.mode', 'manual']);
   await run(['new', '-t', 'Zu pushen']);
   await within('syncPush', ['sync']);
-  // Nichts Neues auf dem Remote; die Runde prüft nur den eben gepushten Stand.
+  // Nichts Neues auf dem Remote; den eben gepushten Stand kennt die Kette von `written`.
   await within('syncIdle', ['sync']);
   await within('verify', ['verify']);
 });

@@ -494,11 +494,12 @@ export async function nextCommitBasis(wc: string): Promise<{
  * fehlender Anker bleibt ein Fehler.
  *
  * Der Gang beginnt beim jüngeren von `clean` und `written`, der ein Vorfahre von HEAD ist, sonst
- * beim Anker (`fromClean`). `clean` schreiben nur `initBacklog` (der Init-Commit) und `verifyRange`
- * beim Aufzeichnen ohne ungültigen Commit, nach einem Gang vom Anker oder von `clean` aus. Ohne
- * ungedeckten ungültigen Commit hat die maßgebliche Quarantäne alle offenen gedeckt und den Stand
- * aufgetaut — eingefroren ist er bei `clean` also nie, und ein Gang ab dort findet dieselben
- * offenen Commits wie der volle. Dasselbe gilt für `written` (`recordWritten`). `verified` taugt
+ * beim Anker (`fromClean`). `clean` schreiben nur `initBacklog` (der Init-Commit), `verifyRange`
+ * beim Aufzeichnen und die Eingangsprüfung des Sync ohne ungültigen Commit, nach einem Gang vom
+ * Anker, von `clean` oder (nur der Sync) von `written` aus. Ohne ungedeckten ungültigen Commit hat
+ * die maßgebliche Quarantäne alle offenen gedeckt und den Stand aufgetaut — eingefroren ist er bei
+ * `clean` also nie, und ein Gang ab dort findet dieselben offenen Commits wie der volle. Dasselbe
+ * gilt für `written` (`recordWritten`). `verified` taugt
  * dafür nicht: Ein Clone belegt es ungeprüft mit seiner Abstammungsbasis vor, und im Modus
  * `warn`/`off` bleibt diese stehen, auch wenn der Stand dort eingefroren ist.
  */
@@ -512,15 +513,21 @@ export async function writeCommitBasis(
 
 /**
  * Bereich bis `to` ab dem jüngeren von `clean` und `written`, der ein Vorfahre von `to` ist, sonst
- * ab dem Anker. Beide sind nie eingefroren; `written` liegt meist auf ungepushten Commits, die
- * einem Remote-Stand fehlen, `clean` auf dem zuletzt geprüften Remote-Stand.
+ * ab dem Anker. Beide sind nie eingefroren, ebenso jeder Commit der Kette von `written`
+ * (`readWritten`): Liegt `to` selbst auf ihr, ist der Bereich leer. `written` liegt meist auf
+ * ungepushten oder eben gepushten eigenen Commits, `clean` auf dem zuletzt geprüften Remote-Stand.
+ * Unter den Commits danach findet ein Gang ab dort dieselben ungültigen wie einer ab dem Anker.
  */
-async function fromClean(wc: string, to: string): Promise<VerifyOptions> {
+export async function fromClean(wc: string, to: string): Promise<VerifyOptions> {
+  const has = (a: string, b: string) => isAncestor(wc, a, b).catch(() => false);
+  const written = await readWritten(wc);
+  if (written !== undefined && (await has(written.from, to)) && (await has(to, written.head))) {
+    return { since: to, to };
+  }
   let since: string | undefined;
-  for (const name of ['clean', 'written'] as const) {
-    const sha = (await readLocalState(wc, name))?.split(' ')[0];
-    if (sha === undefined || !(await isAncestor(wc, sha, to).catch(() => false))) continue;
-    if (since === undefined || (await isAncestor(wc, since, sha))) since = sha;
+  for (const sha of [await readLocalState(wc, 'clean'), written?.head]) {
+    if (sha === undefined || !(await has(sha, to))) continue;
+    if (since === undefined || (await has(since, sha))) since = sha;
   }
   return since === undefined ? { to } : { since, to };
 }

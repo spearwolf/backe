@@ -26,6 +26,7 @@ import { listIssueIds } from '../store/snapshot.ts';
 import { localCommits, readUnits } from './replay.ts';
 import {
   assertVerified,
+  fromClean,
   nextCommitBasis,
   readWritten,
   trustedVerifyMode,
@@ -1284,13 +1285,21 @@ describe('written', () => {
     expect(await freshLocal(base)).toEqual({ foreign: [], checks: [[first.commit, hand]] });
   });
 
-  type Step = 'write' | 'edit' | 'signed' | 'unsigned' | 'forged' | 'quarantine';
+  type Step = 'write' | 'edit' | 'signed' | 'unsigned' | 'forged' | 'quarantine' | 'verify';
 
   test('a walk from written judges like a walk from the anchor', async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.array(
-          fc.constantFrom<Step>('write', 'edit', 'signed', 'unsigned', 'forged', 'quarantine'),
+          fc.constantFrom<Step>(
+            'write',
+            'edit',
+            'signed',
+            'unsigned',
+            'forged',
+            'quarantine',
+            'verify',
+          ),
           { minLength: 1, maxLength: 6 },
         ),
         async (steps) => {
@@ -1327,7 +1336,23 @@ describe('written', () => {
             } else if (step === 'quarantine' && bad.length > 0) {
               const entries = bad.map((sha) => ({ sha, decision: 'accepted', reason: 'ok' }));
               await signed('spw', { [QUARANTINE]: `${JSON.stringify({ entries })}\n` });
+            } else if (step === 'verify') {
+              await verifyRange(b.root, { record: true });
             }
+          }
+          // Die Eingangsprüfung des Sync ab dem geprüften Stand urteilt über jeden Remote-Stand wie
+          // ein Gang ab dem Anker. Die Quarantänen hier nehmen nur Einträge hinzu, also bleibt auch
+          // vor dem Beginn kein ungültiger Commit ungedeckt.
+          const root = (await readLocalState(b.root, 'anchor')) as string;
+          for (const to of (await git(['rev-list', 'HEAD'], { cwd: b.root })).stdout.split(/\s+/)) {
+            if (to === '') continue;
+            const from = await verifyRange(b.root, {
+              ...(await fromClean(b.root, to)),
+              ancestor: root,
+            });
+            expect(from.invalid).toEqual(
+              (await verifyRange(b.root, { to, ancestor: root })).invalid,
+            );
           }
           // Mit `written` nimmt der Sync genau die lokalen Commits an, die er ohne es annähme.
           const range = { base: undefined, head: await revParse(b.root, 'HEAD') };
@@ -1339,7 +1364,7 @@ describe('written', () => {
           if (state !== undefined) await writeLocalState(b.root, 'written', state);
           const written = (await readWritten(b.root))?.head;
           if (written === undefined) return;
-          expect((await verifyRange(b.root, { to: written })).invalid).toEqual([]);
+          expect((await verifyRange(b.root, { to: written, ancestor: root })).invalid).toEqual([]);
           const full = await verifyRange(b.root);
           const fromWritten = await verifyRange(b.root, { since: written });
           const after = new Set(

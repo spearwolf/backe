@@ -27,6 +27,7 @@ import { type BackeError, EXIT_CODES } from '../core/errors.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import { BacklogConfigSchema } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
+import { clearGitCache } from '../git/history.ts';
 import { clearLocalState, readLocalState, stateDir } from '../git/local-state.ts';
 import type { Operation } from '../ops/operation.ts';
 import { exists } from '../store/files.ts';
@@ -38,6 +39,11 @@ import { listConflicts, readSyncState, syncFile } from './sync-state.ts';
 import { removeUser, revokeKey } from './users.ts';
 import { verifyRange } from './verify.ts';
 import { executeWrite } from './write.ts';
+
+vi.mock('../git/exec.ts', async (orig) => {
+  const actual = await orig<typeof import('../git/exec.ts')>();
+  return { ...actual, git: vi.fn(actual.git) };
+});
 
 let t: Awaited<ReturnType<typeof twoClones>>;
 let sleeps: number[];
@@ -978,6 +984,115 @@ test('effectiveMode prefers the user config', async () => {
     },
   };
   expect(effectiveMode(ctx, config)).toBe('manual');
+});
+
+describe('the incoming check after an own push', () => {
+  /**
+   * Die Commits je Signaturprüfung über git, die eine Runde des Agents startet, wie in einem
+   * frischen Prozess; scheitert die Runde, steht ihr Fehler daneben.
+   */
+  async function checkedRound(): Promise<{ checks: string[][]; error?: BackeError }> {
+    clearGitCache();
+    const calls = vi.mocked(git).mock.calls;
+    const before = calls.length;
+    const error = await syncNow(agent(), deps()).then(
+      () => undefined,
+      (err: BackeError) => err,
+    );
+    const checks = calls
+      .slice(before)
+      .filter(([args]) => args.includes('log') && args.includes('--stdin'))
+      .map(([, opts]) =>
+        String(opts?.input ?? '')
+          .trim()
+          .split('\n'),
+      );
+    return error === undefined ? { checks } : { checks, error };
+  }
+
+  /** Der Agent schreibt zwei Issues und pusht sie; danach liegt sein `written` auf dem Remote. */
+  async function pushOwn(): Promise<string> {
+    await create(agent(), 'B1');
+    await create(agent(), 'B2');
+    await syncNow(agent(), deps());
+    return revParse(agentWc(), 'HEAD');
+  }
+
+  test('a round after the own push checks no signature with git and records the state', async () => {
+    const head = await pushOwn();
+
+    expect(await checkedRound()).toEqual({ checks: [] });
+    for (const name of ['upstream', 'verified', 'clean'] as const) {
+      expect(await readLocalState(agentWc(), name)).toBe(head);
+    }
+  });
+
+  test('a round after a pushed part of the written chain checks no signature with git', async () => {
+    await pushOwn();
+    await create(agent(), 'B3');
+    const head = await revParse(agentWc(), 'HEAD');
+
+    expect(await checkedRound()).toEqual({ checks: [] });
+    expect(await remoteHead()).toBe(head);
+    expect(await readLocalState(agentWc(), 'clean')).not.toBe(head);
+    expect(await checkedRound()).toEqual({ checks: [] });
+    expect(await readLocalState(agentWc(), 'clean')).toBe(head);
+  });
+
+  test('a foreign valid commit after the own push is the only one checked', async () => {
+    await pushOwn();
+    await syncNow(spw(), deps());
+    await create(spw(), 'C');
+    await pushSpw();
+    const foreign = await revParse(t.spw.root, 'HEAD');
+
+    expect(await checkedRound()).toEqual({ checks: [[foreign]] });
+    expect(await readLocalState(agentWc(), 'clean')).toBe(foreign);
+  });
+
+  test('a foreign invalid commit after the own push stops the round', async () => {
+    const head = await pushOwn();
+    await syncNow(spw(), deps());
+    // Signiert mit einem Key, der zu keinem User gehört: Nur die Prüfung über git erkennt das.
+    const bad = await rawCommit(t.spw.root, {
+      files: { 'notes.md': 'x\n' },
+      key: await testKey('mallory'),
+      actor: 'spw',
+      op: 'manual',
+    });
+    await pushSpw();
+    const clean = await readLocalState(agentWc(), 'clean');
+
+    const { checks, error } = await checkedRound();
+
+    // Danach liest der Modus den Stand vor dem ungültigen Commit, mit einem Gang ab dem Anker.
+    expect(checks[0]).toEqual([bad]);
+    expect(error?.code).toBe('verify');
+    expect(await revParse(agentWc(), 'HEAD')).toBe(head);
+    expect(await readLocalState(agentWc(), 'clean')).toBe(clean);
+  });
+
+  test('a remote reset onto an older commit of the own chain is refused', async () => {
+    const head = await pushOwn();
+    await git(['push', '-q', '-f', 'origin', `${head}~1:refs/heads/main`], { cwd: agentWc() });
+
+    const { checks, error } = await checkedRound();
+
+    expect(checks).toEqual([]);
+    expect(error?.code).toBe('verify');
+    expect(await revParse(agentWc(), 'HEAD')).toBe(head);
+  });
+
+  test('replayed commits are no longer in the chain and are checked once by git', async () => {
+    await create(spw(), 'A');
+    await pushSpw();
+    await create(agent(), 'B');
+    await syncNow(agent(), deps());
+    const head = await revParse(agentWc(), 'HEAD');
+
+    expect(await checkedRound()).toEqual({ checks: [[head]] });
+    expect(await checkedRound()).toEqual({ checks: [] });
+  });
 });
 
 test('a round with nothing to do changes nothing', async () => {
