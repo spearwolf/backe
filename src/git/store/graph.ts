@@ -21,17 +21,26 @@ async function need(repo: Repo, oid: string, type: GitObject['type']): Promise<G
   return obj;
 }
 
-/** Baum hinter einem Baum, Commit oder Tag (`<id>^{tree}`); fehlt er → `undefined`. */
-async function treeOf(repo: Repo, oid: string): Promise<string | undefined> {
+/**
+ * Commit oder Baum hinter `oid`, Tags geschält (`<id>^{commit}`, `<id>^{tree}`); ein Commit hat
+ * seinen Baum. Fehlt es oder passt der Typ nicht → `undefined`.
+ */
+export async function peel(
+  repo: Repo,
+  oid: string,
+  type: 'commit' | 'tree',
+): Promise<string | undefined> {
   for (let id: string | undefined = oid; id !== undefined; ) {
     const obj = await repo.read(id);
-    if (obj?.type === 'tree') return id;
+    if (obj?.type === type) return id;
     if (obj?.type === 'commit') return parseCommit(obj.content, repo.format).tree;
     if (obj?.type !== 'tag') return undefined;
     id = /^object ([0-9a-f]+)\n/.exec(obj.content.toString('latin1'))?.[1];
   }
   return undefined;
 }
+
+const treeOf = (repo: Repo, oid: string) => peel(repo, oid, 'tree');
 
 /** Wie git (`canon_mode`): Bäume, Symlinks und Submodule ohne Rechte, Dateien 644 oder 755. */
 function canonical(mode: string): string {

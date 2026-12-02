@@ -603,6 +603,12 @@ export async function resolveCommit(wc: string, rev: string): Promise<string> {
 }
 
 async function readCommit(wc: string, rev: string): Promise<string> {
+  const repo = storeFor(wc, rev);
+  if (repo !== undefined) {
+    const sha = await graph.peel(repo, rev, 'commit');
+    if (sha === undefined) throw new BackeError('not_found', m.revisionNotFound(rev));
+    return sha;
+  }
   const { stdout } = await git(
     ['rev-parse', '-q', '--verify', '--end-of-options', `${rev}^{commit}`],
     { cwd: wc, env: ENV, okExitCodes: [1, 128] },

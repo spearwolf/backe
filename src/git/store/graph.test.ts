@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import fc from 'fast-check';
 import { tempDir } from '../../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../../test/helpers/catch.ts';
+import type { BackeError } from '../../core/errors.ts';
 import { git } from '../exec.ts';
 import {
   clearGitCache,
@@ -20,6 +21,7 @@ import {
   objectInfo,
   prefetchTreeChanges,
   readBlobs,
+  resolveCommit,
   rootCommits,
   treeChanges,
 } from '../history.ts';
@@ -87,6 +89,9 @@ function stream(history: Node[], format: ObjectFormat): string {
     }
     lines.push('');
   }
+  // Ein annotierter Tag auf den letzten Commit: Store und CLI schälen ihn gleich.
+  lines.push('tag t', `from :${history.length}`, 'tagger T <t@example.org> 1700000000 +0000');
+  data('t\n');
   return `${lines.join('\n')}\n`;
 }
 
@@ -109,19 +114,31 @@ async function importRepo(history: Node[], format: ObjectFormat, refFormat: stri
   return clone;
 }
 
+/** IDs der Commits `c<i>`, zuletzt die des Tags. */
 async function oids(dir: string, count: number): Promise<string[]> {
-  const refs = Array.from({ length: count }, (_, i) => `refs/heads/c${i}`);
+  const refs = [...Array.from({ length: count }, (_, i) => `refs/heads/c${i}`), 'refs/tags/t'];
   const { stdout } = await git(['rev-parse', ...refs], { cwd: dir });
   return stdout.trim().split('\n');
 }
 
 /** Was `history.ts` über `pairs` antwortet; gleiche Antworten heißen gleiches Verhalten. */
-async function answers(wc: string, ids: string[], pairs: [number, number][]) {
-  const out: unknown[] = [];
+async function answers(wc: string, all: string[], pairs: [number, number][]) {
+  // Tags reicht kein Aufrufer an Abstammung und Commit-Listen weiter; nur Lesen schält sie.
+  const tag = all.at(-1) as string;
+  const ids = all.slice(0, -1);
+  const out: unknown[] = [
+    await resolveCommit(wc, tag),
+    await listTree(wc, tag),
+    await listFiles(wc, tag),
+    await objectInfo(wc, [tag, `${tag}:a`, `${tag}:`]),
+  ];
   for (const [i, j] of pairs) {
     const [x = '', y = ''] = [ids[i % ids.length], ids[j % ids.length]];
     const specs = [`${y}:`, `${y}:nope`, ...PATHS.map((p) => `${y}:${p}`), x];
+    const tree = (await objectInfo(wc, [`${y}:`])).get(`${y}:`)?.oid as string;
     out.push(
+      await resolveCommit(wc, y),
+      await resolveCommit(wc, tree).catch((error: BackeError) => error.code),
       await listCommits(wc, { from: x, to: y }),
       await listCommits(wc, { from: undefined, to: y }),
       await isAncestor(wc, x, y),
