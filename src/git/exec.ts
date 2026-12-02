@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { BackeError } from '../core/errors.ts';
 import { m } from './exec.messages.ts';
@@ -175,7 +176,20 @@ function decoded(r: GitBytesResult): GitResult {
   return { stdout: r.stdout.toString('utf8'), stderr: r.stderr, exitCode: r.exitCode };
 }
 
+/**
+ * Mit `BACKE_TRACE_SPAWN=<datei>` hängt jeder gestartete Prozess eine Zeile
+ * `<bin>\t<unterbefehl>\t<cwd>` an; die Budget-Tests zählen sie (backe.md §2.26). Synchron, damit
+ * keine Zeile fehlt, wenn der Prozess gleich danach endet.
+ */
+function trace(bin: Bin, args: readonly string[], cwd: string): void {
+  const file = process.env.BACKE_TRACE_SPAWN;
+  if (file === undefined || file === '') return;
+  const sub = bin === 'git' ? subcommand(args).slice('git '.length) : (args[0] ?? '');
+  appendFileSync(file, `${bin}\t${sub}\t${cwd}\n`);
+}
+
 function run(bin: Bin, args: readonly string[], opts: GitOptions): Promise<GitBytesResult> {
+  trace(bin, args, opts.cwd);
   const inherited: Record<string, string | undefined> = { ...process.env };
   for (const name of REPO_LOCAL_ENV) delete inherited[name];
   // Ohne optionale Locks frischt ein lesendes `status` den Index nicht auf und kollidiert so nicht
