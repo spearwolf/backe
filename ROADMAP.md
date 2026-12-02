@@ -8,15 +8,6 @@ sonst.
 
 ## Geplant
 
-### Git-Store (BK)
-
-Git-Zugriff im eigenen Prozess mit Prozessbudgets nach BK §2.26, ADR-009.
-
-- [x] Zählung und Budget-Tests, Zustand je Befehl einmal auflösen — BK §2.26 Stufe 1
-- [x] Refs und HEAD im Prozess — BK §2.26 Stufe 2
-- [x] Objekte lesen, Abstammung, Commit-Liste, Baum-Diff im Prozess — BK §2.26 Stufe 3
-- [ ] Bäume und Commits im Prozess bauen — BK §2.26 Stufe 4
-
 ### Backstube (BS)
 
 Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
@@ -45,7 +36,8 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------- |
 | Custom Git-Merge-Driver für Issue-Dateien                   | mehr als ein Replay-Konflikt pro 100 Sync-Runden im Realbetrieb                                         | BK §4.2       |
 | Volltext-Index                                              | `issue list -q` über 1 s bei 10⁴ Issues                                                                 | BK §4.2       |
-| Graph-Patch und Statusabfrage beschleunigen                 | messbar langsam bei 10⁴ Issues                                                                          | BK §4.2       |
+| Graph-Patch beschleunigen                                   | messbar langsam bei 10⁴ Issues                                                                          | BK §4.2       |
+| Index der Arbeitskopie im Prozess                           | Loop-Tests überschreiten auf den macOS-Runnern ihr Zeitbudget                                           | BK §4.2       |
 | `issue.link` zeichnet den Repo-Namen auf                    | Replay-Konflikte im Realbetrieb zeigen die Abweichung                                                   | BK §4.2       |
 | Serverseitiges Paging und Filtern in der UI                 | Ziel für `GET /state` aus UI §2.17 gerissen                                                             | UI §3.4, §4.3 |
 | `SharedWorker` für eine Event-Verbindung aller Browser-Tabs | Grenze von sechs Verbindungen je Origin stört im Betrieb                                                | UI §3.1, §4.3 |

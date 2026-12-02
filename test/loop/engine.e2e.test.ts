@@ -1447,7 +1447,7 @@ describe('workflow superpowers', () => {
     expect(closed).not.toHaveProperty(['backstube.status']);
     await expectCloseComment(id, parts);
     expect(journal(engine).map((e) => e.action)).not.toContain('close_issue');
-    // Prozessbudget nach backe.md §2.26: der gemessene Ist-Wert; er darf nur fallen.
+    // Prozessbudget nach backe.md §2.26; es darf nur fallen.
     expect(await spawns()).toBeLessThanOrEqual(770);
   });
 

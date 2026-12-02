@@ -1,6 +1,6 @@
 # backe — Git-basiertes Backlog für Menschen und Agents
 
-> **Status: in Umsetzung.** Verbindlicher Spec; gebaut ist alles außer dem Git-Zugriff im eigenen Prozess samt Prozessbudgets (§2.26), dort läuft der Zugriff auf Backlog-Repos noch über die git-CLI. Veröffentlicht auf npm als `@spearwolf/backe`. Keine offenen Entscheidungen; späterer Ausbau und bekannte Grenzen in §4.2.
+> **Status: gebaut.** Verbindlicher Spec, beschreibt den gebauten Stand; veröffentlicht auf npm als `@spearwolf/backe`. Keine offenen Entscheidungen; späterer Ausbau und bekannte Grenzen in §4.2.
 > Bezug: —
 
 ## 0. Problem & Abgrenzung
@@ -497,7 +497,7 @@ Jede schreibende Operation:
 1. holt den Arbeitskopie-Lock `.git/backe/write.lock` (exklusiv angelegte Datei mit PID, Zeitstempel und Hostname). Übernommen wird nur ein Lock desselben Hosts, dessen Prozess tot ist oder der vor dem letzten Boot entstand; ein Lock eines anderen Hosts bleibt gehalten. Er serialisiert mehrere Prozesse derselben Identität — CLI-Aufrufe, MCP-Server, Hintergrund-Sync.
 2. prüft, dass der Sync-Branch ausgecheckt ist (kein detached HEAD, kein laufender Rebase) — sonst Abbruch mit Hinweis.
 3. lädt den Zustand, prüft Vorbedingungen, schreibt die Dateien kanonisch. Ungesicherte Hand-Edits an einem Pfad, den die Operation berührt, ergeben Exit-Code 4, statt mitcommittet zu werden. Der Signier-Key muss ein aktiver Key des Schreibenden sein (sonst Exit-Code 2).
-4. committet genau die betroffenen Pfade, signiert (§2.13): über einen temporären Index, `commit-tree -S` und `update-ref` mit Vorwert. Ignore-Regeln blockieren keinen Write, vom User vorgemerkte Änderungen anderer Pfade bleiben im Index unberührt. Commit-Hooks laufen nicht; `update-ref` ruft nur den `reference-transaction`-Hook, den eine verwaltete Arbeitskopie nicht hat — `backe` greift dort nicht ein. Autor ist `name` des Users mit der E-Mail `<handle>@backe.invalid`.
+4. committet genau die betroffenen Pfade, signiert (§2.13): baut Baum und Commit im eigenen Prozess, signiert mit `ssh-keygen -Y sign` und setzt den Branch per `update-ref` mit Vorwert; danach gleicht `reset` den Index für diese Pfade an. Wo git anders bauen könnte, entsteht der Commit über einen temporären Index und `commit-tree -S` (§2.26). Ignore-Regeln blockieren keinen Write, vom User vorgemerkte Änderungen anderer Pfade bleiben im Index unberührt. Commit-Hooks laufen nicht; `update-ref` ruft nur den `reference-transaction`-Hook, den eine verwaltete Arbeitskopie nicht hat — `backe` greift dort nicht ein. Autor ist `name` des Users mit der E-Mail `<handle>@backe.invalid`.
 5. gibt den Lock frei.
 6. bei `sync.mode: auto` und vorhandenem Git-Remote: startet den Hintergrund-Sync (§2.16.2) und kehrt sofort zurück.
 
@@ -867,31 +867,27 @@ Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Mensche
 
 ### 2.26 Git-Zugriff und Prozessbudgets
 
-**Schnitt.** Backlog-Repos liest `backe` im eigenen Prozess: Refs (lose und `packed-refs`), Objekte (lose, in Packs mit Deltas, über Alternates), daraus Abstammung, Commit-Listen und Baum-Diffs; Bäume und Commits baut es selbst. Über die git-CLI laufen Fetch und Push, das Signieren mit `ssh-keygen -Y sign`, die Signaturprüfung (§2.13), Ref-Updates mit Vorwert und Reflog, der Index der Arbeitskopie, LFS und alles an Code-Repos (`backstube.md`). Der Store bedient nur Repos mit bekanntem Profil — Ref-Format `files`, Objektformat SHA-1 oder SHA-256, kein Partial Clone, kein Shallow —, jedes andere läuft vollständig über die CLI. `init` und `backlog clone` legen Backlog-Repos mit Ref-Format `files` an. ADR-009.
+**Schnitt.** Backlog-Repos liest `backe` im eigenen Prozess: Refs (lose und `packed-refs`), HEAD und Marker laufender Operationen, die Repo-Config, Objekte (lose, in Packs mit Deltas, über Alternates), daraus Abstammung, Commit-Listen und Baum-Diffs. Bäume und Commits eines Writes baut es selbst und schreibt sie als lose Objekte. Über die git-CLI laufen Fetch und Push, das Signieren mit `ssh-keygen -Y sign`, die Signaturprüfung (§2.13), Ref-Updates mit Vorwert und Reflog, der Index der Arbeitskopie (`status`, `reset`), LFS und alles an Code-Repos (`backstube.md`). Der Store bedient nur Repos mit bekanntem Profil — Ref-Format `files`, Objektformat SHA-1 oder SHA-256, kein Partial Clone, kein Shallow, kein `include` in der Repo-Config —, jedes andere läuft vollständig über die CLI. ADR-009.
 
-**Budgets.** Gezählt werden alle gestarteten `git`- und `ssh-keygen`-Prozesse eines Befehls, in einer Arbeitskopie mit Remote und ohne Hintergrund-Sync. Die Budgets sind Obergrenzen; jeder Prozess darunter, der sich vermeiden lässt, wird vermieden.
+**Rückfall auf git beim Schreiben.** Wo git einen Baum oder Commit anders bauen könnte als der Store, baut ihn git wie in §2.16.1 beschrieben: den Baum bei LFS oder konvertierenden Attributen (`filter`, `ident`, `working-tree-encoding`), bei `\r` im Inhalt, Symlinks, Pfaden, die nicht NFC sind oder die `git add` ablehnt, bei `core.fileMode=false` und `core.sharedRepository`; den Commit bei abweichendem `gpg.ssh.program`, gesetztem `i18n.commitEncoding` oder `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE`, bei Schlüsselangaben, die git selbst auflöst (`~`, `key::`, Literal-Key), und bei Namen, die git bereinigen würde.
 
-| Operation | Budget | gemessen am 2026-12-02 |
+**Wurzelprüfung.** Die Wurzeln einer Historie (Vertrauensanker, §2.13) merkt sich `backe` als Checkpoint `{ commit, roots }` im lokalen Zustandsverzeichnis. Ein späterer Gang hält an diesem Commit an und vereinigt die gefundenen mit den gemerkten Wurzeln; fehlt der Commit oder ist die Datei ungültig, geht der Gang die ganze Historie ab.
+
+**Budgets.** Gezählt werden alle gestarteten `git`- und `ssh-keygen`-Prozesse eines Befehls, in einer Arbeitskopie mit Remote, Sync-Modus `manual`, aufgerufen aus einem Verzeichnis außerhalb des Backlogs. Die Budgets sind Obergrenzen und dürfen nur fallen.
+
+| Operation | Budget | Prozesse |
 | --- | --- | --- |
-| Lesebefehle (`list`, `show`, …) | ≤ 2 | 0–6 |
-| Write (`new`, `edit`, `mv`, …) | ≤ 3 | 30–35 |
-| `issue claim` | ≤ 6 | 33 |
-| `sync` ohne Neues / mit Push | ≤ 1 / ≤ 3 | 31 / 36 |
-| `verify` über n Commits | ≤ 1 je Users-Stand | 84 bei n = 33 |
-| Backstube-Szenario »a proposal issue closes through a close session and a docs job« (`test/loop/engine.e2e.test.ts`) | ≤ 600 | 2758 |
+| Lesebefehle (`list`, `show`) | ≤ 1 | Code-Repo des Arbeitsverzeichnisses (`rev-parse --show-toplevel`) |
+| Write (`new`) | ≤ 5 | dazu `status`, `ssh-keygen -Y sign`, `update-ref`, `reset` |
+| Write mit Prüfung seit `clean` (`edit`, `mv`) | ≤ 6 | dazu die Signaturprüfung (§2.13) |
+| `issue claim` im Modus `auto` | ≤ 11 | Write plus Fetch, Signaturprüfung und Push |
+| `sync` ohne Neues / mit Push | ≤ 3 / ≤ 5 | Fetch, Signaturprüfung eingehender und lokaler Commits, Push |
+| `verify` | ≤ 2 | Signaturprüfung je Users-Stand |
+| Backstube-Szenario »a proposal issue closes through a close session and a docs job« (`test/loop/engine.e2e.test.ts`) | ≤ 770 | |
 
-**Messung.** `BACKE_TRACE_SPAWN=<datei>` hängt je gestartetem Prozess eine Zeile an: Binary, Unterbefehl, Arbeitsverzeichnis. Budget-Tests fahren die Befehle gegen eine feste Fixture und prüfen die Zahl. Bis eine Stufe gebaut ist, steht im Test der gemessene Ist-Wert als Obergrenze; er darf nur fallen.
+**Messung.** `BACKE_TRACE_SPAWN=<datei>` hängt je gestartetem Prozess eine Zeile an: Binary, Unterbefehl, Arbeitsverzeichnis. Budget-Tests fahren die Befehle gegen eine feste Fixture und prüfen die Zahl.
 
-**Differential-Tests.** Jede Primitive des Stores (Ref, Objekt, Baum, Abstammung, Commit-Liste, Diff) läuft gegen die CLI über erzeugte Historien: lose Objekte, nach `gc` und `repack`, mit Alternates, SHA-1 und SHA-256.
-
-**Stufen**, jede mit eigenem Commit und gesenktem Budget-Test:
-
-1. Zählung und Budget-Tests; Zustand je Befehl einmal auflösen.
-2. Refs und HEAD im Prozess.
-3. Objekte lesen (lose, Packs, Alternates), dazu Abstammung, Commit-Liste und Baum-Diff.
-4. Bäume und Commits bauen.
-
-Die Budgets der Tabelle gelten ab Stufe 4.
+**Differential-Tests.** Jede Primitive des Stores (Ref, Config, Objekt, Baum, Abstammung, Commit-Liste, Diff, Wurzeln, gebauter Baum und Commit) läuft gegen die CLI über erzeugte Historien: lose Objekte, nach `gc` und `repack`, mit Alternates und Merges, SHA-1 und SHA-256. Ein gebauter Commit ist bis auf die Signatur byte-identisch mit dem von `commit-tree -S`, und `%G?` akzeptiert ihn.
 
 ## 3. Designentscheidungen
 
@@ -973,7 +969,8 @@ Bekannte Grenzen, jeweils mit Grund:
 | Das Write-Journal trägt die Vorher-Bytes base64-kodiert | Nur bei großen Anhängen groß; gemessen wird erst im Realbetrieb. |
 | LFS-Idempotenz hängt allein an `filter.lfs.process` | Korrekt, nur nicht robust gegen exotische LFS-Konfigurationen. |
 | Ein Backlog, das `attachments.lfs` erst an- und dann wieder ausschaltet, hat bei global installiertem LFS-Filter für alte Anhänge Pointer-Dateien in der Arbeitskopie; `attach get` gibt dann den Pointer-Text aus | Den Pointer erkennt `backe` nur bei `attachments.lfs: true` (§2.8). |
-| Der Graph-Patch baut betroffene Listen je Operation neu; die Statusabfrage von `HEAD` startet etwa 12 Git-Prozesse | Performance; Bedingung wie beim Volltext-Index: messbar langsam bei 10⁴ Issues. |
+| Der Graph-Patch baut betroffene Listen je Operation neu | Performance; Bedingung wie beim Volltext-Index: messbar langsam bei 10⁴ Issues. |
+| Index der Arbeitskopie über die CLI: ein Write braucht `status` und `reset` (§2.26) | Ein Index-Leser und -Schreiber im Prozess (Formate v2–v4, racy-git) senkte einen Write auf 3 Prozesse; Bedingung: die Loop-Tests überschreiten auf den macOS-Runnern ihr Zeitbudget. |
 | Gescheiterte GitHub-Abfragen von `repo check --remote` werden nicht gecacht | Kostet nur Latenz ohne Netz. |
 | `issue.link` mit `url` zeichnet den abgeleiteten Repo-Namen nicht auf (§2.16.4); das Replay leitet ihn neu ab | Er weicht nur ab, wenn beim Replay ein gleichnamiges Repo dazukam; aufgezeichnet wird er, sobald Replay-Konflikte im Realbetrieb das zeigen. |
 

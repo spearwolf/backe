@@ -3,10 +3,9 @@
  * `ssh-keygen`-Prozesse ein Aufruf von `dist/cli.js` startet. Fixture: Backlog `acme` mit bare
  * Remote und 30 Issues in je einem Commit, gepusht und geprüft, Modus `manual`, damit kein Write
  * einen Hintergrund-Sync startet; nur der Claim läuft in `auto`, weil er erst dort synchron pusht.
- * Die Grenzen sind gemessene Ist-Werte und dürfen nur fallen. Ein Write startet nach Stufe 4 noch
+ * Die Grenzen sind die Budgets aus backe.md §2.26 und dürfen nur fallen. Ein Write startet
  * `rev-parse` (Code-Repo im cwd), `status` (ungesicherte Änderungen), `ssh-keygen` (Signatur),
- * `update-ref` und `reset` (Index der Pfade); unter die Zielbudgets aus backe.md §2.26 kommt er
- * erst, wenn der Index im Prozess gelesen und geschrieben wird.
+ * `update-ref` und `reset` (Index der Pfade).
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -16,7 +15,7 @@ import { writeOp } from '../helpers/context.ts';
 import { testBacklog } from '../helpers/git.ts';
 import { cli } from './cli.ts';
 
-/** Obergrenzen je Befehl, gemessen am 2026-12-02 (backe.md §2.26). */
+/** Obergrenzen je Befehl nach backe.md §2.26. */
 const BUDGET = {
   list: 1,
   show: 1,
