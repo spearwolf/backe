@@ -1,0 +1,73 @@
+name: macOS
+
+# macOS-Runner kosten ein Vielfaches von Ubuntu. Darum kein Zeitplan: Automatisch startet dieser
+# Lauf nur nach einem grünen CI-Lauf eines Pushs auf main, und auch dann höchstens einmal je
+# Kalendertag (Europe/Berlin). Von Hand (workflow_dispatch) läuft er immer.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Zwei grüne CI-Läufe kurz hintereinander: Der zweite wartet, bis der erste fertig ist, und sein
+# gate sieht ihn dann als Lauf des Tages.
+concurrency:
+  group: macos
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'
+      ) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Ein Lauf zählt, wenn seine macOS-Jobs nicht übersprungen wurden; laufende zählen mit.
+          SINCE="$(TZ=Europe/Berlin date -d 'today 00:00' --iso-8601=seconds)"
+          RUNS="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/macos.yml/runs" \
+            -f created=">=$SINCE" -f per_page=100 \
+            --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id")"
+          for id in $RUNS; do
+            RAN="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+              --jq '[.jobs[] | select(.name | startswith("macos")) | select(.conclusion != "skipped")] | length')"
+            if [ "$RAN" -gt 0 ]; then
+              echo "macOS lief heute schon (Run $id), übersprungen"
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+  # Vitest braucht auf macOS etwa dreimal so lange wie auf Ubuntu, daher doppelt so viele Shards.
+  macos:
+    needs: gate
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      os: macos-latest
+      shards: "[1, 2, 3, 4]"
+      checks: true
+      # Nach workflow_run genau der Commit, den CI grün geprüft hat; von Hand der gewählte Ref.
+      ref: ${{ github.event.workflow_run.head_sha || '' }}
