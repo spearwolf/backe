@@ -62,6 +62,19 @@ afterEach(async () => {
   expect(f.runtime.errors).toEqual([]);
 });
 
+/**
+ * Zählt ab jetzt die git- und ssh-keygen-Prozesse des Tests samt seiner CLI-Aufrufe
+ * (`BACKE_TRACE_SPAWN`, backe.md §2.26); der Rückgabewert liefert die Zahl bis dahin.
+ */
+async function traceSpawns(): Promise<() => Promise<number>> {
+  const file = join(await tempDir(), 'spawns.tsv');
+  process.env.BACKE_TRACE_SPAWN = file;
+  onTestFinished(() => {
+    delete process.env.BACKE_TRACE_SPAWN;
+  });
+  return async () => (await readFile(file, 'utf8')).split('\n').filter((l) => l !== '').length;
+}
+
 // --- Fake-Worker ------------------------------------------------------------------------------
 
 /**
@@ -1399,6 +1412,7 @@ describe('workflow superpowers', () => {
   });
 
   test('a proposal issue closes through a close session and a docs job', async () => {
+    const spawns = await traceSpawns();
     planMode = 'set';
     const id = await superFixture([`backstube.proposal=${PROPOSAL}`], {
       files: { [PROPOSAL]: proposalText('spezifiziert') },
@@ -1433,6 +1447,8 @@ describe('workflow superpowers', () => {
     expect(closed).not.toHaveProperty(['backstube.status']);
     await expectCloseComment(id, parts);
     expect(journal(engine).map((e) => e.action)).not.toContain('close_issue');
+    // Prozessbudget nach backe.md §2.26: der gemessene Ist-Wert; er darf nur fallen.
+    expect(await spawns()).toBeLessThanOrEqual(2847);
   });
 
   test('a draft proposal holds the issue on its first start', async () => {

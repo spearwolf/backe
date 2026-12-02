@@ -12,7 +12,8 @@ export const CLI = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 
 /**
  * Git-Isolation und Ausgabesprache des Testlaufs, die jeder CLI-Aufruf erbt; `NO_COLOR` setzen
- * die Tests selbst. Ein Test, der eine andere Sprache will, setzt `BACKE_LANG` in `env`.
+ * die Tests selbst. Ein Test, der eine andere Sprache will, setzt `BACKE_LANG` in `env`. Zählt ein
+ * Test seine Prozesse (`BACKE_TRACE_SPAWN`), zählen die CLI-Aufrufe mit.
  */
 const INHERITED = [
   'PATH',
@@ -20,6 +21,7 @@ const INHERITED = [
   'GIT_CONFIG_NOSYSTEM',
   'XDG_CONFIG_HOME',
   'BACKE_LANG',
+  'BACKE_TRACE_SPAWN',
 ] as const;
 
 export type CliResult = { stdout: string; stderr: string; code: number };
