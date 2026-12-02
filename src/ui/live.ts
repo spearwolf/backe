@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { git } from '../git/exec.ts';
-import { resolveCommit } from '../git/history.ts';
+import { resolveCommit, treeChanges } from '../git/history.ts';
 import { stateDir } from '../git/local-state.ts';
 import { NeighborWatch } from '../services/neighbors.ts';
 import { requireRoot } from '../services/read.ts';
@@ -87,12 +87,9 @@ async function readPaths(
   );
 }
 
-/** Pfade, die zwischen zwei Commits geändert sind; `-z`, damit kein Pfad gequotet ankommt. */
+/** Pfade, die zwischen zwei Commits geändert sind. */
 async function changedPaths(root: string, from: string, to: string): Promise<string[]> {
-  const { stdout } = await git(['diff', '--name-only', '--no-renames', '-z', from, to], {
-    cwd: root,
-  });
-  return stdout.split('\0').filter((p) => p !== '');
+  return (await treeChanges(root, from, to)).map((c) => c.path);
 }
 
 /** Die gesammelten Actors, beschränkt auf die Issues des Patches; `undefined`, wenn keine bleiben. */

@@ -9,8 +9,7 @@ import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { syncLineParts } from '../core/sync-line.ts';
-import { git } from '../git/exec.ts';
-import { resolveCommit } from '../git/history.ts';
+import { countCommits, resolveCommit } from '../git/history.ts';
 import { readLocalState } from '../git/local-state.ts';
 import { exists } from '../store/files.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
@@ -150,9 +149,8 @@ async function countUnpushed(wc: string, remote: string, branch: string): Promis
     (await readLocalState(wc, 'upstream')) ??
     (await resolveCommit(wc, `refs/remotes/${remote}/${branch}`).catch(() => undefined)) ??
     (await readLocalState(wc, 'verified'));
-  const range = base === undefined ? 'HEAD' : `${base}..HEAD`;
-  const { stdout } = await git(['rev-list', '--count', range], { cwd: wc });
-  return Number(stdout.trim());
+  const [unpushed] = await countCommits(wc, await resolveCommit(wc, 'HEAD'), base);
+  return unpushed;
 }
 
 /**

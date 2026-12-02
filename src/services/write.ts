@@ -23,7 +23,7 @@ import {
 } from '../core/schemas.ts';
 import { commitPaths } from '../git/commit.ts';
 import { git } from '../git/exec.ts';
-import { objectInfo, readBlobs, removedHandles } from '../git/history.ts';
+import { listFiles, objectInfo, readBlobs, removedHandles } from '../git/history.ts';
 import { readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
 import {
   formatCommitMessage,
@@ -612,11 +612,7 @@ function chainTree(wc: string, head: string) {
     content === null ? undefined : cleanBlobId(wc, path, content);
   /** Dateien unter `dir` im Parent des nächsten Schritts. */
   async function filesUnder(dir: string): Promise<string[]> {
-    const { stdout } = await git(
-      ['ls-tree', '-r', '-z', '--name-only', '--end-of-options', head, '--', dir],
-      { cwd: wc, env: { GIT_LITERAL_PATHSPECS: '1' } },
-    );
-    const files = new Set(stdout.split('\0').filter((f) => f !== ''));
+    const files = new Set((await listFiles(wc, head, dir)).map((e) => e.name));
     for (const [path, content] of written) {
       if (!path.startsWith(`${dir}/`)) continue;
       if (content === null) files.delete(path);
@@ -847,11 +843,9 @@ async function markRenormalization(
       next = change.content === null ? undefined : Buffer.from(change.content).toString('utf8');
     }
     if (!hasLfsRule(current) && hasLfsRule(next)) {
-      const { stdout } = await git(
-        ['ls-tree', '-r', '-z', '--name-only', '--end-of-options', head, '--', 'issues'],
-        { cwd: wc },
+      const inTree = new Set(
+        (await listFiles(wc, head, 'issues')).map((e) => e.name).filter(isLfsPath),
       );
-      const inTree = new Set(stdout.split('\0').filter(isLfsPath));
       // Was frühere Schritte der Kette an Anhängen schreiben oder löschen, liegt so im Baum.
       for (const c of steps.slice(0, i).flatMap((s) => s.changes)) {
         for (const p of inTree) if (touches(c, p)) inTree.delete(p);

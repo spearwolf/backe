@@ -13,7 +13,7 @@ import { BackeError } from '../core/errors.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import type { BacklogConfig } from '../core/schemas.ts';
 import { git, transportEnv } from '../git/exec.ts';
-import { isAncestor, readBlobs, resolveCommit } from '../git/history.ts';
+import { countCommits, isAncestor, readBlobs, resolveCommit, treeChanges } from '../git/history.ts';
 import { clearLocalState, readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
 import { assertOnBranch, dirtyPaths } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
@@ -208,10 +208,7 @@ async function authorAt(wc: string, rev: string, handle: string) {
  * auf.
  */
 export async function resetKeep(wc: string, from: string, to: string): Promise<void> {
-  const { stdout } = await git(['diff', '--name-only', '-z', '--no-renames', from, to, '--'], {
-    cwd: wc,
-  });
-  const paths = stdout.split('\0').filter((p) => p !== '');
+  const paths = (await treeChanges(wc, from, to)).map((c) => c.path);
   const dirty = await dirtyPaths(wc, paths);
   if (dirty.length > 0) {
     throw new BackeError('conflict', m.dirtyBlocksSync(dirty.join(', ')), {
@@ -315,10 +312,7 @@ async function localSection(r: Round, s: Section): Promise<Local> {
   let ahead = 0;
   let behind = 0;
   if (tip !== undefined && head !== tip) {
-    const { stdout } = await git(['rev-list', '--left-right', '--count', `${head}...${tip}`], {
-      cwd: wc,
-    });
-    [ahead = 0, behind = 0] = stdout.trim().split('\t').map(Number);
+    [ahead, behind] = await countCommits(wc, head, tip);
     local.fetched = behind;
   }
   if (tip !== undefined && ahead === 0) {

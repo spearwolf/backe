@@ -2,12 +2,13 @@ import { compareCodeUnits } from '../core/compare.ts';
 import { parseIssuePath } from '../store/layout.ts';
 import type { SourceEntry, TreeSource } from '../store/source.ts';
 import { git } from './exec.ts';
-import { readBlobs } from './history.ts';
+import { listFiles, readBlobs } from './history.ts';
 
 /** Was `loadSnapshotFrom` fast immer liest; kommt in einem einzigen `cat-file --batch` vorab. */
 const PRELOAD_DIRS = ['.backe/', 'users/', 'projects/', 'sprints/', 'repos/'];
 /** Wie `readBlobs`: Replace-Refs schieben keine anderen Objekte unter. */
 const ENV = { GIT_NO_REPLACE_OBJECTS: '1' } as const;
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 function wanted(path: string): boolean {
   return (
@@ -24,23 +25,21 @@ function wanted(path: string): boolean {
  * später bewegter Ref ändert die Quelle nicht.
  */
 export async function gitTreeSource(wc: string, rev: string): Promise<TreeSource> {
-  const tree = (
-    await git(['rev-parse', '--verify', '--end-of-options', `${rev}^{tree}`], { cwd: wc, env: ENV })
-  ).stdout.trim();
-  const { stdout } = await git(['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', tree], {
-    cwd: wc,
-    env: ENV,
-  });
+  // Eine volle ID bewegt sich nicht; sie steht selbst für ihren Baum.
+  const tree = OID.test(rev)
+    ? rev
+    : (
+        await git(['rev-parse', '--verify', '--end-of-options', `${rev}^{tree}`], {
+          cwd: wc,
+          env: ENV,
+        })
+      ).stdout.trim();
 
   const dirs = new Map<string, Map<string, boolean>>([['', new Map()]]);
   const files: string[] = [];
-  for (const entry of stdout.split('\0')) {
-    if (entry === '') continue;
-    const tab = entry.indexOf('\t');
-    const [mode = '', type = ''] = entry.slice(0, tab).split(' ');
+  for (const { mode, type, name: path } of await listFiles(wc, tree)) {
     // Symlinks und Submodule sieht auch ein Dateisystem-Lauf nicht als Dateien.
     if (type !== 'blob' || mode === '120000') continue;
-    const path = entry.slice(tab + 1);
     files.push(path);
     const segments = path.split('/');
     let dir = '';
