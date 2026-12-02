@@ -518,7 +518,7 @@ export async function writeCommitBasis(
 async function fromClean(wc: string, to: string): Promise<VerifyOptions> {
   let since: string | undefined;
   for (const name of ['clean', 'written'] as const) {
-    const sha = await readLocalState(wc, name);
+    const sha = (await readLocalState(wc, name))?.split(' ')[0];
     if (sha === undefined || !(await isAncestor(wc, sha, to).catch(() => false))) continue;
     if (since === undefined || (await isAncestor(wc, since, sha))) since = sha;
   }
@@ -532,6 +532,10 @@ async function fromClean(wc: string, to: string): Promise<VerifyOptions> {
  * nicht eingefroren, und `head` wird `written`, wo der nächste Write seinen Gang beginnt. Geprüft
  * wird mit demselben Gang wie bei `verify`, nur die Signaturen dieser Commits ohne git: backe hat
  * sie eben selbst erzeugt (`builtSignature`). Aufrufer halten den Write-Lock.
+ *
+ * Neben `head` steht `from`, wo die Kette der Writes begann: Schrieb der vorige aufgezeichnete
+ * Write genau `base`, setzt dieser seine Kette fort, sonst beginnt sie bei `base`. Alle Commits
+ * nach `from` bis `head` hat so ein Write gebaut und `verify` ohne Grund angenommen (`readWritten`).
  */
 export async function recordWritten(
   wc: string,
@@ -539,8 +543,22 @@ export async function recordWritten(
 ): Promise<void> {
   const { checked } = await walk(wc, { since: range.base, to: range.head }, false, true);
   if (checked.every((c) => c.reasons.length === 0)) {
-    await writeLocalState(wc, 'written', range.head);
+    const prev = await readWritten(wc);
+    const from = prev?.head === range.base ? prev.from : range.base;
+    await writeLocalState(wc, 'written', `${range.head} ${from}`);
   }
+}
+
+/**
+ * `written` als letzter Commit der Kette (`head`) und ihr Beginn (`from`): Jeder Commit nach `from`
+ * bis `head` ist ein Write-Commit, den `verify` ohne Grund annimmt, die Signatur eingeschlossen.
+ * Ein Eintrag ohne `from` belegt keinen Commit.
+ */
+export async function readWritten(wc: string): Promise<{ head: string; from: string } | undefined> {
+  const value = await readLocalState(wc, 'written');
+  if (value === undefined) return undefined;
+  const [head = '', from = head] = value.split(' ');
+  return { head, from };
 }
 
 /**

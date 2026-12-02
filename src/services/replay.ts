@@ -43,7 +43,8 @@ import { isoNow } from './env.ts';
 import { type ManualResolver, manualChanges } from './manual-merge.ts';
 import { m } from './replay.messages.ts';
 import type { ConflictEntry, ConflictUnit } from './sync-state.ts';
-import { loadStates, signatureCache, signatureReasons } from './verify-state.ts';
+import { readWritten } from './verify.ts';
+import { builtSignature, loadStates, signatureCache, signatureReasons } from './verify-state.ts';
 import { manualMessage, opMessage, touches } from './write.ts';
 
 export type ReplayUnit = {
@@ -141,7 +142,8 @@ export type LocalCommit = { commit: CommitInfo; unit: ReplayUnit | undefined };
  * `Backe-Actor`, gültig signiert mit einem aktiven Key genau dieses Users im Users-Stand seines
  * Parents, `Backe-Op` lesbar. Die Arbeitskopie gehört dem Host, nicht einer Identität (backe.md
  * §2.16.1): Lokale Commits verschiedener Akteure sind gleichermaßen eigene. Ein Merge-Commit ist
- * `verify`.
+ * `verify`. Die Signatur der Commits einer Kette von Writes (`readWritten`), die auf diesem
+ * Abschnitt liegen, liest `builtSignature` wie beim Aufzeichnen; nur die übrigen prüft git.
  */
 export async function localCommits(
   wc: string,
@@ -154,6 +156,12 @@ export async function localCommits(
   if (merge !== undefined) {
     throw new BackeError('verify', m.mergeCommit(short(merge.sha)));
   }
+  // Der Abschnitt ist linear: Die Kette sind die Commits nach `from` bis `head`; liegt `from`
+  // nicht auf ihm, ist es ein Vorfahre der Basis, und die Kette reicht bis zum ersten Commit.
+  const written = await readWritten(wc);
+  const end = commits.findIndex((c) => c.sha === written?.head);
+  const start = end < 0 ? -1 : commits.findIndex((c) => c.sha === written?.from);
+  const built = new Set(commits.slice(start + 1, end + 1));
   const parents = [...new Set(commits.flatMap((c) => c.parents))];
   const states = await loadStates(wc, parents);
   const stateOf = (c: CommitInfo) =>
@@ -162,7 +170,7 @@ export async function localCommits(
   await sigs.prefetch(
     commits.flatMap((commit) => {
       const state = stateOf(commit);
-      return state === undefined ? [] : [{ commit, state }];
+      return state === undefined || built.has(commit) ? [] : [{ commit, state }];
     }),
   );
   const out: LocalCommit[] = [];
@@ -173,7 +181,9 @@ export async function localCommits(
       out.push({ commit, unit: undefined });
       continue;
     }
-    const sig = await sigs.of(commit, state);
+    const sig = built.has(commit)
+      ? builtSignature(commit.gpgsig, state)
+      : await sigs.of(commit, state);
     const reasons = signatureReasons(sig, commit.gpgsig, state.users);
     const valid = reasons.length === 0 && sig?.principal === unit.actor;
     out.push({ commit, unit: valid ? unit : undefined });

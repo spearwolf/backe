@@ -18,14 +18,16 @@ import { sshFingerprint } from '../core/fingerprint.ts';
 import type { User } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
 import { clearGitCache } from '../git/history.ts';
-import { readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
+import { clearLocalState, readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
 import { encodeOp, type Operation } from '../ops/operation.ts';
 import { parseEntityFile, serializeEntityFile } from '../store/frontmatter.ts';
 import { BACKLOG_CONFIG, issueFile, QUARANTINE, userFile } from '../store/layout.ts';
 import { listIssueIds } from '../store/snapshot.ts';
+import { localCommits, readUnits } from './replay.ts';
 import {
   assertVerified,
   nextCommitBasis,
+  readWritten,
   trustedVerifyMode,
   verifyBacklog,
   verifyRange,
@@ -1094,7 +1096,7 @@ describe('written', () => {
     for (const title of ['A', 'B', 'C']) {
       const w = await freshWrite({ op: 'issue.create', title });
       expect(w.checks).toBe(0);
-      expect(await readLocalState(b.root, 'written')).toBe(w.commit);
+      expect((await readWritten(b.root))?.head).toBe(w.commit);
     }
     expect((await verifyRange(b.root)).invalid).toEqual([]);
   });
@@ -1106,7 +1108,7 @@ describe('written', () => {
     const w = await freshWrite();
 
     expect(w.checks).toBe(1);
-    expect(await readLocalState(b.root, 'written')).toBe(w.commit);
+    expect((await readWritten(b.root))?.head).toBe(w.commit);
   });
 
   test('an invalid commit between two writes is found and leaves written in place', async () => {
@@ -1115,7 +1117,7 @@ describe('written', () => {
 
     await freshWrite();
 
-    expect(await readLocalState(b.root, 'written')).toBe(first.commit);
+    expect((await readWritten(b.root))?.head).toBe(first.commit);
     expect((await verifyRange(b.root)).invalid.map((f) => f.sha)).toEqual([bad]);
     expect((await writeCommitBasis(b.root)).frozen?.firstOpen).toBe(bad);
   });
@@ -1142,7 +1144,7 @@ describe('written', () => {
 
     expect(err.code).toBe('usage');
     expect(await revParse(b.root, 'HEAD')).toBe(first.commit);
-    expect(await readLocalState(b.root, 'written')).toBe(first.commit);
+    expect((await readWritten(b.root))?.head).toBe(first.commit);
     expect(await readFile(join(b.root, userFile('spw')), 'utf8')).toBe(edited);
   });
 
@@ -1153,7 +1155,7 @@ describe('written', () => {
     const w = await freshWrite();
 
     expect((await verifyRange(b.root)).invalid).toEqual([]);
-    expect(await readLocalState(b.root, 'written')).toBe(w.commit);
+    expect((await readWritten(b.root))?.head).toBe(w.commit);
     expect(await readFile(join(b.root, userFile('spw')), 'utf8')).toBe(edited);
   });
 
@@ -1204,15 +1206,93 @@ describe('written', () => {
     expect(builtSignature('-----BEGIN SSH SIGNATURE-----', state)).toBeUndefined();
   });
 
-  type Step = 'write' | 'edit' | 'signed' | 'unsigned' | 'quarantine';
+  /** Ein Commit mit spws Signatur über einen anderen Inhalt: Nur git erkennt sie als ungültig. */
+  async function forged(file: string): Promise<string> {
+    const sha = await signed('spw', { [file]: '1' });
+    const raw = (await git(['cat-file', 'commit', sha], { cwd: b.root })).stdout;
+    const input = raw.replace('\n\nraw\n', '\n\nverändert\n');
+    const out = await git(['hash-object', '-t', 'commit', '-w', '--stdin'], {
+      cwd: b.root,
+      input,
+    });
+    await git(['reset', '-q', '--hard', out.stdout.trim()], { cwd: b.root });
+    return out.stdout.trim();
+  }
+
+  /**
+   * `localCommits` von `base` bis HEAD wie in einem frischen Sync-Prozess: die Commits ohne
+   * gültige Einheit und je Signaturprüfung über git die geprüften Commits.
+   */
+  async function freshLocal(base: string) {
+    clearGitCache();
+    const calls = vi.mocked(git).mock.calls;
+    const before = calls.length;
+    const local = await localCommits(b.root, { base, head: await revParse(b.root, 'HEAD') });
+    const checks = calls
+      .slice(before)
+      .filter(([args]) => args.includes('log') && args.includes('--stdin'))
+      .map(([, opts]) =>
+        String(opts?.input ?? '')
+          .trim()
+          .split('\n'),
+      );
+    const foreign = local.filter((l) => l.unit === undefined).map((l) => l.commit.sha);
+    return { foreign, checks };
+  }
+
+  test('local commits up to written need no signature check with git', async () => {
+    const base = await revParse(b.root, 'HEAD');
+    for (const title of ['A', 'B', 'C']) await freshWrite({ op: 'issue.create', title });
+
+    expect(await freshLocal(base)).toEqual({ foreign: [], checks: [] });
+  });
+
+  test('a commit by hand after written is checked with git and stays foreign', async () => {
+    const base = await revParse(b.root, 'HEAD');
+    await freshWrite();
+    const bad = await forged('x');
+
+    expect(await freshLocal(base)).toEqual({ foreign: [bad], checks: [[bad]] });
+    const head = await revParse(b.root, 'HEAD');
+    expect(await catchErrAsync(() => readUnits(b.root, { base, head }))).toMatchObject({
+      code: 'verify',
+    });
+  });
+
+  test('a forged commit under a quarantine stays foreign although a later write records written', async () => {
+    const base = await revParse(b.root, 'HEAD');
+    const first = await freshWrite();
+    const bad = await forged('x');
+    const covering = await signed('spw', { [QUARANTINE]: quarantine(bad, 'harmlos') });
+    const w = await freshWrite();
+    expect((await readWritten(b.root))?.head).toBe(w.commit);
+
+    // Der Write nach der Quarantäne setzt nicht fort, was vor ihr geschrieben wurde.
+    expect(await freshLocal(base)).toEqual({
+      foreign: [bad],
+      checks: [[first.commit, bad, covering]],
+    });
+  });
+
+  test('written that is no ancestor of HEAD is ignored', async () => {
+    const base = await revParse(b.root, 'HEAD');
+    const first = await freshWrite();
+    await freshWrite();
+    await git(['reset', '-q', '--hard', first.commit], { cwd: b.root });
+    const hand = await signed('spw', { x: '1' });
+
+    expect(await freshLocal(base)).toEqual({ foreign: [], checks: [[first.commit, hand]] });
+  });
+
+  type Step = 'write' | 'edit' | 'signed' | 'unsigned' | 'forged' | 'quarantine';
 
   test('a walk from written judges like a walk from the anchor', async () => {
     await fc.assert(
       fc.asyncProperty(
-        fc.array(fc.constantFrom<Step>('write', 'edit', 'signed', 'unsigned', 'quarantine'), {
-          minLength: 1,
-          maxLength: 6,
-        }),
+        fc.array(
+          fc.constantFrom<Step>('write', 'edit', 'signed', 'unsigned', 'forged', 'quarantine'),
+          { minLength: 1, maxLength: 6 },
+        ),
         async (steps) => {
           b = await testBacklog();
           ctx = await b.context();
@@ -1242,12 +1322,22 @@ describe('written', () => {
               await signed('spw', { [`s${i}`]: '1' });
             } else if (step === 'unsigned') {
               bad.push(await rawCommit(b.root, { files: { [`u${i}`]: '1' }, actor: 'spw' }));
+            } else if (step === 'forged') {
+              bad.push(await forged(`f${i}`));
             } else if (step === 'quarantine' && bad.length > 0) {
               const entries = bad.map((sha) => ({ sha, decision: 'accepted', reason: 'ok' }));
               await signed('spw', { [QUARANTINE]: `${JSON.stringify({ entries })}\n` });
             }
           }
-          const written = await readLocalState(b.root, 'written');
+          // Mit `written` nimmt der Sync genau die lokalen Commits an, die er ohne es annähme.
+          const range = { base: undefined, head: await revParse(b.root, 'HEAD') };
+          const local = await localCommits(b.root, range);
+          const state = await readLocalState(b.root, 'written');
+          await clearLocalState(b.root, 'written');
+          clearGitCache();
+          expect(await localCommits(b.root, range)).toEqual(local);
+          if (state !== undefined) await writeLocalState(b.root, 'written', state);
+          const written = (await readWritten(b.root))?.head;
           if (written === undefined) return;
           expect((await verifyRange(b.root, { to: written })).invalid).toEqual([]);
           const full = await verifyRange(b.root);
