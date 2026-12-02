@@ -13,8 +13,8 @@ sonst.
 Git-Zugriff im eigenen Prozess mit Prozessbudgets nach BK §2.26, ADR-009.
 
 - [x] Zählung und Budget-Tests, Zustand je Befehl einmal auflösen — BK §2.26 Stufe 1
-- [ ] Refs und HEAD im Prozess — BK §2.26 Stufe 2
-- [ ] Objekte lesen, Abstammung, Commit-Liste, Baum-Diff im Prozess — BK §2.26 Stufe 3
+- [x] Refs und HEAD im Prozess — BK §2.26 Stufe 2
+- [x] Objekte lesen, Abstammung, Commit-Liste, Baum-Diff im Prozess — BK §2.26 Stufe 3
 - [ ] Bäume und Commits im Prozess bauen — BK §2.26 Stufe 4
 
 ### Backstube (BS)
