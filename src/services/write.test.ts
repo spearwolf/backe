@@ -33,6 +33,7 @@ import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { readLocalState, stateDir } from '../git/local-state.ts';
 import { parseCommitMessage } from '../git/message.ts';
+import { gitTreeSource } from '../git/tree-source.ts';
 import {
   encodeBatchBody,
   encodeOp,
@@ -41,6 +42,7 @@ import {
   summarizeOp,
 } from '../ops/operation.ts';
 import { attachmentsDir, commentsDir, issueFile, LFS_RULE, QUARANTINE } from '../store/layout.ts';
+import { loadSnapshotFrom } from '../store/snapshot.ts';
 import { verifyRange } from './verify.ts';
 import { executeWrite, type WriteInput } from './write.ts';
 
@@ -876,6 +878,71 @@ describe('another identity', () => {
     const r = await executeWrite(await host.context(), CREATE);
     expect(r.verifyNotices).toEqual([`${bad.slice(0, 7)}: unsigniert`]);
     expect(r.commit).toBe(await revParse(managedClonePath(host.homes, 'acme'), 'HEAD'));
+  });
+});
+
+describe('the state a write judges against', () => {
+  type Mode = 'uncommitted' | 'staged';
+  type Change = 'changed' | 'deleted' | 'new';
+  const KINDS = ['user', 'config', 'project', 'issue'] as const;
+  const MODES: Mode[] = ['uncommitted', 'staged'];
+  const CHANGES: Change[] = ['changed', 'deleted', 'new'];
+  // Die Config gibt es immer; ohne die Datei findet `ensureWorkingCopy` keinen Backlog mehr.
+  const cases = KINDS.flatMap((kind) =>
+    CHANGES.filter((c) => kind !== 'config' || c === 'changed').flatMap((change) =>
+      MODES.map((mode) => [kind, change, mode] as const),
+    ),
+  );
+
+  test.each(cases)('a %s file %s and %s leaves the write at HEAD', async (kind, change, mode) => {
+    await executeWrite(ctx, {
+      kind: 'op',
+      op: { op: 'project.create', path: 'web', title: 'Web' },
+    });
+    const id = await createdId();
+    const at = await revParse(b.root, 'HEAD');
+    const existing = {
+      user: 'users/spw.md',
+      config: '.backe/backlog.jsonc',
+      project: 'projects/web.md',
+      issue: issueFile(id),
+    }[kind];
+    const added: Partial<Record<(typeof KINDS)[number], [string, string]>> = {
+      user: ['users/eve.md', '---\nname: Eve\nkind: human\nkeys: []\n---\n'],
+      project: ['projects/ops.md', '---\ntitle: Ops\n---\n'],
+      issue: [
+        issueFile('bk-b2c3d'),
+        '---\nid: bk-b2c3d\ntitle: Neu\nstate: backlog\ncreator: spw\ncreated: 2026-11-18T11:00:00Z\n---\n',
+      ],
+    };
+    if (change === 'changed') {
+      const text = await readFile(join(b.root, existing), 'utf8');
+      // Ein Kommentar in der Config, sonst ein anderer Name bzw. Titel.
+      const edited =
+        kind === 'config'
+          ? `// von Hand\n${text}`
+          : text.replace(/^(name|title): .*$/m, '$1: Hand');
+      expect(edited).not.toBe(text);
+      await writeFile(join(b.root, existing), edited);
+    } else if (change === 'deleted') {
+      await rm(join(b.root, existing));
+    } else {
+      const [path, content] = added[kind] as [string, string];
+      await mkdir(join(b.root, path, '..'), { recursive: true });
+      await writeFile(join(b.root, path), content);
+    }
+    if (mode === 'staged') await git(['add', '-A'], { cwd: b.root });
+
+    let seen: unknown;
+    await executeWrite(ctx, {
+      kind: 'derive',
+      derive: (snapshot) => {
+        seen = snapshot;
+        return [];
+      },
+    });
+    expect(seen).toEqual(await loadSnapshotFrom(await gitTreeSource(b.root, at), b.root));
+    expect(await revParse(b.root, 'HEAD')).toBe(at);
   });
 });
 

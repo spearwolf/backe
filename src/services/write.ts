@@ -32,7 +32,7 @@ import {
 } from '../git/message.ts';
 import { assertOnBranch, dirtyPaths, headState, rollbackPaths } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
-import { gitTreeSource } from '../git/tree-source.ts';
+import { headSource } from '../git/tree-source.ts';
 import {
   type ApplyContext,
   applyOperation,
@@ -70,7 +70,6 @@ import {
 import {
   type BacklogSnapshot,
   listComments,
-  loadSnapshot,
   loadSnapshotFrom,
   type StoredEntity,
 } from '../store/snapshot.ts';
@@ -945,13 +944,13 @@ export async function executeWrite(
     if (input.kind === 'manual' && input.expectHead !== undefined && input.expectHead !== head) {
       throw new BackeError('conflict', m.stateChangedSinceCheck);
     }
+    // Der Stand von HEAD, im Prozess und ohne dessen Objekte auszupacken, wo Index und Arbeitsbaum
+    // ihn tragen (`headSource`, backe.md §2.26) — ungesicherte Dateien zählen so nie mit. Hand-Edits
+    // liest `readHandEdits` darüber aus der Arbeitskopie.
+    const atHead = await loadSnapshotFrom(await headSource(wc, head), wc);
     const edits =
-      input.kind === 'edits'
-        ? await readHandEdits(wc, { ...(await loadSnapshot(wc)), config }, head, handle)
-        : undefined;
-    // Der Stand von HEAD: bei Hand-Edits aus der Arbeitskopie zurückgerechnet, sonst im Prozess
-    // aus den Objekten gelesen (backe.md §2.26) — ungesicherte Dateien zählen so nie mit.
-    const snapshot = edits?.base ?? (await loadSnapshotFrom(await gitTreeSource(wc, head), wc));
+      input.kind === 'edits' ? await readHandEdits(wc, atHead, head, handle) : undefined;
+    const snapshot = edits?.base ?? atHead;
     assertActorIsUser(snapshot, handle);
     const resolved: ResolvedInput | undefined =
       input.kind === 'derive' ? resolveDerived(await input.derive(snapshot, handle)) : input;

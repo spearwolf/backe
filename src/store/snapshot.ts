@@ -356,7 +356,8 @@ async function loadIssues(
 
 // --- Öffentliche API ---------------------------------------------------------------------
 
-async function loadConfig(
+/** Lädt und prüft die Backlog-Config aus `src`; fehlt sie, `not_found`, ist sie ungültig, `validation`. */
+export async function loadConfig(
   src: TreeSource,
   origin: string,
 ): Promise<{ config: BacklogConfig; text: string }> {
