@@ -122,16 +122,21 @@ async function catAll(dir: string): Promise<Map<string, Raw>> {
   return all;
 }
 
-/** Liest jedes Objekt aus `dir` über den Store und vergleicht Typ und Inhalt mit `cat-file`. */
+/**
+ * Liest jedes Objekt aus `dir` über den Store und vergleicht Typ und Inhalt mit `cat-file`; `has`
+ * kennt jedes davon und kein anderes.
+ */
 async function expectSame(dir: string, store: ObjectStore): Promise<Map<string, Raw>> {
   const all = await catAll(dir);
   const wrong: string[] = [];
   for (const [oid, want] of all) {
     const got = await store.read(oid);
     if (got?.type !== want.type || !got.content.equals(want.content)) wrong.push(oid);
+    if (!(await store.has(oid))) wrong.push(oid);
   }
   expect(all.size).toBeGreaterThan(100);
   expect(wrong).toEqual([]);
+  expect(await store.has('0'.repeat([...all.keys()][0]?.length ?? 40))).toBe(false);
   return all;
 }
 
@@ -273,6 +278,7 @@ describe.each(FORMATS)('object store (%s)', (format) => {
       cwd: dir,
     });
     const tip = (await git(['rev-parse', 'fetched'], { cwd: dir })).stdout.trim();
+    expect(await store.has(tip)).toBe(true);
     expect((await store.read(tip))?.type).toBe('commit');
     if (process.platform === 'linux') expect(await openPacks()).toEqual([]);
   });

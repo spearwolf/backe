@@ -7,7 +7,7 @@
  * kostete dort ein Mehrfaches des Lesens selbst.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
@@ -17,7 +17,11 @@ import { m } from './objects.messages.ts';
 export type ObjectFormat = 'sha1' | 'sha256';
 export type ObjectType = 'blob' | 'tree' | 'commit' | 'tag';
 export type GitObject = { type: ObjectType; content: Buffer };
-export type ObjectStore = { read(oid: string): Promise<GitObject | undefined> };
+export type ObjectStore = {
+  read(oid: string): Promise<GitObject | undefined>;
+  /** Liegt `oid` im Repo (oder einem Alternate)? Ohne das Objekt zu lesen. */
+  has(oid: string): Promise<boolean>;
+};
 /** `mode` sechsstellig wie in `git ls-tree` (`040000`, `100644`), aber nicht kanonisiert. */
 export type TreeEntry = { mode: string; name: string; oid: string };
 export type Commit = {
@@ -185,31 +189,47 @@ export function createObjectStore(opts: {
     }
   }
 
-  return {
-    async read(oid) {
-      if (!OID[format].test(oid)) throw new BackeError('validation', m.badOid(oid));
-      for (let retried = false; ; retried = true) {
-        state ??= load();
-        const current = state;
-        const reload = () => {
-          if (state === current) state = undefined;
-        };
-        try {
-          const found = await find(await current, oid);
-          if (found !== undefined || retried) return found;
-        } catch (error) {
-          if (!(error instanceof Corrupt)) {
-            reload();
-            throw error;
-          }
-          if (!(error instanceof Retry) || retried) {
-            throw new BackeError('unexpected', m.corruptObject(oid), {
-              details: { reason: error.message },
-            });
-          }
+  /** `look` gegen den Stand; findet sie nichts, einmal nach neu eingelesener Pack-Liste. */
+  async function attempt<T>(
+    oid: string,
+    look: (s: State) => Promise<T | undefined>,
+  ): Promise<T | undefined> {
+    if (!OID[format].test(oid)) throw new BackeError('validation', m.badOid(oid));
+    for (let retried = false; ; retried = true) {
+      state ??= load();
+      const current = state;
+      const reload = () => {
+        if (state === current) state = undefined;
+      };
+      try {
+        const found = await look(await current);
+        if (found !== undefined || retried) return found;
+      } catch (error) {
+        if (!(error instanceof Corrupt)) {
+          reload();
+          throw error;
         }
-        reload();
+        if (!(error instanceof Retry) || retried) {
+          throw new BackeError('unexpected', m.corruptObject(oid), {
+            details: { reason: error.message },
+          });
+        }
       }
+      reload();
+    }
+  }
+
+  return {
+    read: (oid) => attempt(oid, (s) => find(s, oid)),
+    async has(oid) {
+      const present = async (s: State) => {
+        const key = Buffer.from(oid, 'hex');
+        if (s.packs.some((pack) => lookup(pack, key, n) !== undefined)) return true;
+        return (
+          s.dirs.some((dir) => existsSync(join(dir, oid.slice(0, 2), oid.slice(2)))) || undefined
+        );
+      };
+      return (await attempt(oid, present)) === true;
     },
   };
 }

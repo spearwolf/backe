@@ -7,6 +7,7 @@ import { sshFingerprint } from '../core/fingerprint.ts';
 import { git } from './exec.ts';
 import {
   clearGitCache,
+  countCommits,
   isAncestor,
   knownCommit,
   listCommits,
@@ -229,12 +230,6 @@ test('objects under an id come from the process-wide cache, HEAD and misses neve
   const spec = `${commit}:x`;
   expect((await readBlobs(a, [spec])).get(spec)?.toString()).toBe('eins');
 
-  // Ein leeres Repo kennt den Commit nicht; was unter seiner ID steht, ist trotzdem dasselbe.
-  const empty = await repo();
-  expect((await readBlobs(empty, [spec])).get(spec)?.toString()).toBe('eins');
-  expect((await objectInfo(empty, [spec])).get(spec)).toMatchObject({ type: 'blob' });
-  expect(await listTree(empty, `${commit}^{tree}`).catch(() => 'git')).toBe('git');
-
   // HEAD bewegt sich, ein fehlendes Objekt kann ein Fetch noch bringen.
   await rawCommit(a, { files: { x: 'zwei' } });
   expect((await readBlobs(a, ['HEAD:x'])).get('HEAD:x')?.toString()).toBe('zwei');
@@ -243,6 +238,40 @@ test('objects under an id come from the process-wide cache, HEAD and misses neve
   expect((await readBlobs(a, [later])).get(later)).toBeNull();
   await git(['hash-object', '-w', 'later'], { cwd: a });
   expect((await readBlobs(a, [later])).get(later)?.toString()).toBe('später\n');
+});
+
+describe.each(['files', 'reftable'] as const)('two repos in one process (%s)', (refFormat) => {
+  test('an object of repo A is missing in repo B, but present through an alternate', async () => {
+    const a = await repo();
+    const first = await rawCommit(a, { files: { x: 'eins' } });
+    const commit = await rawCommit(a, { files: { x: 'zwei' } });
+    const spec = `${commit}:x`;
+    const blob = (await objectInfo(a, [spec])).get(spec)?.oid as string;
+    expect(await resolveCommit(a, commit)).toBe(commit);
+    expect((await readBlobs(a, [spec, blob])).get(blob)?.toString()).toBe('zwei');
+    expect(await isAncestor(a, first, commit)).toBe(true);
+    expect(await countCommits(a, commit, undefined)).toEqual([2, 0]);
+
+    const b = await repo(refFormat);
+    const head = await rawCommit(b, { files: { y: '1' } });
+    expect((await catchErrAsync(() => resolveCommit(b, commit))).code).toBe('not_found');
+    expect(await readBlobs(b, [spec, blob])).toEqual(
+      new Map([
+        [spec, null],
+        [blob, null],
+      ]),
+    );
+    expect((await objectInfo(b, [spec, blob])).get(blob)).toBeUndefined();
+    await expect(isAncestor(b, first, head)).rejects.toThrow();
+    await expect(countCommits(b, commit, undefined)).rejects.toThrow();
+    await expect(listCommits(b, { from: undefined, to: commit })).rejects.toThrow();
+
+    const c = await repo(refFormat);
+    await writeFile(join(c, '.git', 'objects', 'info', 'alternates'), `${a}/.git/objects\n`);
+    expect(await resolveCommit(c, commit)).toBe(commit);
+    expect((await readBlobs(c, [spec])).get(spec)?.toString()).toBe('zwei');
+    expect(await isAncestor(c, first, commit)).toBe(true);
+  });
 });
 
 test('objectInfo and listTree describe trees without reading blobs', async () => {

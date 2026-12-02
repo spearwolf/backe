@@ -123,8 +123,10 @@ const ENTRY_BYTES = 256;
  * Cache prozessweit über alle Arbeitskopien; die Backstube hält mehrere Klone desselben Backlogs in
  * einem Prozess, und `verify` liest dieselben Stände bei jedem Sync und jedem Write. Gemerkt wird
  * nur Gefundenes, denn Fehlendes kann ein Fetch noch bringen; Refs wie `HEAD` bewegen sich und
- * bleiben draußen. Was von einer Arbeitskopie abhängt (Abstammung, Existenz), trägt ihren Pfad im
- * Schlüssel. Zuletzt Gelesenes bleibt, bis `CACHE_BYTES` erreicht ist.
+ * bleiben draußen. Inhalt gilt global, Existenz je Repo: Ein Objekt, das ein anderes Repo des
+ * Prozesses gefunden hat, liegt deshalb nicht auch hier, und was Existenz oder Abstammung in einer
+ * Arbeitskopie beantwortet, trägt ihren Pfad im Schlüssel oder ihr Repo im Eintrag (`Remembered`).
+ * Zuletzt Gelesenes bleibt, bis `CACHE_BYTES` erreicht ist.
  */
 const cache = new Map<string, { value: unknown; size: number }>();
 let cacheBytes = 0;
@@ -168,40 +170,57 @@ async function memo<V>(key: string | undefined, compute: () => Promise<V>): Prom
 
 const objectKey = (spec: string) => `object\0${spec}`;
 
-function recall(spec: string, withContent: boolean): CatObject | undefined {
-  const obj = cached<CatObject>(objectKey(spec));
+/**
+ * Ein gemerktes Objekt und die Repos, in denen es gefunden wurde: das Objektverzeichnis, wo der
+ * Store liest, sonst die Arbeitskopie. In jedem anderen Repo muss es sich erst finden lassen.
+ */
+type Remembered = CatObject & { repos: Set<string> };
+
+function recall(spec: string, withContent: boolean): Remembered | undefined {
+  const obj = cached<Remembered>(objectKey(spec));
   return obj === undefined || (withContent && obj.content === undefined) ? undefined : obj;
 }
 
-function rememberObject(spec: string, found: CatObject): void {
+function rememberObject(repo: string, spec: string, found: CatObject): void {
+  const known = cached<Remembered>(objectKey(spec));
+  known?.repos.add(repo);
+  if (known !== undefined && (known.content !== undefined || found.content === undefined)) return;
   if ((found.content?.length ?? 0) > CACHE_MAX_OBJECT) return;
   // Eine Kopie: `content` ist ein Ausschnitt der ganzen Ausgabe, die sonst mit im Cache bliebe.
   const obj = { ...found, content: found.content && Buffer.from(found.content) };
-  remember(objectKey(spec), obj, ENTRY_BYTES + (obj.content?.length ?? 0));
+  const repos = new Set([...(known?.repos ?? []), repo]);
+  remember(objectKey(spec), { ...obj, repos }, ENTRY_BYTES + (obj.content?.length ?? 0));
 }
 
 /** Ein Objekt-Store je Objektverzeichnis, prozessweit; er liest Packs nach Fehlgriffen neu ein. */
 const stores = new Map<string, ObjectStore>();
 
 /**
- * Der Store für `wc`, wenn er das Repo bedienen darf (`openRepo`), sonst `undefined` und die CLI.
- * Gelesenes läuft durch denselben Cache wie die Ausgabe von `cat-file`.
+ * Der Store für `wc`, wenn er das Repo bedienen darf (`openRepo`), sonst `undefined` und die CLI;
+ * `id` benennt sein Objektverzeichnis. Gelesenes läuft durch denselben Cache wie die Ausgabe von
+ * `cat-file`; was ein anderes Repo gemerkt hat, gilt hier erst, wenn der Store es findet.
  */
-export function storeOf(wc: string): graph.Repo | undefined {
+export function storeOf(wc: string): (graph.Repo & { id: string }) | undefined {
   const profile = openRepo(wc);
   if (profile === undefined) return undefined;
-  const key = `${profile.objectFormat}\0${profile.objectsDir}`;
-  const store = stores.get(key) ?? createObjectStore(profile);
-  stores.set(key, store);
+  const id = `${profile.objectFormat}\0${profile.objectsDir}`;
+  const store = stores.get(id) ?? createObjectStore(profile);
+  stores.set(id, store);
   return {
+    id,
     format: profile.objectFormat,
     async read(oid) {
       const hit = recall(oid, true);
-      if (hit !== undefined)
-        return { type: hit.type as ObjectType, content: hit.content as Buffer };
-      const obj = await store.read(oid);
-      if (obj !== undefined) rememberObject(oid, { oid, ...obj });
-      return obj;
+      if (hit === undefined) {
+        const obj = await store.read(oid);
+        if (obj !== undefined) rememberObject(id, oid, { oid, ...obj });
+        return obj;
+      }
+      if (!hit.repos.has(id)) {
+        if (!(await store.has(oid))) return undefined;
+        hit.repos.add(id);
+      }
+      return { type: hit.type as ObjectType, content: hit.content as Buffer };
     },
   };
 }
@@ -227,17 +246,18 @@ async function catFile(
   const found = new Map<string, CatObject>();
   const ask: string[] = [];
   const repo = storeOf(wc);
+  const here = repo?.id ?? wc;
   for (const spec of new Set(specs)) {
     const hit = PINNED.test(spec) ? recall(spec, withContent) : undefined;
     const id = STORE_SPEC.exec(spec)?.[1];
-    if (hit !== undefined) found.set(spec, hit);
+    if (hit?.repos.has(here)) found.set(spec, hit);
     else if (repo === undefined || id === undefined || !FULL_OID[repo.format].test(id)) {
       ask.push(spec);
     } else {
       const obj = await graph.lookup(repo, spec);
       if (obj === undefined) continue;
       found.set(spec, obj);
-      rememberObject(spec, obj);
+      rememberObject(here, spec, obj);
     }
   }
   if (ask.length === 0) return found;
@@ -248,7 +268,7 @@ async function catFile(
   });
   for (const [spec, obj] of parseCatFile(stdout, ask, withContent)) {
     found.set(spec, obj);
-    if (PINNED.test(spec)) rememberObject(spec, obj);
+    if (PINNED.test(spec)) rememberObject(here, spec, obj);
   }
   return found;
 }
