@@ -102,14 +102,34 @@ export async function treeFiles(repo: Repo, treeish: string, dir?: string): Prom
   return out;
 }
 
+/**
+ * Einträge geparster Bäume nach Namen, je Baum-ID: Wer viele Pfade eines Baums nachschlägt (ein
+ * Snapshot aus `HEAD` liest jedes Issue), parst das Verzeichnis `issues/` sonst je Pfad neu. Der
+ * Inhalt folgt aus der ID und gilt repo-übergreifend; ob der Baum im Repo liegt, sagt weiter
+ * `repo.read`.
+ */
+const byName = new Map<string, Map<string, TreeEntry>>();
+const BY_NAME_LIMIT = 4096;
+
+function namedEntries(repo: Repo, oid: string, content: Buffer): Map<string, TreeEntry> {
+  let named = byName.get(oid);
+  if (named === undefined) {
+    named = new Map();
+    for (const e of entriesOf(repo, content)) if (!named.has(e.name)) named.set(e.name, e);
+    if (byName.size >= BY_NAME_LIMIT) byName.delete(byName.keys().next().value as string);
+    byName.set(oid, named);
+  }
+  return named;
+}
+
 /** Eintrag unter `path` im Baum `tree`; fehlt er oder ein Baum davor → `undefined`. */
 async function lookupEntry(repo: Repo, tree: string, path: string) {
   let entry: TreeEntry | undefined = { mode: '040000', type: 'tree', oid: tree, name: '' };
   for (const name of path.split('/')) {
     const obj: GitObject | undefined =
       entry?.type === 'tree' ? await repo.read(entry.oid) : undefined;
-    if (obj?.type !== 'tree') return undefined;
-    entry = entriesOf(repo, obj.content).find((e) => e.name === name);
+    if (obj?.type !== 'tree' || entry === undefined) return undefined;
+    entry = namedEntries(repo, entry.oid, obj.content).get(name);
   }
   return entry;
 }

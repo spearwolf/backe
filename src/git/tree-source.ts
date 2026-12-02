@@ -36,11 +36,13 @@ export async function gitTreeSource(wc: string, rev: string): Promise<TreeSource
       ).stdout.trim();
 
   const dirs = new Map<string, Map<string, boolean>>([['', new Map()]]);
-  const files: string[] = [];
-  for (const { mode, type, name: path } of await listFiles(wc, tree)) {
+  // Blob-ID je Pfad: Gelesen wird über die ID, nicht über `<baum>:<pfad>`, das jeden Pfad erneut
+  // durch die Bäume auflösen müsste.
+  const files = new Map<string, string>();
+  for (const { mode, type, oid, name: path } of await listFiles(wc, tree)) {
     // Symlinks und Submodule sieht auch ein Dateisystem-Lauf nicht als Dateien.
     if (type !== 'blob' || mode === '120000') continue;
-    files.push(path);
+    files.set(path, oid);
     const segments = path.split('/');
     let dir = '';
     for (const [i, name] of segments.entries()) {
@@ -52,11 +54,9 @@ export async function gitTreeSource(wc: string, rev: string): Promise<TreeSource
     }
   }
 
-  const spec = (path: string) => `${tree}:${path}`;
   const cache = new Map<string, Buffer | null>();
-  const preload = files.filter(wanted);
-  for (const [s, content] of await readBlobs(wc, preload.map(spec))) cache.set(s, content);
-  const known = new Set(files);
+  const preload = [...files].filter(([path]) => wanted(path)).map(([, oid]) => oid);
+  for (const [oid, content] of await readBlobs(wc, preload)) cache.set(oid, content);
 
   return {
     async list(dir) {
@@ -67,12 +67,12 @@ export async function gitTreeSource(wc: string, rev: string): Promise<TreeSource
         .sort((a, b) => compareCodeUnits(a.name, b.name));
     },
     async read(path) {
-      if (!known.has(path)) return undefined;
-      const key = spec(path);
-      if (!cache.has(key)) {
-        for (const [s, content] of await readBlobs(wc, [key])) cache.set(s, content);
+      const oid = files.get(path);
+      if (oid === undefined) return undefined;
+      if (!cache.has(oid)) {
+        for (const [o, content] of await readBlobs(wc, [oid])) cache.set(o, content);
       }
-      return cache.get(key) ?? undefined;
+      return cache.get(oid) ?? undefined;
     },
   };
 }
