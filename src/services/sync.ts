@@ -174,11 +174,12 @@ async function writeWarned(wc: string, warned: ReadonlySet<string>): Promise<voi
 }
 
 /**
- * Zeichnet den geprüften Stand auf, wenn HEAD ihn jetzt enthält: `verified` = `tip`, und `clean`
- * = `tip`, wenn der Gang bei `clean` begann (oder beim Anker) — wie `verifyRange` mit `record`.
+ * Zeichnet den geprüften Stand auf, wenn `head` (HEAD nach dem lokalen Abschnitt) ihn enthält:
+ * `verified` = `tip`, und `clean` = `tip`, wenn der Gang bei `clean` begann (oder beim Anker) —
+ * wie `verifyRange` mit `record`.
  */
-async function recordPassed(wc: string, passed: Passed): Promise<void> {
-  if (!(await isAncestor(wc, passed.tip, 'HEAD'))) return;
+async function recordPassed(wc: string, passed: Passed, head: string): Promise<void> {
+  if (!(await isAncestor(wc, passed.tip, head))) return;
   await writeLocalState(wc, 'verified', passed.tip);
   const clean = await readLocalState(wc, 'clean');
   if (passed.since === undefined || passed.since === clean) {
@@ -304,28 +305,35 @@ async function localSection(r: Round, s: Section): Promise<Local> {
     push: head,
     moved: false,
   };
-  const done = async (out: Local) => {
-    if (s.passed !== undefined) await recordPassed(wc, s.passed);
+  /** `now` ist HEAD nach dem Abschnitt. */
+  const done = async (out: Local, now: string) => {
+    if (s.passed !== undefined) await recordPassed(wc, s.passed, now);
     return out;
   };
-  if (tip !== undefined) {
-    // Steht HEAD schon auf `tip`, gibt es nichts zu zählen; das ist der Normalfall eines Ticks.
+  // Commits nur in HEAD (`ahead`) und nur in `tip` (`behind`), beide Richtungen in einem Aufruf;
+  // steht HEAD schon auf `tip`, gibt es nichts zu zählen, das ist der Normalfall eines Ticks.
+  let ahead = 0;
+  let behind = 0;
+  if (tip !== undefined && head !== tip) {
+    const { stdout } = await git(['rev-list', '--left-right', '--count', `${head}...${tip}`], {
+      cwd: wc,
+    });
+    [ahead = 0, behind = 0] = stdout.trim().split('\t').map(Number);
+    local.fetched = behind;
+  }
+  if (tip !== undefined && ahead === 0) {
+    // HEAD ist Vorfahre von `tip`: Fast-Forward.
+    local.push = undefined;
     if (head !== tip) {
-      const { stdout } = await git(['rev-list', '--count', `${head}..${tip}`], { cwd: wc });
-      local.fetched = Number(stdout.trim());
+      await resetKeep(wc, head, tip);
+      local.moved = true;
     }
-    if (await isAncestor(wc, head, tip)) {
-      local.push = undefined;
-      if (head !== tip) {
-        await resetKeep(wc, head, tip);
-        local.moved = true;
-      }
-      return done(local);
-    }
+    return done(local, tip);
   }
   const base = tip ?? s.upstream ?? (await readLocalState(wc, 'verified'));
   const units = await readUnits(wc, { base, head }, handle);
-  if (tip === undefined || (await isAncestor(wc, tip, head))) return done(local);
+  // `tip` ist Vorfahre von HEAD: nichts zu replayen, HEAD wird gepusht.
+  if (tip === undefined || behind === 0) return done(local, head);
   await assertSigner(r, tip);
   const now = r.deps.now ?? (() => new Date());
   const replay = await replayOnto(wc, {
@@ -345,16 +353,19 @@ async function localSection(r: Round, s: Section): Promise<Local> {
   await resetKeep(wc, head, replay.head);
   await writeConflicts(wc, replay.conflicts);
   const { claimSha: _, ...rest } = local;
-  return done({
-    ...rest,
-    replayed: replay.replayed,
-    conflicts: replay.conflicts.map((e) => e.id),
-    notices: replay.notices.map((n) => n.message),
-    ...(replay.claimLost === undefined ? {} : { claimLost: replay.claimLost }),
-    ...(replay.claimSha === undefined ? {} : { claimSha: replay.claimSha }),
-    push: replay.head === tip ? undefined : replay.head,
-    moved: true,
-  });
+  return done(
+    {
+      ...rest,
+      replayed: replay.replayed,
+      conflicts: replay.conflicts.map((e) => e.id),
+      notices: replay.notices.map((n) => n.message),
+      ...(replay.claimLost === undefined ? {} : { claimLost: replay.claimLost }),
+      ...(replay.claimSha === undefined ? {} : { claimSha: replay.claimSha }),
+      push: replay.head === tip ? undefined : replay.head,
+      moved: true,
+    },
+    replay.head,
+  );
 }
 
 /** Läuft unter dem Write-Lock der Arbeitskopie; SIGINT/SIGTERM erst nach dessen Freigabe. */
