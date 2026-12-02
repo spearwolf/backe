@@ -22,7 +22,10 @@ const ENV = { GIT_NO_REPLACE_OBJECTS: '1' } as const;
 /** `git log` ohne `log.showSignature` aus der User-Config, das die Ausgabe verändern würde. */
 const LOG = ['-c', 'log.showSignature=false', 'log'] as const;
 
-/** `gpgsig` ist die erste Zeile des Signatur-Headers (`gpgsig-sha256` bei SHA-256), sonst fehlt er. */
+/**
+ * `gpgsig` ist der Signatur-Header (`gpgsig-sha256` bei SHA-256) samt Folgezeilen, ohne deren
+ * führendes Leerzeichen; ohne Signatur fehlt er.
+ */
 export type CommitInfo = {
   sha: string;
   parents: string[];
@@ -291,7 +294,16 @@ export async function listCommits(
     const body = raw.indexOf('\n\n');
     const headers = raw.toString('utf8', 0, body < 0 ? raw.length : body).split('\n');
     const prefix = sha.length === 64 ? 'gpgsig-sha256 ' : 'gpgsig ';
-    const gpgsig = headers.find((h) => h.startsWith(prefix))?.slice(prefix.length);
+    const at = headers.findIndex((h) => h.startsWith(prefix));
+    let gpgsig: string | undefined;
+    if (at >= 0) {
+      const sig = [(headers[at] as string).slice(prefix.length)];
+      for (const next of headers.slice(at + 1)) {
+        if (!next.startsWith(' ')) break;
+        sig.push(next.slice(1));
+      }
+      gpgsig = sig.join('\n');
+    }
     return { sha, parents, message: body < 0 ? '' : raw.toString('utf8', body + 2), gpgsig };
   });
 }

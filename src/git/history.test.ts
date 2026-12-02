@@ -63,13 +63,16 @@ test('listCommits lists oldest first with parents and message, from exclusive', 
   expect(await listCommits(wc, { from: c, to: c })).toEqual([]);
 });
 
-test('listCommits reports the first line of the signature header', async () => {
+test('listCommits reports the whole signature header', async () => {
   const wc = await repo();
   const signed = await rawCommit(wc, { files: { x: '1' }, key: await testKey('spw') });
   const unsigned = await rawCommit(wc, { files: { x: '2' } });
 
   const [first, second] = await listCommits(wc, { from: undefined, to: 'HEAD' });
-  expect(first).toMatchObject({ sha: signed, gpgsig: '-----BEGIN SSH SIGNATURE-----' });
+  expect(first?.sha).toBe(signed);
+  expect(first?.gpgsig).toMatch(
+    /^-----BEGIN SSH SIGNATURE-----\n[^ ][\s\S]*\n-----END SSH SIGNATURE-----$/,
+  );
   expect(second?.sha).toBe(unsigned);
   expect(second?.gpgsig).toBeUndefined();
 });

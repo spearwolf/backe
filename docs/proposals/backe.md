@@ -877,17 +877,18 @@ Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Mensche
 
 **Wurzelprüfung.** Die Wurzeln einer Historie (Vertrauensanker, §2.13) merkt sich `backe` als Checkpoint `{ commit, roots }` im lokalen Zustandsverzeichnis. Ein späterer Gang hält an diesem Commit an und vereinigt die gefundenen mit den gemerkten Wurzeln; fehlt der Commit oder ist die Datei ungültig, geht der Gang die ganze Historie ab.
 
+**Prüfung beim Schreiben.** Ein Write bestimmt vorab den Stand, gegen den `verify` seinen Commit beurteilt (§2.13), und geht dafür die Commits ab einem Stand durch, der nie eingefroren ist: ab dem jüngeren von `clean` und `written` in `.git/backe/`, der ein Vorfahre von HEAD ist, sonst ab dem Anker. `clean` zeichnen `verify` ohne `--since` und der Sync auf, wenn ihr Gang keinen ungültigen Commit fand; `written` ist der letzte Commit eines Writes, der auf nicht eingefrorenem Stand schrieb und dessen Commits `verify` annimmt. Das prüft der Write nach dem Commit mit denselben Regeln wie `verify`; die Signatur seiner eigenen Commits liest er ohne git aus ihr selbst, denn er hat sie eben erzeugt, und sie zählt nur, wenn ihr Key im Stand davor aktiver Key genau eines Users ist. Signaturen prüft git so nur für Commits, die seit diesem Stand von außen kamen; aufeinanderfolgende Writes eines Hosts, auch aus verschiedenen Prozessen, starten keine Signaturprüfung.
+
 **Budgets.** Gezählt werden alle gestarteten `git`- und `ssh-keygen`-Prozesse eines Befehls, in einer Arbeitskopie mit Remote, Sync-Modus `manual`, aufgerufen aus einem Verzeichnis außerhalb des Backlogs. Die Budgets sind Obergrenzen und dürfen nur fallen.
 
 | Operation | Budget | Prozesse |
 | --- | --- | --- |
 | Lesebefehle (`list`, `show`) | ≤ 1 | Code-Repo des Arbeitsverzeichnisses (`rev-parse --show-toplevel`) |
-| Write (`new`) | ≤ 5 | dazu `status`, `ssh-keygen -Y sign`, `update-ref`, `reset` |
-| Write mit Prüfung seit `clean` (`edit`, `mv`) | ≤ 6 | dazu die Signaturprüfung (§2.13) |
+| Write (`new`, `edit`, `mv`) | ≤ 5 | dazu `status`, `ssh-keygen -Y sign`, `update-ref`, `reset` |
 | `issue claim` im Modus `auto` | ≤ 11 | Write plus Fetch, Signaturprüfung und Push |
 | `sync` ohne Neues / mit Push | ≤ 3 / ≤ 5 | Fetch, Signaturprüfung eingehender und lokaler Commits, Push |
 | `verify` | ≤ 2 | Signaturprüfung je Users-Stand |
-| Backstube-Szenario »a proposal issue closes through a close session and a docs job« (`test/loop/engine.e2e.test.ts`) | ≤ 607 | Backlog ohne Remote: Sync je Tick ist »no remote« |
+| Backstube-Szenario »a proposal issue closes through a close session and a docs job« (`test/loop/engine.e2e.test.ts`) | ≤ 537 | Backlog ohne Remote: Sync je Tick ist »no remote« |
 
 **Messung.** `BACKE_TRACE_SPAWN=<datei>` hängt je gestartetem Prozess eine Zeile an: Binary, Unterbefehl, Arbeitsverzeichnis. Budget-Tests fahren die Befehle gegen eine feste Fixture und prüfen die Zahl.
 

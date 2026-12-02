@@ -82,7 +82,13 @@ import {
 } from './hand-edits.ts';
 import { setUpLfs } from './lfs.ts';
 import { raiseSignal, withDeferredSignals } from './signals.ts';
-import { coversOpen, type FrozenBasis, pathTaintReasons, writeCommitBasis } from './verify.ts';
+import {
+  coversOpen,
+  type FrozenBasis,
+  pathTaintReasons,
+  recordWritten,
+  writeCommitBasis,
+} from './verify.ts';
 import { activeFingerprints, parseJsoncAs, type State } from './verify-state.ts';
 import { ensureWorkingCopy } from './working-copy.ts';
 import { m } from './write.messages.ts';
@@ -907,10 +913,11 @@ async function settleWorkingCopy(
  * dem Write zurück (Hand-Edits bleiben Hand-Edits). Geprüft wird gegen den Stand, gegen den
  * `verify` den Commit beurteilt (`writeCommitBasis`, einmal je Write): Solange ungültige Commits
  * offen sind, ist das der eingefrorene Stand — für Signier-Key, Policy (auch von Operationen) und
- * verseuchte Pfade.
- * Quarantäne-Writes (`manual` mit `signers`) bringen ihren Stand selbst mit. SIGINT/SIGTERM im
- * kritischen Abschnitt werden aufgeschoben (`withDeferredSignals`) und, wenn dieser Write der
- * äußerste Abschnitt ist, erst nach Freigabe des Locks ausgelöst.
+ * verseuchte Pfade. Sonst merkt sich der Write seinen Commit als `written` (`recordWritten`), wenn
+ * `verify` ihn annimmt; der nächste Write prüft erst ab dort. Quarantäne-Writes (`manual` mit
+ * `signers`) bringen ihren Stand selbst mit. SIGINT/SIGTERM im kritischen Abschnitt werden
+ * aufgeschoben (`withDeferredSignals`) und, wenn dieser Write der äußerste Abschnitt ist, erst nach
+ * Freigabe des Locks ausgelöst.
  */
 export async function executeWrite(
   ctx: ResolvedContext,
@@ -1078,11 +1085,16 @@ export async function executeWrite(
       return settle(commits);
     };
     // Ist dieser Write der äußerste Abschnitt, löst er das Signal erst nach dem Lock aus.
-    return withDeferredSignals(critical, {
+    const out = await withDeferredSignals(critical, {
       raise: (signal) => {
         deferred = signal;
       },
     });
+    if (basis !== undefined && basis.frozen === undefined && out.commit !== undefined) {
+      // Der Commit steht; scheitert nur das Merken, beginnt der nächste Write seinen Gang früher.
+      await recordWritten(wc, { base: head, head: out.commit }).catch(() => undefined);
+    }
+    return out;
   }
 
   await deps.hooks?.beforeLock?.();

@@ -6,7 +6,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { z } from 'zod';
 import { BackeError } from '../core/errors.ts';
-import { sshFingerprint } from '../core/fingerprint.ts';
+import { signatureFingerprint, sshFingerprint } from '../core/fingerprint.ts';
 import {
   type BacklogConfig,
   BacklogConfigSchema,
@@ -204,6 +204,23 @@ export function signatureCache(wc: string) {
       return known(state, commit.sha);
     },
   };
+}
+
+/**
+ * Was git zu einem Commit meldete, den backe eben selbst signiert hat, ohne git zu fragen: Gültig
+ * ist die Signatur, `ssh-keygen -Y sign` hat sie gerade über genau diesen Commit erzeugt, und ihr
+ * Key steht in ihr. Als Prinzipal nennt git den User, unter dem `allowed_signers` des Stands den
+ * Key führt — eindeutig nur, wenn er aktiver Key genau eines Users ist. Sonst `undefined`, als
+ * fehlte die Signatur.
+ */
+export function builtSignature(gpgsig: string | undefined, state: State): Signature | undefined {
+  const fingerprint = gpgsig === undefined ? undefined : signatureFingerprint(gpgsig);
+  if (fingerprint === undefined) return undefined;
+  const holders = [...state.users].filter(([, u]) => activeFingerprints(u).has(fingerprint));
+  const [only] = holders;
+  return holders.length === 1 && only !== undefined
+    ? { status: 'G', fingerprint, principal: only[0] }
+    : undefined;
 }
 
 /** Fingerprints der nicht widerrufenen Keys eines Users. */

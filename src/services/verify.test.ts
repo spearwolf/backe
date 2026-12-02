@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import fc from 'fast-check';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErr, catchErrAsync } from '../../test/helpers/catch.ts';
 import {
@@ -19,7 +20,7 @@ import { git } from '../git/exec.ts';
 import { clearGitCache } from '../git/history.ts';
 import { readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
 import { encodeOp, type Operation } from '../ops/operation.ts';
-import { serializeEntityFile } from '../store/frontmatter.ts';
+import { parseEntityFile, serializeEntityFile } from '../store/frontmatter.ts';
 import { BACKLOG_CONFIG, issueFile, QUARANTINE, userFile } from '../store/layout.ts';
 import { listIssueIds } from '../store/snapshot.ts';
 import {
@@ -28,8 +29,9 @@ import {
   trustedVerifyMode,
   verifyBacklog,
   verifyRange,
+  writeCommitBasis,
 } from './verify.ts';
-import { signatureReasons } from './verify-state.ts';
+import { builtSignature, loadStates, signatureReasons } from './verify-state.ts';
 import { executeWrite } from './write.ts';
 
 vi.mock('../git/exec.ts', async (orig) => {
@@ -1071,5 +1073,158 @@ describe('unknown keys', () => {
 
   test('a clean backlog has no unknown keys', async () => {
     expect((await verifyBacklog(ctx)).unknownKeys).toEqual([]);
+  });
+});
+
+describe('written', () => {
+  /** Ein Write wie aus einem frischen Prozess, ohne Cache früherer Writes; zählt die Signaturprüfungen. */
+  async function freshWrite(op: Operation = { op: 'issue.create', title: 'W' }) {
+    clearGitCache();
+    const calls = vi.mocked(git).mock.calls;
+    const before = calls.length;
+    const { commit } = await executeWrite(ctx, { kind: 'op', op });
+    const checks = calls
+      .slice(before)
+      .filter(([args]) => args.includes('log') && args.includes('--stdin'));
+    return { commit: commit as string, checks: checks.length };
+  }
+
+  test('consecutive writes check no signature with git and advance written', async () => {
+    await addUser('bob');
+    for (const title of ['A', 'B', 'C']) {
+      const w = await freshWrite({ op: 'issue.create', title });
+      expect(w.checks).toBe(0);
+      expect(await readLocalState(b.root, 'written')).toBe(w.commit);
+    }
+    expect((await verifyRange(b.root)).invalid).toEqual([]);
+  });
+
+  test('a valid commit from outside between two writes is checked with git', async () => {
+    await freshWrite();
+    await signed('spw', { x: '1' });
+
+    const w = await freshWrite();
+
+    expect(w.checks).toBe(1);
+    expect(await readLocalState(b.root, 'written')).toBe(w.commit);
+  });
+
+  test('an invalid commit between two writes is found and leaves written in place', async () => {
+    const first = await freshWrite();
+    const bad = await rawCommit(b.root, { files: { x: '1' }, actor: 'spw', op: 'manual' });
+
+    await freshWrite();
+
+    expect(await readLocalState(b.root, 'written')).toBe(first.commit);
+    expect((await verifyRange(b.root)).invalid.map((f) => f.sha)).toEqual([bad]);
+    expect((await writeCommitBasis(b.root)).frozen?.firstOpen).toBe(bad);
+  });
+
+  test('a write that verify would reject does not become written', async () => {
+    const first = await freshWrite();
+    // Ein ungesicherter Hand-Edit trägt mallorys Key bei spw ein; der Commit trägt ihn nicht mit.
+    const path = userFile('spw');
+    const { data, body } = parseEntityFile(await readFile(join(b.root, path), 'utf8'), path);
+    const user = data as User;
+    await writeFile(
+      join(b.root, path),
+      serializeEntityFile(
+        'user',
+        { ...user, keys: [...(user.keys ?? []), KEYS.mallory.line] },
+        body,
+      ),
+    );
+    const asMallory = { ...ctx, user: { ...ctx.user, key: KEYS.mallory.priv } };
+
+    const { commit } = await executeWrite(asMallory, {
+      kind: 'op',
+      op: { op: 'issue.create', title: 'X' },
+    });
+
+    expect(await readLocalState(b.root, 'written')).toBe(first.commit);
+    expect((await verifyRange(b.root)).invalid.map((f) => f.sha)).toEqual([commit]);
+  });
+
+  test('builtSignature names the only user holding the key, else nobody', async () => {
+    await addUser('bob');
+    const head = await revParse(b.root, 'HEAD');
+    const state = (await loadStates(b.root, [head])).get(head);
+    if (state === undefined) throw new Error('kein Stand');
+    const sig = await signed('bob', { x: '1' });
+    const { stdout } = await git(['cat-file', 'commit', sig], { cwd: b.root });
+    const header = stdout.slice(
+      stdout.indexOf('gpgsig ') + 'gpgsig '.length,
+      stdout.indexOf('\n\n'),
+    );
+    const gpgsig = header.replace(/\n /g, '\n');
+    const fingerprint = sshFingerprint(KEYS.bob.line);
+
+    expect(builtSignature(gpgsig, state)).toEqual({ status: 'G', fingerprint, principal: 'bob' });
+    const bob = state.users.get('bob') as User;
+    const twice = { ...state, users: new Map([...state.users, ['eve', bob]]) };
+    expect(builtSignature(gpgsig, twice)).toBeUndefined();
+    const without = { ...state, users: new Map([...state.users].filter(([h]) => h !== 'bob')) };
+    expect(builtSignature(gpgsig, without)).toBeUndefined();
+    expect(builtSignature('-----BEGIN SSH SIGNATURE-----', state)).toBeUndefined();
+  });
+
+  type Step = 'write' | 'edit' | 'signed' | 'unsigned' | 'quarantine';
+
+  test('a walk from written judges like a walk from the anchor', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.constantFrom<Step>('write', 'edit', 'signed', 'unsigned', 'quarantine'), {
+          minLength: 1,
+          maxLength: 6,
+        }),
+        async (steps) => {
+          b = await testBacklog();
+          ctx = await b.context();
+          const bad: string[] = [];
+          const issues: { id: string; title: string }[] = [];
+          for (const [i, step] of steps.entries()) {
+            if (step === 'write') {
+              const { recorded } = await executeWrite(ctx, {
+                kind: 'op',
+                op: { op: 'issue.create', title: `I${i}` },
+              });
+              issues.push({ id: (recorded[0] as { id: string }).id, title: `I${i}` });
+            } else if (step === 'edit' && issues.length > 0) {
+              const issue = issues.at(-1) as { id: string; title: string };
+              const title = { from: issue.title, to: `E${i}` };
+              // Auf eingefrorenem Stand lehnt der Schreibpfad ab, was auf Ungültigem aufbaut.
+              await executeWrite(ctx, {
+                kind: 'op',
+                op: { op: 'issue.edit', id: issue.id, set: { title } },
+              }).then(
+                () => {
+                  issue.title = title.to;
+                },
+                (err: unknown) => expect(err).toMatchObject({ code: 'validation' }),
+              );
+            } else if (step === 'signed') {
+              await signed('spw', { [`s${i}`]: '1' });
+            } else if (step === 'unsigned') {
+              bad.push(await rawCommit(b.root, { files: { [`u${i}`]: '1' }, actor: 'spw' }));
+            } else if (step === 'quarantine' && bad.length > 0) {
+              const entries = bad.map((sha) => ({ sha, decision: 'accepted', reason: 'ok' }));
+              await signed('spw', { [QUARANTINE]: `${JSON.stringify({ entries })}\n` });
+            }
+          }
+          const written = await readLocalState(b.root, 'written');
+          if (written === undefined) return;
+          expect((await verifyRange(b.root, { to: written })).invalid).toEqual([]);
+          const full = await verifyRange(b.root);
+          const fromWritten = await verifyRange(b.root, { since: written });
+          const after = new Set(
+            (await git(['rev-list', `${written}..HEAD`], { cwd: b.root })).stdout.split('\n'),
+          );
+          expect(fromWritten.invalid).toEqual(full.invalid.filter((f) => after.has(f.sha)));
+          const { quarantineText: _, ...next } = await nextCommitBasis(b.root);
+          expect(await writeCommitBasis(b.root)).toEqual(next);
+        },
+      ),
+      { numRuns: 8 },
+    );
   });
 });
