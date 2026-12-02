@@ -1,7 +1,7 @@
-import { writeFile } from 'node:fs/promises';
+import { realpath, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
-import { testBacklog } from '../../test/helpers/git.ts';
+import { testBacklog, viaCli } from '../../test/helpers/git.ts';
 import { git } from '../git/exec.ts';
 import { BACKLOG_DIRS, fsWatch, gitDirs, type WatchFn, watchWorkingCopy } from './watch.ts';
 
@@ -81,6 +81,23 @@ test('a linked worktree watches head and refs in different dirs', async () => {
   rec.at(gitDir).fire('HEAD');
   rec.at(commonDir).fire('packed-refs.lock');
   expect(s.log).toEqual(['ref', 'ref']);
+});
+
+test('gitDirs gives the physical dirs from the store and from git alike', async () => {
+  const b = await testBacklog();
+  const wt = join(await tempDir(), 'wt');
+  await git(['worktree', 'add', '-q', '-b', 'side', wt], { cwd: b.root });
+  const link = join(await tempDir(), 'link');
+  await symlink(wt, link);
+  const bare = join(await tempDir(), 'bare.git');
+  await git(['init', '-q', '--bare', bare], { cwd: b.root });
+  for (const dir of [b.root, link, bare]) {
+    const store = await gitDirs(dir);
+    expect(await viaCli(dir, () => gitDirs(dir))).toEqual(store);
+  }
+  expect((await gitDirs(link)).gitDir).toBe(
+    join(await realpath(b.root), '.git', 'worktrees', 'wt'),
+  );
 });
 
 test('worktree events are filtered and relative', async () => {

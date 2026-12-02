@@ -14,6 +14,7 @@ import { setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
+import { openRepo } from '../git/store/profile.ts';
 import { LIVE_TIMING } from '../ui/live.ts';
 import { NeighborWatch } from './neighbors.ts';
 import { syncNow } from './sync.ts';
@@ -30,6 +31,22 @@ vi.mock('../git/exec.ts', async (original) => {
   const real = await original<typeof import('../git/exec.ts')>();
   return { ...real, git: vi.fn(real.git) };
 });
+
+vi.mock('../git/store/profile.ts', async (original) => {
+  const real = await original<typeof import('../git/store/profile.ts')>();
+  return { ...real, openRepo: vi.fn(real.openRepo) };
+});
+
+/**
+ * Lässt den Store (backe.md §2.26) bis zum Testende kein Repo bedienen: Tests, die einen Durchlauf
+ * an einem `git`-Aufruf anhalten oder scheitern lassen, laufen so über den CLI-Pfad.
+ */
+function viaCli(): void {
+  vi.mocked(openRepo).mockReturnValue(undefined);
+  onTestFinished(() => {
+    vi.mocked(openRepo).mockReset();
+  });
+}
 
 type Recorded = {
   path: string;
@@ -228,6 +245,30 @@ test('a tracking ref of a neighbour counts as a move', async () => {
   expect(onMove).toHaveBeenCalledTimes(1);
 });
 
+test('the store opens and reads neighbours without git, the CLI path gives the same moves', async () => {
+  // Öffnen und Lesen eines Nachbarn; die Abstammung fragt weiter git.
+  const probes = () =>
+    vi
+      .mocked(git)
+      .mock.calls.map(([args]) => args.join(' '))
+      .filter((a) => a.startsWith('rev-parse --verify -q ') || a.includes('--git-common-dir'));
+  const moves = async (): Promise<number> => {
+    const s = await withHub();
+    const onMove = vi.fn();
+    const w = await start(s, onMove, recorder().watch);
+    await agentPush(s.agentCtx);
+    await w.check();
+    return onMove.mock.calls.length;
+  };
+  vi.mocked(git).mockClear();
+  expect(await moves()).toBe(1);
+  expect(probes()).toEqual([]);
+
+  viaCli();
+  expect(await moves()).toBe(1);
+  expect(probes()).not.toEqual([]);
+});
+
 test('events outside the watched refs start no check', async () => {
   const s = await withHub();
   const rec = recorder();
@@ -409,6 +450,7 @@ test('a neighbour the first round could not read counts with its first value', a
  * `other` stehen auf einem Commit, den spw nicht hat.
  */
 async function startWithTrailingNeighbour(onMove: () => void) {
+  viaCli();
   const { s, agentCtx, remote } = await fromTwoClones();
   await agentPush(agentCtx);
   const other = join(s.backlogDir, 'other');
@@ -485,6 +527,7 @@ test('a programming error mid-round keeps the moves already read', async () => {
 });
 
 test("a programming error later in the round keeps an earlier neighbour's move", async () => {
+  viaCli();
   const { s, agentCtx, remote } = await fromTwoClones();
   // Eigenes Verzeichnis mit zwei Klonen; welcher zuerst gelesen wird, bestimmt `readdir`.
   const dir = join(s.b.homes.backeHome, 'pair');
@@ -514,6 +557,7 @@ test("a programming error later in the round keeps an earlier neighbour's move",
 });
 
 test('a throwing onMove keeps a pending trailing round', async () => {
+  viaCli();
   const s = await withHub();
   const onMove = vi.fn<() => void>().mockImplementationOnce(() => {
     throw new Error('boom');
@@ -883,6 +927,7 @@ test('a backlog dir that appears later is watched', async () => {
 });
 
 test('a check requested during a running one runs once more afterwards', async () => {
+  viaCli();
   const s = await withHub();
   const w = await start(s, vi.fn());
   vi.mocked(git).mockClear();
@@ -899,6 +944,7 @@ test('a check requested during a running one runs once more afterwards', async (
 });
 
 test('a check requested right after a round ends gets its own round', async () => {
+  viaCli();
   const s = await withHub();
   const w = await start(s, vi.fn());
   const real = await realGit();
@@ -1047,6 +1093,7 @@ test('close during the last comparison suppresses onMove', async () => {
 });
 
 test('a neighbour found while closing gets no watch', async () => {
+  viaCli();
   const s = await withAgent();
   const rec = recorder();
   const w = await start(s, vi.fn(), rec.watch);
@@ -1065,6 +1112,7 @@ test('a neighbour found while closing gets no watch', async () => {
 });
 
 test('close resolves only after a running check, and swallows its error', async () => {
+  viaCli();
   const s = await withHub();
   const w = await start(s, vi.fn());
   const real = await realGit();
@@ -1106,6 +1154,7 @@ test('close resolves only after a running check, and swallows its error', async 
 });
 
 test('a round reads its neighbours in parallel', async () => {
+  viaCli();
   const s = await withHub();
   const w = await start(s, vi.fn());
   const real = await realGit();
@@ -1140,6 +1189,7 @@ test('a round reads its neighbours in parallel', async () => {
 });
 
 test('a rejected candidate is not probed again until it changes', async () => {
+  viaCli();
   const s = await withAgent();
   // Wie bei einem fremden Repository: `hub.git` ist leer, git fände das Repo darüber.
   const outer = dirname(s.b.homes.backeHome);
@@ -1164,6 +1214,7 @@ test('a rejected candidate is not probed again until it changes', async () => {
 });
 
 test('a candidate git rejects outright is not probed again until it changes', async () => {
+  viaCli();
   const s = await withAgent();
   // Leer und ohne Repository darüber: `rev-parse` scheitert, statt ein fremdes Repo zu finden.
   const hub = join(s.backlogDir, 'hub.git');
@@ -1205,6 +1256,7 @@ const noAnswers: [string, (args: readonly string[]) => BackeError][] = [
 ];
 
 test.each(noAnswers)('%s while probing is not memoised', async (_name, failure) => {
+  viaCli();
   const s = await withHub();
   const hubRefs = await refsOf(s.hub);
   const rec = recorder();

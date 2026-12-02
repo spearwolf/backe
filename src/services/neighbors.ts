@@ -28,6 +28,8 @@ import { physicalPath } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { isAncestor } from '../git/history.ts';
+import { openRepo } from '../git/store/profile.ts';
+import { resolveRef } from '../git/store/refs.ts';
 import { exists } from '../store/files.ts';
 import { fsWatch, gitDirs, PACKED_FILES, slashed, unnamedSelf, type WatchFn } from './watch.ts';
 
@@ -377,6 +379,9 @@ export class NeighborWatch {
 
   /** Wert von `ref` im Nachbarn; `null`, wenn der Ref fehlt. */
   async #read(dir: string, ref: string): Promise<string | null> {
+    // `ref` ist ein voller Name; bedient der Store den Nachbarn, liest er ihn (backe.md §2.26).
+    const profile = openRepo(dir);
+    if (profile !== undefined) return resolveRef(profile, ref) ?? null;
     const { stdout, exitCode } = await git(['rev-parse', '--verify', '-q', ref], {
       cwd: dir,
       okExitCodes: [1],
