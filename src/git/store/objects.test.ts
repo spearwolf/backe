@@ -267,7 +267,11 @@ describe.each(FORMATS)('object store (%s)', (format) => {
     // Fetch bringt ein Pack mit; der Store sucht nach einem Fehlgriff erneut.
     const other = await repo(format);
     await more(other, 61, 200);
-    await git(['fetch', '-q', other, 'main:refs/heads/fetched'], { cwd: dir });
+    // Ohne Auto-Maintenance: Ihr abgelöster Prozess legt `objects/maintenance.lock` an, während
+    // der Test schon aufräumt.
+    await git(['-c', 'maintenance.auto=false', 'fetch', '-q', other, 'main:refs/heads/fetched'], {
+      cwd: dir,
+    });
     const tip = (await git(['rev-parse', 'fetched'], { cwd: dir })).stdout.trim();
     expect((await store.read(tip))?.type).toBe('commit');
     if (process.platform === 'linux') expect(await openPacks()).toEqual([]);
