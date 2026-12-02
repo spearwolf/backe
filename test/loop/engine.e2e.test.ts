@@ -1448,7 +1448,7 @@ describe('workflow superpowers', () => {
     await expectCloseComment(id, parts);
     expect(journal(engine).map((e) => e.action)).not.toContain('close_issue');
     // Prozessbudget nach backe.md §2.26: der gemessene Ist-Wert; er darf nur fallen.
-    expect(await spawns()).toBeLessThanOrEqual(2444);
+    expect(await spawns()).toBeLessThanOrEqual(1793);
   });
 
   test('a draft proposal holds the issue on its first start', async () => {
