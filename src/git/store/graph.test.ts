@@ -29,6 +29,10 @@ import { writeLocalState } from '../local-state.ts';
 import type { ObjectFormat } from './objects.ts';
 import { openRepo } from './profile.ts';
 
+// Jeder Fall baut seine Historien über die git-CLI und vergleicht gegen sie; auf macOS kostet
+// ein git-Prozess ein Vielfaches, dort reichen die 5 s des Vitest-Standards nicht.
+vi.setConfig({ testTimeout: 60_000 });
+
 /** Pfade, unter denen Datei und Verzeichnis wechseln und deren Sortierung an `/` hängt. */
 const PATHS = ['a', 'a.b', 'a-b', 'a/x', 'a/y/z', 'b', 'b/c', 'b/c.d', 'ä', 'z'];
 const KINDS = ['100644', '100755', '120000', '160000', 'delete'] as const;

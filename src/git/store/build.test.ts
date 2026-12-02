@@ -15,6 +15,10 @@ import { commitChanges } from '../commit-changes.ts';
 import { git } from '../exec.ts';
 import type { ObjectFormat } from './objects.ts';
 
+// Jeder Fall baut seine Historien über die git-CLI und vergleicht gegen sie; auf macOS kostet
+// ein git-Prozess ein Vielfaches, dort reichen die 5 s des Vitest-Standards nicht.
+vi.setConfig({ testTimeout: 60_000 });
+
 const AUTHOR = { name: 'Claude (Agent 1)', email: 'claude-1@backe.invalid' };
 const MESSAGE = 'issue move bk-7f3k2 review\n\nBacke-Actor: claude-1\nBacke-Op: {"op":"ä"}\n';
 
