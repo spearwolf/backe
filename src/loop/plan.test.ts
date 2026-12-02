@@ -1702,6 +1702,63 @@ describe('3.3 merge queues', () => {
       },
     ],
     [
+      'backstube.merge manual, the issue no longer on its merge phase: start_job without asking (the runner ends the job)',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual', phase: 'build' }, { assignee: 'spw' })],
+        jobs: [job(1, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'backstube.merge manual on a done issue still on its merge phase: start_job without asking (the runner ends the job)',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' }, { state: 'done' })],
+        jobs: [job(1, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
+      },
+    ],
+    [
+      'backstube.merge manual, the previous job of the issue in this queue published: start_job without asking (step 1 finds the commit)',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [{ ...job(1, A, 'webapp', 'merged'), new_sha: 'a'.repeat(40) }, job(2, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'start_job', job: 2, issue: A }],
+      },
+    ],
+    ...(
+      [
+        ['ended without publishing', { ...job(1, A, 'webapp', 'merged') }],
+        ['ended in a conflict', { ...job(1, A, 'webapp', 'conflict'), new_sha: 'a'.repeat(40) }],
+        [
+          'was a revert',
+          { ...revertJob(1, A, 'webapp'), status: 'merged', new_sha: 'a'.repeat(40) },
+        ],
+        [
+          'published to another target',
+          { ...job(1, A, 'webapp', 'merged'), target: 'sprint', new_sha: 'a'.repeat(40) },
+        ],
+      ] as const
+    ).map(([what, previous]): [string, Case] => [
+      `backstube.merge manual, the previous job of the issue ${what}: gate_job`,
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [previous as MergeJobRow, job(2, A, 'webapp')],
+        expected: [{ rule: '3.3', kind: 'gate_job', job: 2, issue: A, paths: [] }],
+      },
+    ]),
+    [
+      'backstube.merge manual, a published job followed by a revert: gate_job',
+      {
+        issues: [merging(A, 'webapp', { merge: 'manual' })],
+        jobs: [
+          { ...job(1, A, 'webapp', 'merged'), new_sha: 'a'.repeat(40) },
+          { ...revertJob(2, A, 'webapp'), status: 'merged', new_sha: 'b'.repeat(40) },
+          job(3, A, 'webapp'),
+        ],
+        expected: [{ rule: '3.3', kind: 'gate_job', job: 3, issue: A, paths: [] }],
+      },
+    ],
+    [
       "backstube.merge manual does not hold a docs job: start_job (gates.paths is the runner's)",
       {
         issues: [merging(A, 'webapp', { merge: 'manual' })],

@@ -6,7 +6,7 @@ import type { Issue } from '../../core/schemas.ts';
 import { addAttachment, getAttachment } from '../../services/attachments.ts';
 import { claimIssue } from '../../services/claim.ts';
 import { listIssueComments } from '../../services/comments.ts';
-import { editIssue, moveIssue, resumeIssue } from '../../services/issues.ts';
+import { editIssue, moveIssue, reopenIssue, resumeIssue } from '../../services/issues.ts';
 import { openSnapshot } from '../../services/read.ts';
 import { executeWrite } from '../../services/write.ts';
 import { BACKLOG_CONFIG } from '../../store/layout.ts';
@@ -37,7 +37,7 @@ import { buildSnapshot } from '../snapshot.ts';
 import { parseManifest } from '../split.ts';
 import { BUILTIN_WORKFLOWS } from '../workflows.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
-import { type JobPoint, runMergeJob } from './runner.ts';
+import { askMergeApproval, type JobPoint, runMergeJob } from './runner.ts';
 import type { Timers } from './verify.ts';
 import { mergeWorktreePath } from './worktree.ts';
 
@@ -69,28 +69,48 @@ const at = (point: JobPoint, fn: () => unknown) => {
 
 /**
  * Der Mensch setzt das Issue fort, der Planer schaut es an (Sync, Snapshot, Regeln) und stellt
- * einen Merge-Job ein, der dann läuft. Liefert die Aktionen des Planers für das Issue und das
- * Ergebnis des neuen Jobs.
+ * einen Merge-Job ein, der dann läuft. Liefert die Aktionen des Planers für das Issue, die der
+ * Queue im Tick danach (`queue`, Regel 3.3) und das Ergebnis des neuen Jobs.
  */
 async function resumeAndMerge(f: MergeFixture) {
   await resumeIssue(await f.b.context(), f.id);
   await f.refresh();
   f.order('issue', f.id);
   const d = f.deps();
-  const snapshot = await buildSnapshot(d, d.tick);
-  const actions = planTick(snapshot, { now: d.now(), cfg: d.cfg, workflows: d.workflows }).filter(
-    (a) => 'issue' in a && a.issue === f.id,
-  );
+  const planFor = async () =>
+    planTick(await buildSnapshot(d, d.tick), {
+      now: d.now(),
+      cfg: d.cfg,
+      workflows: d.workflows,
+    }).filter((a) => 'issue' in a && a.issue === f.id);
+  const actions = await planFor();
   const enqueue = actions.find((a) => a.kind === 'enqueue_merge');
   if (enqueue !== undefined) await executeAction(enqueue, d);
   const job = listMergeJobs(f.db, { issues: [f.id] })
     .sort((x, y) => x.id - y.id)
     .at(-1) as MergeJobRow;
+  const queue = (await planFor()).filter((a) => a.rule === '3.3').map((a) => a.kind);
   const out =
     enqueue === undefined
       ? undefined
       : await runMergeJob(job, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
-  return { kinds: actions.map((a) => a.kind), job, out };
+  return { kinds: actions.map((a) => a.kind), queue, job, out };
+}
+
+/**
+ * Die Frage »Mergen?« für den Job der Fixture, vom Menschen mit `merge` beantwortet; das Issue ist
+ * danach fortgesetzt und der Job wieder `pending` (`backstube.md §2.6.5`, Freigabe je Job).
+ */
+async function approved(f: MergeFixture): Promise<string> {
+  const decision = await askMergeApproval(f.deps(), f.job(), { issue: f.id }, []);
+  await f.refresh();
+  const owner = await f.b.context();
+  await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
+  await moveIssue(owner, decision, { to: 'done' });
+  await resumeIssue(owner, f.id);
+  await f.refresh();
+  updateMergeJob(f.db, f.jobId, { status: 'pending' });
+  return decision;
 }
 
 const hasBranch = async (f: MergeFixture, branch: string) =>
@@ -101,6 +121,35 @@ const journalActions = (f: MergeFixture) =>
     .filter((e) => e.status === 'started')
     .map((e) => `${e.rule} ${e.action}`)
     .reverse();
+
+const bodies = async (f: MergeFixture) =>
+  (await listIssueComments(await f.as('backstube'), f.id)).map((c) => c.body.trim());
+
+/** Ein Abbruch zwischen dem Abschluss-Batch und dem Ende des Jobs: der Job wieder `pending`. */
+const crashedAfterBatch = (f: MergeFixture) =>
+  updateMergeJob(f.db, f.jobId, { status: 'pending', step: null });
+
+/**
+ * Der Mensch setzt das Issue nach dem Abschluss seines Jobs auf `phase` und setzt es fort; mit
+ * `claim` holt ein Slot es und legt einen frischen Worktree an (`backstube.md §2.5.5`, Schritt 3,
+ * und §2.6.3). Liefert den Pfad des Worktrees.
+ */
+async function movedOn(f: MergeFixture, phase: string, claim: boolean): Promise<string> {
+  const owner = await f.b.context();
+  await f.refresh();
+  await editIssue(owner, f.id, { props: [`backstube.phase=${phase}`] });
+  if ((await f.read(f.id)).state === 'on_hold') await resumeIssue(owner, f.id);
+  await f.refresh();
+  if (!claim) return f.worktree;
+  const sync = { sleep: async () => {}, spawn: () => {} };
+  await claimIssue(await f.as('bs-w1'), f.id, sync, { sync: 'always' });
+  await f.refresh();
+  const prepared = await f
+    .deps()
+    .workdirs.prepare({ issue: await f.read(f.id), workflow: BUILTIN_WORKFLOWS.direct });
+  if (!('cwd' in prepared)) throw new Error(`worktree not prepared: ${JSON.stringify(prepared)}`);
+  return prepared.cwd;
+}
 
 describe('runMergeJob', () => {
   test('green verify: one commit on the remote, issue done with repos webapp@sha, branch and worktree gone', async () => {
@@ -477,6 +526,86 @@ describe('runMergeJob', () => {
     expect(comments.at(-1)?.body).toContain('found after a restart');
   });
 
+  test('a crash after the done batch: once the human has reopened the issue and a slot claimed it for another phase, the requeued job writes nothing and keeps the fresh worktree', async () => {
+    const f = await mergeFixture();
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    const published = await tipOf(f);
+    const count = (await bodies(f)).length;
+    crashedAfterBatch(f);
+
+    await f.refresh();
+    await reopenIssue(await f.b.context(), f.id, { to: 'todo' });
+    const cwd = await movedOn(f, 'build', true);
+    await writeFile(join(cwd, 'next.txt'), 'next\n');
+    await f.git(cwd, 'add', '-A');
+    await f.git(cwd, 'commit', '-q', '-m', 'next');
+
+    // Der Commit im Ziel trägt die neue Arbeit nicht: kein Treffer, der Job endet wie in Schritt 1
+    // ohne Commit (`left`).
+    expect(await run(f)).toEqual({ status: 'merged' });
+    expect(await tipOf(f)).toBe(published);
+    const issue = await f.read(f.id);
+    expect(issue).toMatchObject({ state: 'in_progress', assignee: 'bs-w1' });
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build' });
+    expect(await bodies(f)).toHaveLength(count);
+    expect(existsSync(cwd)).toBe(true);
+    expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+    const events = selectStepEvents(f.db, { issue: f.id, limit: 200 }).reverse();
+    expect(
+      events.filter((e) => e.action === 'backe.batch' && e.status === 'succeeded'),
+    ).toHaveLength(1);
+    expect(events.filter((e) => e.action === 'finish').map((e) => e.status)).toEqual([
+      'started',
+      'skipped',
+    ]);
+    expect(f.job()).toMatchObject({ status: 'merged', new_sha: null });
+  });
+
+  test('an issue job whose issue leaves its merge phase after publishing writes nothing', async () => {
+    const f = await mergeFixture();
+
+    const out = await run(
+      f,
+      at('published', async () => {
+        await editIssue(await f.b.context(), f.id, { props: ['backstube.phase=build'] });
+        await f.refresh();
+      }),
+    );
+
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build' });
+    expect(issue.repos).toEqual([`webapp@backstube/${f.id}`]);
+    expect(await bodies(f)).toEqual([]);
+    expect(existsSync(f.worktree)).toBe(true);
+  });
+
+  test('the merge phase is the one with role backstube, whatever its name', async () => {
+    const f = await mergeFixture({
+      phase: 'ship',
+      props: ['backstube.workflow=shipit'],
+      config: {
+        workflows: {
+          shipit: {
+            repo: 'required',
+            cwd: 'repo',
+            phases: [{ name: 'build' }, { name: 'ship', role: 'backstube' }],
+          },
+        },
+      },
+    });
+
+    const out = await run(f);
+
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('done');
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+  });
+
   test('without a remote: refused while main is checked out in the clone, update-ref once it is not', async () => {
     const f = await mergeFixture({ remote: false });
     const before = await tipOf(f);
@@ -626,6 +755,213 @@ describe('runMergeJob', () => {
     expect(f.job()).toMatchObject({ status: 'pending', step: null });
   });
 
+  /** Ein Commit des Slots im Worktree des Issues. */
+  async function slotCommit(f: MergeFixture, cwd: string, file: string): Promise<void> {
+    await writeFile(join(cwd, file), `${file}\n`);
+    await f.git(cwd, 'add', '-A');
+    await f.git(cwd, 'commit', '-q', '-m', file);
+  }
+
+  test('a held job whose issue the human resumes on another phase publishes nothing and ends', async () => {
+    const f = await mergeFixture({ files: {} });
+    const before = await tipOf(f);
+    expect(await run(f)).toEqual({ status: 'held' });
+    expect(f.job()).toMatchObject({ status: 'pending', step: null });
+    const count = (await bodies(f)).length;
+
+    await movedOn(f, 'build', false);
+    // Der Slot hat im Branch schon unfertige Arbeit committet.
+    await slotCommit(f, f.worktree, 'half-done.txt');
+
+    expect(await run(f)).toEqual({ status: 'merged' });
+    expect(await tipOf(f)).toBe(before);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build' });
+    expect(await bodies(f)).toHaveLength(count);
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+    expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: null });
+    const events = selectStepEvents(f.db, { issue: f.id, limit: 200 }).reverse();
+    expect(events.filter((e) => e.action === 'finish').map((e) => e.status)).toEqual([
+      'started',
+      'skipped',
+    ]);
+  });
+
+  test('a held job whose issue the human resumes on phase merge runs as usual', async () => {
+    const f = await mergeFixture({ files: {} });
+    expect(await run(f)).toEqual({ status: 'held' });
+
+    await slotCommit(f, f.worktree, 'fix.txt');
+    await movedOn(f, 'merge', false);
+
+    const out = await run(f);
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('done');
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+  });
+
+  test('new work on a branch whose earlier commit is published is merged, not closed with the old commit and deleted', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    // Abschluss vom Menschen angehalten: Link und Kommentar, Phase `merge`, Branch bleibt.
+    await run(
+      f,
+      at('published', async () => {
+        await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+        await f.refresh();
+      }),
+    );
+    const first = await tipOf(f);
+    expect(await hasBranch(f, `backstube/${f.id}`)).toBe(true);
+    // Zurück nach `build`, neue Arbeit auf demselben Branch, dann wieder `merge`.
+    await movedOn(f, 'build', false);
+    await slotCommit(f, f.worktree, 'more.txt');
+    await movedOn(f, 'merge', false);
+    const again = insertMergeJob(f.db, {
+      issue_id: f.id,
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${f.id}`,
+    });
+
+    const out = await runMergeJob(again, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
+
+    const tip = await tipOf(f);
+    expect(tip).not.toBe(first);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    expect(await f.git(f.remote as string, 'show', `${tip}:more.txt`)).toBe('more.txt');
+    expect(await f.git(f.remote as string, 'rev-parse', `${tip}^`)).toBe(first);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('done');
+    expect(issue.repos).toEqual([`webapp@${tip}`]);
+  });
+
+  test('a published commit whose branch is unchanged closes via the trailer without applying again', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    await run(
+      f,
+      at('published', async () => {
+        await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+        await f.refresh();
+      }),
+    );
+    const first = await tipOf(f);
+    await movedOn(f, 'merge', false);
+    const again = insertMergeJob(f.db, {
+      issue_id: f.id,
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${f.id}`,
+    });
+
+    const out = await runMergeJob(again, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
+
+    expect(out).toEqual({ status: 'merged', newSha: first });
+    expect(await tipOf(f)).toBe(first);
+    expect(listMergeJobs(f.db).find((j) => j.id === again.id)?.base_sha).toBeNull();
+    expect((await f.read(f.id)).state).toBe('done');
+  });
+
+  test('backstube.merge manual, held after publishing: after resume the queue does not ask again, the new job finds the commit and closes', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1', props: ['backstube.merge=manual'] });
+    const first = await approved(f);
+
+    const out = await run(
+      f,
+      at('published', async () => {
+        await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
+        await f.refresh();
+      }),
+    );
+
+    const tip = await tipOf(f);
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    expect(await f.read(f.id)).toMatchObject({ state: 'on_hold' });
+
+    const again = await resumeAndMerge(f);
+
+    expect(again.kinds).toEqual(['enqueue_merge']);
+    expect(again.queue).toEqual(['start_job']);
+    expect(again.out).toEqual({ status: 'merged', newSha: tip });
+    await f.refresh();
+    expect(await f.read(f.id)).toMatchObject({ state: 'done' });
+    expect(await tipOf(f)).toBe(tip);
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    const asked = [...snapshot.issues.values()].filter(
+      (i) => i.data.props?.['backstube.asked_by'] === f.id,
+    );
+    expect(asked.map((i) => i.data.id)).toEqual([first]);
+  });
+
+  test('backstube.merge manual without an approval for this job: step 3 asks, nothing is published; once approved the next run merges', async () => {
+    const f = await mergeFixture({ props: ['backstube.merge=manual'] });
+    const before = await tipOf(f);
+
+    expect(await run(f)).toEqual({ status: 'gated' });
+
+    expect(f.job()).toMatchObject({ status: 'gated', step: null });
+    const decision = kvGet(f.db, `merge_gate:${f.jobId}`) as string;
+    expect(await f.read(decision)).toMatchObject({
+      title: `Merge ${f.id}?`,
+      props: { kind: 'decision', 'backstube.asked_by': f.id },
+    });
+    expect(await f.read(f.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
+    expect(await tipOf(f)).toBe(before);
+
+    await f.refresh();
+    const owner = await f.b.context();
+    await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
+    await moveIssue(owner, decision, { to: 'done' });
+    await resumeIssue(owner, f.id);
+    await f.refresh();
+    updateMergeJob(f.db, f.jobId, { status: 'pending' });
+
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    expect((await f.read(f.id)).state).toBe('done');
+  });
+
+  test('backstube.merge manual after a hand reopen of a done issue: the queue starts the new job, step 1 finds no commit of its branch, step 3 asks', async () => {
+    const f = await mergeFixture({ assignee: 'bs-w1' });
+    expect(await run(f)).toMatchObject({ status: 'merged' });
+    const first = await tipOf(f);
+    await f.refresh();
+    await reopenIssue(await f.b.context(), f.id, { to: 'todo' });
+    const cwd = await movedOn(f, 'build', true);
+    await editIssue(await f.b.context(), f.id, { props: ['backstube.merge=manual'] });
+    await slotCommit(f, cwd, 'again.txt');
+    await movedOn(f, 'merge', false);
+    f.order('issue', f.id);
+    const again = insertMergeJob(f.db, {
+      issue_id: f.id,
+      repo: 'webapp',
+      target: 'default',
+      branch: `backstube/${f.id}`,
+    });
+    const d = f.deps();
+    const queue = planTick(await buildSnapshot(d, d.tick), {
+      now: d.now(),
+      cfg: d.cfg,
+      workflows: d.workflows,
+    }).filter((a) => a.rule === '3.3');
+    // Der vorige Job hat mit `new_sha` gemergt: Die Queue fragt nicht vorab.
+    expect(queue).toMatchObject([{ rule: '3.3', kind: 'start_job', job: again.id, issue: f.id }]);
+
+    const out = await runMergeJob(again, f.jobDeps() as Parameters<typeof runMergeJob>[1]);
+
+    expect(out).toEqual({ status: 'gated' });
+    expect(await tipOf(f)).toBe(first);
+    const decision = kvGet(f.db, `merge_gate:${again.id}`) as string;
+    expect(await f.read(decision)).toMatchObject({
+      title: `Merge ${f.id}?`,
+      props: { kind: 'decision', 'backstube.asked_by': f.id },
+    });
+    expect(await f.read(f.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
+    expect(listMergeJobs(f.db).find((j) => j.id === again.id)).toMatchObject({ status: 'gated' });
+  });
+
   test('a repository without verify commands is held before anything runs', async () => {
     const f = await mergeFixture();
     const before = await tipOf(f);
@@ -637,6 +973,45 @@ describe('runMergeJob', () => {
     expect((await f.read(f.id)).state).toBe('on_hold');
     const comments = await listIssueComments(await f.as('backstube'), f.id);
     expect(comments.at(-1)?.body).toContain('has no verify commands');
+  });
+
+  test('a job held before its first step whose issue the human resumes on another phase ends without holding it again', async () => {
+    const f = await mergeFixture();
+    const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { webapp: { verify: [] } } });
+    expect(await run(f, { cfg })).toEqual({ status: 'held' });
+    const count = (await bodies(f)).length;
+
+    await movedOn(f, 'build', false);
+
+    expect(await run(f, { cfg })).toEqual({ status: 'merged' });
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(issue.props).toMatchObject({ 'backstube.phase': 'build' });
+    expect(await bodies(f)).toHaveLength(count);
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: null });
+  });
+
+  test('the error that reaches limits.attempts does not hold an issue that left its merge phase', async () => {
+    const f = await mergeFixture({ limits: { attempts: 1 } });
+    const before = await tipOf(f);
+
+    const out = await run(
+      f,
+      at('applied', async () => {
+        await editIssue(await f.b.context(), f.id, { props: ['backstube.phase=build'] });
+        await f.refresh();
+        throw new Error('boom');
+      }),
+    );
+
+    expect(out).toEqual({ status: 'merged' });
+    expect(await tipOf(f)).toBe(before);
+    expect(kvGet(f.db, `job_errors:${f.jobId}`)).toBeUndefined();
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('review');
+    expect(await bodies(f)).toEqual([]);
+    expect(f.job()).toMatchObject({ status: 'merged', step: null, new_sha: null });
   });
 });
 
@@ -705,8 +1080,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
       .sort((x, y) => (x.rank ?? 0) - (y.rank ?? 0));
   };
   const hasManifest = (i: Issue) => (i.attachments ?? []).some((a) => a.name === 'split.json');
-  const bodies = async (f: MergeFixture) =>
-    (await listIssueComments(await f.as('backstube'), f.id)).map((c) => c.body.trim());
   const subject = (f: MergeFixture, sha: string) =>
     f.git(f.remote as string, 'log', '-1', '--format=%s', sha);
   const trailer = (f: MergeFixture, sha: string) =>
@@ -1220,32 +1593,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     expect(await f.git(f.remote as string, 'rev-list', '--count', `${before}..main`)).toBe('1');
     expect((await f.read(f.id)).state).toBe('todo');
   });
-
-  /** Ein Abbruch zwischen dem Abschluss-Batch und dem Ende des Jobs: der Job wieder `pending`. */
-  const crashedAfterBatch = (f: MergeFixture) =>
-    updateMergeJob(f.db, f.jobId, { status: 'pending', step: null });
-
-  /**
-   * Der Mensch setzt das Issue nach dem Abschluss seines Doku-Jobs auf `phase` und setzt es fort;
-   * mit `claim` holt ein Slot es und legt einen frischen Worktree an (`backstube.md §2.5.5`,
-   * Schritt 3). Liefert den Pfad des Worktrees.
-   */
-  async function movedOn(f: MergeFixture, phase: string, claim: boolean): Promise<string> {
-    const owner = await f.b.context();
-    await f.refresh();
-    await editIssue(owner, f.id, { props: [`backstube.phase=${phase}`] });
-    if ((await f.read(f.id)).state === 'on_hold') await resumeIssue(owner, f.id);
-    await f.refresh();
-    if (!claim) return f.worktree;
-    const sync = { sleep: async () => {}, spawn: () => {} };
-    await claimIssue(await f.as('bs-w1'), f.id, sync, { sync: 'always' });
-    await f.refresh();
-    const prepared = await f
-      .deps()
-      .workdirs.prepare({ issue: await f.read(f.id), workflow: BUILTIN_WORKFLOWS.direct });
-    if (!('cwd' in prepared)) throw new Error(`worktree not prepared: ${JSON.stringify(prepared)}`);
-    return prepared.cwd;
-  }
 
   test('a crash after the split batch: once the human has set another phase, the requeued job writes nothing', async () => {
     const f = await docsFixture({ manifest: twoPlans });

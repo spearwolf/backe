@@ -108,7 +108,7 @@ import {
   parseAskSeen,
   type SnapshotDeps,
 } from './snapshot.ts';
-import { awaitPartsOps, hasManifest, inDocsLoop, runSplit, SPLIT_FILE } from './split.ts';
+import { awaitPartsOps, hasManifest, inDocsLoop, isPaused, runSplit, SPLIT_FILE } from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -1456,9 +1456,11 @@ async function closeReady(
  * `backstube` das Issue und schreibt ohne Session einen Batch: Kommentar mit jedem Teil und seinem
  * Merge-Commit, `backstube.phase` und `backstube.status` entfernt, `done`. Im strikten Modus
  * (`workflow.strict`) geht der Move über `review` im selben Batch (§2.5.2). Steht das Issue schon
- * auf `done`, schreibt er nichts. Unter dem Write-Lock prüft der Batch die Teile im ganzen Backlog
- * erneut: Ist einer inzwischen offen, gibt er den Claim zurück (wartend wie nach dem Split), ist
- * einer `cancelled` oder `rejected`, geht das Issue auf `on_hold`.
+ * auf `done` oder hat der Mensch es inzwischen auf `on_hold` oder `blocked` gesetzt, schreibt er
+ * nichts (`Skipped('paused')`; bei einem offenen Teil gilt weiter `awaitPartsOps`). Unter dem
+ * Write-Lock prüft der Batch die Teile im ganzen Backlog erneut: Ist einer inzwischen offen,
+ * gibt er den Claim zurück (wartend wie nach dem Split), ist einer `cancelled` oder `rejected`,
+ * geht das Issue auf `on_hold`.
  */
 async function closeIssue(
   a: Extract<Action, { kind: 'close_issue' }>,
@@ -1469,12 +1471,20 @@ async function closeIssue(
   const lost = await claimAs(deps, 'backstube', a.issue);
   if (lost !== undefined) return lost;
   let late: ReturnType<typeof closeBlocker>;
+  let paused = false;
   await writeBackstube(deps, (snapshot) => {
     const issue = issueIn(snapshot, a.issue);
     const strict = snapshot.config.workflow.strict;
     late = undefined;
+    paused = false;
     if (issue.state === 'done') return [];
     late = closeBlocker(snapshot, a.issue);
+    // Ein Hold des Menschen zwischen Claim und Batch gewinnt: kein `done`, kein Hold-Move, kein
+    // neues `blocked_by`. Nach `resume` greift Regel 2.6 über den eigenen Claim erneut.
+    if (isPaused(issue) && !(late !== undefined && 'open' in late)) {
+      paused = true;
+      return [];
+    }
     if (late === undefined) return closeOps(issue, closeParts(snapshot, a.issue), strict);
     if ('open' in late) return awaitPartsOps(issue, strict);
     return [
@@ -1482,6 +1492,7 @@ async function closeIssue(
       { op: 'comment.add', id: a.issue, body: stoppedText(late.stopped) },
     ];
   });
+  if (paused) return new Skipped('paused');
   if (late === undefined) return { closed: a.issue };
   return 'open' in late ? new Skipped('part_open') : { held: stoppedText(late.stopped) };
 }

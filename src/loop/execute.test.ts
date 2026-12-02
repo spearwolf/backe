@@ -2423,6 +2423,94 @@ describe('close (backstube.md §2.5.5)', () => {
     expect((await seen('backstube', id)).state).toBe('done');
   });
 
+  /** Der strikte Modus für die Backstube: `workflow.strict` in der Config des Backlogs. */
+  async function makeStrict(): Promise<void> {
+    const owner = await f.b.context();
+    const config = await readFile(join(f.b.root, BACKLOG_CONFIG), 'utf8');
+    await executeWrite(owner, {
+      kind: 'manual',
+      subject: 'strict',
+      changes: [
+        {
+          path: BACKLOG_CONFIG,
+          content: config.replace(/\n}\n$/, ',\n  "workflow": { "strict": true }\n}\n'),
+        },
+      ],
+    });
+    await syncNow(await f.as('backstube'), noSpawn);
+  }
+
+  /**
+   * `deps`, bei denen der Mensch das Issue genau zwischen Claim und Abschluss-Batch (dem dritten
+   * Kontext der Rolle `backstube`: Prüfung, Claim, Batch) auf `on_hold` oder `blocked` setzt.
+   */
+  function pausedDuringBatch(id: string, to: 'on_hold' | 'blocked', blocker?: string): EngineDeps {
+    const d = deps();
+    let calls = 0;
+    return {
+      ...d,
+      as: async (role: string) => {
+        if (role === 'backstube' && ++calls === 3) {
+          const owner = await f.b.context();
+          await syncNow(owner, noSpawn);
+          await moveIssue(
+            owner,
+            id,
+            to === 'blocked' ? { to, blockedBy: [blocker as string] } : { to },
+          );
+          await syncNow(owner, noSpawn);
+          // Ein Sync der Backstube zwischen Claim und Batch bringt den Hold in ihre Arbeitskopie.
+          await syncNow(await d.as(role), noSpawn);
+        }
+        return d.as(role);
+      },
+    };
+  }
+
+  describe.each([
+    ['non-strict', false],
+    ['strict', true],
+  ])('close_issue with a human pause between claim and batch (%s)', (_name, strict) => {
+    test.each(['on_hold', 'blocked'] as const)(
+      'a settled parent put on %s stays there, is not closed, and resume lets the next tick close it',
+      async (to) => {
+        const { id } = await splitParent();
+        if (strict) await makeStrict();
+        const blocker = await f.issue({ title: 'Blocker', state: 'todo' });
+        const owner = await f.b.context();
+        await syncNow(owner, noSpawn);
+        await syncNow(await f.as('backstube'), noSpawn);
+
+        await runAll(
+          [closeAction(id)],
+          pausedDuringBatch(id, to, to === 'blocked' ? blocker : undefined),
+        );
+
+        const paused = await seen('backstube', id);
+        expect(paused).toMatchObject({ state: to, assignee: 'backstube' });
+        if (to === 'blocked') expect(paused.blocked_by).toEqual([blocker]);
+        expect(backstubeView(paused)).toMatchObject({ phase: 'close', status: 'done' });
+        expect(statuses('close_issue')).toEqual(['started', 'skipped']);
+
+        // Nach `resume` steht das Issue wieder als eigener Claim da; Regel 2.6 schließt es ab.
+        if (to === 'blocked') {
+          for (const step of ['in_progress', 'review', 'done'] as const) {
+            await moveIssue(owner, blocker, { to: step });
+          }
+        }
+        await syncNow(owner, noSpawn);
+        await resumeIssue(owner, id);
+        await syncNow(owner, noSpawn);
+        await syncNow(await f.as('backstube'), noSpawn);
+        const d = deps();
+        const actions = forIssue(await plan(d), id);
+        expect(actions).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
+        await runAll(actions, d);
+        expect((await seen('backstube', id)).state).toBe('done');
+      },
+    );
+  });
+
   test('close_issue on a changed issue is overtaken', async () => {
     const { id } = await splitParent();
     await runAll(
