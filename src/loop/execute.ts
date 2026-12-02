@@ -1457,9 +1457,10 @@ async function closeReady(
  * Merge-Commit, `backstube.phase` und `backstube.status` entfernt, `done`. Im strikten Modus
  * (`workflow.strict`) geht der Move über `review` im selben Batch (§2.5.2). Steht das Issue schon
  * auf `done` oder hat der Mensch es inzwischen auf `on_hold` oder `blocked` gesetzt, schreibt er
- * nichts (`Skipped('paused')`; bei einem offenen Teil gilt weiter `awaitPartsOps`). Unter dem Write-Lock prüft der Batch die Teile im ganzen Backlog
- * erneut: Ist einer inzwischen offen, gibt er den Claim zurück (wartend wie nach dem Split), ist
- * einer `cancelled` oder `rejected`, geht das Issue auf `on_hold`.
+ * nichts (`Skipped('paused')`; bei einem offenen Teil gilt weiter `awaitPartsOps`). Unter dem
+ * Write-Lock prüft der Batch die Teile im ganzen Backlog erneut: Ist einer inzwischen offen,
+ * gibt er den Claim zurück (wartend wie nach dem Split), ist einer `cancelled` oder `rejected`,
+ * geht das Issue auf `on_hold`.
  */
 async function closeIssue(
   a: Extract<Action, { kind: 'close_issue' }>,
