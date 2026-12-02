@@ -1,8 +1,11 @@
+import { join } from 'node:path';
 import { BackeError } from '../core/errors.ts';
 import { applyFileChanges, exists, type FileChange, isIssueDirPath } from '../store/files.ts';
 import { forChunks, git, PATH_CHUNK } from './exec.ts';
 import { knownCommit } from './history.ts';
 import { m } from './repo.messages.ts';
+import { openRepo } from './store/profile.ts';
+import { readHead } from './store/refs.ts';
 
 export type Operation = 'rebase' | 'merge' | 'cherry-pick' | 'revert';
 
@@ -21,11 +24,29 @@ const OPERATION_MARKERS: readonly (readonly [string, Operation])[] = [
 ];
 
 /**
- * Branch, Commit und laufende Operation von `wc` mit zwei Git-Aufrufen: `rev-parse` nennt die
- * absoluten Pfade aller Marker in der Reihenfolge von `OPERATION_MARKERS` und danach HEAD, sofern
- * es schon einen Commit gibt (sonst Exit 1, die Pfade stehen trotzdem da).
+ * Branch, Commit und laufende Operation von `wc`. Bedient der Store das Repo (backe.md §2.26),
+ * liest er HEAD selbst; die Marker liegen dann alle im Git-Dir des Worktrees, denn keiner gehört
+ * zu den gemeinsamen Pfaden von `git rev-parse --git-path`. Sonst zwei Git-Aufrufe: `rev-parse`
+ * nennt die absoluten Pfade aller Marker in der Reihenfolge von `OPERATION_MARKERS` und danach
+ * HEAD, sofern es schon einen Commit gibt (sonst Exit 1, die Pfade stehen trotzdem da).
  */
 export async function headState(wc: string): Promise<HeadState> {
+  const profile = openRepo(wc);
+  if (profile === undefined) return headStateCli(wc);
+  const { symref, oid } = readHead(profile);
+  if (oid !== undefined) knownCommit(wc, oid);
+  let operation: Operation | undefined;
+  for (const [marker, op] of OPERATION_MARKERS) {
+    if (await exists(join(profile.gitDir, marker))) {
+      operation = op;
+      break;
+    }
+  }
+  // Nur `refs/heads/` fällt weg; `symbolic-ref --short` machte neben einem Tag `x` `heads/x` daraus.
+  return { branch: symref?.replace(/^refs\/heads\//, ''), head: oid, operation };
+}
+
+async function headStateCli(wc: string): Promise<HeadState> {
   const markers = OPERATION_MARKERS.flatMap(([marker]) => ['--git-path', marker]);
   const [sym, rev] = await Promise.all([
     git(['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: wc, okExitCodes: [1] }),

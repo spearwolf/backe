@@ -41,6 +41,20 @@ afterAll(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
+/**
+ * Führt `fn` aus, während der Store (backe.md §2.26) das Repo von `wc` nicht bedienen darf: ein
+ * `include` in der Repo-Config schickt jeden Zugriff über die git-CLI, ohne dass git etwas anderes
+ * sieht.
+ */
+export async function viaCli<T>(wc: string, fn: () => Promise<T>): Promise<T> {
+  await git(['config', 'include.path', '/dev/null'], { cwd: wc });
+  try {
+    return await fn();
+  } finally {
+    await git(['config', '--unset', 'include.path'], { cwd: wc });
+  }
+}
+
 export async function revParse(wc: string, rev: string): Promise<string> {
   return (await git(['rev-parse', rev], { cwd: wc })).stdout.trim();
 }
