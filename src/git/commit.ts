@@ -5,6 +5,7 @@ import { BackeError } from '../core/errors.ts';
 import { m } from './commit.messages.ts';
 import { m as changesMessages } from './commit-changes.messages.ts';
 import { type GitEnv, git, transportEnv } from './exec.ts';
+import { cached, remember } from './history.ts';
 import { stateDir } from './local-state.ts';
 
 export type CommitInput = {
@@ -37,8 +38,13 @@ function gitFailure(error: unknown): FailureDetails | undefined {
   return undefined;
 }
 
-/** Baum von `parent`; ohne Parent der leere Baum. */
+/** Schlüssel im Cache aus `history.ts`: der Baum eines Commits, den dieser Prozess signiert hat. */
+const treeKey = (commit: string) => `committree\0${commit}`;
+
+/** Baum von `parent`; ohne Parent der leere Baum. Für selbst signierte Commits ohne git. */
 export async function treeOf(wc: string, parent: string | undefined): Promise<string> {
+  const known = parent === undefined ? undefined : cached<string>(treeKey(parent));
+  if (known !== undefined) return known;
   const { stdout } =
     parent === undefined
       ? await git(['hash-object', '-t', 'tree', '--stdin'], { cwd: wc })
@@ -93,7 +99,10 @@ export async function signedCommit(wc: string, input: SignedCommitInput): Promis
     }
     throw error;
   });
-  return created.stdout.trim();
+  const sha = created.stdout.trim();
+  // Der nächste Write im selben Prozess baut meist auf diesem Commit auf (Backstube, MCP).
+  remember(treeKey(sha), tree);
+  return sha;
 }
 
 /**

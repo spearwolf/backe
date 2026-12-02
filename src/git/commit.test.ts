@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { revParse, sigOf, statusShort, testKey } from '../../test/helpers/git.ts';
-import { type CommitInput, commitPaths } from './commit.ts';
+import { type CommitInput, commitPaths, treeOf } from './commit.ts';
 import { git } from './exec.ts';
 import { stateDir } from './local-state.ts';
 
@@ -61,6 +61,15 @@ describe('commitPaths', () => {
     expect(await sigOf(wc, sha, { spw: k })).toEqual(['G', 'spw']);
     expect(await revParse(wc, 'HEAD')).toBe(sha);
     expect(await revParse(wc, `${sha}^`)).toBe(input.parent);
+  });
+
+  test('the tree of a commit signed in this process is known without git', async () => {
+    const { wc, input } = await setup();
+    const sha = await commitPaths(wc, input);
+    const tree = await revParse(wc, `${sha}^{tree}`);
+    const other = await realpath(await tempDir());
+    expect(await treeOf(other, sha)).toBe(tree);
+    expect(await treeOf(other, input.parent).catch(() => 'git')).toBe('git');
   });
 
   test('a root commit without parent', async () => {
