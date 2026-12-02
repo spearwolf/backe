@@ -16,15 +16,15 @@ import { cli } from './cli.ts';
 
 /** Obergrenzen je Befehl, gemessen am 2026-12-02 (backe.md §2.26). */
 const BUDGET = {
-  list: 3,
-  show: 3,
-  new: 15,
-  edit: 22,
-  mv: 22,
-  claim: 41,
-  syncPush: 25,
-  syncIdle: 17,
-  verify: 12,
+  list: 1,
+  show: 1,
+  new: 8,
+  edit: 9,
+  mv: 9,
+  claim: 16,
+  syncPush: 6,
+  syncIdle: 3,
+  verify: 2,
 };
 
 const ISSUES = 30;
