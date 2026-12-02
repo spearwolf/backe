@@ -1,6 +1,6 @@
 # backe — Git-basiertes Backlog für Menschen und Agents
 
-> **Status: gebaut.** Verbindlicher Spec, beschreibt den gebauten Stand; veröffentlicht auf npm als `@spearwolf/backe`. Keine offenen Entscheidungen; späterer Ausbau und bekannte Grenzen in §4.2.
+> **Status: in Umsetzung.** Verbindlicher Spec; gebaut ist alles außer dem Git-Zugriff im eigenen Prozess samt Prozessbudgets (§2.26), dort läuft der Zugriff auf Backlog-Repos noch über die git-CLI. Veröffentlicht auf npm als `@spearwolf/backe`. Keine offenen Entscheidungen; späterer Ausbau und bekannte Grenzen in §4.2.
 > Bezug: —
 
 ## 0. Problem & Abgrenzung
@@ -719,7 +719,7 @@ Regeln einzelner Befehle:
 - **Runtime:** Node.js 26 (LTS), `engines.node: ">=26"`; die genaue Version für Entwicklung und CI steht in `mise.toml`. Weil `engines` bei `npm i -g` nicht bindend ist, prüft `backe` die Version beim Start selbst: `Error: backe needs Node.js ≥ 26 (found <version>)`, Exit-Code 1. Ein Node, das schon beim Laden des Bundles scheitert, sieht die Meldung nicht.
 - **Sprache:** TypeScript strict, ESM only, `module: nodenext`.
 - **Toolchain:** mise (`mise.toml`: Node-Version, pnpm, Tasks `lint`, `test`, `build`, `check`); pnpm als Package-Manager; Biome für Lint und Format; Vitest mit v8-Coverage; tsdown für das Bundle `dist/cli.js` mit Shebang.
-- **Runtime-Abhängigkeiten** (klein halten): `commander` (CLI), `zod` (Schemas, daraus JSON Schemas für die Configs), `yaml` (Frontmatter, Round-Trip), `jsonc-parser` (JSONC lesen und kommentarerhaltend schreiben), `@modelcontextprotocol/server` (MCP-SDK v2; `@modelcontextprotocol/core` kommt transitiv mit, `@modelcontextprotocol/client` nur für Tests). Git über das System-`git` per `child_process` (eigener dünner Wrapper), kein isomorphic-git — SSH-Signing und LFS gibt es nur im echten Git.
+- **Runtime-Abhängigkeiten** (klein halten): `commander` (CLI), `zod` (Schemas, daraus JSON Schemas für die Configs), `yaml` (Frontmatter, Round-Trip), `jsonc-parser` (JSONC lesen und kommentarerhaltend schreiben), `@modelcontextprotocol/server` (MCP-SDK v2; `@modelcontextprotocol/core` kommt transitiv mit, `@modelcontextprotocol/client` nur für Tests). Git ohne Bibliothek: Backlog-Repos liest und schreibt `backe` im eigenen Prozess; Netz, Signatur, Ref-Updates, Index, LFS und Code-Repos laufen über das System-`git` per `child_process` (§2.26).
 - **Systemvoraussetzungen:** `git` ≥ 2.38 (wegen `cat-file -Z`) mit SSH-Signing, `ssh-keygen`; optional `git-lfs`, `gh`. `backe doctor` prüft alle.
 - **`backe doctor`** prüft außerdem User-Config, Arbeitskopien (gebundene Pfade, die nicht mehr existieren, kaputte Alternates von Clones mit `--reference`, LFS-Filter in der lokalen Config bei `attachments.lfs`) und liegengebliebene Temp-Reste abgestürzter Prozesse. Jede Prüfung hat eine feste ID und den Status `ok`, `warn` oder `fail`; Text `<status>  <id>  <detail>`, bei `warn`/`fail` mit Hinweis `  → <hint>` darunter, JSON `{"checks":[{id,status,detail,hint?}]}`. Ein `fail` ergibt nach dem Bericht Exit-Code 2. `--fix` entfernt nur Temp-Reste: `tmp/clone-*`, die älter als eine Stunde sind, und Temp-Dateien von Locks toter Prozesse desselben Hosts.
 - **Plattformen:** Linux und macOS. Windows folgt später (§4.2).
@@ -865,6 +865,34 @@ Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Mensche
 
 **Grenze zum Report.** `backe` hält die Findings und alles, was an ihnen hängt. Was einen Audit-Lauf als Ganzes beschreibt — gemessener Umfang, Scores, Portrait, Score-Verlauf, Fix-Bilanz —, bleibt in der `audit.html`; deren Build liest die offenen Findings aus `backe` (`issue list --json`).
 
+### 2.26 Git-Zugriff und Prozessbudgets
+
+**Schnitt.** Backlog-Repos liest `backe` im eigenen Prozess: Refs (lose und `packed-refs`), Objekte (lose, in Packs mit Deltas, über Alternates), daraus Abstammung, Commit-Listen und Baum-Diffs; Bäume und Commits baut es selbst. Über die git-CLI laufen Fetch und Push, das Signieren mit `ssh-keygen -Y sign`, die Signaturprüfung (§2.13), Ref-Updates mit Vorwert und Reflog, der Index der Arbeitskopie, LFS und alles an Code-Repos (`backstube.md`). Der Store bedient nur Repos mit bekanntem Profil — Ref-Format `files`, Objektformat SHA-1 oder SHA-256, kein Partial Clone, kein Shallow —, jedes andere läuft vollständig über die CLI. `init` und `backlog clone` legen Backlog-Repos mit Ref-Format `files` an. ADR-009.
+
+**Budgets.** Gezählt werden alle gestarteten `git`- und `ssh-keygen`-Prozesse eines Befehls, in einer Arbeitskopie mit Remote und ohne Hintergrund-Sync. Die Budgets sind Obergrenzen; jeder Prozess darunter, der sich vermeiden lässt, wird vermieden.
+
+| Operation | Budget | gemessen am 2026-12-02 |
+| --- | --- | --- |
+| Lesebefehle (`list`, `show`, …) | ≤ 2 | 0–6 |
+| Write (`new`, `edit`, `mv`, …) | ≤ 3 | 30–35 |
+| `issue claim` | ≤ 6 | 33 |
+| `sync` ohne Neues / mit Push | ≤ 1 / ≤ 3 | 31 / 36 |
+| `verify` über n Commits | ≤ 1 je Users-Stand | 84 bei n = 33 |
+| Backstube-Szenario »a proposal issue closes through a close session and a docs job« (`test/loop/engine.e2e.test.ts`) | ≤ 600 | 2758 |
+
+**Messung.** `BACKE_TRACE_SPAWN=<datei>` hängt je gestartetem Prozess eine Zeile an: Binary, Unterbefehl, Arbeitsverzeichnis. Budget-Tests fahren die Befehle gegen eine feste Fixture und prüfen die Zahl. Bis eine Stufe gebaut ist, steht im Test der gemessene Ist-Wert als Obergrenze; er darf nur fallen.
+
+**Differential-Tests.** Jede Primitive des Stores (Ref, Objekt, Baum, Abstammung, Commit-Liste, Diff) läuft gegen die CLI über erzeugte Historien: lose Objekte, nach `gc` und `repack`, mit Alternates, SHA-1 und SHA-256.
+
+**Stufen**, jede mit eigenem Commit und gesenktem Budget-Test:
+
+1. Zählung und Budget-Tests; Zustand je Befehl einmal auflösen.
+2. Refs und HEAD im Prozess.
+3. Objekte lesen (lose, Packs, Alternates), dazu Abstammung, Commit-Liste und Baum-Diff.
+4. Bäume und Commits bauen.
+
+Die Budgets der Tabelle gelten ab Stufe 4.
+
 ## 3. Designentscheidungen
 
 ### 3.1 Git ist Pflicht, ein Backlog ist ein eigenes Repo
@@ -916,6 +944,10 @@ Offene Entscheidungen werden eigene Issues, an denen das Betroffene per `depends
 ### 3.12 Arbeitsanleitung als Skill über MCP, eine Datei als Quelle
 
 Die `instructions` lädt jeder Client in jeder Session, Claude Code kürzt sie auf 4 096 Zeichen. Ein vollständiges Arbeitsmodell gehört deshalb nicht hinein, nur der Verweis darauf. Ein Skill lädt erst, wenn der Agent ihn braucht. Über den MCP-Server ausgeliefert, braucht er keine Installation und passt immer zur Version des laufenden Servers. Die Resource deckt Clients ab, die die Erweiterung nicht kennen. Verworfen wurden MCP-Prompts, weil Claude Code sie nur dem User als Slash-Command anbietet, und ein Plugin, weil es an einen Harness bindet und installiert werden muss. Die SDK-Anbindung der Erweiterung (`attach`) ist als experimentell markiert und steckt deshalb an genau einer Stelle in `src/mcp/`.
+
+### 3.13 Eigener Store für Backlog-Repos, git-CLI für Netz und Code-Repos
+
+Ein git-Prozess kostet rund 300-mal so viel wie das Lesen einer Datei, und die Zahl der Prozesse wächst mit Rollen × Ticks der Backstube, nicht mit der Größe des Backlogs. Backlog-Repos legt `backe` selbst an und nutzt dort nur Refs, Objekte und signierte Commits — das ist im eigenen Prozess mit `fs`, `zlib` und `crypto` lesbar und schreibbar, ohne Bibliothek. Was Netz, Kryptographie oder fremde Repos berührt, bleibt beim echten git. Verworfen wurden isomorphic-git (kein SSH-Transport) und libgit2-Bindings (nativer Binärteil, zweite git-Implementierung neben der CLI). ADR-009.
 
 ## 4. Was offen bleibt
 
