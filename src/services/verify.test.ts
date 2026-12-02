@@ -16,6 +16,7 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import type { User } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
+import { clearGitCache } from '../git/history.ts';
 import { readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
 import { encodeOp, type Operation } from '../ops/operation.ts';
 import { serializeEntityFile } from '../store/frontmatter.ts';
@@ -266,6 +267,7 @@ describe('signatures in a range', () => {
     await signed('bob', { e: '1' });
     const cache = join(await stateDir(b.root), 'allowed_signers.v1');
     await rm(cache, { recursive: true, force: true });
+    clearGitCache();
     const calls = vi.mocked(git).mock.calls;
     const before = calls.length;
 

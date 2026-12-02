@@ -309,8 +309,11 @@ async function localSection(r: Round, s: Section): Promise<Local> {
     return out;
   };
   if (tip !== undefined) {
-    const { stdout } = await git(['rev-list', '--count', `${head}..${tip}`], { cwd: wc });
-    local.fetched = Number(stdout.trim());
+    // Steht HEAD schon auf `tip`, gibt es nichts zu zählen; das ist der Normalfall eines Ticks.
+    if (head !== tip) {
+      const { stdout } = await git(['rev-list', '--count', `${head}..${tip}`], { cwd: wc });
+      local.fetched = Number(stdout.trim());
+    }
     if (await isAncestor(wc, head, tip)) {
       local.push = undefined;
       if (head !== tip) {
@@ -481,7 +484,10 @@ async function runRounds(
     out.conflicts.push(...local.conflicts);
     out.notices.push(...local.notices);
     if (local.claimLost !== undefined) out.claimLost = local.claimLost;
-    const lfs = (await headConfig(wc))?.attachments.lfs ?? false;
+    // LFS zählt nur, wenn HEAD sich bewegt hat oder gepusht wird; sonst ist die Config nicht nötig.
+    const lfs =
+      (local.moved || local.push !== undefined) &&
+      ((await headConfig(wc))?.attachments.lfs ?? false);
     if (local.moved && lfs) out.notices.push(...(await lfsPullRound(r, remote)));
     let rejected = false;
     if (local.push !== undefined) {

@@ -19,17 +19,23 @@ const OPERATION_MARKERS: readonly (readonly [string, Operation])[] = [
   ['REVERT_HEAD', 'revert'],
 ];
 
-/** Absolute Pfade aller Marker in der Reihenfolge von `OPERATION_MARKERS`, mit einem Git-Aufruf. */
-async function markerPaths(wc: string): Promise<string[]> {
-  const args = OPERATION_MARKERS.flatMap(([marker]) => ['--git-path', marker]);
-  const { stdout } = await git(['rev-parse', '--path-format=absolute', ...args], { cwd: wc });
-  return stdout.replace(/\n$/, '').split('\n');
-}
-
+/**
+ * Branch, Commit und laufende Operation von `wc` mit zwei Git-Aufrufen: `rev-parse` nennt die
+ * absoluten Pfade aller Marker in der Reihenfolge von `OPERATION_MARKERS` und danach HEAD, sofern
+ * es schon einen Commit gibt (sonst Exit 1, die Pfade stehen trotzdem da).
+ */
 export async function headState(wc: string): Promise<HeadState> {
-  const sym = await git(['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: wc, okExitCodes: [1] });
-  const rev = await git(['rev-parse', '-q', '--verify', 'HEAD'], { cwd: wc, okExitCodes: [1] });
-  const paths = await markerPaths(wc);
+  const markers = OPERATION_MARKERS.flatMap(([marker]) => ['--git-path', marker]);
+  const [sym, rev] = await Promise.all([
+    git(['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: wc, okExitCodes: [1] }),
+    git(['rev-parse', '--path-format=absolute', ...markers, '-q', '--verify', 'HEAD'], {
+      cwd: wc,
+      okExitCodes: [1],
+    }),
+  ]);
+  const lines = rev.stdout.replace(/\n$/, '').split('\n');
+  const paths = lines.slice(0, OPERATION_MARKERS.length);
+  const head = rev.exitCode === 0 ? lines[OPERATION_MARKERS.length] : undefined;
   let operation: Operation | undefined;
   for (const [i, [, op]] of OPERATION_MARKERS.entries()) {
     if (await exists(paths[i] as string)) {
@@ -39,7 +45,7 @@ export async function headState(wc: string): Promise<HeadState> {
   }
   return {
     branch: sym.exitCode === 0 ? sym.stdout.trim() : undefined,
-    head: rev.exitCode === 0 ? rev.stdout.trim() : undefined,
+    head,
     operation,
   };
 }

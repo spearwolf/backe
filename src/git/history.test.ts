@@ -172,6 +172,28 @@ test('readBlobs returns raw bytes per spec and null for missing or non-blob obje
   expect(await readBlobs(wc, [])).toEqual(new Map());
 });
 
+test('objects under an id come from the process-wide cache, HEAD and misses never do', async () => {
+  const a = await repo();
+  const commit = await rawCommit(a, { files: { x: 'eins' } });
+  const spec = `${commit}:x`;
+  expect((await readBlobs(a, [spec])).get(spec)?.toString()).toBe('eins');
+
+  // Ein leeres Repo kennt den Commit nicht; was unter seiner ID steht, ist trotzdem dasselbe.
+  const empty = await repo();
+  expect((await readBlobs(empty, [spec])).get(spec)?.toString()).toBe('eins');
+  expect((await objectInfo(empty, [spec])).get(spec)).toMatchObject({ type: 'blob' });
+  expect(await listTree(empty, `${commit}^{tree}`).catch(() => 'git')).toBe('git');
+
+  // HEAD bewegt sich, ein fehlendes Objekt kann ein Fetch noch bringen.
+  await rawCommit(a, { files: { x: 'zwei' } });
+  expect((await readBlobs(a, ['HEAD:x'])).get('HEAD:x')?.toString()).toBe('zwei');
+  await writeFile(join(a, 'later'), 'später\n');
+  const later = (await git(['hash-object', 'later'], { cwd: a })).stdout.trim();
+  expect((await readBlobs(a, [later])).get(later)).toBeNull();
+  await git(['hash-object', '-w', 'later'], { cwd: a });
+  expect((await readBlobs(a, [later])).get(later)?.toString()).toBe('später\n');
+});
+
 test('objectInfo and listTree describe trees without reading blobs', async () => {
   const wc = await repo();
   await rawCommit(wc, { files: { 'users/a b.md': 'a\n', 'users/l': { symlink: 'x' } } });

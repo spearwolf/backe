@@ -15,9 +15,11 @@ import {
 } from '../core/schemas.ts';
 import {
   type CommitInfo,
+  cached,
   listTree,
   objectInfo,
   readBlobs,
+  remember,
   type Signature,
   signatures,
 } from '../git/history.ts';
@@ -148,19 +150,25 @@ function isSshSignature(gpgsig: string | undefined): boolean {
 const checkable = (commit: CommitInfo) =>
   commit.parents.length <= 1 && isSshSignature(commit.gpgsig);
 
+const sigKey = (state: State, sha: string) => `signature\0${state.usersTree}\0${sha}`;
+
 /**
  * Signaturstatus je Commit und Users-Stand. `prefetch` prüft viele Commits mit gleichem Users-Baum
  * in einem git-Aufruf; `of` holt nur nach, was noch fehlt (etwa gegen einen eingefrorenen Stand).
+ * Der Status folgt allein aus Commit und Users-Baum, aus dem `allowed_signers` entsteht; darum
+ * gilt er prozessweit wie der Objekt-Cache. Nur `E` (Prüfung nicht möglich, etwa ohne
+ * `ssh-keygen`) kann beim nächsten Mal anders ausgehen und wird nicht gemerkt.
  */
 export function signatureCache(wc: string) {
-  const byTree = new Map<string, Map<string, Signature>>();
+  const fresh = new Map<string, Signature>();
+  const known = (state: State, sha: string) =>
+    fresh.get(sigKey(state, sha)) ?? cached<Signature>(sigKey(state, sha));
   async function check(state: State, shas: readonly string[]): Promise<void> {
-    const known = byTree.get(state.usersTree) ?? new Map<string, Signature>();
-    byTree.set(state.usersTree, known);
-    const missing = shas.filter((sha) => !known.has(sha));
+    const missing = shas.filter((sha) => known(state, sha) === undefined);
     if (missing.length === 0) return;
     for (const [sha, sig] of await signatures(wc, missing, await allowedSigners(wc, state))) {
-      known.set(sha, sig);
+      fresh.set(sigKey(state, sha), sig);
+      if (sig.status !== 'E') remember(sigKey(state, sha), sig);
     }
   }
   return {
@@ -177,7 +185,7 @@ export function signatureCache(wc: string) {
     async of(commit: CommitInfo, state: State): Promise<Signature | undefined> {
       if (!checkable(commit)) return undefined;
       await check(state, [commit.sha]);
-      return byTree.get(state.usersTree)?.get(commit.sha);
+      return known(state, commit.sha);
     },
   };
 }

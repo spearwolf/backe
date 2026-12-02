@@ -88,19 +88,103 @@ export function parseCatFile(
   return found;
 }
 
-/** `cat-file --batch[-check] -Z` über `specs`. */
+/** Eine volle Objekt-ID (SHA-1 oder SHA-256). */
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** Eine volle Objekt-ID, allein oder vor `:<pfad>`. */
+const PINNED = /^(?:[0-9a-f]{40}|[0-9a-f]{64})(?::|$)/;
+const CACHE_BYTES = 32 * 1024 * 1024;
+/** Größere Objekte (Anhänge) liest jeder Aufruf neu, statt den Cache zu leeren. */
+const CACHE_MAX_OBJECT = 1024 * 1024;
+/** Geschätzte Größe eines abgeleiteten Ergebnisses ohne Blob-Inhalt. */
+const ENTRY_BYTES = 256;
+
+/**
+ * Was aus Objekt-IDs folgt, ändert sich nie, in keinem Repo: der Inhalt unter `<id>` oder
+ * `<id>:<pfad>`, die Änderungen zwischen zwei Commits, die Einträge eines Baums. Darum gilt dieser
+ * Cache prozessweit über alle Arbeitskopien; die Backstube hält mehrere Klone desselben Backlogs in
+ * einem Prozess, und `verify` liest dieselben Stände bei jedem Sync und jedem Write. Gemerkt wird
+ * nur Gefundenes, denn Fehlendes kann ein Fetch noch bringen; Refs wie `HEAD` bewegen sich und
+ * bleiben draußen. Was von einer Arbeitskopie abhängt (Abstammung, Existenz), trägt ihren Pfad im
+ * Schlüssel. Zuletzt Gelesenes bleibt, bis `CACHE_BYTES` erreicht ist.
+ */
+const cache = new Map<string, { value: unknown; size: number }>();
+let cacheBytes = 0;
+
+export function cached<V>(key: string): V | undefined {
+  const entry = cache.get(key);
+  if (entry === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.value as V;
+}
+
+export function remember(key: string, value: unknown, size = ENTRY_BYTES): void {
+  const old = cache.get(key);
+  if (old !== undefined) cacheBytes -= old.size;
+  cache.delete(key);
+  cache.set(key, { value, size });
+  cacheBytes += size;
+  for (const [k, evicted] of cache) {
+    if (cacheBytes <= CACHE_BYTES) break;
+    cache.delete(k);
+    cacheBytes -= evicted.size;
+  }
+}
+
+/** Leert den Cache; für Tests, die einzeln zählen, was sie git fragen. */
+export function clearGitCache(): void {
+  cache.clear();
+  cacheBytes = 0;
+}
+
+/** `compute()` einmal je `key`; ohne `key` (etwa bei einem Ref statt einer ID) jedes Mal. */
+async function memo<V>(key: string | undefined, compute: () => Promise<V>): Promise<V> {
+  if (key === undefined) return compute();
+  const hit = cached<V>(key);
+  if (hit !== undefined) return hit;
+  const value = await compute();
+  remember(key, value);
+  return value;
+}
+
+const objectKey = (spec: string) => `object\0${spec}`;
+
+function recall(spec: string, withContent: boolean): CatObject | undefined {
+  const obj = cached<CatObject>(objectKey(spec));
+  return obj === undefined || (withContent && obj.content === undefined) ? undefined : obj;
+}
+
+function rememberObject(spec: string, found: CatObject): void {
+  if ((found.content?.length ?? 0) > CACHE_MAX_OBJECT) return;
+  // Eine Kopie: `content` ist ein Ausschnitt der ganzen Ausgabe, die sonst mit im Cache bliebe.
+  const obj = { ...found, content: found.content && Buffer.from(found.content) };
+  remember(objectKey(spec), obj, ENTRY_BYTES + (obj.content?.length ?? 0));
+}
+
+/** `cat-file --batch[-check] -Z` über `specs`; was unter einer Objekt-ID steht, aus dem Cache. */
 async function catFile(
   wc: string,
   specs: readonly string[],
   withContent: boolean,
 ): Promise<Map<string, CatObject>> {
-  if (specs.length === 0) return new Map();
+  const found = new Map<string, CatObject>();
+  const ask: string[] = [];
+  for (const spec of new Set(specs)) {
+    const hit = PINNED.test(spec) ? recall(spec, withContent) : undefined;
+    if (hit === undefined) ask.push(spec);
+    else found.set(spec, hit);
+  }
+  if (ask.length === 0) return found;
   const { stdout } = await gitBytes(['cat-file', withContent ? '--batch' : '--batch-check', '-Z'], {
     cwd: wc,
     env: ENV,
-    input: specs.map((s) => `${s}\0`).join(''),
+    input: ask.map((s) => `${s}\0`).join(''),
   });
-  return parseCatFile(stdout, specs, withContent);
+  for (const [spec, obj] of parseCatFile(stdout, ask, withContent)) {
+    found.set(spec, obj);
+    if (PINNED.test(spec)) rememberObject(spec, obj);
+  }
+  return found;
 }
 
 /**
@@ -168,6 +252,16 @@ export async function treeChanges(
   parent: string | undefined,
   sha: string,
 ): Promise<RawChange[]> {
+  const pinned = OID.test(sha) && (parent === undefined || OID.test(parent));
+  const key = pinned ? `diff\0${parent ?? ''}\0${sha}` : undefined;
+  return [...(await memo(key, () => readTreeChanges(wc, parent, sha)))];
+}
+
+async function readTreeChanges(
+  wc: string,
+  parent: string | undefined,
+  sha: string,
+): Promise<RawChange[]> {
   const revs =
     parent === undefined ? ['--root', '--end-of-options', sha] : ['--end-of-options', parent, sha];
   const { stdout } = await git(
@@ -218,6 +312,11 @@ export async function objectInfo(
 
 /** Einträge eines Baums (nicht rekursiv). */
 export async function listTree(wc: string, tree: string): Promise<TreeEntry[]> {
+  const key = OID.test(tree) ? `tree\0${tree}` : undefined;
+  return [...(await memo(key, () => readTree(wc, tree)))];
+}
+
+async function readTree(wc: string, tree: string): Promise<TreeEntry[]> {
   const { stdout } = await git(['ls-tree', '-z', '--end-of-options', tree], {
     cwd: wc,
     env: ENV,
@@ -232,7 +331,13 @@ export async function listTree(wc: string, tree: string): Promise<TreeEntry[]> {
     });
 }
 
+/** Für volle IDs je Arbeitskopie gemerkt: Die Abstammung zweier Commits ändert sich nie. */
 export async function isAncestor(wc: string, a: string, b: string): Promise<boolean> {
+  const key = OID.test(a) && OID.test(b) ? `ancestor\0${wc}\0${a}\0${b}` : undefined;
+  return memo(key, () => readIsAncestor(wc, a, b));
+}
+
+async function readIsAncestor(wc: string, a: string, b: string): Promise<boolean> {
   const { exitCode } = await git(['merge-base', '--is-ancestor', '--end-of-options', a, b], {
     cwd: wc,
     env: ENV,
@@ -253,6 +358,10 @@ export async function mergeBase(wc: string, a: string, b: string): Promise<strin
 
 /** Wurzel-Commits der Historie von `rev`. */
 export async function rootCommits(wc: string, rev: string): Promise<string[]> {
+  return [...(await memo(OID.test(rev) ? `roots\0${rev}` : undefined, () => readRoots(wc, rev)))];
+}
+
+async function readRoots(wc: string, rev: string): Promise<string[]> {
   const { stdout } = await git(['rev-list', '--max-parents=0', '--end-of-options', rev, '--'], {
     cwd: wc,
     env: ENV,
@@ -260,8 +369,15 @@ export async function rootCommits(wc: string, rev: string): Promise<string[]> {
   return stdout.split('\n').filter((l) => l !== '');
 }
 
-/** Volle Commit-ID von `rev`; keine Revision oder kein Commit → `not_found`. */
+/**
+ * Volle Commit-ID von `rev`; keine Revision oder kein Commit → `not_found`. Eine volle ID, die als
+ * Commit gefunden wurde, bleibt es in dieser Arbeitskopie.
+ */
 export async function resolveCommit(wc: string, rev: string): Promise<string> {
+  return memo(OID.test(rev) ? `commit\0${wc}\0${rev}` : undefined, () => readCommit(wc, rev));
+}
+
+async function readCommit(wc: string, rev: string): Promise<string> {
   const { stdout } = await git(
     ['rev-parse', '-q', '--verify', '--end-of-options', `${rev}^{commit}`],
     { cwd: wc, env: ENV, okExitCodes: [1, 128] },
