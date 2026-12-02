@@ -14,6 +14,7 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import {
   logTrailers,
+  otherHost,
   rawCommit,
   revParse,
   sigOf,
@@ -25,12 +26,12 @@ import {
 } from '../../test/helpers/git.ts';
 import { seqBytes } from '../../test/helpers/snapshot.ts';
 import { withFileLock } from '../context/lock.ts';
-import { managedClonePath, setIdentity, workingCopyPath } from '../context/registry.ts';
+import { managedClonePath, setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
-import { readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
+import { readLocalState, stateDir } from '../git/local-state.ts';
 import { parseCommitMessage } from '../git/message.ts';
 import {
   encodeBatchBody,
@@ -356,11 +357,9 @@ describe('the signing key', () => {
       kind: 'op',
       op: { op: 'user.revoke_key', handle: 'bob', key: bob.line },
     });
-    await writeLocalState(b.root, 'identity', 'bob');
     const before = await revParse(b.root, 'HEAD');
     const asBob: ResolvedContext = {
       ...ctx,
-      backlog: { ...ctx.backlog, boundTo: 'bob' },
       user: { ...ctx.user, value: 'bob', key: bob.priv },
     };
     const err = await catchErrAsync(() => executeWrite(asBob, CREATE));
@@ -383,11 +382,9 @@ describe('the signing key', () => {
       kind: 'op',
       op: { op: 'user.revoke_key', handle: 'bob', key: bob.line },
     });
-    await writeLocalState(b.root, 'identity', 'bob');
     const before = await revParse(b.root, 'HEAD');
     const asBob: ResolvedContext = {
       ...ctx,
-      backlog: { ...ctx.backlog, boundTo: 'bob' },
       user: { ...ctx.user, value: 'bob', key: bob.priv },
     };
     const err = await catchErrAsync(() => executeWrite(asBob, CREATE));
@@ -481,10 +478,8 @@ test('an op while frozen is checked against the frozen state', async () => {
     actor: 'bob',
     op: 'manual',
   });
-  await writeLocalState(b.root, 'identity', 'bob');
   const asBob: ResolvedContext = {
     ...ctx,
-    backlog: { ...ctx.backlog, boundTo: 'bob' },
     user: { ...ctx.user, value: 'bob', key: bob.priv },
   };
   const xena = await testKey('xena');
@@ -633,10 +628,8 @@ test('a journal from an unrelated head is a conflict and stays', async () => {
 
 test('a manual write by a handle that is no user is refused', async () => {
   const bob = await testKey('bob');
-  await writeLocalState(b.root, 'identity', 'bob');
   const asBob: ResolvedContext = {
     ...ctx,
-    backlog: { ...ctx.backlog, boundTo: 'bob' },
     user: { ...ctx.user, value: 'bob', key: bob.priv },
   };
   const err = await catchErrAsync(() =>
@@ -687,23 +680,6 @@ test('concurrent writes are serialized', async () => {
   const parents = await git(['log', '--format=%P'], { cwd: b.root });
   expect(parents.stdout.split('\n').every((line) => !line.includes(' '))).toBe(true);
   expect(await statusShort(b.root)).toEqual([]);
-});
-
-test('a working copy of another identity is refused with the own path', async () => {
-  await writeLocalState(b.root, 'identity', 'bob');
-  const err = await catchErrAsync(() => executeWrite(ctx, CREATE));
-  const own = workingCopyPath(ctx.userConfig, ctx.homes, 'acme', 'spw');
-  expect(err.code).toBe('usage');
-  expect(err.message).toBe(
-    `Die Arbeitskopie ${b.root} gehört »bob«; die Arbeitskopie von »spw« ist ${own}`,
-  );
-  expect(await revParse(b.root, 'HEAD')).toBe(head);
-});
-
-test('a missing identity file is set by the first write', async () => {
-  await rm(join(await stateDir(b.root), 'identity'));
-  await executeWrite(ctx, CREATE);
-  expect(await readLocalState(b.root, 'identity')).toBe('spw');
 });
 
 test('a detached HEAD is a conflict', async () => {
@@ -785,10 +761,8 @@ test('re-adding a removed user takes the history into account', async () => {
   });
   await executeWrite(ctx, { kind: 'op', op: { op: 'user.rm', handle: 'bot' } });
 
-  await writeLocalState(b.root, 'identity', 'bob');
   const asBob: ResolvedContext = {
     ...ctx,
-    backlog: { ...ctx.backlog, boundTo: 'bob' },
     user: { ...ctx.user, value: 'bob', key: bob.priv },
   };
   const err = await catchErrAsync(() => executeWrite(asBob, { kind: 'op', op: addBot }));
@@ -799,8 +773,8 @@ test('re-adding a removed user takes the history into account', async () => {
 describe('another identity', () => {
   let claude: TestKey;
 
-  /** spw legt den Agent claude-1 an; ohne Remote bleibt der Stand lokal. */
-  async function addClaude(backlog: TestBacklog): Promise<ResolvedContext> {
+  /** spw legt den Agent claude-1 an und pusht, wenn es ein Remote gibt. */
+  async function addClaude(backlog: TestBacklog): Promise<void> {
     claude = await testKey('claude-1');
     await executeWrite(await backlog.context(), {
       kind: 'op',
@@ -816,27 +790,65 @@ describe('another identity', () => {
     if (backlog.remote !== undefined) {
       await git(['push', '-q', 'origin', 'main'], { cwd: backlog.root });
     }
+  }
+
+  /** claude-1 auf demselben Host wie spw: dieselbe Arbeitskopie, eigener Key. */
+  async function sameHost(backlog: TestBacklog): Promise<ResolvedContext> {
+    await addClaude(backlog);
     await setIdentity(backlog.homes, 'acme', 'claude-1', claude.priv);
     return backlog.context({ as: 'claude-1', backlog: 'acme' });
   }
 
-  test('the first write of another identity clones its own working copy with --reference', async () => {
-    const remote = await testBacklog({ remote: true });
-    const asClaude = await addClaude(remote);
-    const before = await revParse(remote.root, 'HEAD');
-    const r = await executeWrite(asClaude, CREATE);
-    const wc = managedClonePath(remote.homes, 'acme', 'claude-1');
-    expect(await readFile(join(wc, '.git/objects/info/alternates'), 'utf8')).toContain(
-      join(remote.root, '.git/objects'),
+  test('identities of one host write into the same working copy, each commit signed by its author', async () => {
+    const asClaude = await sameHost(b);
+    const fromClaude = await executeWrite(asClaude, CREATE);
+    const fromSpw = await executeWrite(ctx, CREATE_B);
+    const again = await executeWrite(await b.context({ as: 'claude-1', backlog: 'acme' }), {
+      kind: 'op',
+      op: { op: 'issue.create', title: 'C' },
+    });
+    expect(asClaude.backlog.root).toBe(b.root);
+    expect(await revParse(b.root, 'HEAD')).toBe(again.commit);
+    const keys = { spw: b.key, 'claude-1': claude };
+    const commits = [fromClaude.commit, fromSpw.commit, again.commit] as string[];
+    expect(await Promise.all(commits.map((c) => sigOf(b.root, c, keys)))).toEqual([
+      ['G', 'claude-1'],
+      ['G', 'spw'],
+      ['G', 'claude-1'],
+    ]);
+    const authors = await Promise.all(
+      commits.map(async (c) =>
+        (await git(['log', '-1', '--format=%an <%ae>', c], { cwd: b.root })).stdout.trim(),
+      ),
     );
-    expect(await readLocalState(wc, 'identity')).toBe('claude-1');
+    expect(authors).toEqual([
+      'Claude <claude-1@backe.invalid>',
+      'S. P. W. <spw@backe.invalid>',
+      'Claude <claude-1@backe.invalid>',
+    ]);
+    expect((await logTrailers(b.root)).slice(0, 3).map((t) => t.actor)).toEqual([
+      'claude-1',
+      'spw',
+      'claude-1',
+    ]);
+    expect((await verifyRange(b.root)).invalid).toEqual([]);
+    expect(await statusShort(b.root)).toEqual([]);
+  });
+
+  test('the first write on a second host clones its working copy from the remote', async () => {
+    const remote = await testBacklog({ remote: true });
+    await addClaude(remote);
+    const host = await otherHost(remote, 'claude-1', claude.priv);
+    const before = await revParse(remote.root, 'HEAD');
+    const r = await executeWrite(await host.context(), CREATE);
+    const wc = managedClonePath(host.homes, 'acme');
     expect(await readLocalState(wc, 'anchor')).toBe(await readLocalState(remote.root, 'anchor'));
     expect(await revParse(wc, 'HEAD')).toBe(r.commit);
     expect(await sigOf(wc, r.commit as string, { spw: remote.key, 'claude-1': claude })).toEqual([
       'G',
       'claude-1',
     ]);
-    expect(await revParse(remote.root, 'HEAD')).toBe(before); // fremde Arbeitskopie unberührt
+    expect(await revParse(remote.root, 'HEAD')).toBe(before);
     expect(r.verifyNotices).toEqual([]);
   });
 
@@ -853,80 +865,17 @@ describe('another identity', () => {
         },
       ],
     });
-    const asClaude = await addClaude(remote);
+    await addClaude(remote);
     const bad = await rawCommit(remote.root, {
       files: { 'notes.md': 'x\n' },
       actor: 'spw',
       op: 'manual',
     });
     await git(['push', '-q', 'origin', 'main'], { cwd: remote.root });
-    const r = await executeWrite(asClaude, CREATE);
+    const host = await otherHost(remote, 'claude-1', claude.priv);
+    const r = await executeWrite(await host.context(), CREATE);
     expect(r.verifyNotices).toEqual([`${bad.slice(0, 7)}: unsigniert`]);
-    expect(r.commit).toBe(
-      await revParse(managedClonePath(remote.homes, 'acme', 'claude-1'), 'HEAD'),
-    );
-  });
-
-  test('a clone in warn mode that inherits a frozen base still refuses tainted paths', async () => {
-    const config = await readFile(join(b.root, '.backe/backlog.jsonc'), 'utf8');
-    await executeWrite(ctx, {
-      kind: 'manual',
-      subject: 'verify: warn',
-      changes: [
-        {
-          path: '.backe/backlog.jsonc',
-          content: config.replace(/\n}\n$/, ',\n  "verify": "warn"\n}\n'),
-        },
-      ],
-    });
-    const asClaude = await addClaude(b);
-    const id = await createdId();
-    const content = await readFile(join(b.root, issueFile(id)), 'utf8');
-    const bad = await rawCommit(b.root, {
-      files: { [issueFile(id)]: content.replace('title: A', 'title: X') },
-      actor: 'spw',
-      op: 'manual',
-    });
-    // Die vertraute Arbeitskopie kennt einen Remote-Stand nach dem ungültigen Commit; der Clone
-    // übernimmt ihn als `verified`, obwohl der Stand dort eingefroren ist.
-    await writeLocalState(b.root, 'upstream', bad);
-    const first = await executeWrite(asClaude, CREATE_B);
-    // Ohne Remote klont der Agent über den lokalen Hub; der ist ein Hinweis, keine Warnung.
-    expect(first.verifyNotices).toEqual([`${bad.slice(0, 7)}: unsigniert`]);
-    expect(first.notices).toEqual([
-      {
-        code: 'hub_created',
-        message: expect.stringMatching(/^Lokaler Hub .* angelegt; /),
-        ids: [],
-      },
-    ]);
-    const wc = managedClonePath(b.homes, 'acme', 'claude-1');
-    expect(await readLocalState(wc, 'verified')).toBe(bad);
-    const before = await revParse(wc, 'HEAD');
-
-    const err = await catchErrAsync(() =>
-      executeWrite(asClaude, {
-        kind: 'op',
-        op: { op: 'issue.edit', id, set: { title: { from: 'X', to: 'Y' } } },
-      }),
-    );
-    expect(err).toMatchObject({
-      code: 'validation',
-      message: `verify würde den Commit ablehnen: baut auf ungültigem Commit ${bad.slice(0, 7)} auf`,
-    });
-    expect(await revParse(wc, 'HEAD')).toBe(before);
-  });
-
-  test('a backlog without remote clones the new identity from the existing working copy', async () => {
-    const asClaude = await addClaude(b);
-    const before = await revParse(b.root, 'HEAD');
-    const r = await executeWrite(asClaude, CREATE);
-    const wc = managedClonePath(b.homes, 'acme', 'claude-1');
-    expect(await readLocalState(wc, 'identity')).toBe('claude-1');
-    expect(await readLocalState(wc, 'verified')).toBe(before);
-    expect((await git(['rev-parse', 'HEAD~1'], { cwd: wc })).stdout.trim()).toBe(before);
-    expect(r.commit).toBe(await revParse(wc, 'HEAD'));
-    expect(await revParse(b.root, 'HEAD')).toBe(before);
+    expect(r.commit).toBe(await revParse(managedClonePath(host.homes, 'acme'), 'HEAD'));
   });
 });
 
@@ -1441,10 +1390,8 @@ describe('edits', () => {
       kind: 'op',
       op: { op: 'user.add', handle: 'bob', name: 'Bob', kind: 'human', keys: [bob.line] },
     });
-    await writeLocalState(b.root, 'identity', 'bob');
     const asBob: ResolvedContext = {
       ...ctx,
-      backlog: { ...ctx.backlog, boundTo: 'bob' },
       user: { ...ctx.user, value: 'bob', key: bob.priv },
     };
     const before = await revParse(b.root, 'HEAD');
@@ -1489,10 +1436,8 @@ describe('edits', () => {
       actor: 'bob',
       op: 'manual',
     });
-    await writeLocalState(b.root, 'identity', 'bob');
     const asBob: ResolvedContext = {
       ...ctx,
-      backlog: { ...ctx.backlog, boundTo: 'bob' },
       user: { ...ctx.user, value: 'bob', key: bob.priv },
     };
     const before = await revParse(b.root, 'HEAD');

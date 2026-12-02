@@ -6,7 +6,6 @@ import { lstat, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { type LockOptions, withFileLock } from '../context/lock.ts';
-import { workingCopyPath } from '../context/registry.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
@@ -24,7 +23,7 @@ import {
 import { commitPaths } from '../git/commit.ts';
 import { git } from '../git/exec.ts';
 import { listFiles, objectInfo, readBlobs, removedHandles, resolveCommit } from '../git/history.ts';
-import { readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
+import { stateDir } from '../git/local-state.ts';
 import {
   formatCommitMessage,
   parseCommitMessage,
@@ -53,7 +52,6 @@ import {
 import { checkCommitPolicy, type PolicyState, type TreeChange } from '../ops/verify-policy.ts';
 import {
   applyFileChanges,
-  exists,
   type FileChange,
   isIssueDirPath,
   writeFileAtomic,
@@ -86,7 +84,7 @@ import { setUpLfs } from './lfs.ts';
 import { raiseSignal, withDeferredSignals } from './signals.ts';
 import { coversOpen, type FrozenBasis, pathTaintReasons, writeCommitBasis } from './verify.ts';
 import { activeFingerprints, parseJsoncAs, type State } from './verify-state.ts';
-import { ensureWorkingCopy, hubNotices, identityMismatch } from './working-copy.ts';
+import { ensureWorkingCopy } from './working-copy.ts';
 import { m } from './write.messages.ts';
 
 export type WriteInput =
@@ -403,19 +401,6 @@ export async function recoverJournal(wc: string): Promise<void> {
   else if (saved !== undefined) await restoreSaved(wc, saved);
   else await rollbackPaths(wc, paths);
   await rm(journal, { force: true });
-}
-
-/** Die Arbeitskopie gehört genau einer Identität; der erste Write legt sie fest (backe.md §2.16.1). */
-async function checkIdentity(ctx: ResolvedContext, wc: string, handle: string): Promise<void> {
-  const identity = await readLocalState(wc, 'identity');
-  if (identity === undefined) {
-    await writeLocalState(wc, 'identity', handle);
-    return;
-  }
-  if (identity !== handle) {
-    const own = workingCopyPath(ctx.userConfig, ctx.homes, ctx.backlog.value, handle);
-    throw identityMismatch(wc, identity, handle, own);
-  }
 }
 
 /**
@@ -915,8 +900,8 @@ async function settleWorkingCopy(
 }
 
 /**
- * Führt einen Write aus (backe.md §2.16.1): fehlt die Arbeitskopie der Identität, wird sie zuerst
- * geklont; dann Lock, Journal-Recovery, Identität, Formatversion, Branch, Änderungen berechnen,
+ * Führt einen Write aus (backe.md §2.16.1): fehlt die Arbeitskopie des Hosts, wird sie zuerst
+ * geklont; dann Lock, Journal-Recovery, Formatversion, Branch, Änderungen berechnen,
  * Schutz ungesicherter Änderungen, Dateien schreiben und signiert committen — bei Hand-Edits als
  * Kette, bei der HEAD einmal springt. Scheitert etwas nach dem Schreiben, kommt der Inhalt vor
  * dem Write zurück (Hand-Edits bleiben Hand-Edits). Geprüft wird gegen den Stand, gegen den
@@ -932,22 +917,14 @@ export async function executeWrite(
   input: WriteInput,
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
-  const { handle, key, workingCopy } = requireWriter(ctx);
-  const cloned: { root: string; notices: string[]; hub?: string } = (await exists(
-    join(workingCopy, BACKLOG_CONFIG),
-  ))
-    ? { root: workingCopy, notices: [] }
-    : await ensureWorkingCopy(ctx, handle);
-  const { root: wc, notices: verifyNotices } = cloned;
-  // Ein neu angelegter Hub ist ein Hinweis zum Ergebnis, keine Warnung des Klons.
-  const hub = hubNotices(cloned.hub);
+  const { handle, key } = requireWriter(ctx);
+  const { root: wc, notices: verifyNotices } = await ensureWorkingCopy(ctx);
   const dir = await stateDir(wc);
   const journal = join(dir, 'write.journal');
   let deferred: NodeJS.Signals | undefined;
 
   async function locked(): Promise<WriteResult> {
     await recoverJournal(wc);
-    await checkIdentity(ctx, wc, handle);
     await checkFormatVersion(wc, input.kind === 'edits' ? 'HEAD' : undefined);
     const wcSnapshot = await loadSnapshot(wc);
     // Hand-Edits gelten erst nach ihrer Prüfung; bis dahin regiert die Config aus HEAD.
@@ -1110,8 +1087,7 @@ export async function executeWrite(
 
   await deps.hooks?.beforeLock?.();
   try {
-    const r = await withFileLock(join(dir, 'write.lock'), locked, deps.lock);
-    return hub.length === 0 ? r : { ...r, notices: [...hub, ...r.notices] };
+    return await withFileLock(join(dir, 'write.lock'), locked, deps.lock);
   } finally {
     if (deferred !== undefined) (deps.raise ?? raiseSignal)(deferred);
   }

@@ -1,19 +1,19 @@
 /**
  * Die Schleife der Backstube (`backstube.md §2.9.3` »Wann ein Tick läuft«): Tick, dann schlafen bis
- * zum ersten Anlass — Bewegung bei den Nachbarn der Arbeitskopie von `backstube` (wie in `backe ui`,
- * 500 ms entprellt), Ende einer Session (`engine.onExit`), ein ausdrücklicher Weckruf (`wakeup`,
- * etwa das Ende eines Merge-Jobs) oder `limits.tick_s` als Sicherheitsnetz.
+ * zum ersten Anlass — ein Commit einer Session in der Arbeitskopie (500 ms entprellt), Ende einer
+ * Session (`engine.onExit`), ein ausdrücklicher Weckruf (`wakeup`, etwa das Ende eines Merge-Jobs)
+ * oder `limits.tick_s` als Sicherheitsnetz.
  */
-import { join } from 'node:path';
-import { type NeighborOptions, NeighborWatch } from '../services/neighbors.ts';
-import type { WatchFn } from '../services/watch.ts';
-import { requireHeadConfig } from '../services/write.ts';
+import { listCommits, resolveCommit } from '../git/history.ts';
+import { parseCommitMessage, TRAILER_ACTOR } from '../git/message.ts';
+import { type WatchFn, watchWorkingCopy } from '../services/watch.ts';
 import { listRuns } from './db/tables.ts';
 import type { Engine, TickResult } from './engine.ts';
 import { journalFailed } from './journal.ts';
+import { roles } from './rules/shared.ts';
 
-/** Entprellung der Nachbar-Bewegung (`backstube.md §2.9.3`). */
-export const NEIGHBOR_DEBOUNCE_MS = 500;
+/** Entprellung der Commits einer Session (`backstube.md §2.9.3`). */
+export const SESSION_DEBOUNCE_MS = 500;
 
 /** Wie viele Ticks in Folge ohne Wartezeit laufen, wenn jeder `again` meldet (Schutz vor Dauerlauf). */
 export const MAX_IMMEDIATE_TICKS = 10;
@@ -21,8 +21,10 @@ export const MAX_IMMEDIATE_TICKS = 10;
 export type LoopOptions = {
   /** Beendet die Schleife nach dem laufenden Tick (oder sofort, wenn sie wartet) und stoppt die Engine. */
   signal: AbortSignal;
-  /** Testhaken: Ersatz für `fs.watch` der Nachbar-Watch. */
+  /** Testhaken: Ersatz für `fs.watch` der Watch auf die Arbeitskopie. */
   watch?: WatchFn;
+  /** Testhaken: Die Schleife schläft ein; der Vergleich nach dem Tick ist dann schon gelaufen. */
+  sleeping?: () => void;
   /** Endet die Schleife, wenn das Ergebnis eines Ticks passt. */
   until?: (result: TickResult) => boolean;
   /**
@@ -33,30 +35,57 @@ export type LoopOptions = {
   wakeup?: (wake: () => void) => () => void;
 };
 
-/** Optionen der Nachbar-Watch aus dem Kontext von `backstube`; `undefined` ohne Arbeitskopie. */
-async function neighborOptions(
+/**
+ * Weckt die Schleife, wenn eine Session in die Arbeitskopie schreibt: Jede Bewegung von `HEAD` (500
+ * ms entprellt) und jedes Ende eines Ticks (`seen`) vergleicht `HEAD` mit dem zuletzt gesehenen
+ * Stand. Weckt nur ein neuer Commit einer Session-Identität (`roles`), nicht einer von `backstube`
+ * selbst oder einer, den der Sync des Ticks geholt hat; sonst folgte auf jeden Tick, der schreibt,
+ * ein zweiter. Lesefehler kosten nur diesen Vergleich. `undefined` ohne Arbeitskopie.
+ */
+async function watchSessions(
   engine: Engine,
-  onMove: () => void,
+  wake: () => void,
   watch: WatchFn | undefined,
-): Promise<NeighborOptions | undefined> {
-  const ctx = await engine.deps.as('backstube');
-  const own = ctx.backlog.root;
+): Promise<{ seen(): Promise<void>; close(): void } | undefined> {
+  const own = (await engine.deps.as('backstube')).backlog.root;
   if (own === undefined) return undefined;
-  const { remote, branch } = (await requireHeadConfig(own)).sync;
+  const sessions = roles(engine.deps.cfg);
+  let known = await resolveCommit(own, 'HEAD').catch(() => undefined);
+  let queue = Promise.resolve();
+  const compare = async () => {
+    const head = await resolveCommit(own, 'HEAD').catch(() => undefined);
+    if (head === undefined || head === known) return;
+    const from = known;
+    known = head;
+    const commits = await listCommits(own, { from, to: head }).catch(() => []);
+    const actors = commits.map((c) => parseCommitMessage(c.message).trailers.get(TRAILER_ACTOR));
+    if (actors.some((a) => a?.length === 1 && sessions.has(a[0] as string))) wake();
+  };
+  const seen = () => {
+    queue = queue.then(compare, compare);
+    return queue;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watched = await watchWorkingCopy(own, watch === undefined ? {} : { watch }, {
+    ref: () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void seen(), SESSION_DEBOUNCE_MS);
+    },
+    paths: () => {},
+    sync: () => {},
+  });
   return {
-    backlogDir: join(ctx.homes.backeHome, 'backlogs', ctx.backlog.value),
-    own,
-    remote,
-    branch,
-    debounceMs: NEIGHBOR_DEBOUNCE_MS,
-    ...(watch === undefined ? {} : { watch }),
-    onMove,
+    seen,
+    close() {
+      clearTimeout(timer);
+      watched.close();
+    },
   };
 }
 
 /**
  * Läuft, bis `signal` abbricht, `until` passt oder ein Tick wirft. Am Ende, auch bei einem
- * Fehler, sind Nachbar-Watch und Listener abgemeldet und die Engine gestoppt; der Fehler des
+ * Fehler, sind Watch und Listener abgemeldet und die Engine gestoppt; der Fehler des
  * Ticks geht vor einem des Stoppens nach außen.
  */
 export async function runLoop(engine: Engine, opts: LoopOptions): Promise<void> {
@@ -75,6 +104,7 @@ export async function runLoop(engine: Engine, opts: LoopOptions): Promise<void> 
     if (pending || signal.aborted) return Promise.resolve();
     return new Promise((resolve) => {
       const timer = setTimeout(done, waitMs);
+      opts.sleeping?.();
       function done() {
         clearTimeout(timer);
         interrupt = undefined;
@@ -85,18 +115,18 @@ export async function runLoop(engine: Engine, opts: LoopOptions): Promise<void> 
   };
 
   const offs: (() => void)[] = [];
-  let neighbors: NeighborWatch | undefined;
+  let sessions: Awaited<ReturnType<typeof watchSessions>>;
   let failure: { error: unknown } | undefined;
   try {
     offs.push(engine.onExit(wake));
     if (opts.wakeup !== undefined) offs.push(opts.wakeup(wake));
-    const nw = await neighborOptions(engine, wake, opts.watch);
-    if (nw !== undefined) neighbors = await NeighborWatch.start(nw);
+    sessions = await watchSessions(engine, wake, opts.watch);
 
     let immediate = 0;
     while (!signal.aborted) {
       pending = false;
       const result = await engine.tick();
+      await sessions?.seen();
       if (opts.until?.(result) === true || signal.aborted) break;
       if (result.again && immediate < MAX_IMMEDIATE_TICKS) {
         immediate += 1;
@@ -110,11 +140,7 @@ export async function runLoop(engine: Engine, opts: LoopOptions): Promise<void> 
   }
   signal.removeEventListener('abort', onAbort);
   for (const off of offs) off();
-  try {
-    await neighbors?.close();
-  } catch (error) {
-    failure ??= { error };
-  }
+  sessions?.close();
   try {
     await engine.stop();
   } catch (error) {

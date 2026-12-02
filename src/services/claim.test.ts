@@ -397,7 +397,7 @@ describe('claimIssue edge cases', () => {
     expect(background).toEqual({ rounds: 0, deferred: true });
     expect(await exists(await syncFile(t.agent.wc, 'sync.dirty'))).toBe(true);
     // Nach der Freigabe von `sync.lock` startet der aufgeschobene Lauf.
-    expect(spawned.map((argv) => argv.slice(-6, -4))).toEqual([['sync', '--background']]);
+    expect(spawned.map((argv) => argv.slice(-4, -2))).toEqual([['sync', '--background']]);
     expect(r.pushed).toBe(await revParse(t.remote, 'refs/heads/main'));
     expect(await claimOf(t.agent.wc, r.commit as string)).toBe(x);
     expect(await listConflicts(t.agent.wc)).toEqual([]);

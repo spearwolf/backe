@@ -7,7 +7,7 @@
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { type LockOptions, withFileLock } from '../context/lock.ts';
-import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
+import { identityKey, type ResolvedContext } from '../context/resolve.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
@@ -19,13 +19,12 @@ import { assertOnBranch, dirtyPaths } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
 import { openRepo } from '../git/store/profile.ts';
 import { isValidName, resolveRef } from '../git/store/refs.ts';
-import { exists } from '../store/files.ts';
 import { parseEntityFile } from '../store/frontmatter.ts';
-import { BACKLOG_CONFIG, userFile } from '../store/layout.ts';
+import { userFile } from '../store/layout.ts';
 import { authorOf, isoNow } from './env.ts';
 import { firstStderrLine } from './init.ts';
 import { LFS_TIMEOUT_MS, lfsPull, requireLfs, SKIP_SMUDGE } from './lfs.ts';
-import { type ManualResolver, readUnits, replayOnto } from './replay.ts';
+import { type ManualResolver, readUnits, replayOnto, type Signing } from './replay.ts';
 import { type SpawnFn, scheduleDeferred, syncRemote } from './schedule.ts';
 import { raiseSignal, withDeferredSignals } from './signals.ts';
 import { m } from './sync.messages.ts';
@@ -235,7 +234,7 @@ type Local = {
   moved: boolean;
 };
 
-type Round = { ctx: ResolvedContext; wc: string; handle: string; key: string; deps: SyncDeps };
+type Round = { ctx: ResolvedContext; wc: string; deps: SyncDeps };
 
 /** Was der lokale Abschnitt eines Durchgangs braucht. */
 type Section = {
@@ -247,11 +246,10 @@ type Section = {
 };
 
 /**
- * `verify` würde die neu signierten Commits ablehnen: Meist passen Key oder Identität nicht mehr
- * zum Remote-Stand (Key widerrufen, User entfernt).
+ * `verify` würde die neu signierten Commits ablehnen: Meist passen Key oder Identität eines
+ * Akteurs nicht mehr zum Remote-Stand (Key widerrufen, User entfernt).
  */
-function replayRejected(r: Round, reasons: readonly string[]): BackeError {
-  const { ctx, handle } = r;
+function replayRejected(ctx: ResolvedContext, handle: string, reasons: readonly string[]) {
   return new BackeError('verify', m.replayRejected(reasons.join('; ')), {
     hint: m.replayRejectedHint(
       `identities.${ctx.backlog.value}.${handle}.key`,
@@ -263,35 +261,57 @@ function replayRejected(r: Round, reasons: readonly string[]): BackeError {
 }
 
 /**
- * Vor dem Replay auf `tip`: Der eigene Key muss im Stand, gegen den `verify` den nächsten Commit
- * auf `tip` beurteilt (eingefroren, solange ungültige Commits offen sind), ein aktiver Key der
- * eigenen Identität sein — sonst entstünden nur Commits, die `verify` ablehnt.
+ * Key und Autor je Akteur lokaler Commits, die auf `tip` neu signiert werden (backe.md §2.16.2):
+ * der Key aus `identities` der User-Config dieses Hosts, der Autor aus `users/` in `tip`. Fehlt
+ * ein Key, bleibt alles, wie es ist (`usage`). Jeder Key muss im Stand, gegen den `verify` den
+ * nächsten Commit auf `tip` beurteilt (eingefroren, solange ungültige Commits offen sind), ein
+ * aktiver Key seines Akteurs sein — sonst entstünden nur Commits, die `verify` ablehnt.
  */
-async function assertSigner(r: Round, tip: string): Promise<void> {
-  const { users } = (await writeCommitBasis(r.wc, tip)).state;
-  const user = users.get(r.handle);
-  const fingerprint = sshFingerprint(await readPublicKey(r.key));
-  if (activeFingerprints(user).has(fingerprint)) return;
-  const revoked = (user?.revoked_keys ?? []).some((k) => sshFingerprint(k.key) === fingerprint);
-  const reason =
-    user === undefined
-      ? m.signerNotAUser(r.handle, tip.slice(0, 7))
-      : revoked
-        ? m.signerKeyRevoked(fingerprint, r.handle)
-        : m.signerKeyForeign(fingerprint, r.handle);
-  throw replayRejected(r, [reason]);
+export async function hostSigners(
+  ctx: ResolvedContext,
+  wc: string,
+  tip: string,
+  actors: Iterable<string>,
+): Promise<(actor: string) => Signing> {
+  const signers = new Map<string, Signing>();
+  const wanted = [...new Set(actors)];
+  const { users } =
+    wanted.length === 0 ? { users: undefined } : (await writeCommitBasis(wc, tip)).state;
+  for (const actor of wanted) {
+    const key = identityKey(ctx.userConfig, ctx.homes, ctx.backlog.value, actor);
+    if (key === undefined) {
+      throw new BackeError('usage', m.noAuthorKey(actor), {
+        hint: m.noAuthorKeyHint(ctx.backlog.value, actor, userConfigPath(ctx.homes.backeHome)),
+      });
+    }
+    const user = users?.get(actor);
+    const fingerprint = sshFingerprint(await readPublicKey(key));
+    if (!activeFingerprints(user).has(fingerprint)) {
+      const revoked = (user?.revoked_keys ?? []).some((k) => sshFingerprint(k.key) === fingerprint);
+      const reason =
+        user === undefined
+          ? m.signerNotAUser(actor, tip.slice(0, 7))
+          : revoked
+            ? m.signerKeyRevoked(fingerprint, actor)
+            : m.signerKeyForeign(fingerprint, actor);
+      throw replayRejected(ctx, actor, [reason]);
+    }
+    signers.set(actor, { key, author: await authorAt(wc, tip, actor) });
+  }
+  return (actor) => signers.get(actor) as Signing;
 }
 
 /**
  * Der lokale Abschnitt unter dem Write-Lock: lokale Commits sind `HEAD --not tip`. Keine →
  * Fast-Forward auf `tip`; `tip` schon in HEAD → nichts zu tun, HEAD wird gepusht; sonst Replay
- * auf `tip` und `reset --keep` auf das Ergebnis. Lokale Commits müssen backe-Commits der eigenen
- * Identität sein (`readUnits`), auch ohne Replay; ohne `tip` (leerer Remote-Branch) zählen sie ab
- * `upstream` bzw. `verified`, nie ab der Wurzel. Erst danach — HEAD enthält `tip` — wird der
+ * auf `tip` und `reset --keep` auf das Ergebnis, jede Einheit mit dem Key ihres Akteurs. Lokale
+ * Commits müssen backe-Commits sein (`readUnits`), auch ohne Replay; ohne `tip` (leerer
+ * Remote-Branch) zählen sie ab `upstream` bzw. `verified`, nie ab der Wurzel. Erst danach — HEAD
+ * enthält `tip` — wird der
  * geprüfte Stand aufgezeichnet und landen abgelegte Einheiten in der Konfliktablage.
  */
 async function localSection(r: Round, s: Section): Promise<Local> {
-  const { wc, handle } = r;
+  const { wc } = r;
   const { tip } = s;
   await recoverJournal(wc);
   const head = await assertOnBranch(wc, s.branch);
@@ -327,17 +347,16 @@ async function localSection(r: Round, s: Section): Promise<Local> {
     return done(local, tip);
   }
   const base = tip ?? s.upstream ?? (await readLocalState(wc, 'verified'));
-  const units = await readUnits(wc, { base, head }, handle);
+  const units = await readUnits(wc, { base, head });
   // `tip` ist Vorfahre von HEAD: nichts zu replayen, HEAD wird gepusht.
   if (tip === undefined || behind === 0) return done(local, head);
-  await assertSigner(r, tip);
+  const actors = units.map((u) => u.actor);
+  const signer = await hostSigners(r.ctx, wc, tip, actors);
   const now = r.deps.now ?? (() => new Date());
   const replay = await replayOnto(wc, {
     onto: tip,
     units,
-    actor: handle,
-    key: r.key,
-    author: await authorAt(wc, tip, handle),
+    signer,
     env: r.ctx.env,
     now,
     ...(r.deps.randomBytes === undefined ? {} : { randomBytes: r.deps.randomBytes }),
@@ -345,7 +364,10 @@ async function localSection(r: Round, s: Section): Promise<Local> {
     ...(r.deps.resolveManual === undefined ? {} : { resolveManual: r.deps.resolveManual }),
   });
   const reasons = await builtCommitReasons(wc, { base: tip, head: replay.head });
-  if (reasons.length > 0) throw replayRejected(r, reasons);
+  if (reasons.length > 0) {
+    const one = new Set(actors).size === 1 ? (actors[0] as string) : '<handle>';
+    throw replayRejected(r.ctx, one, reasons);
+  }
   await resetKeep(wc, head, replay.head);
   await writeConflicts(wc, replay.conflicts);
   const { claimSha: _, ...rest } = local;
@@ -539,20 +561,16 @@ function lastError(err: unknown, at: string): NonNullable<SyncState['last_error'
 
 type Prepared = Round & { config: BacklogConfig; notices: string[]; remote: boolean };
 
-/** Arbeitskopie (bei Bedarf geklont), Config aus ihrem HEAD und ob der Git-Remote existiert. */
+/**
+ * Arbeitskopie (bei Bedarf geklont oder aus Clones einer älteren Installation zusammengeführt),
+ * Config aus ihrem HEAD und ob der Git-Remote existiert. Eine Identität braucht der Sync nicht:
+ * Neu signiert wird mit den Keys der Akteure (`hostSigners`).
+ */
 async function prepare(ctx: ResolvedContext, deps: SyncDeps): Promise<Prepared> {
-  const { handle, key, workingCopy } = requireWriter(ctx);
-  const cloned: { root: string; notices: string[]; hub?: string } = (await exists(
-    join(workingCopy, BACKLOG_CONFIG),
-  ))
-    ? { root: workingCopy, notices: [] }
-    : await ensureWorkingCopy(ctx, handle);
-  const wc = cloned.root;
-  // Sync-Hinweise sind alle Hinweise; der neue Hub steht vorn.
-  const notices = [...(cloned.hub === undefined ? [] : [cloned.hub]), ...cloned.notices];
+  const { root: wc, notices } = await ensureWorkingCopy(ctx);
   const config = await requireHeadConfig(wc);
   const remote = (await syncRemote(wc, config.sync.remote)) !== undefined;
-  return { ctx, wc, handle, key, deps, config, notices, remote };
+  return { ctx, wc, deps, config, notices, remote };
 }
 
 const skipped = (notices: string[]): SyncOutcome => ({

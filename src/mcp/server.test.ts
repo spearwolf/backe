@@ -176,20 +176,6 @@ test('prepareMcp rejects a missing key', async () => {
   expect(err.hint).toContain(userConfigPath(b.homes.backeHome));
 });
 
-test('prepareMcp rejects a foreign working copy', async () => {
-  const b = await testBacklog();
-  const err = await catchErrAsync(() =>
-    prepareMcp({
-      cwd: b.root,
-      env: b.env,
-      flags: { backlog: b.root, as: 'claude-1' },
-      allowDelete: false,
-    }),
-  );
-  expect(err.code).toBe('usage');
-  expect(err.message).toContain("belongs to 'spw'");
-});
-
 test.each([
   { pullInterval: undefined, timers: 1 },
   { pullInterval: 0, timers: 0 },

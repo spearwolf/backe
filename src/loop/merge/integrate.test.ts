@@ -40,7 +40,6 @@ describe('syncIntegrate', () => {
       fingerprint: 'sha256:aaa',
       merge_job_id: f.jobId,
     });
-    await f.refresh();
     const repo = await locateRepo(await f.as('backstube'), 'webapp');
     const before = await f.git(f.worktree, 'rev-parse', 'HEAD');
     const input = async () => ({
@@ -79,7 +78,6 @@ describe('syncIntegrate', () => {
       fingerprint: 'sha256:aaa',
       merge_job_id: f.jobId,
     });
-    await f.refresh();
 
     const out = await syncIntegrate({
       deps: f.deps(),
@@ -106,7 +104,6 @@ describe('syncIntegrate', () => {
       kind: 'conflict',
       fingerprint: 'sha256:aaa',
     });
-    await f.refresh();
 
     const feedback = await syncIntegrate({
       deps: f.deps(),
@@ -143,7 +140,6 @@ describe('syncIntegrate', () => {
         mode: 0o755,
       },
     );
-    await f.refresh();
 
     const out = syncIntegrate({
       deps: f.deps(),
@@ -179,7 +175,6 @@ describe('syncIntegrate', () => {
       fingerprint: 'sha256:aaa',
       merge_job_id: f.jobId,
     });
-    await f.refresh();
 
     const feedback = await syncIntegrate({
       deps: f.deps(),

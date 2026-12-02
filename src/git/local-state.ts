@@ -13,14 +13,7 @@ import { openRepo } from './store/profile.ts';
  * `warn` schon gemeldet hat — nur die, die der letzte Bericht noch als ungültig trug. `roots` hält
  * Checkpoints der Wurzelsuche (`rootCommits` in `history.ts`) als JSON.
  */
-export type LocalStateName =
-  | 'anchor'
-  | 'verified'
-  | 'clean'
-  | 'identity'
-  | 'upstream'
-  | 'warned'
-  | 'roots';
+export type LocalStateName = 'anchor' | 'verified' | 'clean' | 'upstream' | 'warned' | 'roots';
 
 /**
  * Kennung von `<wc>/.git`, an der ein Cache-Eintrag hängt: dasselbe Verzeichnis liefert immer

@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { type Env, expandPath, findOnPath, type Homes, resolveHomes } from '../context/paths.ts';
 import { listBacklogs } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
@@ -11,7 +11,7 @@ import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import type { UserConfig } from '../core/schemas.ts';
-import { readLocalState, stateDir } from '../git/local-state.ts';
+import { stateDir } from '../git/local-state.ts';
 import { headState } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
 import { exists } from '../store/files.ts';
@@ -104,35 +104,30 @@ async function listDir(dir: string): Promise<string[]> {
   }
 }
 
-/** Verwaltete Klone `<BACKE_HOME>/backlogs/<name>/<handle>`. */
+/**
+ * Verzeichnisse unter `<BACKE_HOME>/backlogs/<name>/`: die verwaltete Arbeitskopie und Reste
+ * älterer Installationen.
+ */
 async function managedClones(homes: Homes): Promise<string[]> {
   const base = join(homes.backeHome, 'backlogs');
   const out: string[] = [];
   for (const name of (await listDir(base)).sort()) {
-    for (const handle of (await listDir(join(base, name))).sort())
-      out.push(join(base, name, handle));
+    for (const entry of (await listDir(join(base, name))).sort()) out.push(join(base, name, entry));
   }
   return out;
 }
 
-function boundPaths(
-  cfg: UserConfig,
-  homes: Homes,
-): { backlog: string; handle: string; path: string }[] {
-  const out: { backlog: string; handle: string; path: string }[] = [];
+function boundPaths(cfg: UserConfig, homes: Homes): { backlog: string; path: string }[] {
+  const out: { backlog: string; path: string }[] = [];
   for (const entry of listBacklogs(cfg)) {
-    for (const [handle, raw] of Object.entries(entry.paths).sort(([a], [b]) =>
-      compareCodeUnits(a, b),
-    )) {
-      try {
-        out.push({
-          backlog: entry.name,
-          handle,
-          path: expandPath(raw, { home: homes.home, base: homes.backeHome }),
-        });
-      } catch {
-        out.push({ backlog: entry.name, handle, path: raw });
-      }
+    if (entry.path === undefined) continue;
+    try {
+      out.push({
+        backlog: entry.name,
+        path: expandPath(entry.path, { home: homes.home, base: homes.backeHome }),
+      });
+    } catch {
+      out.push({ backlog: entry.name, path: entry.path });
     }
   }
   return out;
@@ -240,7 +235,6 @@ async function backlogProblem(
 async function checkIdentity(
   ctx: ResolvedContext,
   snapshot: BacklogSnapshot,
-  root: string,
 ): Promise<DoctorCheck> {
   const handle = ctx.user.value;
   if (handle === undefined)
@@ -256,10 +250,6 @@ async function checkIdentity(
   }
   if (!activeFingerprints(snapshot.users.get(handle)?.data).has(sshFingerprint(line))) {
     return check('identity', 'fail', m.keyNotActive(handle));
-  }
-  const local = await readLocalState(root, 'identity');
-  if (local !== undefined && local !== handle) {
-    return check('identity', 'fail', m.workingCopyOfOther(local, handle));
   }
   return check('identity', 'ok', handle);
 }
@@ -283,47 +273,13 @@ async function checkLfsRule(snapshot: BacklogSnapshot, root: string): Promise<Do
 async function checkBindings(cfg: UserConfig | undefined, homes: Homes): Promise<DoctorCheck[]> {
   if (cfg === undefined) return [check('bindings', 'warn', m.bindingsSkipped)];
   const out: DoctorCheck[] = [];
-  for (const { backlog, handle, path } of boundPaths(cfg, homes)) {
+  for (const { backlog, path } of boundPaths(cfg, homes)) {
     if (await exists(path)) continue;
     out.push(
-      check(
-        'bindings',
-        'warn',
-        m.bindingMissing(backlog, handle, path),
-        m.bindingMissingHint(backlog),
-      ),
+      check('bindings', 'warn', m.bindingMissing(backlog, path), m.bindingMissingHint(backlog)),
     );
   }
   return out.length === 0 ? [check('bindings', 'ok', m.bindingsOk)] : out;
-}
-
-async function checkAlternates(homes: Homes): Promise<DoctorCheck[]> {
-  const out: DoctorCheck[] = [];
-  for (const clone of await managedClones(homes)) {
-    const objects = join(clone, '.git', 'objects');
-    const file = join(objects, 'info', 'alternates');
-    let text: string;
-    try {
-      text = await readFile(file, 'utf8');
-    } catch {
-      continue;
-    }
-    for (const line of text.split('\n').map((l) => l.trim())) {
-      if (line === '' || line.startsWith('#')) continue;
-      // Relative Einträge gelten wie bei git relativ zu `objects/`, nicht zu `objects/info/`.
-      const target = isAbsolute(line) ? line : resolve(objects, line);
-      if (await exists(target)) continue;
-      out.push(
-        check(
-          'alternates',
-          'fail',
-          m.alternateMissing(clone, target),
-          `git -C ${clone} repack -a -d && rm ${file}`,
-        ),
-      );
-    }
-  }
-  return out.length === 0 ? [check('alternates', 'ok', m.alternatesOk)] : out;
 }
 
 /** Temp-Reste: alte Clone-Temps und Lock-Temps toter PIDs dieses Hosts. */
@@ -449,7 +405,7 @@ export async function runDoctor(input: DoctorInput, deps: DoctorDeps = {}): Prom
   }
   if (ctx !== undefined && root !== undefined && snapshot !== undefined) {
     try {
-      checks.push(await checkIdentity(ctx, snapshot, root));
+      checks.push(await checkIdentity(ctx, snapshot));
     } catch (error) {
       checks.push(check('identity', 'fail', message(error)));
     }
@@ -457,7 +413,6 @@ export async function runDoctor(input: DoctorInput, deps: DoctorDeps = {}): Prom
   }
 
   checks.push(...(await checkBindings(cfg, homes)));
-  checks.push(...(await checkAlternates(homes)));
 
   const roots = new Set(await managedClones(homes));
   for (const { path } of cfg === undefined ? [] : boundPaths(cfg, homes)) roots.add(path);

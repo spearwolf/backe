@@ -429,7 +429,6 @@ test('a member made admin only by an invalid commit may not quarantine', async (
     quarantineCommit(
       {
         ...ctx,
-        backlog: { ...ctx.backlog, boundTo: 'bob' },
         user: { ...ctx.user, value: 'bob', key: bob.priv },
       },
       { sha: bad, decision: 'accepted', reason: 'x' },

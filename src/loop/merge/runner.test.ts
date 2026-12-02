@@ -74,7 +74,6 @@ const at = (point: JobPoint, fn: () => unknown) => {
  */
 async function resumeAndMerge(f: MergeFixture) {
   await resumeIssue(await f.b.context(), f.id);
-  await f.refresh();
   f.order('issue', f.id);
   const d = f.deps();
   const planFor = async () =>
@@ -103,12 +102,10 @@ async function resumeAndMerge(f: MergeFixture) {
  */
 async function approved(f: MergeFixture): Promise<string> {
   const decision = await askMergeApproval(f.deps(), f.job(), { issue: f.id }, []);
-  await f.refresh();
   const owner = await f.b.context();
   await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
   await moveIssue(owner, decision, { to: 'done' });
   await resumeIssue(owner, f.id);
-  await f.refresh();
   updateMergeJob(f.db, f.jobId, { status: 'pending' });
   return decision;
 }
@@ -136,14 +133,11 @@ const crashedAfterBatch = (f: MergeFixture) =>
  */
 async function movedOn(f: MergeFixture, phase: string, claim: boolean): Promise<string> {
   const owner = await f.b.context();
-  await f.refresh();
   await editIssue(owner, f.id, { props: [`backstube.phase=${phase}`] });
   if ((await f.read(f.id)).state === 'on_hold') await resumeIssue(owner, f.id);
-  await f.refresh();
   if (!claim) return f.worktree;
   const sync = { sleep: async () => {}, spawn: () => {} };
   await claimIssue(await f.as('bs-w1'), f.id, sync, { sync: 'always' });
-  await f.refresh();
   const prepared = await f
     .deps()
     .workdirs.prepare({ issue: await f.read(f.id), workflow: BUILTIN_WORKFLOWS.direct });
@@ -220,7 +214,6 @@ describe('runMergeJob', () => {
     // Ein Issue-Worktree, der danach entsteht, zweigt vom Remote-Stand ab, nicht vom alten `main`.
     expect(await f.git(f.clone, 'rev-parse', 'refs/heads/main')).toBe(before);
     const next = await f.issue({ title: 'Next', state: 'in_progress', repos: ['webapp'] });
-    await f.refresh();
     const prepared = await f
       .jobDeps()
       .workdirs.prepare({ issue: await f.read(next), workflow: BUILTIN_WORKFLOWS.direct });
@@ -392,9 +385,7 @@ describe('runMergeJob', () => {
     expect(comments.at(-1)?.body).not.toContain('second line');
 
     // Fortgesetzt beginnt die Zählung neu, und ein regulärer Lauf hinterlässt keinen Zähler.
-    await f.refresh();
     await resumeIssue(await f.b.context(), f.id);
-    await f.refresh();
     await expect(run(f, crash('boom 3'))).rejects.toThrow('boom 3');
     expect(kvGet(f.db, `job_errors:${f.jobId}`)).toBe('1');
     updateMergeJob(f.db, f.jobId, { status: 'pending', step: null });
@@ -446,12 +437,10 @@ describe('runMergeJob', () => {
     expect(work.props?.['backstube.merge']).toBe('manual');
     expect(await tipOf(f)).toBe(before);
 
-    await f.refresh();
     const owner = await f.b.context();
     await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
     await moveIssue(owner, decision, { to: 'done' });
     await resumeIssue(owner, f.id);
-    await f.refresh();
     updateMergeJob(f.db, f.jobId, { status: 'pending' });
 
     const out = await run(f);
@@ -533,7 +522,6 @@ describe('runMergeJob', () => {
     const count = (await bodies(f)).length;
     crashedAfterBatch(f);
 
-    await f.refresh();
     await reopenIssue(await f.b.context(), f.id, { to: 'todo' });
     const cwd = await movedOn(f, 'build', true);
     await writeFile(join(cwd, 'next.txt'), 'next\n');
@@ -568,7 +556,6 @@ describe('runMergeJob', () => {
       f,
       at('published', async () => {
         await editIssue(await f.b.context(), f.id, { props: ['backstube.phase=build'] });
-        await f.refresh();
       }),
     );
 
@@ -618,9 +605,7 @@ describe('runMergeJob', () => {
     expect(await tipOf(f)).toBe(before);
 
     await f.git(f.clone, 'checkout', '-q', '--detach');
-    await f.refresh();
     await resumeIssue(await f.b.context(), f.id);
-    await f.refresh();
 
     const out = await run(f);
 
@@ -724,11 +709,9 @@ describe('runMergeJob', () => {
       [...snapshot.issues.values()].filter((i) => i.data.props?.['backstube.asked_by'] === f.id),
     ).toHaveLength(1);
 
-    await f.refresh();
     const owner = await f.b.context();
     await editIssue(owner, decision, { props: ['decision.chosen=hold'] });
     await moveIssue(owner, decision, { to: 'done' });
-    await f.refresh();
     updateMergeJob(f.db, f.jobId, { status: 'pending' });
     const before = await tipOf(f);
 
@@ -811,7 +794,6 @@ describe('runMergeJob', () => {
       f,
       at('published', async () => {
         await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
-        await f.refresh();
       }),
     );
     const first = await tipOf(f);
@@ -845,7 +827,6 @@ describe('runMergeJob', () => {
       f,
       at('published', async () => {
         await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
-        await f.refresh();
       }),
     );
     const first = await tipOf(f);
@@ -873,7 +854,6 @@ describe('runMergeJob', () => {
       f,
       at('published', async () => {
         await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
-        await f.refresh();
       }),
     );
 
@@ -886,7 +866,6 @@ describe('runMergeJob', () => {
     expect(again.kinds).toEqual(['enqueue_merge']);
     expect(again.queue).toEqual(['start_job']);
     expect(again.out).toEqual({ status: 'merged', newSha: tip });
-    await f.refresh();
     expect(await f.read(f.id)).toMatchObject({ state: 'done' });
     expect(await tipOf(f)).toBe(tip);
     const { snapshot } = await openSnapshot(await f.as('backstube'));
@@ -911,12 +890,10 @@ describe('runMergeJob', () => {
     expect(await f.read(f.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
     expect(await tipOf(f)).toBe(before);
 
-    await f.refresh();
     const owner = await f.b.context();
     await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
     await moveIssue(owner, decision, { to: 'done' });
     await resumeIssue(owner, f.id);
-    await f.refresh();
     updateMergeJob(f.db, f.jobId, { status: 'pending' });
 
     expect(await run(f)).toMatchObject({ status: 'merged' });
@@ -927,7 +904,6 @@ describe('runMergeJob', () => {
     const f = await mergeFixture({ assignee: 'bs-w1' });
     expect(await run(f)).toMatchObject({ status: 'merged' });
     const first = await tipOf(f);
-    await f.refresh();
     await reopenIssue(await f.b.context(), f.id, { to: 'todo' });
     const cwd = await movedOn(f, 'build', true);
     await editIssue(await f.b.context(), f.id, { props: ['backstube.merge=manual'] });
@@ -1000,7 +976,6 @@ describe('runMergeJob', () => {
       f,
       at('applied', async () => {
         await editIssue(await f.b.context(), f.id, { props: ['backstube.phase=build'] });
-        await f.refresh();
         throw new Error('boom');
       }),
     );
@@ -1042,7 +1017,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
         name: 'split.json',
         source: { kind: 'json', text: JSON.stringify(manifest) },
       });
-      await f.refresh();
     }
     return f;
   }
@@ -1053,7 +1027,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     const one = await f.issue({ title: 'Part one', parent: f.id, repos: [`webapp@${SHA}`] });
     const two = await f.issue({ title: 'Part two', parent: f.id });
     for (const part of [one, two]) await moveIssue(owner, part, { to: 'done', force: true });
-    await f.refresh();
     return [one, two];
   }
 
@@ -1069,7 +1042,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
         },
       ],
     });
-    await f.refresh();
   }
 
   const childrenOf = async (f: MergeFixture): Promise<Issue[]> => {
@@ -1245,12 +1217,10 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     expect(await tipOf(f)).toBe(before);
     expect(await childrenOf(f)).toEqual([]);
 
-    await f.refresh();
     const owner = await f.b.context();
     await editIssue(owner, decision, { props: ['decision.chosen=merge'] });
     await moveIssue(owner, decision, { to: 'done' });
     await resumeIssue(owner, f.id);
-    await f.refresh();
     updateMergeJob(f.db, f.jobId, { status: 'pending' });
 
     expect(await run(f)).toMatchObject({ status: 'merged' });
@@ -1320,7 +1290,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
           f,
           at('finishing', async () => {
             await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
-            await f.refresh();
           }),
         );
 
@@ -1336,7 +1305,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
         expect(hasManifest(issue)).toBe(false);
         expect(await childrenOf(f)).toHaveLength(2);
         await resumeIssue(await f.b.context(), f.id);
-        await f.refresh();
         expect(await f.read(f.id)).toMatchObject({ state: 'todo' });
       });
 
@@ -1357,14 +1325,12 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
       test('an open part: the hold stays and resume lands in the waiting state', async () => {
         const f = await setup({ files: { 'docs/spec.md': 'built\n' } });
         const part = await f.issue({ title: 'Hand-made part', parent: f.id });
-        await f.refresh();
 
         expect(await runHeld(f)).toMatchObject({ status: 'merged' });
 
         expectHeldWaiting(await f.read(f.id));
         expect(await bodies(f)).toContain(docsOpenPartsText([part]));
         await resumeIssue(await f.b.context(), f.id);
-        await f.refresh();
         expect(await f.read(f.id)).toMatchObject({ state: 'todo' });
       });
 
@@ -1404,7 +1370,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
         expect(kinds).toEqual(['enqueue_merge']);
         expect(job.kind).toBe('docs');
         expect(out).toMatchObject({ status: 'merged' });
-        await f.refresh();
         const closed = await f.read(f.id);
         expect(closed.state).toBe('done');
         expect(closed.props?.['backstube.phase']).toBeUndefined();
@@ -1418,13 +1383,11 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
           async (g) => void (await doneParts(g)),
         );
         const blocker = await f.issue({ title: 'Blocker' });
-        await f.refresh();
 
         const out = await run(
           f,
           at('finishing', async () => {
             await moveIssue(await f.b.context(), f.id, { to: 'blocked', blockedBy: [blocker] });
-            await f.refresh();
           }),
         );
 
@@ -1439,13 +1402,11 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
       test('a human block without parts ends on hold with the hint, so a finished blocker cannot strand it', async () => {
         const f = await setup({ files: { 'docs/spec.md': 'built\n' } });
         const blocker = await f.issue({ title: 'Blocker' });
-        await f.refresh();
 
         const out = await run(
           f,
           at('finishing', async () => {
             await moveIssue(await f.b.context(), f.id, { to: 'blocked', blockedBy: [blocker] });
-            await f.refresh();
           }),
         );
 
@@ -1463,7 +1424,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
             await doneParts(g);
             const stopped = await g.issue({ title: 'Stopped part', parent: g.id });
             await moveIssue(await g.b.context(), stopped, { to: 'cancelled' });
-            await g.refresh();
           },
         );
 
@@ -1484,7 +1444,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
         f,
         at('published', async () => {
           await moveIssue(await f.b.context(), f.id, { to: 'on_hold' });
-          await f.refresh();
         }),
       );
 
@@ -1500,7 +1459,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
       const again = await resumeAndMerge(f);
       expect(again.kinds).toEqual(['enqueue_merge']);
       expect(again.out).toEqual({ status: 'merged', newSha: tip });
-      await f.refresh();
       expect(await f.read(f.id)).toMatchObject({ state: 'done' });
       expect(await tipOf(f)).toBe(tip);
     },
@@ -1509,14 +1467,12 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
   test('an issue job whose issue the human blocks after publishing records the merge only', async () => {
     const f = await mergeFixture({ assignee: 'bs-w1' });
     const blocker = await f.issue({ title: 'Blocker' });
-    await f.refresh();
     await strict(f);
 
     await run(
       f,
       at('published', async () => {
         await moveIssue(await f.b.context(), f.id, { to: 'blocked', blockedBy: [blocker] });
-        await f.refresh();
       }),
     );
 
@@ -1528,7 +1484,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
   test('a parent with an open sub-issue added by hand completes its own docs job and waits on it', async () => {
     const f = await docsFixture({ files: { 'docs/spec.md': 'built\n' } });
     const part = await f.issue({ title: 'Hand-made part', parent: f.id });
-    await f.refresh();
 
     expect(await run(f)).toMatchObject({ status: 'merged' });
 
@@ -1549,7 +1504,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     const [, two] = await doneParts(f);
     const stopped = await f.issue({ title: 'Stopped part', parent: f.id });
     await moveIssue(await f.b.context(), stopped, { to: 'cancelled' });
-    await f.refresh();
 
     expect(await run(f)).toMatchObject({ status: 'merged' });
 
@@ -1653,7 +1607,6 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
       f,
       at('finishing', async () => {
         await editIssue(await f.b.context(), f.id, { props: ['backstube.phase=plan'] });
-        await f.refresh();
       }),
     );
 

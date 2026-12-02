@@ -117,7 +117,7 @@ test('head is the commit of the working copy', async () => {
   expect((await stateJson(ctx)).head).toBe(await revParse(b.root, 'HEAD'));
 });
 
-test('state of a backlog without own working copy', async () => {
+test('another identity of the host shares the working copy and its sync state', async () => {
   const { b, ctx } = await seeded();
   const key = await testKey('claude-1');
   await executeWrite(ctx, {
@@ -142,7 +142,7 @@ test('state of a backlog without own working copy', async () => {
     const res = await ui.get('/api/b/acme/state');
     expect(res.status).toBe(200);
     expect(res.json().issues).toHaveLength(2);
-    expect(res.json().sync).toBeNull();
+    expect(res.json().sync).not.toBeNull();
   } finally {
     await ui.close();
   }

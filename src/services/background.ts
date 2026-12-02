@@ -5,8 +5,7 @@
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { lockHeld, withFileLock } from '../context/lock.ts';
-import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
-import { userConfigPath } from '../context/user-config.ts';
+import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { syncLineParts } from '../core/sync-line.ts';
 import { countCommits, resolveCommit } from '../git/history.ts';
@@ -71,7 +70,7 @@ export async function runBackground(
   try {
     log = await logPath(ctx.backlog.workingCopy);
     if (log !== undefined) rotateSyncLog(log);
-    const { workingCopy: wc } = requireWriter(ctx);
+    const wc = ctx.backlog.workingCopy;
     const lock = await syncFile(wc, 'sync.lock');
     const dirty = await syncFile(wc, 'sync.dirty');
     /** Mit dem Lock alle fälligen Runden; `false`, wenn ein anderer ihn hält. */
@@ -164,11 +163,6 @@ export async function syncStatus(
   opts: { line?: boolean } = {},
 ): Promise<SyncStatus> {
   const wc = ctx.backlog.workingCopy;
-  if (wc === undefined) {
-    throw new BackeError('usage', m.noUserResolved, {
-      hint: m.noUserResolvedHint(userConfigPath(ctx.homes.backeHome)),
-    });
-  }
   if (!(await exists(join(wc, BACKLOG_CONFIG)))) {
     throw new BackeError('not_found', m.noWorkingCopy(wc), {
       hint: m.noWorkingCopyHint,

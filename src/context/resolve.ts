@@ -1,5 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { BACKLOG_NAME_RE, isHandle, isProjectPath, isSprintSlug } from '../core/names.ts';
@@ -12,7 +12,7 @@ import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { loadRepoRegistry } from '../store/snapshot.ts';
 import { type Env, envValue, expandPath, type Homes, physicalPath, resolveHomes } from './paths.ts';
 import { findProjectConfig, type ProjectConfigLevel } from './project-config.ts';
-import { findBacklogByRemote, managedClonePath, workingCopyPath } from './registry.ts';
+import { findBacklogByRemote, managedDir, workingCopyPath } from './registry.ts';
 import { m } from './resolve.messages.ts';
 import { readUserConfig, userConfigPath } from './user-config.ts';
 
@@ -36,11 +36,13 @@ export type ResolvedContext = {
   env: Env;
   homes: Homes;
   userConfig: UserConfig;
-  /** `boundTo`: Handle, dem eine direkt gebundene Arbeitskopie laut User-Config gehört. */
+  /**
+   * `workingCopy`: die eine Arbeitskopie des Backlogs auf diesem Host (backe.md §2.16.1), in die
+   * jede Identität schreibt; `root`: woraus gelesen wird — sie, solange es sie gibt.
+   */
   backlog: Resolved<string> & {
     root: string | undefined;
-    workingCopy: string | undefined;
-    boundTo?: string;
+    workingCopy: string;
   };
   user: Resolved<string | undefined> & { key: string | undefined };
   project: Resolved<string | undefined>;
@@ -337,61 +339,37 @@ async function findRepo(
 }
 
 /**
- * Erste vorhandene Arbeitskopie des Backlogs, die nicht `handle` gehört (ohne `handle`: jede):
- * gebundene Pfade, dann verwaltete Klone.
+ * Die Arbeitskopien unter `<BACKE_HOME>/backlogs/<backlog>/` (die verwaltete und Clones älterer
+ * Installationen, je Handle einer), nach Name sortiert; alles ohne `.backe/backlog.jsonc` zählt
+ * nicht.
  */
-export async function fallbackRoot(
-  cfg: UserConfig,
-  homes: Homes,
-  backlog: string,
-  handle: string | undefined,
-): Promise<string | undefined> {
-  const bound = Object.keys(cfg.backlogs?.[backlog]?.paths ?? {})
-    .filter((h) => h !== handle)
-    .sort(compareCodeUnits)
-    .map((h) => workingCopyPath(cfg, homes, backlog, h));
-  let managed: string[] = [];
+export async function managedClones(homes: Homes, backlog: string): Promise<string[]> {
+  const dir = managedDir(homes, backlog);
+  let names: string[];
   try {
-    managed = (await readdir(join(homes.backeHome, 'backlogs', backlog)))
-      .filter((h) => h !== handle)
-      .sort(compareCodeUnits)
-      .map((h) => managedClonePath(homes, backlog, h));
+    names = (await readdir(dir)).sort(compareCodeUnits);
   } catch (error) {
-    if (!isMissing(error)) throw fsFailure(join(homes.backeHome, 'backlogs', backlog), error);
+    if (isMissing(error)) return [];
+    throw fsFailure(dir, error);
   }
-  for (const dir of [...bound, ...managed]) {
-    if (await exists(join(dir, BACKLOG_CONFIG))) return dir;
+  const out: string[] = [];
+  for (const name of names) {
+    if (await exists(join(dir, name, BACKLOG_CONFIG))) out.push(join(dir, name));
   }
-  return undefined;
+  return out;
 }
 
-/**
- * Handle, dem die gebundene Arbeitskopie laut User-Config gehört: ein gebundener Pfad oder ein
- * verwalteter Klon, physisch verglichen. Passt sie auch zu `handle`, ist es `handle`.
- */
-async function ownerOf(
+/** Der Key von `handle` aus `identities` der User-Config dieses Hosts, expandiert; sonst keiner. */
+export function identityKey(
   cfg: UserConfig,
   homes: Homes,
   backlog: string,
-  bound: string,
-  handle: string | undefined,
-): Promise<string | undefined> {
-  const physical = async (path: string): Promise<string> => {
-    try {
-      return await physicalPath(path);
-    } catch (error) {
-      throw fsFailure(path, error);
-    }
-  };
-  const target = await physical(bound);
-  const owners: string[] = [];
-  for (const h of Object.keys(cfg.backlogs?.[backlog]?.paths ?? {}).sort(compareCodeUnits)) {
-    if ((await physical(workingCopyPath(cfg, homes, backlog, h))) === target) owners.push(h);
-  }
-  if (dirname(target) === (await physical(join(homes.backeHome, 'backlogs', backlog)))) {
-    owners.push(basename(target));
-  }
-  return handle !== undefined && owners.includes(handle) ? handle : owners[0];
+  handle: string,
+): string | undefined {
+  const raw = cfg.identities?.[backlog]?.[handle]?.key;
+  return raw === undefined
+    ? undefined
+    : expandPath(raw, { home: homes.home, base: homes.backeHome });
 }
 
 export async function resolveContext(input: ContextInput): Promise<ResolvedContext> {
@@ -408,20 +386,18 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
   const user = findUser(input, userConfig, found.name, scoped);
   const handle = user.value;
 
-  let workingCopy: string | undefined;
+  let workingCopy: string;
   let root: string | undefined;
-  let boundTo: string | undefined;
   if (found.bound !== undefined) {
     workingCopy = found.bound;
     root = found.bound;
-    boundTo = await ownerOf(userConfig, homes, found.name, found.bound, handle);
   } else {
-    workingCopy =
-      handle === undefined ? undefined : workingCopyPath(userConfig, homes, found.name, handle);
-    root =
-      workingCopy !== undefined && (await exists(join(workingCopy, BACKLOG_CONFIG)))
-        ? workingCopy
-        : await fallbackRoot(userConfig, homes, found.name, handle);
+    workingCopy = workingCopyPath(userConfig, homes, found.name);
+    // Bis der erste Write oder Sync die Clones einer älteren Installation zusammenführt, liest
+    // der Kontext aus einem von ihnen (`ensureWorkingCopy`).
+    root = (await exists(join(workingCopy, BACKLOG_CONFIG)))
+      ? workingCopy
+      : (await managedClones(homes, found.name))[0];
     if (root !== undefined) {
       const actual = await readBacklogName(root);
       if (actual !== undefined && actual !== found.name) {
@@ -430,12 +406,7 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
     }
   }
 
-  const keyRaw =
-    handle === undefined ? undefined : userConfig.identities?.[found.name]?.[handle]?.key;
-  const key =
-    keyRaw === undefined
-      ? undefined
-      : expandPath(keyRaw, { home: homes.home, base: homes.backeHome });
+  const key = handle === undefined ? undefined : identityKey(userConfig, homes, found.name, handle);
   return {
     env: input.env,
     homes,
@@ -445,7 +416,6 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
       source: found.source,
       root,
       workingCopy,
-      ...(boundTo === undefined ? {} : { boundTo }),
     },
     user: { ...user, key },
     project: findScoped('project', input, userConfig, found.name, scoped),
@@ -469,8 +439,8 @@ export function requireUser(ctx: ResolvedContext): string {
 }
 
 /**
- * Jeder Schreibzugriff geht hierüber: braucht Handle, Key und Arbeitskopie (backe.md §2.14).
- * Eine Arbeitskopie, die laut Config einem anderen Handle gehört, wird abgelehnt (backe.md §2.16.1).
+ * Jeder Schreibzugriff geht hierüber: braucht Handle und Key (backe.md §2.14); geschrieben wird
+ * in die eine Arbeitskopie des Backlogs auf diesem Host, gleich mit welcher Identität (§2.16.1).
  */
 export function requireWriter(ctx: ResolvedContext): {
   handle: string;
@@ -479,16 +449,8 @@ export function requireWriter(ctx: ResolvedContext): {
 } {
   const handle = ctx.user.value;
   const file = userConfigPath(ctx.homes.backeHome);
-  if (handle === undefined || ctx.backlog.workingCopy === undefined) {
+  if (handle === undefined) {
     throw new BackeError('usage', m.noUserResolved, { hint: m.noUserHint(file) });
-  }
-  const owner = ctx.backlog.boundTo;
-  if (owner !== undefined && owner !== handle) {
-    const own = workingCopyPath(ctx.userConfig, ctx.homes, ctx.backlog.value, handle);
-    throw new BackeError(
-      'usage',
-      m.workingCopyOwnedByOther(ctx.backlog.workingCopy, owner, handle, own),
-    );
   }
   if (ctx.user.key === undefined) {
     throw new BackeError('usage', m.noSigningKey(handle), {

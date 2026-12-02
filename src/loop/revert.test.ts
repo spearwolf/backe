@@ -87,7 +87,6 @@ async function merged(f: MergeFixture): Promise<string> {
   const out = await run(f, f.job());
   expect(out.status).toBe('merged');
   if (f.remote !== undefined) await f.git(f.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
-  await f.refresh();
   return out.newSha as string;
 }
 
@@ -98,7 +97,6 @@ async function doneDependent(f: MergeFixture, on: string): Promise<{ id: string;
   const owner = await f.b.context();
   await linkIssue(owner, id, `webapp@${sha}`);
   await moveIssue(owner, id, { to: 'done' });
-  await f.refresh();
   return { id, sha };
 }
 
@@ -134,7 +132,6 @@ describe('requestRevert', () => {
     expect(await f.git(f.remote as string, 'ls-tree', '--name-only', tip)).not.toContain(
       'feature.txt',
     );
-    await f.refresh();
     const issue = await f.read(f.id);
     expect(issue.state).toBe('on_hold');
     expect(issue.paused_from).toBe('backlog');
@@ -187,7 +184,6 @@ describe('requestRevert', () => {
     const owner = await f.b.context();
     await unlinkIssue(owner, f.id, 'webapp');
     await linkIssue(owner, f.id, 'webapp');
-    await f.refresh();
 
     await request(f, f.id);
 
@@ -199,7 +195,6 @@ describe('requestRevert', () => {
     await expect(request(f, f.id)).rejects.toMatchObject({ code: 'validation' });
     const other = await f.issue({ title: 'Never merged', state: 'backlog', repos: ['webapp'] });
     await moveIssue(await f.b.context(), other, { to: 'done' });
-    await f.refresh();
     const err = await request(f, other).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BackeError);
     expect(err).toMatchObject({ code: 'validation' });
@@ -225,7 +220,6 @@ describe('requestRevert refusals', () => {
   test('a done issue without repo, or in a repo without verify: validation', async () => {
     const f = await mergeFixture();
     const bare = await f.issue({ title: 'No repo', state: 'done' });
-    await f.refresh();
     await expect(request(f, bare)).rejects.toMatchObject({ code: 'validation' });
 
     await merged(f);
@@ -269,7 +263,6 @@ describe('requestRevert: only single squash commits', () => {
     const owner = await f.b.context();
     await unlinkIssue(owner, f.id, 'webapp');
     await linkIssue(owner, f.id, `webapp@${merge}`);
-    await f.refresh();
 
     const err = await request(f, f.id).catch((e: unknown) => e);
 
@@ -284,7 +277,6 @@ describe('requestRevert: only single squash commits', () => {
     await merged(f);
     const dep = await f.issue({ title: 'Dep', state: 'backlog', repos: ['webapp'], deps: [f.id] });
     await moveIssue(await f.b.context(), dep, { to: 'done' });
-    await f.refresh();
 
     const err = await request(f, f.id, true).catch((e: unknown) => e);
 
@@ -310,7 +302,6 @@ describe('revert job', () => {
 
     expect(await tipOf(f)).toBe(before);
     expect(await commentsOf(f)).toContain('cannot be reverted as a single change (2 parents)');
-    await f.refresh();
     expect((await f.read(f.id)).state).toBe('done');
   });
 
@@ -319,14 +310,12 @@ describe('revert job', () => {
     await merged(f);
     await request(f, f.id);
     await reopenIssue(await f.b.context(), f.id);
-    await f.refresh();
     const before = await tipOf(f);
 
     expect(await run(f, revertJobs(f)[0] as MergeJobRow)).toEqual({ status: 'conflict' });
 
     expect(await tipOf(f)).toBe(before);
     expect(await commentsOf(f)).toContain('no longer done (now backlog)');
-    await f.refresh();
     expect((await f.read(f.id)).state).toBe('backlog');
   });
 
@@ -338,14 +327,12 @@ describe('revert job', () => {
     await expect(run(f, job, crashAt('published'))).rejects.toThrow('crash');
     updateMergeJob(f.db, job.id, { status: 'pending', step: null });
     await reopenIssue(await f.b.context(), f.id, { to: 'in_progress' });
-    await f.refresh();
     // Ein Slot baut schon neu: sein Branch darf nicht verschwinden.
     await f.git(f.clone, 'branch', `backstube/${f.id}`, squash);
 
     const out = await run(f, jobRow(f, job.id));
 
     expect(out.status).toBe('merged');
-    await f.refresh();
     expect((await f.read(f.id)).state).toBe('in_progress');
     expect(await f.git(f.clone, 'branch', '--list', `backstube/${f.id}`)).not.toBe('');
   });
@@ -362,7 +349,6 @@ describe('revert job', () => {
     await reopenIssue(owner, f.id);
     await moveIssue(owner, f.id, { to: 'on_hold' });
     await editIssue(owner, f.id, { unsetProps: ['backstube.phase'] });
-    await f.refresh();
     await f.git(f.clone, 'branch', `backstube/${f.id}`, squash);
 
     expect((await run(f, jobRow(f, job.id))).status).toBe('merged');
@@ -380,7 +366,6 @@ describe('revert job', () => {
 
     expect(out).toEqual({ status: 'conflict' });
     expect(await tipOf(f)).toBe(before);
-    await f.refresh();
     expect((await f.read(f.id)).state).toBe('done');
     const comments = await commentsOf(f);
     expect(comments).toContain(`Reverting ${squash}`);
@@ -404,7 +389,6 @@ describe('revert job', () => {
 
     expect(await run(f, job, { cfg })).toEqual({ status: 'verify_failed' });
 
-    await f.refresh();
     expect((await f.read(f.id)).state).toBe('done');
     const comments = await commentsOf(f);
     expect(comments).toContain(`verify-${job.id}.log`);
@@ -442,7 +426,6 @@ describe('revert job', () => {
       `Reverting ${squash} on main failed: the target no longer contains its changes`,
     );
 
-    await f.refresh();
     expect((await f.read(f.id)).state).toBe('done');
     expect(revertJobs(f).map((j) => j.status)).toEqual(['conflict', 'push_rejected', 'conflict']);
     expect(listFailures(f.db, f.id)).toEqual([]);
@@ -470,7 +453,6 @@ describe('revert job', () => {
       'failed 1 times in a row (limits.attempts) with an unexpected error: crash',
     );
     expect(jobRow(f, broken.id)).toMatchObject({ status: 'conflict', step: null });
-    await f.refresh();
     expect((await f.read(f.id)).state).toBe('done');
     expect(listFailures(f.db, f.id)).toEqual([]);
   });
@@ -505,7 +487,6 @@ describe('revert job', () => {
     expect(out).toEqual({ status: 'merged', newSha: published });
     expect(await tipOf(f)).toBe(published);
     expect(await revertCommits(f, squash, f.id)).toBe(1);
-    await f.refresh();
     expect((await f.read(f.id)).state).toBe('on_hold');
   });
 });

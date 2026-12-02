@@ -1,7 +1,7 @@
 /**
  * `backe commit --resign` (backe.md §2.13 »Hand-Edits«): Lokale, noch nicht gepushte Commits, die
- * keine gültigen backe-Commits der eigenen Identität sind (etwa nacktes `git commit`), werden
- * nachträglich übersetzt und neu signiert. Die Kette entsteht rein aus Git-Objekten; die
+ * keine gültigen backe-Commits sind (etwa nacktes `git commit`), werden nachträglich übersetzt und
+ * mit der Identität des Aufrufs neu signiert. Die Kette entsteht rein aus Git-Objekten; die
  * Arbeitskopie springt danach einmal per `reset --keep`, unter dem Write-Lock.
  */
 import { join } from 'node:path';
@@ -39,9 +39,15 @@ import {
 } from '../store/snapshot.ts';
 import { authorOf, isoNow } from './env.ts';
 import { canonicalEdit } from './hand-edits.ts';
-import { type LocalCommit, localCommits, type ReplayUnit, replayOnto } from './replay.ts';
+import {
+  type LocalCommit,
+  localCommits,
+  type ReplayUnit,
+  replayOnto,
+  type Signing,
+} from './replay.ts';
 import { m } from './resign.messages.ts';
-import { resetKeep, underWriteLock } from './sync.ts';
+import { hostSigners, resetKeep, underWriteLock } from './sync.ts';
 import { m as verifyMessages } from './verify.messages.ts';
 import { builtCommitReasons } from './verify.ts';
 import {
@@ -88,12 +94,15 @@ function asText(path: string, b: Buffer | null): string | null {
 const sameBytes = (a: string | Uint8Array | null, b: Buffer | null) =>
   a === null || b === null ? a === b : b.equals(Buffer.from(a));
 
-/** Was der Bau der neuen Kette braucht. */
+/**
+ * Was der Bau der neuen Kette braucht; `signer` signiert gültige Commits mit dem Key ihres Akteurs.
+ */
 type Build = {
   wc: string;
   handle: string;
   key: string;
   author: { name: string; email: string };
+  signer: (actor: string) => Signing;
   ctx: ResolvedContext;
   now: string;
   randomBytes: (n: number) => Uint8Array;
@@ -205,9 +214,7 @@ async function replayCommit(
     r = await replayOnto(b.wc, {
       onto: current,
       units: [unit],
-      actor: b.handle,
-      key: b.key,
-      author: b.author,
+      signer: b.signer,
       env: b.ctx.env,
       now: () => new Date(b.now),
       randomBytes: b.randomBytes,
@@ -277,18 +284,22 @@ export async function resignCommits(
       if (base === undefined) {
         throw new BackeError('verify', m.noCommonAncestor(short(ref)));
       }
-      const local = await localCommits(wc, { base, head }, handle);
+      const local = await localCommits(wc, { base, head });
       const first = local.findIndex((l) => l.unit === undefined);
       if (first < 0) return none;
       const start = (local[first] as LocalCommit).commit.parents[0] as string;
       const startSnapshot = await snapshotOf(wc, start);
       assertActorIsUser(startSnapshot, handle);
       const user = startSnapshot.users.get(handle) as StoredEntity<User>;
+      const actors = local
+        .slice(first)
+        .flatMap((l) => (l.unit === undefined ? [] : [l.unit.actor]));
       const b: Build = {
         wc,
         handle,
         key,
         author: authorOf(handle, user.data.name),
+        signer: await hostSigners(ctx, wc, start, actors),
         ctx,
         now: isoNow((deps.now ?? (() => new Date()))()),
         randomBytes: deps.randomBytes ?? defaultRandomBytes,

@@ -19,12 +19,10 @@ import {
 } from '../context/registry.ts';
 import { resolveContext } from '../context/resolve.ts';
 import { readUserConfig, userConfigPath } from '../context/user-config.ts';
-import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
-import { clearLocalState, readLocalState, writeLocalState } from '../git/local-state.ts';
+import { readLocalState, writeLocalState } from '../git/local-state.ts';
 import { attachmentsDir, BACKLOG_CONFIG } from '../store/layout.ts';
 import { createIssue } from './issues.ts';
-import { verifyRange } from './verify.ts';
 import {
   addBacklog,
   cloneBacklog,
@@ -33,21 +31,6 @@ import {
   showBacklog,
 } from './working-copy.ts';
 import { executeWrite } from './write.ts';
-
-const faults = vi.hoisted(() => ({ identity: false }));
-
-vi.mock('../git/local-state.ts', async (original) => {
-  const real = await original<typeof import('../git/local-state.ts')>();
-  return {
-    ...real,
-    writeLocalState: (wc: string, name: Parameters<typeof real.writeLocalState>[1], v: string) => {
-      if (faults.identity && name === 'identity') {
-        return Promise.reject(new BackeError('unexpected', 'identity kaputt'));
-      }
-      return real.writeLocalState(wc, name, v);
-    },
-  };
-});
 
 type Home = { homes: Homes; env: Env };
 
@@ -58,6 +41,11 @@ async function freshHome(): Promise<Home> {
   const tmp = await tempDir();
   const env: Env = { HOME: join(tmp, 'home'), BACKE_HOME: join(tmp, 'backe') };
   return { homes: resolveHomes(env, tmp), env };
+}
+
+/** Kontext des Hosts `home` für `acme`, aufgelöst außerhalb jedes Clones. */
+async function hostContext(home: Home) {
+  return resolveContext({ cwd: await tempDir(), env: home.env, flags: { backlog: 'acme' } });
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -102,12 +90,10 @@ test('cloneBacklog registers the remote and clones verified for the handle', asy
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
-  expect(r).toMatchObject({ name: 'acme', root: managedClonePath(other.homes, 'acme', 'spw') });
+  expect(r).toMatchObject({ name: 'acme', root: managedClonePath(other.homes, 'acme') });
   expect(r.notices).toEqual([]);
   expect(await readLocalState(r.root, 'anchor')).toBe(await readLocalState(b.root, 'anchor'));
-  expect(await readLocalState(r.root, 'identity')).toBe('spw');
   expect(await readLocalState(r.root, 'verified')).toBe(await revParse(b.root, 'HEAD'));
   expect((await readUserConfig(other.homes.backeHome)).backlogs?.acme?.remote).toBe(b.remote);
   expect(await tempEntries(other.homes)).toEqual([]);
@@ -119,7 +105,6 @@ test('a clone with a wrong --name is refused and leaves nothing', async () => {
       homes: other.homes,
       env: other.env,
       url: b.remote as string,
-      handle: 'spw',
       name: 'other',
     }),
   );
@@ -134,7 +119,7 @@ test('a remote with an invalid commit is refused in strict mode and leaves no cl
   await rawCommit(b.root, { files: { 'notes.md': 'x\n' }, actor: 'spw', op: 'manual' });
   await push();
   const err = await catchErrAsync(() =>
-    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string, handle: 'spw' }),
+    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string }),
   );
   expect(err.code).toBe('verify');
   expect(await exists(join(other.homes.backeHome, 'backlogs'))).toBe(false);
@@ -150,7 +135,6 @@ test('in warn mode the clone stays and reports the reasons', async () => {
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
   expect(r.notices).toEqual([`${bad.slice(0, 7)}: unsigniert`]);
   expect(await revParse(r.root, 'HEAD')).toBe(bad);
@@ -162,7 +146,7 @@ test('an unsigned tip that turns verify off is judged by the mode of its parent'
   await unsigned({ [BACKLOG_CONFIG]: config.replace(/\n}\n$/, ',\n  "verify": "off"\n}\n') });
   await push();
   const err = await catchErrAsync(() =>
-    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string, handle: 'spw' }),
+    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string }),
   );
   expect(err.code).toBe('verify');
   expect(await exists(join(other.homes.backeHome, 'backlogs'))).toBe(false);
@@ -173,7 +157,7 @@ test('an unsigned tip that turns verify off is judged by the mode of its parent'
 test('an unreachable remote is a sync error and leaves nothing', async () => {
   const gone = join(await tempDir(), 'gone.git');
   const err = await catchErrAsync(() =>
-    cloneBacklog({ homes: other.homes, env: other.env, url: gone, handle: 'spw' }),
+    cloneBacklog({ homes: other.homes, env: other.env, url: gone }),
   );
   expect(err.code).toBe('sync');
   expect(err.message).toMatch(new RegExp(`^Clone von ${gone} fehlgeschlagen: .+`));
@@ -190,7 +174,6 @@ test('a clone of another history under a known name is refused', async () => {
       homes: local.homes,
       env: local.env,
       url: b.remote as string,
-      handle: 'claude-1',
     }),
   );
   expect(err.code).toBe('verify');
@@ -198,7 +181,6 @@ test('a clone of another history under a known name is refused', async () => {
     `${b.remote} ist kein Nachfahre des zuletzt verifizierten Stands ${anchor.slice(0, 7)}`,
   );
   expect((await readUserConfig(local.homes.backeHome)).backlogs?.acme?.remote).toBeUndefined();
-  expect(await exists(managedClonePath(local.homes, 'acme', 'claude-1'))).toBe(false);
   expect(await tempEntries(local.homes)).toEqual([]);
 });
 
@@ -210,93 +192,21 @@ test('a remote rewritten behind the verified state is refused', async () => {
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
   const verified = (await readLocalState(first.root, 'verified')) as string;
   await git(['reset', '-q', '--hard', anchor], { cwd: b.root });
   await executeWrite(await b.context(), { kind: 'op', op: { op: 'issue.create', title: 'B' } });
   await git(['push', '-q', '-f', 'origin', 'main'], { cwd: b.root });
 
-  const ctx = await resolveContext({
-    cwd: await tempDir(),
-    env: other.env,
-    flags: { as: 'claude-1', backlog: 'acme' },
-  });
-  const err = await catchErrAsync(() => ensureWorkingCopy(ctx, 'claude-1'));
+  const err = await catchErrAsync(() =>
+    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string }),
+  );
   expect(err.code).toBe('verify');
   expect(err.message).toBe(
     `${b.remote} ist kein Nachfahre des zuletzt verifizierten Stands ${verified.slice(0, 7)}`,
   );
-  expect(await exists(managedClonePath(other.homes, 'acme', 'claude-1'))).toBe(false);
+  expect(await revParse(first.root, 'HEAD')).toBe(verified);
   expect(await tempEntries(other.homes)).toEqual([]);
-});
-
-describe('descent of a clone from a trusted copy with unpushed work', () => {
-  /** Klon von spw, darauf ein lokaler, ungepushter und verifizierter Commit. */
-  async function trustedWithUnpushed(): Promise<string> {
-    await push();
-    const first = await cloneBacklog({
-      homes: other.homes,
-      env: other.env,
-      url: b.remote as string,
-      handle: 'spw',
-    });
-    await rawCommit(first.root, {
-      files: { 'notes.md': 'lokal\n' },
-      key: b.key,
-      actor: 'spw',
-      op: 'manual',
-    });
-    await verifyRange(first.root, { record: true });
-    expect(await readLocalState(first.root, 'verified')).toBe(await revParse(first.root, 'HEAD'));
-    return first.root;
-  }
-
-  const agentContext = async () =>
-    resolveContext({
-      cwd: await tempDir(),
-      env: other.env,
-      flags: { as: 'claude-1', backlog: 'acme' },
-    });
-
-  test('clone checks descent against upstream of the trusted copy', async () => {
-    const trusted = await trustedWithUnpushed();
-    const upstream = await readLocalState(trusted, 'upstream');
-    expect(upstream).toBe(await revParse(b.root, 'HEAD'));
-
-    const { root } = await ensureWorkingCopy(await agentContext(), 'claude-1');
-
-    expect(await revParse(root, 'HEAD')).toBe(upstream);
-    expect(await readLocalState(root, 'verified')).toBe(upstream);
-  });
-
-  test('without upstream it checks against the merge base with the remote-tracking branch', async () => {
-    const trusted = await trustedWithUnpushed();
-    await clearLocalState(trusted, 'upstream');
-
-    const { root } = await ensureWorkingCopy(await agentContext(), 'claude-1');
-
-    expect(await revParse(root, 'HEAD')).toBe(await revParse(b.root, 'HEAD'));
-  });
-
-  test('a remote behind the upstream of the trusted copy is refused', async () => {
-    const trusted = await trustedWithUnpushed();
-    await executeWrite(await b.context(), { kind: 'op', op: { op: 'issue.create', title: 'B' } });
-    await push();
-    await git(['fetch', '-q', 'origin'], { cwd: trusted });
-    const ahead = await revParse(b.root, 'HEAD');
-    await writeLocalState(trusted, 'upstream', ahead);
-    await git(['push', '-q', '-f', 'origin', 'HEAD~1:main'], { cwd: b.root });
-
-    const err = await catchErrAsync(async () =>
-      ensureWorkingCopy(await agentContext(), 'claude-1'),
-    );
-
-    expect(err.code).toBe('verify');
-    expect(err.message).toBe(
-      `${b.remote} ist kein Nachfahre des zuletzt verifizierten Stands ${ahead.slice(0, 7)}`,
-    );
-  });
 });
 
 test('clone writes upstream for a remote clone', async () => {
@@ -307,50 +217,9 @@ test('clone writes upstream for a remote clone', async () => {
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
 
   expect(await readLocalState(r.root, 'upstream')).toBe(await revParse(b.root, 'HEAD'));
-});
-
-test('a clone from a working copy without remote goes through the local hub', async () => {
-  const local = await testBacklog();
-  const ctx = await local.context({ as: 'claude-1' });
-
-  const { root } = await ensureWorkingCopy(ctx, 'claude-1');
-
-  const head = await revParse(local.root, 'HEAD');
-  expect(await revParse(root, 'HEAD')).toBe(head);
-  expect(await readLocalState(root, 'upstream')).toBe(head);
-  const hub = join(local.homes.backeHome, 'backlogs', 'acme', 'hub.git');
-  expect((await git(['remote', 'get-url', 'origin'], { cwd: root })).stdout.trim()).toBe(hub);
-});
-
-test('an agent whose user is not pushed yet gets a sync hint', async () => {
-  const claude = await testKey('claude-1');
-  await executeWrite(await b.context(), {
-    kind: 'op',
-    op: {
-      op: 'user.add',
-      handle: 'claude-1',
-      name: 'Claude',
-      kind: 'agent',
-      operator: 'spw',
-      keys: [claude.line],
-    },
-  });
-  await setIdentity(b.homes, 'acme', 'claude-1', claude.priv);
-  const ctx = await b.context({ as: 'claude-1' });
-
-  const err = await catchErrAsync(() => ensureWorkingCopy(ctx, 'claude-1'));
-
-  expect(err).toMatchObject({
-    code: 'sync',
-    message: 'User claude-1 ist noch nicht gepusht',
-    hint: 'backe sync --as spw',
-  });
-  expect(await exists(managedClonePath(b.homes, 'acme', 'claude-1'))).toBe(false);
-  expect(await tempEntries(b.homes)).toEqual([]);
 });
 
 test('a remote whose HEAD is another branch is checked out on the sync branch', async () => {
@@ -360,7 +229,6 @@ test('a remote whose HEAD is another branch is checked out on the sync branch', 
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
   const branch = await git(['symbolic-ref', '--short', 'HEAD'], { cwd: r.root });
   expect(branch.stdout.trim()).toBe('main');
@@ -369,7 +237,7 @@ test('a remote whose HEAD is another branch is checked out on the sync branch', 
 test('a backlog removed while cloning is a conflict and leaves no directory', async () => {
   const err = await catchErrAsync(() =>
     cloneBacklog(
-      { homes: other.homes, env: other.env, url: b.remote as string, handle: 'spw' },
+      { homes: other.homes, env: other.env, url: b.remote as string },
       {
         beforeFinish: async () => {
           await unregisterBacklog(other.homes, 'acme');
@@ -388,7 +256,6 @@ test('a clone onto an existing working copy takes that one', async () => {
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
   const head = await revParse(first.root, 'HEAD');
   await rawCommit(first.root, { files: { 'local.md': 'x\n' } });
@@ -396,7 +263,6 @@ test('a clone onto an existing working copy takes that one', async () => {
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
   expect(second.root).toBe(first.root);
   expect(await revParse(second.root, 'HEAD')).not.toBe(head);
@@ -409,37 +275,34 @@ test('an existing working copy is returned without cloning', async () => {
     ...ctx,
     userConfig: { ...ctx.userConfig, backlogs: { acme: { remote: '/does/not/exist.git' } } },
   };
-  expect(await ensureWorkingCopy(offline, 'spw')).toEqual({ root: b.root, notices: [] });
+  expect(await ensureWorkingCopy(offline)).toEqual({ root: b.root, notices: [] });
 });
 
 test('a missing bound working copy is not_found with hint', async () => {
   const missing = join(await tempDir(), 'gone');
-  await registerBacklog(b.homes, { name: 'acme', handle: 'claude-1', path: missing });
-  const ctx = await b.context();
-  const err = await catchErrAsync(() => ensureWorkingCopy(ctx, 'claude-1'));
+  await registerBacklog(b.homes, { name: 'acme', path: missing });
+  const err = await catchErrAsync(async () => ensureWorkingCopy(await hostContext(b)));
   expect(err.code).toBe('not_found');
   expect(err.message).toBe(`Arbeitskopie ${missing} fehlt`);
   expect(err.hint).toBe(
-    `backe backlog add acme <pfad> --as claude-1 oder paths.claude-1 in ${userConfigPath(b.homes.backeHome)} entfernen`,
+    `backe backlog add acme <pfad> oder backlogs.acme.path in ${userConfigPath(b.homes.backeHome)} entfernen`,
   );
+  expect(await exists(join(b.root, BACKLOG_CONFIG))).toBe(true);
 });
 
 test('a backlog without remote or working copy has no clone source', async () => {
-  const local = await testBacklog();
-  const ctx = await local.context();
-  const err = await catchErrAsync(() =>
-    ensureWorkingCopy({ ...ctx, backlog: { ...ctx.backlog, root: undefined } }, 'claude-1'),
-  );
+  await registerBacklog(other.homes, { name: 'acme' });
+  const err = await catchErrAsync(async () => ensureWorkingCopy(await hostContext(other)));
   expect(err.code).toBe('not_found');
   expect(err.hint).toBe('backe backlog clone <url>');
-  expect(await tempEntries(local.homes)).toEqual([]);
+  expect(await tempEntries(other.homes)).toEqual([]);
 });
 
 test('a remote without backlog is refused and leaves nothing', async () => {
   const empty = join(await tempDir(), 'empty.git');
   await git(['init', '--bare', '-q', '-b', 'main', empty], { cwd: dirname(empty) });
   const err = await catchErrAsync(() =>
-    cloneBacklog({ homes: other.homes, env: other.env, url: empty, handle: 'spw' }),
+    cloneBacklog({ homes: other.homes, env: other.env, url: empty }),
   );
   expect(err.code).toBe('validation');
   expect(err.message).toBe(`${empty} ist kein Backlog: ${BACKLOG_CONFIG} fehlt`);
@@ -466,27 +329,19 @@ test('a remote whose .backe is a file is no backlog', async () => {
   await git([...ident, 'commit', '-q', '-m', 'init'], { cwd: work });
   await git(['push', '-q', bare, 'main'], { cwd: work });
   const err = await catchErrAsync(() =>
-    cloneBacklog({ homes: other.homes, env: other.env, url: bare, handle: 'spw' }),
+    cloneBacklog({ homes: other.homes, env: other.env, url: bare }),
   );
   expect(err.code).toBe('validation');
   expect(err.message).toBe(`${bare} ist kein Backlog: ${BACKLOG_CONFIG} fehlt`);
   expect(await tempEntries(other.homes)).toEqual([]);
 });
 
-test('an invalid handle is a validation error before cloning', async () => {
-  const err = await catchErrAsync(() =>
-    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string, handle: '../x' }),
-  );
-  expect(err.code).toBe('validation');
-  expect(await exists(join(other.homes.backeHome, 'tmp'))).toBe(false);
-});
-
 test('a target that is no working copy of the backlog is a conflict', async () => {
-  const target = managedClonePath(other.homes, 'acme', 'spw');
+  const target = managedClonePath(other.homes, 'acme');
   await mkdir(join(target, '.backe'), { recursive: true });
   await writeFile(join(target, BACKLOG_CONFIG), '{ "name": "Kein Name" }\n');
   const err = await catchErrAsync(() =>
-    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string, handle: 'spw' }),
+    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string }),
   );
   expect(err.code).toBe('conflict');
   expect(err.message).toBe(`${target} existiert, ist aber keine Arbeitskopie von acme`);
@@ -499,7 +354,7 @@ test('a history with two roots has no trust anchor', async () => {
   await rawCommit(b.root, { files: {}, parents: [head, orphan] });
   await push();
   const err = await catchErrAsync(() =>
-    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string, handle: 'spw' }),
+    cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string }),
   );
   expect(err.code).toBe('verify');
   expect(err.message).toBe(`Historie von ${b.remote} hat 2 Wurzel-Commits, erwartet genau einen`);
@@ -514,7 +369,6 @@ test('in off mode an invalid commit is kept without notices', async () => {
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
   expect(r.notices).toEqual([]);
   expect(await readLocalState(r.root, 'verified')).toBeUndefined();
@@ -523,16 +377,12 @@ test('in off mode an invalid commit is kept without notices', async () => {
 
 test('a registered remote of another backlog is refused', async () => {
   const beta = await testBacklog({ remote: true, name: 'beta' });
-  const ctx = await b.context();
-  const wrong = {
-    ...ctx,
-    userConfig: { ...ctx.userConfig, backlogs: { acme: { remote: beta.remote as string } } },
-  };
-  const err = await catchErrAsync(() => ensureWorkingCopy(wrong, 'claude-1'));
+  await registerBacklog(other.homes, { name: 'acme', remote: beta.remote as string });
+  const err = await catchErrAsync(async () => ensureWorkingCopy(await hostContext(other)));
   expect(err.code).toBe('validation');
   expect(err.message).toBe(`${beta.remote}: gehört zum Backlog »beta«, erwartet wurde »acme«`);
-  expect(await exists(managedClonePath(b.homes, 'acme', 'claude-1'))).toBe(false);
-  expect(await tempEntries(b.homes)).toEqual([]);
+  expect(await exists(managedClonePath(other.homes, 'acme'))).toBe(false);
+  expect(await tempEntries(other.homes)).toEqual([]);
 });
 
 /** Ein eigener Clone der Remote in einem frischen Verzeichnis, wie ihn ein Nutzer selbst anlegt. */
@@ -542,53 +392,25 @@ async function ownClone(): Promise<string> {
   return dir;
 }
 
-describe('the reference of a new clone', () => {
-  const alternates = (root: string) => exists(join(root, '.git', 'objects', 'info', 'alternates'));
-
-  test('a managed clone stays the reference', async () => {
-    const ctx = await resolveContext({ cwd: b.root, env: b.env, flags: { as: 'claude-1' } });
-    const { root } = await ensureWorkingCopy(ctx, 'claude-1');
-    expect(await alternates(root)).toBe(true);
-  });
-
-  test('a bound clone of the user lends its objects only for the transfer', async () => {
-    await push();
-    const dir = await ownClone();
-    await addBacklog({
-      homes: other.homes,
-      env: other.env,
-      name: 'acme',
-      path: dir,
-      handle: 'spw',
-    });
-    const ctx = await resolveContext({ cwd: dir, env: other.env, flags: { as: 'claude-1' } });
-    const { root } = await ensureWorkingCopy(ctx, 'claude-1');
-    expect(root).toBe(managedClonePath(other.homes, 'acme', 'claude-1'));
-    expect(await alternates(root)).toBe(false);
-  });
-});
-
-test('add binds an existing clone, sets identity and anchor', async () => {
+test('add binds an existing clone and sets the anchor', async () => {
   const dir = await ownClone();
   const r = await addBacklog({
     homes: other.homes,
     env: other.env,
     name: 'acme',
     path: dir,
-    handle: 'claude-1',
   });
   expect(r).toEqual({ root: await physicalPath(dir), notices: [] });
-  expect(await readLocalState(dir, 'identity')).toBe('claude-1');
   expect(await readLocalState(dir, 'anchor')).toBe(await readLocalState(b.root, 'anchor'));
   expect(await readLocalState(dir, 'verified')).toBe(await revParse(dir, 'HEAD'));
   const entry = (await readUserConfig(other.homes.backeHome)).backlogs?.acme;
   expect(entry?.remote).toBe(b.remote);
-  expect(entry?.paths).toEqual({ 'claude-1': await physicalPath(dir) });
+  expect(entry?.path).toBe(await physicalPath(dir));
 });
 
 describe('the upstream of a bound clone', () => {
   const addSpw = (dir: string) =>
-    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir, handle: 'spw' });
+    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir });
 
   test('add writes upstream from the remote-tracking branch, not from unpushed work', async () => {
     await push();
@@ -640,7 +462,6 @@ test('add of a directory holding another backlog is a validation error', async (
       env: other.env,
       name: 'acme',
       path: beta.root,
-      handle: 'claude-1',
     }),
   );
   expect(err.code).toBe('validation');
@@ -651,26 +472,9 @@ test('add of a directory holding another backlog is a validation error', async (
 test('add of a subdirectory of a clone is a validation error', async () => {
   const sub = join(await ownClone(), '.backe');
   const err = await catchErrAsync(() =>
-    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: sub, handle: 'claude-1' }),
+    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: sub }),
   );
   expect(err.code).toBe('validation');
-});
-
-test('add refuses a clone that belongs to another identity', async () => {
-  const dir = await ownClone();
-  await writeLocalState(dir, 'identity', 'spw');
-  const err = await catchErrAsync(() =>
-    addBacklog({
-      homes: other.homes,
-      env: other.env,
-      name: 'acme',
-      path: dir,
-      handle: 'claude-1',
-    }),
-  );
-  expect(err.code).toBe('usage');
-  expect(err.message).toContain('gehört »spw«');
-  expect(await readUserConfig(other.homes.backeHome)).toEqual({});
 });
 
 test('add reports the reasons of an invalid commit in warn mode', async () => {
@@ -683,30 +487,27 @@ test('add reports the reasons of an invalid commit in warn mode', async () => {
     env: other.env,
     name: 'acme',
     path: dir,
-    handle: 'claude-1',
   });
   expect(r.notices.length).toBeGreaterThan(0);
   expect(await exists(dir)).toBe(true);
 });
 
-test('binding a second path for the same handle is a conflict', async () => {
+test('binding a second path for the same backlog is a conflict', async () => {
   const dir = await ownClone();
   await addBacklog({
     homes: other.homes,
     env: other.env,
     name: 'acme',
     path: dir,
-    handle: 'claude-1',
   });
   const second = await catchErrAsync(() =>
-    registerBacklog(other.homes, { name: 'acme', handle: 'claude-1', path: '/other' }),
+    registerBacklog(other.homes, { name: 'acme', path: '/other' }),
   );
   expect(second.code).toBe('conflict');
-  expect(second.hint).toContain(`paths.claude-1 in ${userConfigPath(other.homes.backeHome)}`);
+  expect(second.hint).toContain(`backlogs.acme.path in ${userConfigPath(other.homes.backeHome)}`);
   // derselbe Pfad ist kein Konflikt
   await registerBacklog(other.homes, {
     name: 'acme',
-    handle: 'claude-1',
     path: await physicalPath(dir),
   });
 });
@@ -718,7 +519,6 @@ test('remove --purge deletes the managed clones but never a bound path', async (
     env: b.env,
     name: 'acme',
     path: dir,
-    handle: 'claude-1',
   });
   const r = await removeBacklog({ homes: b.homes, name: 'acme', purge: true });
   expect(r.purged).toBe(join(b.homes.backeHome, 'backlogs', 'acme'));
@@ -848,39 +648,34 @@ test('purge of a backlog registered again meanwhile is a conflict', async () => 
   expect(await exists(join(b.root, BACKLOG_CONFIG))).toBe(true);
 });
 
-test('show lists managed and bound working copies with identity and anchor', async () => {
+test('show names the working copy of the host with its anchor', async () => {
+  const managed = await showBacklog(b.homes, await readUserConfig(b.homes.backeHome), 'acme');
+  const anchor = await readLocalState(b.root, 'anchor');
+  expect(managed.workingCopy).toEqual({ path: b.root, managed: true, exists: true, anchor });
   const dir = await ownClone();
   await addBacklog({
     homes: b.homes,
     env: b.env,
     name: 'acme',
     path: dir,
-    handle: 'claude-1',
   });
   const cfg = await readUserConfig(b.homes.backeHome);
   const r = await showBacklog(b.homes, cfg, 'acme');
   expect(r.entry.name).toBe('acme');
-  const anchor = await readLocalState(b.root, 'anchor');
-  expect(r.workingCopies).toEqual([
-    {
-      handle: 'claude-1',
-      path: await physicalPath(dir),
-      managed: false,
-      exists: true,
-      identity: 'claude-1',
-      anchor,
-    },
-    { handle: 'spw', path: b.root, managed: true, exists: true, identity: 'spw', anchor },
-  ]);
+  expect(r.workingCopy).toEqual({
+    path: await physicalPath(dir),
+    managed: false,
+    exists: true,
+    anchor,
+  });
   expect((await catchErrAsync(() => showBacklog(b.homes, cfg, 'nope'))).code).toBe('not_found');
 });
 
 test('show marks a bound path without clone as missing', async () => {
   const gone = join(await tempDir(), 'gone');
-  await registerBacklog(b.homes, { name: 'acme', handle: 'claude-1', path: gone });
+  await registerBacklog(b.homes, { name: 'acme', path: gone });
   const r = await showBacklog(b.homes, await readUserConfig(b.homes.backeHome), 'acme');
-  expect(r.workingCopies[0]).toEqual({
-    handle: 'claude-1',
+  expect(r.workingCopy).toEqual({
     path: gone,
     managed: false,
     exists: false,
@@ -894,7 +689,6 @@ test('add of a plain directory is a validation error', async () => {
       env: other.env,
       name: 'acme',
       path: await tempDir(),
-      handle: 'claude-1',
     }),
   );
   expect(err.code).toBe('validation');
@@ -909,18 +703,17 @@ test('add of a clone without the sync remote registers no remote', async () => {
     env: other.env,
     name: 'acme',
     path: dir,
-    handle: 'claude-1',
   });
   expect((await readUserConfig(other.homes.backeHome)).backlogs?.acme?.remote).toBeUndefined();
   expect(await readLocalState(dir, 'upstream')).toBeUndefined();
 });
 
-test('show treats a file in place of the clone directory as no managed clones', async () => {
+test('show treats a file in place of the clone directory as a missing working copy', async () => {
   await registerBacklog(other.homes, { name: 'zed' });
   await mkdir(other.homes.backeHome, { recursive: true });
   await writeFile(join(other.homes.backeHome, 'backlogs'), 'kein Verzeichnis\n');
   const shown = await showBacklog(other.homes, await readUserConfig(other.homes.backeHome), 'zed');
-  expect(shown.workingCopies).toEqual([]);
+  expect(shown.workingCopy).toMatchObject({ managed: true, exists: false });
 });
 
 test('purge and show of a backlog without managed clones', async () => {
@@ -928,14 +721,11 @@ test('purge and show of a backlog without managed clones', async () => {
   await setIdentity(other.homes, 'zed', 'spw', '/key');
   const cfg = await readUserConfig(other.homes.backeHome);
   const shown = await showBacklog(other.homes, cfg, 'zed');
-  expect(shown.workingCopies).toEqual([
-    {
-      handle: 'spw',
-      path: managedClonePath(other.homes, 'zed', 'spw'),
-      managed: true,
-      exists: false,
-    },
-  ]);
+  expect(shown.workingCopy).toEqual({
+    path: managedClonePath(other.homes, 'zed'),
+    managed: true,
+    exists: false,
+  });
   expect(await removeBacklog({ homes: other.homes, name: 'zed', purge: true })).toEqual({
     purged: undefined,
   });
@@ -948,7 +738,6 @@ test('add of a relative path is a usage error and writes nothing', async () => {
       env: other.env,
       name: 'acme',
       path: 'relative/clone',
-      handle: 'claude-1',
     }),
   );
   expect(err.code).toBe('usage');
@@ -959,7 +748,7 @@ test('add of a relative path is a usage error and writes nothing', async () => {
 test('purge refuses a bound clone inside the managed directory', async () => {
   const dir = join(b.homes.backeHome, 'backlogs', 'acme', 'elsewhere');
   await git(['clone', '-q', b.remote as string, dir], { cwd: b.homes.backeHome });
-  await addBacklog({ homes: b.homes, env: b.env, name: 'acme', path: dir, handle: 'claude-1' });
+  await addBacklog({ homes: b.homes, env: b.env, name: 'acme', path: dir });
   const err = await catchErrAsync(() =>
     removeBacklog({ homes: b.homes, name: 'acme', purge: true }),
   );
@@ -975,7 +764,7 @@ test('purge refuses a bound clone that is the managed directory itself', async (
   const dir = join(other.homes.backeHome, 'backlogs', 'acme');
   await mkdir(dirname(dir), { recursive: true });
   await git(['clone', '-q', b.remote as string, dir], { cwd: dirname(dir) });
-  await addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir, handle: 'spw' });
+  await addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir });
   const err = await catchErrAsync(() =>
     removeBacklog({ homes: other.homes, name: 'acme', purge: true }),
   );
@@ -996,17 +785,16 @@ test('cloning a newer format succeeds with a read-only notice', async () => {
     homes: other.homes,
     env: other.env,
     url: b.remote as string,
-    handle: 'spw',
   });
   expect(r.notices).toEqual(['Backlog-Format 2 ist neuer als dieses backe (1); nur lesen']);
   expect(await exists(join(r.root, BACKLOG_CONFIG))).toBe(true);
 });
 
 test('a failed final move leaves no registration behind', async () => {
-  const target = managedClonePath(other.homes, 'acme', 'spw');
+  const target = managedClonePath(other.homes, 'acme');
   const err = await catchErrAsync(() =>
     cloneBacklog(
-      { homes: other.homes, env: other.env, url: b.remote as string, handle: 'spw' },
+      { homes: other.homes, env: other.env, url: b.remote as string },
       {
         beforeFinish: async () => {
           await mkdir(dirname(target), { recursive: true });
@@ -1021,16 +809,11 @@ test('a failed final move leaves no registration behind', async () => {
 });
 
 test('a failed final move keeps a registration that existed before the call', async () => {
-  await cloneBacklog({
-    homes: other.homes,
-    env: other.env,
-    url: b.remote as string,
-    handle: 'spw',
-  });
-  const target = managedClonePath(other.homes, 'acme', 'claude-1');
+  await registerBacklog(other.homes, { name: 'acme', remote: b.remote as string });
+  const target = managedClonePath(other.homes, 'acme');
   const err = await catchErrAsync(() =>
     cloneBacklog(
-      { homes: other.homes, env: other.env, url: b.remote as string, handle: 'claude-1' },
+      { homes: other.homes, env: other.env, url: b.remote as string },
       {
         beforeFinish: async () => {
           await mkdir(dirname(target), { recursive: true });
@@ -1053,11 +836,10 @@ test('addBacklog writes nothing when verify fails', async () => {
     op: 'manual',
   });
   const err = await catchErrAsync(() =>
-    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir, handle: 'spw' }),
+    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir }),
   );
   expect(err.code).toBe('verify');
   expect(await readUserConfig(other.homes.backeHome)).toEqual({});
-  expect(await readLocalState(dir, 'identity')).toBeUndefined();
   expect(await readLocalState(dir, 'anchor')).toBeUndefined();
   expect(await readLocalState(dir, 'upstream')).toBeUndefined();
 });
@@ -1075,45 +857,11 @@ test('a failed verify keeps the anchor and upstream that were already there', as
     op: 'manual',
   });
   const err = await catchErrAsync(() =>
-    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir, handle: 'spw' }),
+    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir }),
   );
   expect(err.code).toBe('verify');
   expect(await readLocalState(dir, 'anchor')).toBe(known);
   expect(await readLocalState(dir, 'upstream')).toBe(known);
-  expect(await readLocalState(dir, 'identity')).toBeUndefined();
-});
-
-describe('a failing identity write takes back what add registered', () => {
-  const addSpw = (dir: string) =>
-    addBacklog({ homes: other.homes, env: other.env, name: 'acme', path: dir, handle: 'spw' });
-
-  beforeEach(() => {
-    faults.identity = true;
-  });
-  afterEach(() => {
-    faults.identity = false;
-  });
-
-  test('a fresh backlog is unregistered and the anchor removed', async () => {
-    await push();
-    const dir = await ownClone();
-    const err = await catchErrAsync(() => addSpw(dir));
-    expect(err.message).toBe('identity kaputt');
-    expect((await readUserConfig(other.homes.backeHome)).backlogs?.acme).toBeUndefined();
-    expect(await readLocalState(dir, 'anchor')).toBeUndefined();
-    expect(await readLocalState(dir, 'upstream')).toBeUndefined();
-  });
-
-  test('an already registered backlog loses only the new binding and remote', async () => {
-    await push();
-    await registerBacklog(other.homes, { name: 'acme' });
-    const dir = await ownClone();
-    await catchErrAsync(() => addSpw(dir));
-    const entry = (await readUserConfig(other.homes.backeHome)).backlogs?.acme;
-    expect(entry).toBeDefined();
-    expect(entry?.remote).toBeUndefined();
-    expect(entry?.paths ?? {}).toEqual({});
-  });
 });
 
 const lfsInstalled = await git(['lfs', 'version'], { cwd: '/' }).then(
@@ -1144,7 +892,7 @@ async function lfsAttachment(): Promise<string> {
 }
 
 const cloneOther = () =>
-  cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string, handle: 'spw' });
+  cloneBacklog({ homes: other.homes, env: other.env, url: b.remote as string });
 
 test.skipIf(!lfsInstalled)(
   'a clone with attachments.lfs pulls the attachment content',
@@ -1186,6 +934,5 @@ describe.skipIf(!lfsInstalled)('a clone whose lfs objects are missing on the rem
     expect(await readFile(join(r.root, attachmentsDir(id), 'log.txt'), 'utf8')).toMatch(
       /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/,
     );
-    expect(await readLocalState(r.root, 'identity')).toBe('spw');
   });
 });

@@ -10,6 +10,8 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { writeOp } from '../../test/helpers/context.ts';
 import {
+  logTrailers,
+  otherHost,
   rawCommit,
   revParse,
   statusShort,
@@ -601,8 +603,8 @@ describe('a replay verify would reject', () => {
 
   test('a configured key that is not one of the identity stops the round', async () => {
     const { head, tip } = await diverge(() => create(spw(), 'A'));
-    await setIdentity(t.spw.homes, 'acme', 'claude-1', (await testKey('other')).priv);
-    const other = await t.spw.context({ as: 'claude-1', backlog: 'acme' });
+    await setIdentity(t.agent.host.homes, 'acme', 'claude-1', (await testKey('other')).priv);
+    const other = await t.agent.host.context();
 
     const err = await catchErrAsync(() => syncNow(other, deps()));
 
@@ -696,6 +698,80 @@ describe('a foreground round waits for sync.lock', () => {
 
     expect(err.code).toBe('conflict');
     expect(offset).toBe(2_000);
+  });
+});
+
+describe('several identities write on one host', () => {
+  /** claude-1 schreibt auch auf dem Host von spw, mit seinem Key; liefert seinen Kontext dort. */
+  async function claudeOnSpwHost(): Promise<ResolvedContext> {
+    await setIdentity(t.spw.homes, 'acme', 'claude-1', agent().user.key as string);
+    return t.spw.context({ as: 'claude-1', backlog: 'acme' });
+  }
+
+  /** Ein Commit des Agent-Hosts landet zuerst auf dem Remote. */
+  async function foreignPush(): Promise<void> {
+    await create(agent(), 'fremd');
+    await syncNow(agent(), deps());
+  }
+
+  const authorOf = async (sha: string) =>
+    (await git(['log', '-1', '--format=%an <%ae>', sha], { cwd: t.spw.root })).stdout.trim();
+
+  test('a replay after a foreign push re-signs each local commit with the key of its author', async () => {
+    const asClaude = await claudeOnSpwHost();
+    await create(spw(), 'von spw');
+    await create(asClaude, 'von claude');
+    await foreignPush();
+    const foreign = await remoteHead();
+
+    const r = await syncNow(await t.spw.context(), deps());
+
+    const head = await revParse(t.spw.root, 'HEAD');
+    expect(r).toMatchObject({ fetched: 1, replayed: 2, conflicts: [], pushed: head });
+    expect(await revParse(t.spw.root, 'HEAD~2')).toBe(foreign);
+    expect((await logTrailers(t.spw.root)).slice(0, 2).map((c) => c.actor)).toEqual([
+      'claude-1',
+      'spw',
+    ]);
+    expect([await authorOf('HEAD'), await authorOf('HEAD~1')]).toEqual([
+      'Claude <claude-1@backe.invalid>',
+      'spw <spw@backe.invalid>',
+    ]);
+    expect((await verifyRange(t.spw.root)).invalid).toEqual([]);
+    expect(await statusShort(t.spw.root)).toEqual([]);
+  });
+
+  test('a local author without key on this host stops the round; nothing is lost', async () => {
+    const asClaude = await claudeOnSpwHost();
+    const id = await create(asClaude, 'von claude');
+    await foreignPush();
+    const head = await revParse(t.spw.root, 'HEAD');
+    const remote = await remoteHead();
+    // Die Config dieses Hosts kennt den Key von claude-1 nicht mehr.
+    const ctx = await t.spw.context();
+    const withoutKey = {
+      ...ctx,
+      userConfig: {
+        ...ctx.userConfig,
+        identities: { acme: { spw: { key: t.spw.key.priv } } },
+      },
+    };
+
+    const err = await catchErrAsync(() => syncNow(withoutKey, deps()));
+
+    expect(err.code).toBe('usage');
+    expect(err.message).toBe(
+      'Lokale Commits von »claude-1« brauchen zum Neusignieren dessen Key auf diesem Host',
+    );
+    expect(err.hint).toContain('identities.acme.claude-1.key');
+    expect(await revParse(t.spw.root, 'HEAD')).toBe(head);
+    expect(await remoteHead()).toBe(remote);
+    expect(existsSync(join(t.spw.root, issueFile(id)))).toBe(true);
+    expect(await statusShort(t.spw.root)).toEqual([]);
+
+    // Mit dem Key geht die nächste Runde durch.
+    expect(await syncNow(ctx, deps())).toMatchObject({ replayed: 1, conflicts: [] });
+    expect((await verifyRange(t.spw.root)).invalid).toEqual([]);
   });
 });
 
@@ -940,7 +1016,7 @@ test('without upstream a rewritten remote must still descend from the last known
   expect(await revParse(agentWc(), 'HEAD')).toBe(head);
 });
 
-test('an identity without working copy is cloned first', async () => {
+test('a host without working copy clones it first', async () => {
   const key = await testKey('claude-2');
   await writeOp(spw(), {
     op: 'user.add',
@@ -951,15 +1027,12 @@ test('an identity without working copy is cloned first', async () => {
     keys: [key.line],
   });
   await syncNow(spw(), deps());
-  await setIdentity(t.spw.homes, 'acme', 'claude-2', key.priv);
-  const ctx = await t.spw.context({ as: 'claude-2', backlog: 'acme' });
+  const host = await otherHost(t.spw, 'claude-2', key.priv);
 
-  const r = await syncNow(ctx, deps());
+  const r = await syncNow(await host.context(), deps());
 
   expect(r).toMatchObject({ fetched: 0, pushed: undefined, rounds: 1 });
-  expect(await revParse(managedClonePath(t.spw.homes, 'acme', 'claude-2'), 'HEAD')).toBe(
-    await remoteHead(),
-  );
+  expect(await revParse(managedClonePath(host.homes, 'acme'), 'HEAD')).toBe(await remoteHead());
 });
 
 test('an id collision in the replay is reported as a notice', async () => {

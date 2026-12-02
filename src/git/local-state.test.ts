@@ -78,9 +78,9 @@ describe('local state', () => {
 
   test('a written value is read back and overwritten atomically', async () => {
     const wc = await repo();
-    await writeLocalState(wc, 'identity', 'spw');
-    expect(await readLocalState(wc, 'identity')).toBe('spw');
-    await writeLocalState(wc, 'identity', 'other');
-    expect(await readLocalState(wc, 'identity')).toBe('other');
+    await writeLocalState(wc, 'upstream', 'a'.repeat(40));
+    expect(await readLocalState(wc, 'upstream')).toBe('a'.repeat(40));
+    await writeLocalState(wc, 'upstream', 'b'.repeat(40));
+    expect(await readLocalState(wc, 'upstream')).toBe('b'.repeat(40));
   });
 });

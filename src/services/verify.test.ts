@@ -1030,7 +1030,7 @@ describe('verifyBacklog', () => {
   test('without a working copy it is not_found', async () => {
     const bare: ResolvedContext = {
       ...ctx,
-      backlog: { ...ctx.backlog, root: undefined, workingCopy: undefined },
+      backlog: { ...ctx.backlog, root: undefined, workingCopy: '/nonexistent/backe-working-copy' },
     };
     const err = await catchErrAsync(() => verifyBacklog(bare, {}));
     expect(err.code).toBe('not_found');

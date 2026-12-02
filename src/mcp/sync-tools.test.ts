@@ -1,8 +1,8 @@
 /**
  * Die Tools, die selbst mit dem Remote sprechen (Claim, `next` mit Claim, `sync_now`), und der
- * periodische Hintergrund-Sync. Zwei Arbeitskopien (`spw`, Agent `claude-1`) teilen ein bares
- * Remote, jede Seite hat ihren eigenen Server. Prozessstarts laufen über ein injiziertes `spawn`,
- * Reihenfolgen über `SyncHooks`, Timer über Fake Timers; gewartet wird nie wirklich.
+ * periodische Hintergrund-Sync. Zwei Hosts (`spw`, Agent `claude-1`) teilen ein bares Remote, jede
+ * Seite hat ihren eigenen Server. Prozessstarts laufen über ein injiziertes `spawn`, Reihenfolgen
+ * über `SyncHooks`, Timer über Fake Timers; gewartet wird nie wirklich.
  */
 import { revParse, setPullInterval, twoClones } from '../../test/helpers/git.ts';
 import { connectMcp } from '../../test/helpers/mcp.ts';
@@ -53,8 +53,12 @@ const syncDeps = (hooks?: SyncHooks): SyncDeps => ({
 const deps = (hooks?: SyncHooks): McpDeps => ({ sync: syncDeps(hooks), claim: syncDeps(hooks) });
 
 const spwMcp = (hooks?: SyncHooks) => connectMcp(t.spw, { deps: deps(hooks) });
+/** Der Server des Agents auf seinem Host, gestartet in dessen Arbeitskopie. */
 const agentMcp = (hooks?: SyncHooks) =>
-  connectMcp(t.spw, { flags: { as: 'claude-1', backlog: 'acme' }, deps: deps(hooks) });
+  connectMcp(
+    { ...t.spw, env: t.agent.host.env, homes: t.agent.host.homes, root: t.agent.wc },
+    { flags: { as: 'claude-1', backlog: 'acme' }, deps: deps(hooks) },
+  );
 
 async function using<T>(conns: Mcp[], fn: () => Promise<T>): Promise<T> {
   try {
@@ -278,8 +282,8 @@ test('close waits for the background start of the last write', async () => {
   const r = await m.call('comment_add', { id: x, body: 'zuletzt' });
   expect(r).toHaveProperty('ok.commit');
   await m.close();
-  expect(spawned.map((s) => s.argv.slice(-6))).toEqual([
-    ['sync', '--background', '--backlog', 'acme', '--as', 'claude-1'],
+  expect(spawned.map((s) => s.argv.slice(-4))).toEqual([
+    ['sync', '--background', '--backlog', 'acme'],
   ]);
 });
 
@@ -299,14 +303,7 @@ test('the periodic sync starts on every tick, even right after the last attempt'
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(30_000);
     expect(await lastTick()).toBe(true);
-    expect(spawned[0]?.argv.slice(-6)).toEqual([
-      'sync',
-      '--background',
-      '--backlog',
-      'acme',
-      '--as',
-      'spw',
-    ]);
+    expect(spawned[0]?.argv.slice(-4)).toEqual(['sync', '--background', '--backlog', 'acme']);
     // Der gestartete Prozess schreibt `last_attempt` kurz nach dem Tick; der nächste Tick kommt
     // genau `pull_interval` später und startet trotzdem.
     await writeSyncState(t.spw.root, { last_attempt: isoNow(new Date()) });

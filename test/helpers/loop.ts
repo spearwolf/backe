@@ -26,8 +26,6 @@ import { createAgent } from '../../src/services/agent.ts';
 import { createIssue, type IssueCreateInput } from '../../src/services/issues.ts';
 import { openSnapshot } from '../../src/services/read.ts';
 import { addRepo } from '../../src/services/repos.ts';
-import { syncNow } from '../../src/services/sync.ts';
-import { ensureWorkingCopy } from '../../src/services/working-copy.ts';
 import { bareRemote, type TestBacklog, testBacklog } from './git.ts';
 import { FakeRuntime, type FakeStep } from './loop-runtime.ts';
 
@@ -57,7 +55,7 @@ export async function loopFixture(
     slots?: string[];
     limits?: Partial<LoopConfig['limits']>;
     script?: (spec: SpawnSpec) => FakeStep;
-    /** Ohne Remote syncen die Arbeitskopien über den lokalen Hub (`backe.md §2.16.1`). */
+    /** Ohne Remote bleibt alles in der Arbeitskopie des Hosts (`backe.md §2.16.1`). */
     remote?: boolean;
     /** Weitere Felder der Host-Config (`repos`, `gates`, `merge` …). */
     config?: Record<string, unknown>;
@@ -84,16 +82,8 @@ export async function loopFixture(
   const as = (role: string): Promise<ResolvedContext> => {
     let ctx = contexts.get(role);
     if (!ctx) {
-      ctx = (async () => {
-        // Fern vom Backlog auflösen (sonst bindet der cwd jede Rolle an die Arbeitskopie des
-        // Owners) und die Arbeitskopie der Rolle anlegen, falls es sie noch nicht gibt.
-        // Der Clone prüft, dass die Rolle schon gepusht ist: der Owner pusht ohne
-        // Hintergrundprozess.
-        await syncNow(owner, { sleep: async () => {}, spawn: () => {} });
-        const resolve = () => b.context({ as: role }, b.homes.backeHome);
-        await ensureWorkingCopy(await resolve(), role);
-        return resolve();
-      })();
+      // Fern vom Backlog aufgelöst wie `roleContexts`: alle Rollen in derselben Arbeitskopie.
+      ctx = b.context({ as: role }, b.homes.backeHome);
       contexts.set(role, ctx);
     }
     return ctx;
@@ -229,14 +219,12 @@ export type MergeFixture = LoopFixture & {
   git(cwd: string, ...args: string[]): Promise<string>;
   /** Ein Commit auf `main` im Clone des Menschen, gepusht (ohne Remote nur lokal); liefert den Commit. */
   humanCommit(file: string, content?: string): Promise<string>;
-  /** Owner und `backstube` holen den Stand des jeweils anderen. */
-  refresh(): Promise<void>;
   /** Ein Issue aus der Arbeitskopie von `backstube`. */
   read(id: string): Promise<Issue>;
 };
 
 /**
- * Merge-Queue gegen echte Git-Repos (`backstube.md §5`): Backlog mit lokalem Hub, Repo `webapp` mit
+ * Merge-Queue gegen echte Git-Repos (`backstube.md §5`): Backlog ohne Remote, Repo `webapp` mit
  * Bare-Remote (wie `bareRemoteRepo()`, über `addCodeRepo`), Host-Config mit `repos.webapp` (Default
  * `verify: ['true']`), ein Issue in Phase `merge`, dessen Worktree `workdirs.prepare` anlegt, mit
  * einem Commit aus `files` auf `backstube/<id>`, und ein Merge-Job auf `pending`.
@@ -270,14 +258,7 @@ export async function mergeFixture(
   const { clone, remote } = await addCodeRepo(f, 'webapp', { remote: opts.remote ?? true });
   const g = async (cwd: string, ...args: string[]) =>
     (await git(args, { cwd, env: COMMITTER })).stdout.trim();
-  const owner = await f.b.context();
-  const sync = { sleep: async () => {}, spawn: () => {} };
-  const refresh = async () => {
-    const backstube = await f.as('backstube');
-    await syncNow(backstube, sync);
-    await syncNow(owner, sync);
-    await syncNow(backstube, sync);
-  };
+  const _owner = await f.b.context();
   const read = async (id: string) => {
     const { snapshot } = await openSnapshot(await f.as('backstube'));
     return snapshot.issues.get(id)?.data as Issue;
@@ -289,7 +270,6 @@ export async function mergeFixture(
     props: [`backstube.phase=${opts.phase ?? 'merge'}`, ...(opts.props ?? [])],
     ...(opts.assignee === undefined ? {} : { assignee: opts.assignee }),
   });
-  await refresh();
   const prepared = await f
     .deps()
     .workdirs.prepare({ issue: await read(id), workflow: BUILTIN_WORKFLOWS.direct });
@@ -304,7 +284,6 @@ export async function mergeFixture(
     await g(worktree, 'add', '-A');
     await g(worktree, 'commit', '-q', '-m', 'feature');
   }
-  await refresh();
   const jobId = insertMergeJob(f.db, {
     issue_id: id,
     repo: 'webapp',
@@ -329,7 +308,6 @@ export async function mergeFixture(
       if (remote !== undefined) await g(clone, 'push', '-q', 'origin', 'main');
       return g(clone, 'rev-parse', 'HEAD');
     },
-    refresh,
     read,
   };
 }

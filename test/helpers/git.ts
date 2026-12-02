@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, vi } from 'vitest';
 import { type Env, type Homes, resolveHomes } from '../../src/context/paths.ts';
-import { setIdentity } from '../../src/context/registry.ts';
+import { registerBacklog, setIdentity } from '../../src/context/registry.ts';
 import {
   type ContextFlags,
   type ResolvedContext,
@@ -159,6 +159,7 @@ export async function bareRemoteRepo(): Promise<{
 export type TestBacklog = {
   homes: Homes;
   env: Env;
+  name: string;
   root: string;
   handle: string;
   key: TestKey;
@@ -193,12 +194,42 @@ export async function testBacklog(
   return {
     homes,
     env,
+    name,
     root,
     handle,
     key,
     ...(remote === undefined ? {} : { remote }),
     context: (flags = {}, cwd) =>
       resolveContext({ cwd: cwd ?? root, env, flags: { as: handle, ...flags } }),
+  };
+}
+
+export type TestHost = {
+  homes: Homes;
+  env: Env;
+  /** Kontext als `handle` außerhalb jedes Clones; die Arbeitskopie entsteht beim ersten Write. */
+  context(flags?: ContextFlags): Promise<ResolvedContext>;
+};
+
+/**
+ * Ein weiterer Host mit eigenem `BACKE_HOME` (backe.md §2.16.1: eine Arbeitskopie je Backlog und
+ * Host), auf dem `handle` mit dem privaten Key `key` den Backlog von `b.remote` nutzt.
+ */
+export async function otherHost(b: TestBacklog, handle: string, key: string): Promise<TestHost> {
+  const tmp = await tempDir();
+  const env: Env = { HOME: join(tmp, 'home'), BACKE_HOME: join(tmp, 'backe') };
+  const homes = resolveHomes(env, tmp);
+  await registerBacklog(homes, { name: b.name, remote: b.remote as string });
+  await setIdentity(homes, b.name, handle, key);
+  return {
+    homes,
+    env,
+    context: (flags = {}) =>
+      resolveContext({
+        cwd: homes.backeHome,
+        env,
+        flags: { backlog: b.name, as: handle, ...flags },
+      }),
   };
 }
 
@@ -338,8 +369,8 @@ export async function rawCommit(wc: string, spec: RawCommitSpec): Promise<string
 
 /**
  * Backlog mit Remote im Modus `verify: warn`, darauf ein unsignierter Commit, und der Agent
- * `claude-1` ohne eigene Arbeitskopie: Sein erster Write klont und meldet den Commit als
- * `<sha7>: unsigniert` in `verifyNotices`.
+ * `claude-1` auf einem anderen Host ohne Arbeitskopie: Sein erster Write klont und meldet den
+ * Commit als `<sha7>: unsigniert` in `verifyNotices`.
  */
 export async function warnModeAgent(): Promise<{
   remote: TestBacklog;
@@ -377,19 +408,19 @@ export async function warnModeAgent(): Promise<{
     op: 'manual',
   });
   await git(['push', '-q', 'origin', 'main'], { cwd: remote.root });
-  await setIdentity(remote.homes, 'acme', 'claude-1', claude.priv);
-  const ctx = await remote.context({ as: 'claude-1', backlog: 'acme' });
+  const ctx = await (await otherHost(remote, 'claude-1', claude.priv)).context();
   return { remote, ctx, notice: `${bad.slice(0, 7)}: unsigniert` };
 }
 
 /**
- * Backlog mit bare Remote und dem Agent `claude-1` (Operator `spw`) mit eigener Arbeitskopie;
- * beide stehen auf demselben gepushten Stand. `sync.mode` bleibt `auto`, gestartet wird nichts.
+ * Backlog mit bare Remote und dem Agent `claude-1` (Operator `spw`) mit der Arbeitskopie eines
+ * zweiten Hosts; beide stehen auf demselben gepushten Stand. `sync.mode` bleibt `auto`, gestartet
+ * wird nichts.
  */
 export async function twoClones(): Promise<{
   remote: string;
   spw: TestBacklog & { ctx: ResolvedContext };
-  agent: { ctx: ResolvedContext; wc: string };
+  agent: { ctx: ResolvedContext; wc: string; host: TestHost };
 }> {
   const spw = await testBacklog({ remote: true });
   const ctx = await spw.context();
@@ -406,10 +437,14 @@ export async function twoClones(): Promise<{
     },
   });
   await git(['push', '-q', 'origin', 'main'], { cwd: spw.root });
-  await setIdentity(spw.homes, 'acme', 'claude-1', claude.priv);
-  const agentCtx = await spw.context({ as: 'claude-1', backlog: 'acme' });
-  const { root: wc } = await ensureWorkingCopy(agentCtx, 'claude-1');
-  return { remote: spw.remote as string, spw: { ...spw, ctx }, agent: { ctx: agentCtx, wc } };
+  const host = await otherHost(spw, 'claude-1', claude.priv);
+  const { root: wc } = await ensureWorkingCopy(await host.context());
+  const agentCtx = await host.context();
+  return {
+    remote: spw.remote as string,
+    spw: { ...spw, ctx },
+    agent: { ctx: agentCtx, wc, host },
+  };
 }
 
 /** Ein gültiger Admin-Commit von `b.handle` hängt `"<key>": <block>` an die Backlog-Config an. */

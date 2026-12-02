@@ -174,7 +174,7 @@ test('no user anywhere resolves to none and cannot write', async () => {
   expect([ctx.user.value, ctx.user.source, ctx.backlog.workingCopy]).toEqual([
     undefined,
     { kind: 'none' },
-    undefined,
+    join(s.home, '.backe/backlogs/acme/clone'),
   ]);
   const err = await catchErrAsync(async () => requireWriter(ctx));
   expect([err.code, err.hint]).toEqual([
@@ -190,7 +190,7 @@ test('identity maps to an expanded key, a handle without identity may only read'
   expect(requireWriter(ctx)).toEqual({
     handle: 'spw',
     key: ctx.user.key,
-    workingCopy: join(s.home, '.backe/backlogs/acme/spw'),
+    workingCopy: join(s.home, '.backe/backlogs/acme/clone'),
   });
   const other = await s.run({ as: 'claude-1' });
   expect(other.user.key).toBeUndefined();
@@ -213,24 +213,28 @@ test('a bound path of the user wins over the managed clone', async () => {
   ]);
 });
 
-test('read root falls back to another working copy of the same backlog', async () => {
+test('read root falls back to a clone of an older installation', async () => {
   const s = await setup({
     'home/.backe/backlogs/acme/claude-1/.backe/backlog.jsonc': BACKLOG('acme'),
   });
   const ctx = await s.run();
   expect([ctx.backlog.workingCopy, ctx.backlog.root]).toEqual([
-    join(s.home, '.backe/backlogs/acme/spw'),
+    join(s.home, '.backe/backlogs/acme/clone'),
     join(s.home, '.backe/backlogs/acme/claude-1'),
   ]);
 });
 
-test('read root falls back to another bound path before managed clones', async () => {
+test('the older form paths with one path is the bound working copy', async () => {
   const s = await setup({
     'home/.backe/config.jsonc': `{ "current": "acme", "user": "spw", "backlogs": { "acme": { "paths": { "zed": "~/code/zed" } } } }`,
     'home/code/zed/.backe/backlog.jsonc': BACKLOG('acme'),
     'home/.backe/backlogs/acme/aaa/.backe/backlog.jsonc': BACKLOG('acme'),
   });
-  expect((await s.run()).backlog.root).toBe(join(s.home, 'code/zed'));
+  const ctx = await s.run();
+  expect([ctx.backlog.workingCopy, ctx.backlog.root]).toEqual([
+    join(s.home, 'code/zed'),
+    join(s.home, 'code/zed'),
+  ]);
 });
 
 test('read root is undefined without any working copy', async () => {
@@ -419,44 +423,22 @@ test('a project config level naming the backlog by its URL applies to it', async
   expect([other.project.value, other.user.value]).toEqual([undefined, 'spw']);
 });
 
-describe('a bound working copy that belongs to another handle', () => {
-  const OWN = (home: string) => join(home, '.backe/backlogs/acme/spw');
-
-  test('a managed clone of another handle is refused with the own working copy', async () => {
+describe('any identity of the host writes into its working copy', () => {
+  test('the managed clone of the host', async () => {
     const s = await setup({
-      'home/.backe/backlogs/acme/claude-1/.backe/backlog.jsonc': BACKLOG('acme'),
+      'home/.backe/backlogs/acme/clone/.backe/backlog.jsonc': BACKLOG('acme'),
     });
-    await gitInit(s.at('home/.backe/backlogs/acme/claude-1'));
-    const ctx = await s.run({}, {}, s.at('home/.backe/backlogs/acme/claude-1'));
-    const err = await catchErrAsync(async () => requireWriter(ctx));
-    expect([err.code, err.message]).toEqual(['usage', expect.stringContaining(OWN(s.at('home')))]);
+    await gitInit(s.at('home/.backe/backlogs/acme/clone'));
+    for (const as of ['spw', 'claude-1']) {
+      const ctx = await s.run({ as }, {}, s.at('home/.backe/backlogs/acme/clone'));
+      expect(ctx.backlog.workingCopy).toBe(join(s.at('home'), '.backe/backlogs/acme/clone'));
+    }
+    expect(requireWriter(await s.run()).workingCopy).toBe(
+      join(s.at('home'), '.backe/backlogs/acme/clone'),
+    );
   });
 
-  test('a bound path of another handle is refused, also through a symlink', async () => {
-    const s = await setup({
-      'home/.backe/config.jsonc': CFG.replace(
-        '"user": "spw" }',
-        '"user": "spw", "paths": { "bob": "~/link" } }',
-      ),
-      'home/code/bob/.backe/backlog.jsonc': BACKLOG('acme'),
-    });
-    await gitInit(s.at('home/code/bob'));
-    await symlink(s.at('home/code/bob'), s.at('home/link'));
-    const ctx = await s.run({ backlog: s.at('home/code/bob') });
-    const err = await catchErrAsync(async () => requireWriter(ctx));
-    expect([err.code, err.message]).toEqual(['usage', expect.stringContaining(OWN(s.at('home')))]);
-  });
-
-  test('the own managed clone may be written', async () => {
-    const s = await setup({
-      'home/.backe/backlogs/acme/spw/.backe/backlog.jsonc': BACKLOG('acme'),
-    });
-    await gitInit(s.at('home/.backe/backlogs/acme/spw'));
-    const ctx = await s.run({}, {}, s.at('home/.backe/backlogs/acme/spw'));
-    expect(requireWriter(ctx).workingCopy).toBe(OWN(s.at('home')));
-  });
-
-  test('a working copy not assigned to any handle may be written', async () => {
+  test('a working copy not registered on the host', async () => {
     const s = await setup({ 'repo/.backe/backlog.jsonc': BACKLOG('acme') });
     await gitInit(s.at('repo'));
     const ctx = await s.run({}, { BACKE_BACKLOG: s.at('repo') });

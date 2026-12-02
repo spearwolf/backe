@@ -93,7 +93,7 @@ export async function initBacklog(input: InitInput): Promise<{ root: string; anc
     throw new BackeError('usage', m.targetNotAbsolute(input.dir));
   }
   const root =
-    input.dir === undefined ? managedClonePath(homes, name, handle) : await physicalPath(input.dir);
+    input.dir === undefined ? managedClonePath(homes, name) : await physicalPath(input.dir);
   const existed = await exists(root);
   if (!(await isEmptyOrMissing(root))) {
     throw new BackeError('conflict', m.targetNotEmpty(root));
@@ -143,7 +143,6 @@ export async function initBacklog(input: InitInput): Promise<{ root: string; anc
     await writeLocalState(root, 'anchor', commit);
     await writeLocalState(root, 'verified', commit);
     await writeLocalState(root, 'clean', commit);
-    await writeLocalState(root, 'identity', handle);
     return commit;
   }
 
@@ -163,7 +162,6 @@ export async function initBacklog(input: InitInput): Promise<{ root: string; anc
 
   await registerBacklog(homes, {
     name,
-    handle,
     ...(remote === undefined ? {} : { remote }),
     ...(input.dir === undefined ? {} : { path: root }),
   });

@@ -12,7 +12,6 @@ import {
   orderOf,
   repoModeBusy,
   restartableRun,
-  settledInView,
 } from './shared.ts';
 
 /**
@@ -50,8 +49,7 @@ function unspawnedStreak(s: LoopSnapshot, issueId: string): number {
  * und am Ende erfährt es der Mensch. Ein `hold` schließt den alten Run. Ist die Identität belegt
  * oder im Modus `repo` das Repo (`repoModeBusy`), wartet der Neustart auf einen späteren Tick;
  * einen Absturz bucht Regel 2.3 dafür nie. Eine Merge-Phase hat keine Session, dort heißt Neustart: den
- * Job wieder einstellen. Zeigt die Arbeitskopie der Identität schon einen Abschluss, fehlt nur
- * dessen Sync: Das erledigt 2.3. Ein Neustart ist neue Arbeit: Hält die Notbremse den Dispatch für
+ * Job wieder einstellen. Ein Neustart ist neue Arbeit: Hält die Notbremse den Dispatch für
  * das Issue an (`backstube.md §2.6.5`), wartet er wie bei belegter Identität, ohne Absturz.
  */
 export const restart: Rule = (s, p) => {
@@ -59,7 +57,6 @@ export const restart: Rule = (s, p) => {
   const busy = busyIdentities(s, p.planned);
   for (const [id, issue] of heldCandidates(s, p)) {
     if (backstubeView(issue).status !== 'running' || hasSession(s, id)) continue;
-    if (settledInView(s, id)) continue;
     const stale = restartableRun(s, id);
     if (stale === undefined) continue;
     if (unspawnedStreak(s, id) >= p.cfg.limits.attempts) {

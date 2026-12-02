@@ -68,32 +68,31 @@ test('init commits a .gitignore for editor and system junk files', async () => {
   expect((await git(['status', '--porcelain'], { cwd: b.root })).stdout).toBe('');
 });
 
-test('anchor, verified, clean and identity are recorded', async () => {
+test('anchor, verified and clean are recorded', async () => {
   const b = await testBacklog();
   const head = await revParse(b.root, 'HEAD');
   expect(await readLocalState(b.root, 'anchor')).toBe(head);
   expect(await readLocalState(b.root, 'verified')).toBe(head);
   expect(await readLocalState(b.root, 'clean')).toBe(head);
-  expect(await readLocalState(b.root, 'identity')).toBe('spw');
   expect(await readLocalState(b.root, 'upstream')).toBeUndefined();
 });
 
-test('the backlog is registered with identity; a managed init needs no paths entry', async () => {
+test('the backlog is registered with identity; a managed init needs no path entry', async () => {
   const b = await testBacklog({ handle: 'spw', name: 'acme' });
   const cfg = await readUserConfig(b.homes.backeHome);
   expect(cfg.current).toBe('acme');
   expect(cfg.backlogs?.acme).toEqual({});
   expect(cfg.identities?.acme?.spw?.key).toBe(b.key.priv);
-  expect(b.root).toBe(join(b.homes.backeHome, 'backlogs', 'acme', 'spw'));
+  expect(b.root).toBe(join(b.homes.backeHome, 'backlogs', 'acme', 'clone'));
 });
 
-test('init into a given dir registers paths.<handle>', async () => {
+test('init into a given dir registers its path', async () => {
   const { tmp, input } = await inputFor();
   const dir = join(tmp, 'work', 'acme');
   const { root } = await initBacklog({ ...input, dir });
   expect(root).toBe(dir);
   const cfg = await readUserConfig(input.homes.backeHome);
-  expect(cfg.backlogs?.acme?.paths?.spw).toBe(dir);
+  expect(cfg.backlogs?.acme?.path).toBe(dir);
 });
 
 test('a non-empty target dir is a conflict', async () => {
@@ -133,7 +132,7 @@ test('a failed push keeps the local backlog and reports a sync error with hint',
   const { tmp, input } = await inputFor();
   const remote = join(tmp, 'missing.git');
   const err = await catchErrAsync(() => initBacklog({ ...input, remote }));
-  const root = join(input.homes.backeHome, 'backlogs', 'acme', 'spw');
+  const root = join(input.homes.backeHome, 'backlogs', 'acme', 'clone');
   expect(err.code).toBe('sync');
   expect(err.message).toContain(`Push nach ${remote} fehlgeschlagen`);
   expect(err.hint).toBe(`git -C ${root} push -u origin main`);
@@ -183,8 +182,8 @@ test('a symlinked dir registers the physical path, which workingCopyPath resolve
   const { root } = await initBacklog({ ...input, dir: join(link, 'acme') });
   expect(root).toBe(join(await realpath(real), 'acme'));
   const cfg = await readUserConfig(input.homes.backeHome);
-  expect(cfg.backlogs?.acme?.paths?.spw).toBe(root);
-  expect(workingCopyPath(cfg, input.homes, 'acme', 'spw')).toBe(root);
+  expect(cfg.backlogs?.acme?.path).toBe(root);
+  expect(workingCopyPath(cfg, input.homes, 'acme')).toBe(root);
 });
 
 /** Öffentlicher Key lesbar (über die .pub), privater Key zum Signieren unbrauchbar. */
@@ -232,7 +231,7 @@ test.skipIf(process.getuid?.() === 0)(
     await mkdir(locked, { recursive: true });
     await chmod(locked, 0o000);
     try {
-      const target = workingCopyPath({}, input.homes, input.name, input.handle);
+      const target = workingCopyPath({}, input.homes, input.name);
       const err = await catchErrAsync(() => initBacklog(input));
       expect([err.code, err.message]).toEqual(['unexpected', `${target}: EACCES`]);
     } finally {

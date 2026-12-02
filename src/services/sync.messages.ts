@@ -8,6 +8,10 @@ export const m = catalog({
     replayRejected: (reasons: string) => `verify would reject the re-signed commits: ${reasons}`,
     replayRejectedHint: (identityKey: string, configPath: string, userFile: string) =>
       `Check ${identityKey} in ${configPath} and ${userFile} in the remote state`,
+    noAuthorKey: (handle: string) =>
+      `Local commits of '${handle}' need its key on this host to be re-signed`,
+    noAuthorKeyHint: (backlog: string, handle: string, file: string) =>
+      `Add identities.${backlog}.${handle}.key to ${file}; nothing was changed`,
     signerNotAUser: (handle: string, tip: string) => `${handle} is not a user as of ${tip}`,
     signerKeyRevoked: (fingerprint: string, handle: string) =>
       `Key ${fingerprint} of ${handle} is revoked`,
@@ -26,6 +30,10 @@ export const m = catalog({
       `verify würde die neu signierten Commits ablehnen: ${reasons}`,
     replayRejectedHint: (identityKey: string, configPath: string, userFile: string) =>
       `${identityKey} in ${configPath} und ${userFile} im Remote-Stand prüfen`,
+    noAuthorKey: (handle: string) =>
+      `Lokale Commits von »${handle}« brauchen zum Neusignieren dessen Key auf diesem Host`,
+    noAuthorKeyHint: (backlog: string, handle: string, file: string) =>
+      `identities.${backlog}.${handle}.key in ${file} eintragen; nichts wurde geändert`,
     signerNotAUser: (handle: string, tip: string) => `${handle} ist im Stand von ${tip} kein User`,
     signerKeyRevoked: (fingerprint: string, handle: string) =>
       `Key ${fingerprint} von ${handle} ist widerrufen`,

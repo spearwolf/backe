@@ -231,7 +231,6 @@ describe('startOrder: setup', () => {
     expect(ui.steps.map((s) => [s.step, s.status])).toEqual([
       ['repos', 'warn'],
       ['props', 'done'],
-      ['push', 'done'],
       ['config', 'done'],
     ]);
     expect(ui.verify).toHaveBeenCalledWith('webapp', { verify: [], local_files: [] });

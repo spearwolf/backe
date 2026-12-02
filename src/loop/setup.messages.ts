@@ -37,13 +37,6 @@ export const m = catalog({
     skillsInstalled: (names: string, dir: string) => `Installed ${names} into ${dir}`,
     notifyGiven: (command: string) => `Notifications via ${command}`,
     notifyNone: 'No notification command; backe loop doctor will warn',
-    setupPushed: 'Pushed the setup commits, so the working copies of the roles can clone them',
-    setupNoRemote: 'No remote: the setup commits stay here, the roles clone from this working copy',
-    setupOnRemote: 'The remote already has the setup commits',
-    setupNotPushed: (conflicts: number) =>
-      conflicts > 0
-        ? `The sync round put ${conflicts} commits into the conflict store; the roles cannot clone the setup`
-        : 'The sync round pushed nothing; the roles cannot clone the setup',
     configWritten: (file: string) => `Wrote ${file}`,
     configUnchanged: (file: string) => `${file} stays as it is`,
   },
@@ -83,15 +76,6 @@ export const m = catalog({
     skillsInstalled: (names: string, dir: string) => `${names} nach ${dir} installiert`,
     notifyGiven: (command: string) => `Meldungen über ${command}`,
     notifyNone: 'Kein Kommando für Meldungen; backe loop doctor warnt',
-    setupPushed:
-      'Commits der Einrichtung gepusht, damit die Arbeitskopien der Rollen sie klonen können',
-    setupNoRemote:
-      'Kein Remote: Die Commits der Einrichtung bleiben hier, die Rollen klonen von dieser Arbeitskopie',
-    setupOnRemote: 'Das Remote hat die Commits der Einrichtung schon',
-    setupNotPushed: (conflicts: number) =>
-      conflicts > 0
-        ? `Die Sync-Runde hat ${conflicts} Commits in die Konfliktablage gelegt; die Rollen können die Einrichtung nicht klonen`
-        : 'Die Sync-Runde hat nichts gepusht; die Rollen können die Einrichtung nicht klonen',
     configWritten: (file: string) => `${file} geschrieben`,
     configUnchanged: (file: string) => `${file} bleibt, wie sie ist`,
   },

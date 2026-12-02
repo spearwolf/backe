@@ -41,7 +41,7 @@ test('props without a working copy is not_found, plain context works', async () 
   const ctx = await b.context();
   const bare: ResolvedContext = {
     ...ctx,
-    backlog: { ...ctx.backlog, root: undefined, workingCopy: undefined },
+    backlog: { ...ctx.backlog, root: undefined, workingCopy: '/nonexistent/backe-working-copy' },
   };
   expect((await contextInfo(bare)).backlog.root).toBeUndefined();
   const err = await catchErrAsync(() => contextInfo(bare, { props: true }));

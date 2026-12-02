@@ -12,7 +12,6 @@ export type NoticeCode =
   | 'unblockable'
   | 'id_rewritten'
   | 'claim_local'
-  | 'hub_created'
   | 'claim_lost'
   | 'unknown_repo';
 

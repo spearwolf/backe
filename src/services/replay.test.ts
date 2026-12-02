@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import {
+  otherHost,
   rawCommit,
   revParse,
   sigOf,
@@ -16,7 +17,6 @@ import {
   twoClones,
 } from '../../test/helpers/git.ts';
 import { seqBytes } from '../../test/helpers/snapshot.ts';
-import { setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import type { PropDeclaration } from '../core/schemas.ts';
@@ -81,13 +81,11 @@ async function replay(
   await pushRemote();
   await git(['fetch', '-q', 'origin'], { cwd: wc });
   const onto = await revParse(wc, 'origin/main');
-  const units = await readUnits(wc, { base, head: 'HEAD' }, 'claude-1');
+  const units = await readUnits(wc, { base, head: 'HEAD' });
   const r = await replayOnto(wc, {
     onto,
     units,
-    actor: 'claude-1',
-    key: agentKey.priv,
-    author: authorOf('claude-1', 'Claude'),
+    signer: () => ({ key: agentKey.priv, author: authorOf('claude-1', 'Claude') }),
     env: t.agent.ctx.env,
     now: () => new Date('2026-11-19T08:00:00Z'),
     ...opts,
@@ -188,7 +186,7 @@ test('replayed commits are signed with the own key and carry the own actor', asy
   const { stdout } = await git(['log', '-1', '--format=%an <%ae>%x00%P', r.head], { cwd: wc });
   expect(stdout.trim()).toBe(`Claude <claude-1@backe.invalid>\0${r.onto}`);
   // Die neu gebauten Commits sind selbst wieder gültige lokale Einheiten.
-  const again = await readUnits(wc, { base: r.onto, head: r.head }, 'claude-1');
+  const again = await readUnits(wc, { base: r.onto, head: r.head });
   expect(again.map((u) => [u.kind, u.ops])).toEqual([['op', [{ op: 'issue.claim', id }]]]);
 });
 
@@ -204,7 +202,7 @@ test('a batch is replayed as one unit and shelved as one', async () => {
     kind: 'batch',
     ops: [setTitle(x, 'A', 'C'), setTitle(y, 'Y1', 'Y2')],
   });
-  const units = await readUnits(wc, { base, head: 'HEAD' }, 'claude-1');
+  const units = await readUnits(wc, { base, head: 'HEAD' });
   expect(units.map((u) => [u.kind, u.ops.length])).toEqual([
     ['batch', 2],
     ['batch', 2],
@@ -489,7 +487,7 @@ test('readUnits refuses a foreign local commit with a resign hint', async () => 
   for (const spec of cases) {
     await git(['reset', '-q', '--hard', base], { cwd: wc });
     const sha = await rawCommit(wc, spec);
-    const err = await catchErrAsync(() => readUnits(wc, { base, head: 'HEAD' }, 'claude-1'));
+    const err = await catchErrAsync(() => readUnits(wc, { base, head: 'HEAD' }));
     expect([err.code, err.message, err.hint]).toEqual([
       'verify',
       `Lokaler Commit ${sha.slice(0, 7)} ist nicht von backe signiert`,
@@ -508,8 +506,8 @@ test('readUnits accepts a raw commit signed like backe and refuses merges', asyn
     key: agentKey,
     subject: 'roh',
   });
-  expect(await readUnits(wc, { base, head: good }, 'claude-1')).toEqual([
-    { sha: good, subject: 'roh', kind: 'op', ops: [op1] },
+  expect(await readUnits(wc, { base, head: good })).toEqual([
+    { sha: good, subject: 'roh', kind: 'op', ops: [op1], actor: 'claude-1' },
   ]);
   const side = await rawCommit(wc, {
     files: { 'b.md': 'y\n' },
@@ -525,7 +523,7 @@ test('readUnits accepts a raw commit signed like backe and refuses merges', asyn
     key: agentKey,
     parents: [good, side],
   });
-  const err = await catchErrAsync(() => readUnits(wc, { base, head: merge }, 'claude-1'));
+  const err = await catchErrAsync(() => readUnits(wc, { base, head: merge }));
   expect([err.code, err.message]).toEqual([
     'verify',
     `Lokaler Commit ${merge.slice(0, 7)} ist ein Merge-Commit`,
@@ -541,12 +539,13 @@ test('readUnits judges each commit by the keys of its parent, not of the range s
     revoked: '2026-11-20T08:00:00Z',
   };
   const revoked = await local(op(revoke));
-  expect(await readUnits(wc, { base, head: 'HEAD' }, 'claude-1')).toEqual([
+  expect(await readUnits(wc, { base, head: 'HEAD' })).toEqual([
     {
       sha: revoked.commit,
       subject: summarizeOp(revoked.recorded[0] as Operation),
       kind: 'op',
       ops: revoked.recorded,
+      actor: 'claude-1',
     },
   ]);
   // Danach signiert derselbe Key nichts mehr, obwohl er beim Basis-Stand noch galt.
@@ -556,7 +555,7 @@ test('readUnits judges each commit by the keys of its parent, not of the range s
     op: 'manual',
     key: agentKey,
   });
-  const err = await catchErrAsync(() => readUnits(wc, { base, head: 'HEAD' }, 'claude-1'));
+  const err = await catchErrAsync(() => readUnits(wc, { base, head: 'HEAD' }));
   expect([err.code, err.message]).toEqual([
     'verify',
     `Lokaler Commit ${late.slice(0, 7)} ist nicht von backe signiert`,
@@ -564,7 +563,7 @@ test('readUnits judges each commit by the keys of its parent, not of the range s
 });
 
 test('readUnits from the root skips the init commit', async () => {
-  const units = await readUnits(t.spw.root, { base: undefined, head: 'HEAD' }, 'spw');
+  const units = await readUnits(t.spw.root, { base: undefined, head: 'HEAD' });
   expect(units.map((u) => [u.kind, u.ops.map((o) => o.op)])).toEqual([['op', ['user.add']]]);
 });
 
@@ -692,7 +691,7 @@ describe('props.declare in the replay', () => {
   const ROUND: PropDeclaration = { type: 'integer', description: 'Round' };
   const NOTE: PropDeclaration = { type: 'string', description: 'Note' };
 
-  /** Zweiter menschlicher Admin `bob` mit eigener Arbeitskopie auf dem gepushten Stand. */
+  /** Zweiter menschlicher Admin `bob` auf einem zweiten Host, auf dem gepushten Stand. */
   async function secondAdmin(): Promise<{ ctx: ResolvedContext; wc: string; key: TestKey }> {
     const key = await testKey('bob');
     await remote(
@@ -711,9 +710,8 @@ describe('props.declare in the replay', () => {
       ],
     });
     await pushRemote();
-    await setIdentity(t.spw.homes, 'acme', 'bob', key.priv);
-    const ctx = await t.spw.context({ as: 'bob', backlog: 'acme' });
-    const { root } = await ensureWorkingCopy(ctx, 'bob');
+    const ctx = await (await otherHost(t.spw, 'bob', key.priv)).context();
+    const { root } = await ensureWorkingCopy(ctx);
     return { ctx, wc: root, key };
   }
 
@@ -722,10 +720,8 @@ describe('props.declare in the replay', () => {
     await git(['fetch', '-q', 'origin'], { cwd: bob.wc });
     return replayOnto(bob.wc, {
       onto: await revParse(bob.wc, 'origin/main'),
-      units: await readUnits(bob.wc, { base: from, head: 'HEAD' }, 'bob'),
-      actor: 'bob',
-      key: bob.key.priv,
-      author: authorOf('bob', 'Bob'),
+      units: await readUnits(bob.wc, { base: from, head: 'HEAD' }),
+      signer: () => ({ key: bob.key.priv, author: authorOf('bob', 'Bob') }),
       env: bob.ctx.env,
       now: () => new Date('2026-11-19T08:00:00Z'),
     });

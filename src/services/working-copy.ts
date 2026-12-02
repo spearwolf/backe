@@ -1,44 +1,42 @@
 /**
- * Eine Arbeitskopie je Identität (backe.md §2.16.1): `backe` klont sie selbst nach
- * `<BACKE_HOME>/backlogs/<backlog>/<handle>/`, mit Vertrauensanker, Identität und Verify.
- * Geklont und geprüft wird in `<BACKE_HOME>/tmp` ohne Lock; erst der Abschluss läuft unter dem
- * Config-Lock und verschiebt den fertigen Clone per `rename` an sein Ziel.
+ * Eine Arbeitskopie je Backlog und Host (backe.md §2.16.1): die per `backlog add` gebundene, sonst
+ * eine verwaltete unter `<BACKE_HOME>/backlogs/<backlog>/clone/`, die `backe` selbst klont, mit
+ * Vertrauensanker und Verify. Jede Identität des Hosts liest und schreibt dort. Geklont und geprüft
+ * wird in `<BACKE_HOME>/tmp` ohne Lock; erst der Abschluss läuft unter dem Config-Lock und
+ * verschiebt den fertigen Clone per `rename` an sein Ziel.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { z } from 'zod';
 import { withFileLock } from '../context/lock.ts';
-import { type Env, expandPath, type Homes, physicalPath, samePath } from '../context/paths.ts';
+import { type Env, type Homes, physicalPath, samePath } from '../context/paths.ts';
 import {
   type BacklogEntry,
+  boundPath,
   listBacklogs,
   managedClonePath,
+  managedDir,
   registerBacklogTracked,
-  revertBinding,
   unregisterBacklog,
   workingCopyPath,
 } from '../context/registry.ts';
-import { fallbackRoot, type ResolvedContext, readBacklogName } from '../context/resolve.ts';
+import { managedClones, type ResolvedContext, readBacklogName } from '../context/resolve.ts';
 import { configLockPath, readUserConfig, userConfigPath } from '../context/user-config.ts';
-import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError, schemaError } from '../core/errors.ts';
 import { shortSha } from '../core/ids.ts';
-import { isHandle } from '../core/names.ts';
 import { BACKLOG_FORMAT_VERSION, BacklogConfigSchema, type UserConfig } from '../core/schemas.ts';
 import { git, transportEnv } from '../git/exec.ts';
 import { isAncestor, mergeBase, readBlobs, resolveCommit, rootCommits } from '../git/history.ts';
 import { clearLocalState, readLocalState, writeLocalState } from '../git/local-state.ts';
 import { branchesWithUnpushed, gitRemotes, gitToplevel } from '../git/query.ts';
 import { headState } from '../git/repo.ts';
-import type { Notice } from '../ops/notice.ts';
 import { exists, isMissing } from '../store/files.ts';
 import { readJsonc } from '../store/jsonc.ts';
-import { BACKLOG_CONFIG, userFile } from '../store/layout.ts';
-import { ensureHub, hubPath } from './hub.ts';
-import { m as initMessages } from './init.messages.ts';
+import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { firstStderrLine } from './init.ts';
 import { lfsPull, SKIP_SMUDGE } from './lfs.ts';
+import { hubPath, mergeOlderClones } from './migrate.ts';
 import { assertVerified, trustedVerifyMode, type VerifyReport, verifyRange } from './verify.ts';
 import { parseJsoncAs } from './verify-state.ts';
 import { m } from './working-copy.messages.ts';
@@ -69,7 +67,7 @@ async function withTempClone<T>(homes: Homes, fn: (temp: string) => Promise<T>):
   }
 }
 
-async function readCloneConfig(wc: string, source: string): Promise<CloneConfig> {
+export async function readCloneConfig(wc: string, source: string): Promise<CloneConfig> {
   let text: string;
   try {
     text = await readFile(join(wc, BACKLOG_CONFIG), 'utf8');
@@ -159,7 +157,7 @@ export async function descentBase(trusted: string): Promise<string | undefined> 
 }
 
 /** `HEAD` von `wc` enthält `sha`; fehlt das Objekt in `wc`, ist es kein Vorfahre. */
-async function descendsFrom(wc: string, sha: string): Promise<boolean> {
+export async function descendsFrom(wc: string, sha: string): Promise<boolean> {
   try {
     await resolveCommit(wc, sha);
   } catch (error) {
@@ -169,29 +167,10 @@ async function descendsFrom(wc: string, sha: string): Promise<boolean> {
   return isAncestor(wc, sha, 'HEAD');
 }
 
-/**
- * Referenz für einen Clone: `path` leiht Objekte; `dissociate` kopiert sie nach dem Transfer, damit
- * der neue Clone nicht an einem Verzeichnis hängt, das der Nutzer jederzeit löschen kann.
- */
-type Reference = { path: string; dissociate: boolean };
-
-/** Klont `source` nach `temp`; `origin` ist der Name des Git-Remotes im Clone (Default `origin`). */
-type CloneSource = { url: string; origin?: string };
-
 /** Klont per git; scheitert git selbst (Netz, Auth, fehlende Quelle), ist das ein `sync`-Fehler. */
-async function gitClone(
-  env: Env,
-  { url: source, origin }: CloneSource,
-  reference: Reference | undefined,
-  temp: string,
-): Promise<void> {
-  const ref =
-    reference === undefined
-      ? []
-      : ['--reference', reference.path, ...(reference.dissociate ? ['--dissociate'] : [])];
-  const name = origin === undefined ? [] : ['--origin', origin];
+async function gitClone(env: Env, source: string, temp: string): Promise<void> {
   try {
-    await git(['clone', '-q', ...ref, ...name, '--', source, temp], {
+    await git(['clone', '-q', '--', source, temp], {
       cwd: dirname(temp),
       env: { ...transportEnv(env), ...SKIP_SMUDGE },
     });
@@ -205,32 +184,20 @@ async function gitClone(
 }
 
 /**
- * Klont `source` nach `temp` (mit `--reference`, falls angegeben), steht danach auf dem
- * Sync-Branch und hat Anker, Identität und den verifizierten Stand. `trust` prüft den
+ * Klont das Remote `source` nach `temp`, steht danach auf dem Sync-Branch und hat Anker und den
+ * verifizierten Stand; `HEAD` ist nach bestandener Prüfung sein `upstream`. `trust` prüft den
  * Backlog-Namen und nennt eine vorhandene Arbeitskopie desselben Backlogs: Von ihr kommt der
  * Anker, und der Clone muss von ihrem `descentBase` abstammen, der sein erster verifizierter Stand
- * wird. Ohne sie gilt die einzige Wurzel als Anker. `fromRemote`: `source` ist das registrierte
- * Remote des Backlogs, nicht eine Arbeitskopie; dann ist `HEAD` des Clones nach bestandener Prüfung
- * sein `upstream`.
+ * wird. Ohne sie gilt die einzige Wurzel als Anker.
  */
 async function cloneInto(input: {
   env: Env;
   source: string;
-  /** Name des Git-Remotes im Clone; Default `origin`. */
-  origin?: string;
-  fromRemote: boolean;
-  reference?: Reference;
   temp: string;
-  handle: string;
   trust: (name: string) => Promise<string | undefined>;
 }): Promise<{ name: string; notices: string[] }> {
-  const { env, source, reference, temp, handle } = input;
-  await gitClone(
-    env,
-    { url: source, ...(input.origin === undefined ? {} : { origin: input.origin }) },
-    reference,
-    temp,
-  );
+  const { env, source, temp } = input;
+  await gitClone(env, source, temp);
   const { sync, version, attachments } = await readCloneConfig(temp, source);
   if ((await headState(temp)).branch !== sync.branch) {
     await git(['switch', '-q', sync.branch], { cwd: temp, env: SKIP_SMUDGE });
@@ -248,13 +215,10 @@ async function cloneInto(input: {
     }
     await writeLocalState(temp, 'verified', base);
   }
-  await writeLocalState(temp, 'identity', handle);
   const notices = await verifyClone(temp);
   // Ein Clone hat bei `attachments.lfs` zunächst nur Pointer statt der Anhänge (`SKIP_SMUDGE`).
-  if (attachments.lfs) {
-    notices.push(...(await lfsPull(temp, input.origin ?? 'origin', env)));
-  }
-  if (input.fromRemote) await writeLocalState(temp, 'upstream', await resolveCommit(temp, 'HEAD'));
+  if (attachments.lfs) notices.push(...(await lfsPull(temp, 'origin', env)));
+  await writeLocalState(temp, 'upstream', await resolveCommit(temp, 'HEAD'));
   if (version > BACKLOG_FORMAT_VERSION) {
     notices.unshift(m.formatTooNew(version, BACKLOG_FORMAT_VERSION));
   }
@@ -271,15 +235,17 @@ async function isWorkingCopyOf(dir: string, name: string): Promise<boolean> {
 }
 
 /**
- * Abschluss unter dem Config-Lock: Backlog noch registriert, Ziel noch frei, dann `rename`.
- * Hat ein anderer Prozess das Ziel schon als gültige Arbeitskopie angelegt, gilt dessen Clone.
+ * Abschluss unter dem Config-Lock: Backlog noch registriert, Ziel (die Arbeitskopie des Hosts laut
+ * der frisch gelesenen Config) noch frei, dann `rename`. Hat ein anderer Prozess das Ziel schon als
+ * gültige Arbeitskopie angelegt, gilt dessen Clone.
  */
-async function finish(homes: Homes, name: string, temp: string, target: string): Promise<string> {
+async function finish(homes: Homes, name: string, temp: string): Promise<string> {
   return withFileLock(configLockPath(homes.backeHome), async () => {
     const cfg = await readUserConfig(homes.backeHome);
     if (cfg.backlogs?.[name] === undefined) {
       throw new BackeError('conflict', m.removedWhileCloning(name));
     }
+    const target = workingCopyPath(cfg, homes, name);
     if (await exists(target)) {
       if (await isWorkingCopyOf(target, name)) return target;
       throw new BackeError('conflict', m.targetNotAWorkingCopy(target, name), {
@@ -294,44 +260,37 @@ async function finish(homes: Homes, name: string, temp: string, target: string):
 
 /**
  * `backe backlog clone` (backe.md §2.14): registriert die Remote und klont die Arbeitskopie des
- * Handles. Lokale Aliasnamen gibt es in v1 nicht: `name` muss dem Namen im Backlog entsprechen.
+ * Hosts. Lokale Aliasnamen gibt es in v1 nicht: `name` muss dem Namen im Backlog entsprechen. Gibt
+ * es schon eine Arbeitskopie, bleibt sie; der frische Clone muss dann von ihr abstammen.
  */
 export async function cloneBacklog(
-  input: { homes: Homes; env: Env; url: string; handle: string; name?: string },
+  input: { homes: Homes; env: Env; url: string; name?: string },
   hooks: CloneHooks = {},
 ): Promise<CloneResult> {
-  const { homes, env, url, handle } = input;
-  if (!isHandle(handle)) {
-    throw new BackeError('validation', initMessages.invalidHandle(handle), {
-      hint: initMessages.handleRules,
-    });
-  }
+  const { homes, env, url } = input;
   return withTempClone(homes, async (temp) => {
     const { name, notices } = await cloneInto({
       env,
       source: url,
-      fromRemote: true,
       temp,
-      handle,
       trust: async (actual) => {
         if (input.name !== undefined && input.name !== actual) {
           throw new BackeError('validation', m.backlogNameMismatch(actual, input.name), {
             hint: m.backlogNameMismatchHint,
           });
         }
-        const cfg = await readUserConfig(homes.backeHome);
-        const existing = await fallbackRoot(cfg, homes, actual, undefined);
-        return existing !== undefined && (await isWorkingCopyOf(existing, actual))
-          ? existing
-          : undefined;
+        const own = workingCopyPath(await readUserConfig(homes.backeHome), homes, actual);
+        for (const copy of [own, ...(await managedClones(homes, actual))]) {
+          if (await isWorkingCopyOf(copy, actual)) return copy;
+        }
+        return undefined;
       },
     });
     const { before } = await registerBacklogTracked(homes, { name, remote: url });
     const wasRegistered = before.backlogs?.[name] !== undefined;
     try {
       await hooks.beforeFinish?.();
-      const root = await finish(homes, name, temp, managedClonePath(homes, name, handle));
-      return { name, root, notices };
+      return { name, root: await finish(homes, name, temp), notices };
     } catch (error) {
       if (!wasRegistered) await unregisterBacklog(homes, name).catch(() => undefined);
       throw error;
@@ -340,151 +299,63 @@ export async function cloneBacklog(
 }
 
 /**
- * Hängt den frischen Clone an den Hub und holt dessen Sync-Branch. `upstream` ist der Teil von
- * `HEAD`, den der Hub trägt — ein Clone direkt aus der Quelle kann ihm voraus sein, wenn ein
- * anderer Prozess den Hub inzwischen aus einem älteren Stand angelegt hat.
- */
-async function linkToHub(temp: string, hub: string, sync: CloneConfig['sync']): Promise<void> {
-  await git(['remote', 'set-url', '--', sync.remote, hub], { cwd: temp });
-  const tracking = `refs/remotes/${sync.remote}/${sync.branch}`;
-  await git(
-    [
-      'fetch',
-      '-q',
-      '--no-tags',
-      '--end-of-options',
-      sync.remote,
-      `+refs/heads/${sync.branch}:${tracking}`,
-    ],
-    { cwd: temp },
-  );
-  const upstream = await mergeBase(temp, 'HEAD', tracking);
-  if (upstream === undefined) await clearLocalState(temp, 'upstream');
-  else await writeLocalState(temp, 'upstream', upstream);
-}
-
-/**
- * Fehlt `users/<handle>.md` im frischen Clone, steht aber im `HEAD` der Quell-Arbeitskopie, hat
- * deren Identität den User angelegt und noch nicht gepusht: Ohne ihn könnte der Clone nie schreiben.
- */
-async function assertUserPushed(temp: string, reference: string, handle: string): Promise<void> {
-  if (await exists(join(temp, userFile(handle)))) return;
-  const spec = `HEAD:${userFile(handle)}`;
-  if ((await readBlobs(reference, [spec])).get(spec) == null) return;
-  const identity = await readLocalState(reference, 'identity');
-  throw new BackeError('sync', m.userNotPushed(handle), {
-    hint: identity === undefined ? 'backe sync' : `backe sync --as ${identity}`,
-  });
-}
-
-/**
- * Die Arbeitskopie des Handles; fehlt eine verwaltete, wird sie geklont (backe.md §2.16.1):
- * aus der registrierten Remote, ohne Remote aus dem lokalen Hub — fehlt er noch, aus der gelesenen
- * Arbeitskopie, und erst der geprüfte Clone legt den Hub an (`ensureHub`) und hängt sich daran. Die gelesene Arbeitskopie dient als `--reference`
- * (ein gebundener Clone nur mit `--dissociate`) und als Quelle für Anker und verifizierten Stand.
- * Eine vorhandene Arbeitskopie kommt ohne Netzzugriff zurück; `notices` hat nur ein Clone: im
- * Modus `warn` die Gründe ungültiger Commits. `hub` nennt einen dabei neu angelegten Hub — ein
- * Hinweis, keine Warnung.
+ * Die Arbeitskopie des Backlogs auf diesem Host (backe.md §2.16.1); jeder Write, Claim und Sync
+ * holt sie hierüber. Liegen unter `<BACKE_HOME>/backlogs/<backlog>/` noch Clones einer älteren
+ * Installation, führt `mergeOlderClones` sie zuerst verlustfrei zusammen. Fehlt die verwaltete
+ * Arbeitskopie danach, wird sie von der registrierten Remote geklont. Eine vorhandene kommt ohne
+ * Netzzugriff zurück; `notices` hat nur ein Clone: im Modus `warn` die Gründe ungültiger Commits.
+ * Eine direkt gebundene Arbeitskopie (`--backlog <pfad>`, das aktuelle Verzeichnis) bleibt, was
+ * sie ist.
  */
 export async function ensureWorkingCopy(
   ctx: ResolvedContext,
-  handle: string,
-): Promise<{ root: string; notices: string[]; hub?: string }> {
+): Promise<{ root: string; notices: string[] }> {
   const name = ctx.backlog.value;
-  const wc = workingCopyPath(ctx.userConfig, ctx.homes, name, handle);
-  if (await exists(join(wc, BACKLOG_CONFIG))) return { root: wc, notices: [] };
-  const entry = ctx.userConfig.backlogs?.[name];
-  if (entry?.paths?.[handle] !== undefined) {
+  const wc = ctx.backlog.workingCopy;
+  const own = workingCopyPath(ctx.userConfig, ctx.homes, name);
+  const present = await exists(join(wc, BACKLOG_CONFIG));
+  if (wc === own || (present && (await exists(own)) && (await samePath(wc, own)))) {
+    await mergeOlderClones(ctx, own);
+  }
+  if (present || (await exists(join(wc, BACKLOG_CONFIG)))) return { root: wc, notices: [] };
+  if (wc !== managedClonePath(ctx.homes, name)) {
     throw new BackeError('not_found', m.workingCopyMissing(wc), {
-      hint: m.workingCopyMissingHint(name, handle, userConfigPath(ctx.homes.backeHome)),
+      hint: m.workingCopyMissingHint(name, userConfigPath(ctx.homes.backeHome)),
     });
   }
-  const root = ctx.backlog.root;
-  const reference =
-    root !== undefined && (await exists(join(root, BACKLOG_CONFIG))) ? root : undefined;
-  if (entry?.remote === undefined && reference === undefined) {
-    throw new BackeError('not_found', m.noCloneSource(name), {
-      hint: m.noCloneSourceHint,
-    });
+  const remote = ctx.userConfig.backlogs?.[name]?.remote;
+  if (remote === undefined) {
+    throw new BackeError('not_found', m.noCloneSource(name), { hint: m.noCloneSourceHint });
   }
-  let source = entry?.remote;
-  let viaHub: { from: string; sync: CloneConfig['sync'] } | undefined;
-  if (source === undefined) {
-    const from = reference as string;
-    viaHub = { from, sync: (await readCloneConfig(from, from)).sync };
-    // Einen fehlenden Hub legt erst der geprüfte Clone an; bis dahin hat die Quelle denselben Stand.
-    const hub = hubPath(ctx.homes, name);
-    source = (await exists(hub)) ? hub : from;
-  }
-  const url = source;
-  const origin = viaHub?.sync.remote;
-  // Dauerhaft Objekte leihen darf der neue Clone nur von einem verwalteten Clone; ein gebundener
-  // gehört dem Nutzer, der ihn jederzeit löschen kann.
-  const managed =
-    reference !== undefined &&
-    (await samePath(reference, managedClonePath(ctx.homes, name, basename(reference))));
   return withTempClone(ctx.homes, async (temp) => {
     const cloned = await cloneInto({
       env: ctx.env,
-      source: url,
-      ...(origin === undefined ? {} : { origin }),
-      fromRemote: true,
-      ...(reference === undefined ? {} : { reference: { path: reference, dissociate: !managed } }),
+      source: remote,
       temp,
-      handle,
       trust: async (actual) => {
         if (actual !== name) {
-          throw new BackeError('validation', m.urlBelongsToOtherBacklog(url, actual, name));
+          throw new BackeError('validation', m.urlBelongsToOtherBacklog(remote, actual, name));
         }
-        return reference;
+        return undefined;
       },
     });
-    if (reference !== undefined) await assertUserPushed(temp, reference, handle);
-    let created: string | undefined;
-    if (viaHub !== undefined) {
-      const { from, sync } = viaHub;
-      const hub = await ensureHub(ctx.homes, name, from, sync);
-      if (hub.created && hub.linked) {
-        created = m.hubCreated(hub.hub, from);
-      }
-      await linkToHub(temp, hub.hub, sync);
-    }
-    return {
-      root: await finish(ctx.homes, name, temp, wc),
-      notices: cloned.notices,
-      ...(created === undefined ? {} : { hub: created }),
-    };
+    return { root: await finish(ctx.homes, name, temp), notices: cloned.notices };
   });
 }
 
-/** Der Hinweis auf einen neu angelegten Hub als Notice; ohne Hub keiner. */
-export function hubNotices(hub: string | undefined): Notice[] {
-  return hub === undefined ? [] : [{ code: 'hub_created', message: hub, ids: [] }];
-}
-
-/** Die Arbeitskopie `wc` gehört `identity`; die von `handle` liegt unter `own`. */
-export function identityMismatch(
-  wc: string,
-  identity: string,
-  handle: string,
-  own: string,
-): BackeError {
-  return new BackeError('usage', m.workingCopyBelongsToOther(wc, identity, handle, own));
-}
-
 /**
- * `backe backlog add` (backe.md §2.14): bindet einen vorhandenen Clone an eine Identität. Der
- * Clone gehört dem Nutzer und wird nie angefasst außer um Identität, Anker, verifizierten Stand
- * und `upstream` in seinem lokalen Zustand.
+ * `backe backlog add` (backe.md §2.14): bindet einen vorhandenen Clone als Arbeitskopie des
+ * Backlogs auf diesem Host. Der Clone gehört dem Nutzer und wird nie angefasst außer um Anker,
+ * verifizierten Stand und `upstream` in seinem lokalen Zustand. Eine bis dahin verwaltete
+ * Arbeitskopie führt der nächste Write oder Sync in ihn über (`mergeOlderClones`).
  */
 export async function addBacklog(input: {
   homes: Homes;
   env: Env;
   name: string;
   path: string;
-  handle: string;
 }): Promise<{ root: string; notices: string[] }> {
-  const { homes, name, handle } = input;
+  const { homes, name } = input;
   if (!isAbsolute(input.path)) {
     throw new BackeError('usage', m.pathMustBeAbsolute(input.path));
   }
@@ -494,21 +365,14 @@ export async function addBacklog(input: {
   if (top !== wanted || actual !== name) {
     throw new BackeError('validation', m.notAWorkingCopyOf(input.path, name, top, actual, wanted));
   }
-  const cfg = await readUserConfig(homes.backeHome);
-  const identity = await readLocalState(wanted, 'identity');
-  if (identity !== undefined && identity !== handle) {
-    throw identityMismatch(wanted, identity, handle, workingCopyPath(cfg, homes, name, handle));
-  }
   const { sync } = await readCloneConfig(wanted, wanted);
-  // Der Anker muss vor dem Verify stehen; scheitert es, nimmt `add` ihn wieder weg. Identität und
-  // Registrierung folgen erst nach dem Verify.
+  // Der Anker muss vor dem Verify stehen; scheitert es, nimmt `add` ihn wieder weg. Die
+  // Registrierung folgt erst nach dem Verify.
   let wroteAnchor = false;
   if ((await readLocalState(wanted, 'anchor')) === undefined) {
-    const sibling = await fallbackRoot(cfg, homes, name, handle);
+    const sibling = (await managedClones(homes, name))[0];
     const known =
-      sibling !== undefined &&
-      !(await samePath(sibling, wanted)) &&
-      (await isWorkingCopyOf(sibling, name))
+      sibling !== undefined && !(await samePath(sibling, wanted))
         ? await readLocalState(sibling, 'anchor')
         : undefined;
     await writeLocalState(wanted, 'anchor', known ?? (await singleRoot(wanted, wanted)));
@@ -533,31 +397,13 @@ export async function addBacklog(input: {
         wroteUpstream = true;
       }
     }
+    const remote = (await gitRemotes(wanted)).find((r) => r.name === sync.remote)?.url;
+    await registerBacklogTracked(homes, {
+      name,
+      ...(remote === undefined ? {} : { remote }),
+      path: wanted,
+    });
   } catch (error) {
-    await undoLocalState();
-    throw error;
-  }
-  const remote = (await gitRemotes(wanted)).find((r) => r.name === sync.remote)?.url;
-  const { before: priorConfig } = await registerBacklogTracked(homes, {
-    name,
-    ...(remote === undefined ? {} : { remote }),
-    handle,
-    path: wanted,
-  });
-  const before = priorConfig.backlogs?.[name];
-  try {
-    if (identity === undefined) await writeLocalState(wanted, 'identity', handle);
-  } catch (error) {
-    // Zurücknehmen, was dieser Aufruf ergänzt hat: den ganzen Eintrag, falls er ihn angelegt hat.
-    if (before === undefined) {
-      await unregisterBacklog(homes, name).catch(() => undefined);
-    } else {
-      await revertBinding(homes, name, {
-        ...(before.paths?.[handle] === undefined ? { handle } : {}),
-        remote: before.remote === undefined,
-        current: priorConfig.current === undefined,
-      }).catch(() => undefined);
-    }
     await undoLocalState();
     throw error;
   }
@@ -566,32 +412,31 @@ export async function addBacklog(input: {
 
 /** `--purge` löscht nur verwaltete Clones: ein gebundener Pfad im verwalteten Verzeichnis blockiert es. */
 async function assertNoBoundInManaged(homes: Homes, name: string): Promise<void> {
-  const cfg = await readUserConfig(homes.backeHome);
-  const managedDir = await physicalPath(join(homes.backeHome, 'backlogs', name));
-  for (const [handle, bound] of Object.entries(cfg.backlogs?.[name]?.paths ?? {})) {
-    const path = await physicalPath(expandPath(bound, { home: homes.home, base: homes.backeHome }));
-    if (path === (await physicalPath(managedClonePath(homes, name, handle)))) continue;
-    if (path === managedDir || path.startsWith(managedDir + sep)) {
-      throw new BackeError('conflict', m.boundInManagedDir(path), {
-        hint: m.boundInManagedDirHint(handle, userConfigPath(homes.backeHome)),
-      });
-    }
+  const bound = boundPath(await readUserConfig(homes.backeHome), homes, name);
+  if (bound === undefined) return;
+  const dir = await physicalPath(managedDir(homes, name));
+  const path = await physicalPath(bound);
+  if (path === (await physicalPath(managedClonePath(homes, name)))) return;
+  if (path === dir || path.startsWith(dir + sep)) {
+    throw new BackeError('conflict', m.boundInManagedDir(path), {
+      hint: m.boundInManagedDirHint(name, userConfigPath(homes.backeHome)),
+    });
   }
 }
 
 /**
  * `--purge` ohne `--force` löscht keine Arbeit, die nur hier liegt: Jeder verwaltete Clone unter
- * `<BACKE_HOME>/backlogs/<name>` braucht eine Remote außer dem lokalen Hub — der wird mitgelöscht —,
- * und kein lokaler Branch darf Commits tragen, die in keinem Remote-Tracking-Ref stehen. Ein
- * Verzeichnis, das kein Clone ist, und der Hub selbst zählen nicht.
+ * `<BACKE_HOME>/backlogs/<name>` braucht eine Remote außer einem lokalen Hub älterer Installationen
+ * — der wird mitgelöscht —, und kein lokaler Branch darf Commits tragen, die in keinem
+ * Remote-Tracking-Ref stehen. Ein Verzeichnis, das kein Clone ist, und der Hub selbst zählen nicht.
  */
 async function assertNothingOnlyHere(homes: Homes, name: string): Promise<void> {
-  const managedDir = join(homes.backeHome, 'backlogs', name);
+  const dir = managedDir(homes, name);
   const hub = hubPath(homes, name);
-  const entries = await readdir(managedDir, { withFileTypes: true }).catch(() => []);
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    const clone = join(managedDir, entry.name);
+    const clone = join(dir, entry.name);
     if (clone === hub) continue;
     if ((await gitToplevel(clone)) !== (await physicalPath(clone))) continue;
     const refuse = (what: string) =>
@@ -611,8 +456,8 @@ async function assertNothingOnlyHere(homes: Homes, name: string): Promise<void> 
 export type RemoveHooks = { beforePurge?: () => Promise<void> };
 
 /**
- * `backe backlog remove` (backe.md §2.14): deregistriert; `purge` löscht danach die verwalteten
- * Clones unter `<BACKE_HOME>/backlogs/<name>`, nie einen gebundenen Pfad. Ohne `force` verweigert
+ * `backe backlog remove` (backe.md §2.14): deregistriert; `purge` löscht danach das verwaltete
+ * Verzeichnis `<BACKE_HOME>/backlogs/<name>`, nie einen gebundenen Pfad. Ohne `force` verweigert
  * `purge` einen Clone ohne Remote oder mit ungepushten Commits, bevor irgendetwas deregistriert
  * ist. Wurde der Backlog inzwischen neu registriert, bleibt alles stehen.
  */
@@ -625,7 +470,7 @@ export async function removeBacklog(
     await assertNoBoundInManaged(homes, name);
     if (input.force !== true) await assertNothingOnlyHere(homes, name);
   }
-  const { managedDir } = await unregisterBacklog(homes, name);
+  const { managedDir: dir } = await unregisterBacklog(homes, name);
   if (input.purge !== true) return { purged: undefined };
   await hooks.beforePurge?.();
   return withFileLock(configLockPath(homes.backeHome), async () => {
@@ -635,58 +480,41 @@ export async function removeBacklog(
         hint: m.rerunPurgeHint,
       });
     }
-    if (!(await exists(managedDir))) return { purged: undefined };
-    await rm(managedDir, { recursive: true, force: true });
-    return { purged: managedDir };
+    if (!(await exists(dir))) return { purged: undefined };
+    await rm(dir, { recursive: true, force: true });
+    return { purged: dir };
   });
 }
 
 export type WorkingCopyInfo = {
-  handle: string;
   path: string;
   managed: boolean;
   exists: boolean;
-  identity?: string;
   anchor?: string;
 };
 
-/** `backe backlog show` (backe.md §2.14): Eintrag samt allen bekannten Arbeitskopien. */
+/** `backe backlog show` (backe.md §2.14): Eintrag samt der Arbeitskopie des Hosts. */
 export async function showBacklog(
   homes: Homes,
   cfg: UserConfig,
   name: string,
-): Promise<{ entry: BacklogEntry; workingCopies: WorkingCopyInfo[] }> {
+): Promise<{ entry: BacklogEntry; workingCopy: WorkingCopyInfo }> {
   const entry = listBacklogs(cfg).find((e) => e.name === name);
   if (entry === undefined) {
     throw new BackeError('not_found', m.backlogNotRegistered(name), {
       hint: 'backe backlog list',
     });
   }
-  const managedRoot = join(homes.backeHome, 'backlogs', name);
-  const dirs = await readdir(managedRoot).catch((error: unknown) => {
-    if (isMissing(error)) return [];
-    throw error;
-  });
-  const handles = new Set([
-    ...Object.keys(entry.paths),
-    ...Object.keys(cfg.identities?.[name] ?? {}),
-    // Der lokale Hub `hub.git` ist keine Arbeitskopie; sein Name ist kein Handle.
-    ...dirs.filter(isHandle),
-  ]);
-  const workingCopies: WorkingCopyInfo[] = [];
-  for (const handle of [...handles].sort(compareCodeUnits)) {
-    const path = workingCopyPath(cfg, homes, name, handle);
-    const present = await exists(join(path, BACKLOG_CONFIG));
-    const identity = present ? await readLocalState(path, 'identity') : undefined;
-    const anchor = present ? await readLocalState(path, 'anchor') : undefined;
-    workingCopies.push({
-      handle,
+  const path = workingCopyPath(cfg, homes, name);
+  const present = await exists(join(path, BACKLOG_CONFIG));
+  const anchor = present ? await readLocalState(path, 'anchor') : undefined;
+  return {
+    entry,
+    workingCopy: {
       path,
-      managed: await samePath(path, managedClonePath(homes, name, handle)),
+      managed: path === managedClonePath(homes, name),
       exists: present,
-      ...(identity === undefined ? {} : { identity }),
       ...(anchor === undefined ? {} : { anchor }),
-    });
-  }
-  return { entry, workingCopies };
+    },
+  };
 }

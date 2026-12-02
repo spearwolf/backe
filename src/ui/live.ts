@@ -13,19 +13,15 @@ import { compareCodeUnits } from '../core/compare.ts';
 import { git } from '../git/exec.ts';
 import { resolveCommit, treeChanges } from '../git/history.ts';
 import { stateDir } from '../git/local-state.ts';
-import { NeighborWatch } from '../services/neighbors.ts';
 import { requireRoot } from '../services/read.ts';
-import { scheduleSync, spawnDetached } from '../services/schedule.ts';
 import type { SyncDeps } from '../services/sync.ts';
 import { type Watched, type WatchFn, watchWorkingCopy } from '../services/watch.ts';
-import { requireHeadConfig } from '../services/write.ts';
 import {
   type BacklogSnapshot,
   loadSnapshot,
   orphanedProjectPaths,
   snapshotAt,
 } from '../store/snapshot.ts';
-import { pendingStarts } from '../tools/run.ts';
 import { startPeriodicSync } from '../tools/sync.ts';
 import { issueActors, mergeActors } from './actors.ts';
 import type { PatchJson, ServerEvent } from './api.ts';
@@ -44,7 +40,6 @@ import { hasOwnCopy, syncJson } from './state.ts';
 /** Zeitkonstanten und Puffergröße aus ui.md §2.4.1 und §2.4.3. */
 export const LIVE_TIMING = {
   debounceMs: 150,
-  neighborMs: 250,
   loopMs: LOOP_DEBOUNCE_MS,
   safetyMs: 10_000,
   heartbeatMs: 15_000,
@@ -169,11 +164,6 @@ export class LiveBacklog {
   #ready = false;
 
   #watched: Watched | undefined;
-  #neighbors: NeighborWatch | undefined;
-  /** Erfüllt sich, wenn die Nachbar-Watch zu ist und ihr laufender `check` fertig. */
-  #neighborsClosed: Promise<void> = Promise.resolve();
-  /** Laufende `scheduleSync` nach einer Bewegung der Nachbarn; `stop` wartet sie ab. */
-  readonly #starts = pendingStarts();
   #stopPeriodic: () => void = () => {};
   /** Höchstens eine; entsteht, sobald das Backlog eine Loop-Config hat (`ui.md` §2.4.1 Punkt 6). */
   #loop: LoopWatch | undefined;
@@ -206,12 +196,8 @@ export class LiveBacklog {
     try {
       await live.#open(opts.deps ?? {});
     } catch (err) {
-      // Wie `stop`: Schon der erste Blick der Nachbar-Watch kann eine Prüfung für einen Sync
-      // angestoßen haben; auch sie überlebt einen gescheiterten Start nicht.
       live.#teardown();
       await live.#loopStarting;
-      await live.#neighborsClosed;
-      await live.#starts.settled();
       throw err;
     }
     return live;
@@ -250,16 +236,12 @@ export class LiveBacklog {
         },
       },
     );
-    if (ownCopy) await this.#watchNeighbors(deps);
     // Sicherheitsnetz: `fs.watch` kann Ereignisse verlieren. Regelmäßig werden `HEAD` und die im
-    // Arbeitsbaum geänderten Dateien mit dem letzten Blick verglichen, dazu die Refs der Nachbarn.
+    // Arbeitsbaum geänderten Dateien mit dem letzten Blick verglichen.
     this.#safety = setInterval(() => {
       this.#refDirty = true;
       this.#scanDue = true;
       this.#kick();
-      // `check` lehnt nur Programmierfehler ab; die kosten hier nur diesen Blick. Geloggt wird
-      // nicht: `backe ui` hat keinen Logger und gibt außer seiner Startzeile nichts aus.
-      void this.#neighbors?.check().catch(() => {});
       this.#loopTick();
     }, LIVE_TIMING.safetyMs);
     this.#head = await resolveCommit(this.#root, 'HEAD');
@@ -275,28 +257,6 @@ export class LiveBacklog {
   }
 
   /**
-   * Nur bei eigener Arbeitskopie, nach ihren Watchern und vor dem Laden von `HEAD`: die
-   * Nachbar-Watch. Liegt ein Nachbar schon beim Start vorn, startet ihr erster Durchlauf sofort
-   * einen Sync; dessen Pull bewegt `HEAD` dann nach dem Laden und ergibt einen Patch.
-   */
-  async #watchNeighbors(deps: LiveDeps): Promise<void> {
-    // Pusht ein Nachbar (ui.md §2.4.1 Punkt 3), holt ein Hintergrund-Sync den Stand, statt bis zum
-    // nächsten `pull_interval` zu warten; der Pull bewegt dann `HEAD` und ergibt den Patch.
-    // `sync.remote` und `sync.branch` gelten, wie sie beim Start in `HEAD` stehen: Eine Änderung
-    // wirkt erst mit dem nächsten Start des Watchers.
-    const { remote, branch } = (await requireHeadConfig(this.#root)).sync;
-    this.#neighbors = await NeighborWatch.start({
-      backlogDir: join(this.#ctx.homes.backeHome, 'backlogs', this.#ctx.backlog.value),
-      own: this.#root,
-      remote,
-      branch,
-      debounceMs: LIVE_TIMING.neighborMs,
-      ...(deps.watch === undefined ? {} : { watch: deps.watch }),
-      onMove: () => this.#neighborMoved(deps.sync),
-    });
-  }
-
-  /**
    * Nur bei eigener Arbeitskopie, erst nach `HEAD` und Snapshot: Sync-Zustand und periodischer
    * Sync. Die Reihenfolge zählt: Ein Commit nach dem Lesen von `HEAD` bewegt den Ref, die nächste
    * Runde liest dann auch den Sync-Zustand neu. Läse der Start `unpushed` vor `HEAD`, stünde ein
@@ -306,27 +266,6 @@ export class LiveBacklog {
     const sync = await syncJson(this.#ctx);
     if (sync !== null) this.#sync = { json: sync, text: JSON.stringify(sync) };
     this.#stopPeriodic = await startPeriodicSync(this.#ctx, deps.sync);
-  }
-
-  /**
-   * Ein Nachbar hat sich auf einen unbekannten Stand bewegt: Hintergrund-Sync wie ein Takt des
-   * periodischen, ob er läuft, entscheidet `scheduleSync`. Nach dem Ende startet nichts mehr, auch
-   * kein `scheduleSync`, der beim Ende noch prüfte.
-   */
-  #neighborMoved(sync: SyncDeps | undefined): void {
-    // Vertragswache: `NeighborWatch` ruft `onMove` nach `close` nie, und `#teardown` schließt sie
-    // im selben Schritt, in dem es `#stopped` setzt; erreichbar ist das also heute nicht. Die
-    // Prüfung bleibt, damit ein geänderter Vertrag der Watch keinen Sync nach dem Ende startet.
-    if (this.#stopped) return;
-    const spawn = sync?.spawn ?? spawnDetached;
-    this.#starts.add(
-      scheduleSync(this.#ctx, 'periodic', {
-        ...sync,
-        spawn: (args) => {
-          if (!this.#stopped) spawn(args);
-        },
-      }),
-    );
   }
 
   /**
@@ -379,7 +318,6 @@ export class LiveBacklog {
     clearTimeout(this.#lingerTimer);
     clearInterval(this.#safety);
     this.#watched?.close();
-    this.#neighborsClosed = this.#neighbors?.close() ?? Promise.resolve();
     this.#stopPeriodic();
     this.#loop?.stop();
     this.#listeners.clear();
@@ -494,17 +432,14 @@ export class LiveBacklog {
   }
 
   /**
-   * Wartet, bis nichts mehr läuft: keine Runde, kein Start und kein Lesen der Loop-Watch, kein
-   * Blick der Nachbar-Watch und keine Prüfung für einen Sync nach einer Bewegung der Nachbarn. Den
-   * Sync selbst startet `spawn`; auf ihn wartet es nicht. Ein noch entprellender Anlass zählt nicht.
+   * Wartet, bis nichts mehr läuft: keine Runde, kein Start und kein Lesen der Loop-Watch. Ein noch
+   * entprellender Anlass zählt nicht.
    */
   async idle(): Promise<void> {
     do {
       while (this.#running !== undefined) await this.#running;
       await this.#loopStarting;
       await this.#loop?.idle();
-      await this.#neighbors?.idle();
-      await this.#starts.settled();
     } while (this.#running !== undefined);
   }
 
@@ -700,18 +635,13 @@ export class LiveBacklog {
 
   /**
    * Beendet Watcher und Timer und meldet den letzten `rev` sofort an `onStop`; wartet danach die
-   * laufende Runde ab, die nichts mehr sendet, den laufenden Blick der Nachbar-Watch und die
-   * Prüfungen nach einer Bewegung der Nachbarn, die nichts mehr starten. So ist nach `stop` (und
-   * nach `LiveHub.close`) weder ein Git-Prozess der Nachbar-Watch noch eine Prüfung mehr offen, die
-   * dieser Watcher für einen Sync angestoßen hat. Idempotent.
+   * laufende Runde ab, die nichts mehr sendet. Idempotent.
    */
   async stop(): Promise<void> {
     if (this.#stopped) return;
     this.#teardown();
     this.#onStop(this.#rev);
     await this.idle();
-    await this.#neighborsClosed;
-    await this.#starts.settled();
   }
 }
 
