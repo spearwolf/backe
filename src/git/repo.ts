@@ -1,6 +1,7 @@
 import { BackeError } from '../core/errors.ts';
 import { applyFileChanges, exists, type FileChange, isIssueDirPath } from '../store/files.ts';
 import { forChunks, git, PATH_CHUNK } from './exec.ts';
+import { knownCommit } from './history.ts';
 import { m } from './repo.messages.ts';
 
 export type Operation = 'rebase' | 'merge' | 'cherry-pick' | 'revert';
@@ -36,6 +37,7 @@ export async function headState(wc: string): Promise<HeadState> {
   const lines = rev.stdout.replace(/\n$/, '').split('\n');
   const paths = lines.slice(0, OPERATION_MARKERS.length);
   const head = rev.exitCode === 0 ? lines[OPERATION_MARKERS.length] : undefined;
+  if (head !== undefined) knownCommit(wc, head);
   let operation: Operation | undefined;
   for (const [i, [, op]] of OPERATION_MARKERS.entries()) {
     if (await exists(paths[i] as string)) {

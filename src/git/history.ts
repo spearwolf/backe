@@ -196,6 +196,8 @@ export async function listCommits(
   wc: string,
   range: { from: string | undefined; to: string },
 ): Promise<CommitInfo[]> {
+  // `X ^X` ist leer; nur für einen bekannten Commit, sonst meldet git den Fehler.
+  if (range.from === range.to && isKnownCommit(wc, range.to)) return [];
   const revs = range.from === undefined ? [range.to] : [range.to, `^${range.from}`];
   const { stdout } = await git(
     ['rev-list', '--topo-order', '--reverse', '--parents', '--end-of-options', ...revs, '--'],
@@ -333,6 +335,7 @@ async function readTree(wc: string, tree: string): Promise<TreeEntry[]> {
 
 /** Für volle IDs je Arbeitskopie gemerkt: Die Abstammung zweier Commits ändert sich nie. */
 export async function isAncestor(wc: string, a: string, b: string): Promise<boolean> {
+  if (a === b && isKnownCommit(wc, a)) return true;
   const key = OID.test(a) && OID.test(b) ? `ancestor\0${wc}\0${a}\0${b}` : undefined;
   return memo(key, () => readIsAncestor(wc, a, b));
 }
@@ -369,12 +372,27 @@ async function readRoots(wc: string, rev: string): Promise<string[]> {
   return stdout.split('\n').filter((l) => l !== '');
 }
 
+const commitKey = (wc: string, sha: string) => `commit\0${wc}\0${sha}`;
+
+/**
+ * Merkt `sha` als Commit in `wc`, etwa den Commit, auf den HEAD zeigt: git lässt für HEAD und
+ * Branches nur Commits zu. Ein späteres `resolveCommit` oder `isAncestor(sha, sha)` fragt git nicht.
+ */
+export function knownCommit(wc: string, sha: string): void {
+  if (OID.test(sha)) remember(commitKey(wc, sha), sha);
+}
+
+const isKnownCommit = (wc: string, sha: string) => cached(commitKey(wc, sha)) !== undefined;
+
 /**
  * Volle Commit-ID von `rev`; keine Revision oder kein Commit → `not_found`. Eine volle ID, die als
- * Commit gefunden wurde, bleibt es in dieser Arbeitskopie.
+ * Commit gefunden wurde, bleibt es in dieser Arbeitskopie; das gilt auch für das Ergebnis einer Ref.
  */
 export async function resolveCommit(wc: string, rev: string): Promise<string> {
-  return memo(OID.test(rev) ? `commit\0${wc}\0${rev}` : undefined, () => readCommit(wc, rev));
+  if (OID.test(rev)) return memo(commitKey(wc, rev), () => readCommit(wc, rev));
+  const sha = await readCommit(wc, rev);
+  knownCommit(wc, sha);
+  return sha;
 }
 
 async function readCommit(wc: string, rev: string): Promise<string> {

@@ -970,7 +970,7 @@ export async function executeWrite(
     // Ein Quarantäne-Write bringt den Stand mit, gegen den er geprüft hat; jeder andere fragt
     // `verify` einmal. Nur solange ungültige Commits offen sind, weicht dieser Stand von HEAD ab.
     const quarantineSigners = resolved?.kind === 'manual' ? resolved.signers : undefined;
-    const basis = quarantineSigners === undefined ? await writeCommitBasis(wc) : undefined;
+    const basis = quarantineSigners === undefined ? await writeCommitBasis(wc, head) : undefined;
     const frozen =
       basis?.frozen === undefined ? undefined : { ...basis.frozen, state: basis.state };
     const signers =

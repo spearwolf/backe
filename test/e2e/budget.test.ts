@@ -18,13 +18,13 @@ import { cli } from './cli.ts';
 const BUDGET = {
   list: 6,
   show: 6,
-  new: 26,
-  edit: 30,
-  mv: 33,
-  claim: 69,
-  syncPush: 36,
-  syncIdle: 26,
-  verify: 88,
+  new: 21,
+  edit: 28,
+  mv: 31,
+  claim: 64,
+  syncPush: 34,
+  syncIdle: 24,
+  verify: 87,
 };
 
 const ISSUES = 30;
