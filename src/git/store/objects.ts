@@ -2,10 +2,13 @@
  * Liest git-Objekte im eigenen Prozess (`backe.md §2.26`, Stufe 3): lose Objekte, Packs mit
  * `.idx` Version 2 samt Deltas und Alternates. Startet keine Prozesse. Ein Store darf lange
  * leben: Fehlt ein Objekt oder verschwindet ein Pack beim Lesen (Fetch, `gc`, `repack`), liest er
- * die Pack-Liste einmal neu und sucht erneut. Dateien öffnet er nur für die Dauer eines Zugriffs.
+ * die Pack-Liste einmal neu und sucht erneut. Dateien öffnet er nur für die Dauer eines Zugriffs,
+ * und zwar synchron: Ein Commit-Gang liest Objekt für Objekt, und jeder asynchrone Dateizugriff
+ * kostete dort ein Mehrfaches des Lesens selbst.
  */
 import { createHash } from 'node:crypto';
-import { type FileHandle, open, readdir, readFile } from 'node:fs/promises';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { BackeError } from '../../core/errors.ts';
@@ -141,15 +144,15 @@ export function createObjectStore(opts: {
   }
 
   async function readPacked(pack: Pack, offset: number): Promise<GitObject> {
-    let fh: FileHandle;
+    let fh: number;
     try {
-      fh = await open(pack.path);
+      fh = openSync(pack.path, 'r');
     } catch (error) {
       if (isMissing(error)) throw new Retry(`pack vanished: ${pack.path}`);
       throw error;
     }
     try {
-      pack.size ??= await verifyPack(fh, pack, n);
+      pack.size ??= verifyPack(fh, pack, n);
       const chain: { key: string; delta: Buffer }[] = [];
       let base: GitObject | undefined;
       for (let at = offset; base === undefined; ) {
@@ -157,7 +160,7 @@ export function createObjectStore(opts: {
         base = bases.get(key);
         if (base !== undefined) break;
         if (chain.length > MAX_CHAIN) bad('delta chain too long');
-        const entry = await readEntry(fh, pack, at, n);
+        const entry = readEntry(fh, pack, at, n);
         if (entry.base === undefined) {
           base = { type: entry.type, content: entry.data };
           if (chain.length > 0) remember(key, base);
@@ -178,7 +181,7 @@ export function createObjectStore(opts: {
       }
       return base;
     } finally {
-      await fh.close();
+      closeSync(fh);
     }
   }
 
@@ -317,13 +320,13 @@ async function loadPack(idxPath: string, format: ObjectFormat): Promise<Pack | u
 }
 
 /** Prüft Kopf und Prüfsumme des Packs gegen den Index; liefert die Dateigröße. */
-async function verifyPack(fh: FileHandle, pack: Pack, n: number): Promise<number> {
-  const { size } = await fh.stat();
+function verifyPack(fh: number, pack: Pack, n: number): number {
+  const { size } = fstatSync(fh);
   const head = Buffer.alloc(12);
   const tail = Buffer.alloc(n);
   if (size >= 12 + n) {
-    await fh.read(head, 0, 12, 0);
-    await fh.read(tail, 0, n, size - n);
+    readSync(fh, head, 0, 12, 0);
+    readSync(fh, tail, 0, n, size - n);
   }
   const version = head.readUInt32BE(4);
   if (
@@ -359,10 +362,10 @@ type Entry =
   | { type: ObjectType; data: Buffer; base?: undefined }
   | { type?: undefined; data: Buffer; base: number | string };
 
-async function readEntry(fh: FileHandle, pack: Pack, offset: number, n: number): Promise<Entry> {
+function readEntry(fh: number, pack: Pack, offset: number, n: number): Entry {
   const next = pack.ends.get(offset) ?? bad(`no object at offset ${offset}`);
   const buf = Buffer.allocUnsafe(Math.min(next, (pack.size as number) - n) - offset);
-  const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
+  const bytesRead = readSync(fh, buf, 0, buf.length, offset);
   if (bytesRead !== buf.length) bad('pack truncated');
   let i = 0;
   const byte = () => buf[i++] ?? bad('entry header truncated');
