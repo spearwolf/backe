@@ -1,6 +1,7 @@
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
+import { viaCli } from '../../test/helpers/git.ts';
 import { git } from './exec.ts';
 import { clearLocalState, readLocalState, stateDir, writeLocalState } from './local-state.ts';
 
@@ -27,6 +28,17 @@ describe('local state', () => {
     expect(dir.endsWith('/backe')).toBe(true);
     await writeLocalState(linked, 'anchor', 'abc');
     expect(await readFile(join(dir, 'anchor'), 'utf8')).toBe('abc\n');
+  });
+
+  test('an unservable repo gets the same state dirs from git', async () => {
+    const wc = await repo();
+    await git([...IDENT, 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: wc });
+    const linked = join(await realpath(await tempDir()), 'linked');
+    await git(['worktree', 'add', '-q', '-b', 'other', linked], { cwd: wc });
+    await viaCli(wc, async () => {
+      expect(await stateDir(wc)).toBe(join(wc, '.git', 'backe'));
+      expect(await stateDir(linked)).toBe(join(wc, '.git', 'worktrees', 'linked', 'backe'));
+    });
   });
 
   test('a worktree replaced by a plain repo at the same path gets the new state dir', async () => {
