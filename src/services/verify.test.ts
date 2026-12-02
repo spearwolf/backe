@@ -274,7 +274,9 @@ describe('signatures in a range', () => {
     const r = await verifyRange(b.root);
 
     expect(r).toMatchObject({ checked: 8, invalid: [] });
-    const signatureCalls = calls.slice(before).filter(([args]) => args.includes('--stdin'));
+    const signatureCalls = calls
+      .slice(before)
+      .filter(([args]) => args.includes('log') && args.includes('--stdin'));
     // Anker samt erstem Commit gegen T0, dann je ein Aufruf für T1 und T2.
     expect(signatureCalls).toHaveLength(3);
     const trees = await Promise.all(

@@ -20,11 +20,11 @@ const BUDGET = {
   show: 6,
   new: 21,
   edit: 28,
-  mv: 31,
-  claim: 61,
-  syncPush: 32,
+  mv: 28,
+  claim: 55,
+  syncPush: 31,
   syncIdle: 23,
-  verify: 87,
+  verify: 16,
 };
 
 const ISSUES = 30;

@@ -255,8 +255,52 @@ export async function treeChanges(
   sha: string,
 ): Promise<RawChange[]> {
   const pinned = OID.test(sha) && (parent === undefined || OID.test(parent));
-  const key = pinned ? `diff\0${parent ?? ''}\0${sha}` : undefined;
+  const key = pinned ? diffKey(parent, sha) : undefined;
   return [...(await memo(key, () => readTreeChanges(wc, parent, sha)))];
+}
+
+const diffKey = (parent: string | undefined, sha: string) => `diff\0${parent ?? ''}\0${sha}`;
+
+/** Ein Eintrag von `diff-tree --raw -z`: `:<alt> <neu> <alt-id> <neu-id> <status>` und der Pfad. */
+function rawChange(meta: string, path: string): RawChange {
+  const [oldMode = '', newMode = '', , , status = ''] = meta.slice(1).split(' ');
+  return { path, status: status as RawChange['status'], oldMode, newMode };
+}
+
+/**
+ * Legt die Änderungen vieler Paare aus vollen IDs mit einem `diff-tree --stdin` in den Cache, damit
+ * `treeChanges` sie danach ohne Prozess liefert. Je Commit zählt nur sein erstes Paar, denn die
+ * Ausgabe nennt nur den Commit; ein Paar ohne Änderungen nennt git gar nicht, es ist leer.
+ */
+export async function prefetchTreeChanges(
+  wc: string,
+  pairs: readonly { parent: string; sha: string }[],
+): Promise<void> {
+  const ask = new Map<string, string>();
+  for (const { parent, sha } of pairs) {
+    if (ask.has(sha) || !OID.test(parent) || !OID.test(sha)) continue;
+    if (cached(diffKey(parent, sha)) === undefined) ask.set(sha, parent);
+  }
+  if (ask.size === 0) return;
+  const { stdout } = await git(['diff-tree', '-r', '-z', '--no-renames', '--raw', '--stdin'], {
+    cwd: wc,
+    env: ENV,
+    input: [...ask].map(([sha, parent]) => `${sha} ${parent}\n`).join(''),
+  });
+  const bySha = new Map<string, RawChange[]>();
+  let current: RawChange[] = [];
+  const fields = stdout.split('\0');
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i] as string;
+    if (field.startsWith(':')) {
+      i++;
+      current.push(rawChange(field, fields[i] as string));
+    } else if (field !== '') {
+      current = [];
+      bySha.set(field.trim(), current);
+    }
+  }
+  for (const [sha, parent] of ask) remember(diffKey(parent, sha), bySha.get(sha) ?? []);
 }
 
 async function readTreeChanges(
@@ -273,13 +317,7 @@ async function readTreeChanges(
   const fields = stdout.split('\0');
   const changes: RawChange[] = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [oldMode = '', newMode = '', , , status = ''] = (fields[i] as string).slice(1).split(' ');
-    changes.push({
-      path: fields[i + 1] as string,
-      status: status as RawChange['status'],
-      oldMode,
-      newMode,
-    });
+    changes.push(rawChange(fields[i] as string, fields[i + 1] as string));
   }
   return changes;
 }

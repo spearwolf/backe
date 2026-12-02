@@ -1,4 +1,4 @@
-import { realpath, writeFile } from 'node:fs/promises';
+import { realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -6,11 +6,14 @@ import { rawCommit, testKey } from '../../test/helpers/git.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import { git } from './exec.ts';
 import {
+  clearGitCache,
   isAncestor,
+  knownCommit,
   listCommits,
   listTree,
   objectInfo,
   parseCatFile,
+  prefetchTreeChanges,
   readBlobs,
   removedHandles,
   resolveCommit,
@@ -170,6 +173,49 @@ test('readBlobs returns raw bytes per spec and null for missing or non-blob obje
   expect(blobs.get('HEAD:dir')).toBeNull();
   expect(blobs.get(blob)).toEqual(bytes);
   expect(await readBlobs(wc, [])).toEqual(new Map());
+});
+
+test('prefetchTreeChanges caches for many pairs what treeChanges reads, empty diffs included', async () => {
+  const a = await repo();
+  const one = await rawCommit(a, { files: { x: '1', 'a b': 'y', 'users/ann.md': 'a\n' } });
+  const two = await rawCommit(a, { files: { x: '2', 'a b': null, ':odd': 'z' } });
+  const same = await rawCommit(a, { files: {} });
+  const three = await rawCommit(a, { files: { 'users/ann.md': { executable: 'a\n' } } });
+  const pairs = [
+    { parent: one, sha: two },
+    { parent: two, sha: same },
+    { parent: same, sha: three },
+  ];
+  const expected = [];
+  for (const { parent, sha } of pairs) expected.push(await treeChanges(a, parent, sha));
+  expect(expected[1]).toEqual([]);
+  clearGitCache();
+
+  await prefetchTreeChanges(a, [...pairs, { parent: 'HEAD', sha: three }]);
+  // Ein leeres Repo kennt keinen der Commits: Was jetzt kommt, kommt aus dem Cache.
+  const empty = await repo();
+  const cachedChanges = [];
+  for (const { parent, sha } of pairs) cachedChanges.push(await treeChanges(empty, parent, sha));
+  expect(cachedChanges).toEqual(expected);
+  await prefetchTreeChanges(empty, pairs);
+});
+
+test('a known commit answers resolveCommit, isAncestor with itself and an empty range without git', async () => {
+  const wc = await repo();
+  const head = await rawCommit(wc, { files: { x: '1' } });
+  const other = await repo();
+  knownCommit(other, head);
+  knownCommit(other, 'HEAD');
+  await rm(join(other, '.git'), { recursive: true });
+
+  expect(await resolveCommit(other, head)).toBe(head);
+  expect(await isAncestor(other, head, head)).toBe(true);
+  expect(await listCommits(other, { from: head, to: head })).toEqual([]);
+  // Ohne Wissen fragt es git, und das scheitert hier.
+  expect(await resolveCommit(other, 'HEAD').catch(() => 'git')).toBe('git');
+  expect(await resolveCommit(wc, 'HEAD')).toBe(head);
+  await rm(join(wc, '.git'), { recursive: true });
+  expect(await resolveCommit(wc, head)).toBe(head);
 });
 
 test('objects under an id come from the process-wide cache, HEAD and misses never do', async () => {

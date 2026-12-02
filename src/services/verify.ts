@@ -20,6 +20,7 @@ import {
   isAncestor,
   listCommits,
   objectInfo,
+  prefetchTreeChanges,
   type RawChange,
   readBlobs,
   removedHandles,
@@ -172,6 +173,29 @@ export async function treeChangesWithContent(
   const text = (blobs: Map<string, Buffer | null>, path: string) =>
     blobs.get(path)?.toString('utf8') ?? null;
   return raw.map((c) => ({ ...c, before: text(was, c.path), after: text(now, c.path) }));
+}
+
+/** So viele Commits holt `prefetchChanges` auf einmal; begrenzt Ausgabe und Cache je Aufruf. */
+const PREFETCH_COMMITS = 200;
+
+/**
+ * Was `changesOf` für `commits` liest — Diffs und Inhalte davor/danach —, vorab mit je einem
+ * Aufruf statt je Commit. Was der Cache dann doch nicht hält, liest `changesOf` selbst nach.
+ */
+async function prefetchChanges(wc: string, commits: readonly CommitInfo[]): Promise<void> {
+  const pairs = commits
+    .filter((c) => c.parents.length === 1)
+    .map((c) => ({ parent: c.parents[0] as string, sha: c.sha }));
+  await prefetchTreeChanges(wc, pairs);
+  const specs: string[] = [];
+  for (const { parent, sha } of pairs) {
+    for (const c of await treeChanges(wc, parent, sha)) {
+      if (!policyRelevant(c.path)) continue;
+      if (REGULAR_FILE.test(c.oldMode)) specs.push(`${parent}:${c.path}`);
+      if (REGULAR_FILE.test(c.newMode)) specs.push(`${sha}:${c.path}`);
+    }
+  }
+  await readBlobs(wc, specs);
 }
 
 async function changesOf(wc: string, parent: string, sha: string): Promise<TreeChange[]> {
@@ -394,7 +418,9 @@ async function walk(wc: string, opts: VerifyOptions, descent = true): Promise<Wa
   let frozenAt: string | undefined;
   let open: string[] = [];
   const checked: Checked[] = [];
-  for (const commit of commits) {
+  for (const [i, commit] of commits.entries()) {
+    if (i % PREFETCH_COMMITS === 0)
+      await prefetchChanges(wc, commits.slice(i, i + PREFETCH_COMMITS));
     const basis = frozenAt ?? ownBasis(commit);
     const before = stateOf(basis);
     const sig = await sigs.of(commit, before);
