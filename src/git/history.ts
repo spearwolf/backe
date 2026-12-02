@@ -5,6 +5,8 @@
 import { BackeError } from '../core/errors.ts';
 import { git, gitBytes } from './exec.ts';
 import { m } from './history.messages.ts';
+import { openRepo } from './store/profile.ts';
+import { isValidName, resolveRef } from './store/refs.ts';
 
 const USER_FILE = /^users\/([^/]+)\.md$/;
 const OBJECT_HEADER = /^([0-9a-f]+) ([a-z]+) (\d+)$/;
@@ -428,6 +430,25 @@ const isKnownCommit = (wc: string, sha: string) => cached(commitKey(wc, sha)) !=
  */
 export async function resolveCommit(wc: string, rev: string): Promise<string> {
   if (OID.test(rev)) return memo(commitKey(wc, rev), () => readCommit(wc, rev));
+  // Volle Ref-Namen und HEAD liest der Store (backe.md §2.26); Kurznamen, `^`, `~`, `:` und
+  // Kurz-SHAs löst weiter git auf, sein DWIM wird nicht nachgebaut.
+  const full = rev === 'HEAD' || (rev.startsWith('refs/') && isValidName(rev));
+  const profile = full ? openRepo(wc) : undefined;
+  if (profile !== undefined) {
+    const oid = resolveRef(profile, rev);
+    if (oid === undefined) throw new BackeError('not_found', m.revisionNotFound(rev));
+    // HEAD und Branches lässt git nur auf Commits zeigen; jede andere Ref kann ein Tag oder ein
+    // Baum sein und wird über ihre ID geprüft und geschält.
+    if (rev !== 'HEAD' && !rev.startsWith('refs/heads/')) {
+      return resolveCommit(wc, oid).catch((error: unknown) => {
+        if (error instanceof BackeError && error.code === 'not_found')
+          throw new BackeError('not_found', m.revisionNotFound(rev));
+        throw error;
+      });
+    }
+    knownCommit(wc, oid);
+    return oid;
+  }
   const sha = await readCommit(wc, rev);
   knownCommit(wc, sha);
   return sha;

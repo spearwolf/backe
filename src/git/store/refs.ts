@@ -20,7 +20,7 @@ const MAX_DEPTH = 5;
 const PER_WORKTREE = /^refs\/(?:bisect|worktree|rewritten)\//;
 
 /** Name nach `git check-ref-format`: Root-Ref (`HEAD`, `ORIG_HEAD`) oder unter `refs/`. */
-function isValidName(name: string): boolean {
+export function isValidName(name: string): boolean {
   if (/^[A-Z][A-Z_-]*$/.test(name)) return true;
   return (
     name.startsWith('refs/') &&
