@@ -156,7 +156,11 @@ export async function descentBase(trusted: string): Promise<string | undefined> 
   return (tracking && (await mergeBase(trusted, verified, tracking))) ?? verified;
 }
 
-/** `HEAD` von `wc` enthält `sha`; fehlt das Objekt in `wc`, ist es kein Vorfahre. */
+/**
+ * `HEAD` von `wc` enthält `sha`; fehlt das Objekt in `wc`, ist es kein Vorfahre. HEAD zählt als
+ * ID: Dann geht der Store von HEAD aus, und ein Commit, den der prozessweite Objekt-Cache aus einer
+ * anderen Arbeitskopie kennt, ist eben nicht erreichbar — git fände ihn in `wc` gar nicht.
+ */
 export async function descendsFrom(wc: string, sha: string): Promise<boolean> {
   try {
     await resolveCommit(wc, sha);
@@ -164,7 +168,7 @@ export async function descendsFrom(wc: string, sha: string): Promise<boolean> {
     if (error instanceof BackeError && error.code === 'not_found') return false;
     throw error;
   }
-  return isAncestor(wc, sha, 'HEAD');
+  return isAncestor(wc, sha, await resolveCommit(wc, 'HEAD'));
 }
 
 /** Klont per git; scheitert git selbst (Netz, Auth, fehlende Quelle), ist das ein `sync`-Fehler. */
