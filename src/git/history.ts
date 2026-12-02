@@ -183,7 +183,7 @@ const stores = new Map<string, ObjectStore>();
  * Der Store für `wc`, wenn er das Repo bedienen darf (`openRepo`), sonst `undefined` und die CLI.
  * Gelesenes läuft durch denselben Cache wie die Ausgabe von `cat-file`.
  */
-function storeOf(wc: string): graph.Repo | undefined {
+export function storeOf(wc: string): graph.Repo | undefined {
   const profile = openRepo(wc);
   if (profile === undefined) return undefined;
   const key = `${profile.objectFormat}\0${profile.objectsDir}`;
