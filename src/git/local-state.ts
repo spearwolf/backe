@@ -10,9 +10,17 @@ import { openRepo } from './store/profile.ts';
  * ungültigen Commit aufgezeichnet hat (oder der Init-Commit); anders als `verified`, das ein Clone
  * mit seiner Abstammungsbasis vorbelegt, ist der Stand dort nie eingefroren. `warned` nennt,
  * durch Leerzeichen getrennt, die ungültigen eingehenden Commits, deren Warnung der Sync im Modus
- * `warn` schon gemeldet hat — nur die, die der letzte Bericht noch als ungültig trug.
+ * `warn` schon gemeldet hat — nur die, die der letzte Bericht noch als ungültig trug. `roots` hält
+ * Checkpoints der Wurzelsuche (`rootCommits` in `history.ts`) als JSON.
  */
-export type LocalStateName = 'anchor' | 'verified' | 'clean' | 'identity' | 'upstream' | 'warned';
+export type LocalStateName =
+  | 'anchor'
+  | 'verified'
+  | 'clean'
+  | 'identity'
+  | 'upstream'
+  | 'warned'
+  | 'roots';
 
 /**
  * Kennung von `<wc>/.git`, an der ein Cache-Eintrag hängt: dasselbe Verzeichnis liefert immer

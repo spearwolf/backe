@@ -25,6 +25,7 @@ import {
   rootCommits,
   treeChanges,
 } from '../history.ts';
+import { writeLocalState } from '../local-state.ts';
 import type { ObjectFormat } from './objects.ts';
 import { openRepo } from './profile.ts';
 
@@ -272,4 +273,35 @@ describe('the store reports what the CLI reports as an error', () => {
     expect(await spawns(() => isAncestor(cli, ids[0], ids[1]))).toHaveLength(1);
     expect(await spawns(() => isAncestor(store, ids[0], ids[1]))).toHaveLength(0);
   });
+});
+
+test('root checkpoints across fresh processes agree with rev-list --max-parents=0', async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      // Commit 1 ist immer eine zweite Wurzel; spätere Merges führen beide oft zusammen.
+      nodes(true).map((h) => h.map((node, i) => (i === 1 ? { ...node, parents: [] } : node))),
+      fc.array(fc.nat(), { minLength: 1, maxLength: 6 }),
+      fc.constantFrom('keep', 'garbage', 'gone'),
+      async (history, picks, damage) => {
+        const wc = await importRepo(history, 'sha1', 'files', 'loose');
+        const ids = (await oids(wc, history.length)).slice(0, -1);
+        // Aufsteigend: Spätere Gänge treffen auf Checkpoints der früheren; zuletzt die Spitze.
+        const revs = [...picks.map((p) => p % ids.length).sort((a, b) => a - b), ids.length - 1];
+        for (const [n, index] of revs.entries()) {
+          const rev = ids[index] as string;
+          // Ein frischer Prozess kennt nur die Checkpoints auf der Platte.
+          clearGitCache();
+          if (n === 1 && damage === 'garbage') await writeLocalState(wc, 'roots', '{"commit":');
+          if (n === 1 && damage === 'gone') {
+            const commit = 'f'.repeat(40);
+            await writeLocalState(wc, 'roots', JSON.stringify([{ commit, roots: [commit] }]));
+          }
+          const cli = await git(['rev-list', '--max-parents=0', rev], { cwd: wc });
+          const expected = cli.stdout.split('\n').filter(Boolean).sort();
+          expect((await rootCommits(wc, rev)).sort()).toEqual(expected);
+        }
+      },
+    ),
+    { numRuns: 30 },
+  );
 });

@@ -7,6 +7,7 @@
 import { BackeError } from '../core/errors.ts';
 import { git, gitBytes } from './exec.ts';
 import { m } from './history.messages.ts';
+import { readLocalState, writeLocalState } from './local-state.ts';
 import * as graph from './store/graph.ts';
 import { createObjectStore, type ObjectStore, type ObjectType } from './store/objects.ts';
 import { openRepo } from './store/profile.ts';
@@ -531,25 +532,74 @@ export async function countCommits(
 
 const rootsKey = (rev: string) => `roots\0${rev}`;
 
+/** So viele Checkpoints hält `roots`: ein Gang vom Remote-Stand und einer vom lokalen treffen beide. */
+const CHECKPOINTS = 4;
+
+type Checkpoint = { commit: string; roots: string[] };
+
 /**
  * Wurzel-Commits der Historie von `rev`. Im Store endet der Gang an Commits, deren Wurzeln schon
- * gemerkt sind; die Reihenfolge mehrerer Wurzeln ist dort die des Gangs, nicht die der CLI.
+ * bekannt sind: aus diesem Prozess oder aus den Checkpoints in `<gitDir>/backe/roots`. Commits
+ * sind unveränderlich, also sind die Wurzeln von `rev` die, die der Gang bis zu einem Checkpoint
+ * findet, plus dessen Wurzeln; so geht nicht jeder frische Prozess die ganze Historie ab. Die
+ * Reihenfolge mehrerer Wurzeln ist dort die des Gangs, nicht die der CLI.
  */
 export async function rootCommits(wc: string, rev: string): Promise<string[]> {
   return [...(await memo(OID.test(rev) ? rootsKey(rev) : undefined, () => readRoots(wc, rev)))];
 }
 
+/**
+ * Die Checkpoints aus `roots`, neueste zuerst; eine ungültige Datei zählt als leer, ein
+ * Checkpoint, dessen Commit es nicht (mehr) gibt, fällt weg.
+ */
+async function readCheckpoints(wc: string, repo: graph.Repo): Promise<Checkpoint[]> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse((await readLocalState(wc, 'roots')) ?? '[]');
+  } catch {
+    return [];
+  }
+  const oid = FULL_OID[repo.format];
+  const valid = (c: Checkpoint) =>
+    typeof c === 'object' &&
+    c !== null &&
+    typeof c.commit === 'string' &&
+    oid.test(c.commit) &&
+    Array.isArray(c.roots) &&
+    c.roots.length > 0 &&
+    c.roots.every((r) => typeof r === 'string' && oid.test(r));
+  if (!Array.isArray(parsed) || !parsed.every(valid)) return [];
+  const out: Checkpoint[] = [];
+  for (const c of parsed as Checkpoint[]) {
+    if ((await repo.read(c.commit))?.type === 'commit') out.push(c);
+  }
+  return out;
+}
+
 async function readRoots(wc: string, rev: string): Promise<string[]> {
   const repo = storeFor(wc, rev);
   if (repo !== undefined) {
+    const checkpoints = await readCheckpoints(wc, repo);
     const roots = new Set<string>();
     const known = (oid: string) => {
-      const found = cached<string[]>(rootsKey(oid));
+      const found =
+        cached<string[]>(rootsKey(oid)) ?? checkpoints.find((c) => c.commit === oid)?.roots;
       for (const root of found ?? []) roots.add(root);
       return found !== undefined;
     };
-    for (const [oid, parents] of await graph.ancestors(repo, rev, known)) {
+    const walked = await graph.ancestors(repo, rev, known);
+    for (const [oid, parents] of walked) {
       if (parents.length === 0) roots.add(oid);
+    }
+    if (walked.size > 0) {
+      const next = [
+        { commit: rev, roots: [...roots] },
+        ...checkpoints.filter((c) => c.commit !== rev),
+      ];
+      // Nur eine Abkürzung: Wer das Zustandsverzeichnis nicht schreiben darf, geht eben wieder ganz.
+      await writeLocalState(wc, 'roots', JSON.stringify(next.slice(0, CHECKPOINTS))).catch(
+        () => undefined,
+      );
     }
     return [...roots];
   }
