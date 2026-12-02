@@ -22,9 +22,10 @@ import {
   treeChanges,
 } from './history.ts';
 
-async function repo(): Promise<string> {
+/** Mit `reftable` ein Repo ohne Profil: alles läuft über die CLI (backe.md §2.26). */
+async function repo(refFormat: 'files' | 'reftable' = 'files'): Promise<string> {
   const wc = await realpath(await tempDir());
-  await git(['init', '-q', '-b', 'main'], { cwd: wc });
+  await git(['init', '-q', '-b', 'main', `--ref-format=${refFormat}`], { cwd: wc });
   return wc;
 }
 
@@ -176,7 +177,8 @@ test('readBlobs returns raw bytes per spec and null for missing or non-blob obje
 });
 
 test('prefetchTreeChanges caches for many pairs what treeChanges reads, empty diffs included', async () => {
-  const a = await repo();
+  // Mit Store gibt es nichts vorab zu holen; der Prefetch gilt der CLI.
+  const a = await repo('reftable');
   const one = await rawCommit(a, { files: { x: '1', 'a b': 'y', 'users/ann.md': 'a\n' } });
   const two = await rawCommit(a, { files: { x: '2', 'a b': null, ':odd': 'z' } });
   const same = await rawCommit(a, { files: {} });

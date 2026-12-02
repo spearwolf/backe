@@ -1,10 +1,14 @@
 /**
- * Lesende Primitive über die Historie für `verify` (backe.md §2.13). Revisionen stehen hinter
- * `--end-of-options`, Objekte werden NUL-getrennt über `cat-file -Z` gelesen.
+ * Lesende Primitive über die Historie für `verify` (backe.md §2.13). Für ein Repo mit bekanntem
+ * Profil und volle Objekt-IDs antwortet der Store im eigenen Prozess (backe.md §2.26), sonst die
+ * CLI: Revisionen stehen dort hinter `--end-of-options`, Objekte kommen NUL-getrennt über
+ * `cat-file -Z`. Beide Wege liefern dasselbe.
  */
 import { BackeError } from '../core/errors.ts';
 import { git, gitBytes } from './exec.ts';
 import { m } from './history.messages.ts';
+import * as graph from './store/graph.ts';
+import { createObjectStore, type ObjectStore, type ObjectType } from './store/objects.ts';
 import { openRepo } from './store/profile.ts';
 import { isValidName, resolveRef } from './store/refs.ts';
 
@@ -33,8 +37,17 @@ export type RawChange = {
 };
 export type TreeEntry = { mode: string; type: string; oid: string; name: string };
 
-/** Handles, deren `users/<handle>.md` in der Historie bis `rev` irgendwann gelöscht wurde. */
+/**
+ * Handles, deren `users/<handle>.md` in der Historie bis `rev` irgendwann gelöscht wurde; für eine
+ * volle ID gemerkt. Bleibt bei der CLI: ein Diff je Commit der ganzen Historie, das schafft
+ * `git log` schneller als der Store.
+ */
 export async function removedHandles(wc: string, rev: string): Promise<Set<string>> {
+  const key = OID.test(rev) ? `removed\0${rev}` : undefined;
+  return new Set(await memo(key, () => readRemovedHandles(wc, rev)));
+}
+
+async function readRemovedHandles(wc: string, rev: string): Promise<string[]> {
   const { stdout } = await git(
     [
       ...LOG,
@@ -54,7 +67,7 @@ export async function removedHandles(wc: string, rev: string): Promise<Set<strin
     const handle = USER_FILE.exec(entry.trim())?.[1];
     if (handle !== undefined) handles.add(handle);
   }
-  return handles;
+  return [...handles];
 }
 
 type CatObject = { oid: string; type: string; content: Buffer | undefined };
@@ -163,6 +176,44 @@ function rememberObject(spec: string, found: CatObject): void {
   remember(objectKey(spec), obj, ENTRY_BYTES + (obj.content?.length ?? 0));
 }
 
+/** Ein Objekt-Store je Objektverzeichnis, prozessweit; er liest Packs nach Fehlgriffen neu ein. */
+const stores = new Map<string, ObjectStore>();
+
+/**
+ * Der Store für `wc`, wenn er das Repo bedienen darf (`openRepo`), sonst `undefined` und die CLI.
+ * Gelesenes läuft durch denselben Cache wie die Ausgabe von `cat-file`.
+ */
+function storeOf(wc: string): graph.Repo | undefined {
+  const profile = openRepo(wc);
+  if (profile === undefined) return undefined;
+  const key = `${profile.objectFormat}\0${profile.objectsDir}`;
+  const store = stores.get(key) ?? createObjectStore(profile);
+  stores.set(key, store);
+  return {
+    format: profile.objectFormat,
+    async read(oid) {
+      const hit = recall(oid, true);
+      if (hit !== undefined)
+        return { type: hit.type as ObjectType, content: hit.content as Buffer };
+      const obj = await store.read(oid);
+      if (obj !== undefined) rememberObject(oid, { oid, ...obj });
+      return obj;
+    },
+  };
+}
+
+const FULL_OID = { sha1: /^[0-9a-f]{40}$/, sha256: /^[0-9a-f]{64}$/ } as const;
+/** `<id>` oder `<id>:<pfad>` ohne leere Segmente und ohne `./`, `../` am Anfang (relativ zu cwd). */
+const STORE_SPEC = /^([0-9a-f]+)(?::(?!\.\.?(?:\/|$))(?:[^/]+(?:\/[^/]+)*)?)?$/;
+
+/** Der Store, wenn er `wc` bedient und alle `revs` volle IDs seines Formats sind. */
+function storeFor(wc: string, ...revs: (string | undefined)[]): graph.Repo | undefined {
+  const repo = storeOf(wc);
+  return repo && revs.every((r) => r === undefined || FULL_OID[repo.format].test(r))
+    ? repo
+    : undefined;
+}
+
 /** `cat-file --batch[-check] -Z` über `specs`; was unter einer Objekt-ID steht, aus dem Cache. */
 async function catFile(
   wc: string,
@@ -171,10 +222,19 @@ async function catFile(
 ): Promise<Map<string, CatObject>> {
   const found = new Map<string, CatObject>();
   const ask: string[] = [];
+  const repo = storeOf(wc);
   for (const spec of new Set(specs)) {
     const hit = PINNED.test(spec) ? recall(spec, withContent) : undefined;
-    if (hit === undefined) ask.push(spec);
-    else found.set(spec, hit);
+    const id = STORE_SPEC.exec(spec)?.[1];
+    if (hit !== undefined) found.set(spec, hit);
+    else if (repo === undefined || id === undefined || !FULL_OID[repo.format].test(id)) {
+      ask.push(spec);
+    } else {
+      const obj = await graph.lookup(repo, spec);
+      if (obj === undefined) continue;
+      found.set(spec, obj);
+      rememberObject(spec, obj);
+    }
   }
   if (ask.length === 0) return found;
   const { stdout } = await gitBytes(['cat-file', withContent ? '--batch' : '--batch-check', '-Z'], {
@@ -200,12 +260,25 @@ export async function listCommits(
 ): Promise<CommitInfo[]> {
   // `X ^X` ist leer; nur für einen bekannten Commit, sonst meldet git den Fehler.
   if (range.from === range.to && isKnownCommit(wc, range.to)) return [];
-  const revs = range.from === undefined ? [range.to] : [range.to, `^${range.from}`];
-  const { stdout } = await git(
-    ['rev-list', '--topo-order', '--reverse', '--parents', '--end-of-options', ...revs, '--'],
-    { cwd: wc, env: ENV },
-  );
-  const lines = stdout.split('\n').filter((l) => l !== '');
+  const repo = storeFor(wc, range.from, range.to);
+  let lines: string[];
+  if (repo !== undefined) {
+    const commits =
+      range.from === undefined
+        ? await graph.ancestors(repo, range.to)
+        : (await graph.difference(repo, range.to, range.from)).a;
+    lines = graph
+      .topoOrder(range.to, commits)
+      .reverse()
+      .map((sha) => [sha, ...(commits.get(sha) ?? [])].join(' '));
+  } else {
+    const revs = range.from === undefined ? [range.to] : [range.to, `^${range.from}`];
+    const { stdout } = await git(
+      ['rev-list', '--topo-order', '--reverse', '--parents', '--end-of-options', ...revs, '--'],
+      { cwd: wc, env: ENV },
+    );
+    lines = stdout.split('\n').filter((l) => l !== '');
+  }
   const objects = await catFile(
     wc,
     lines.map((l) => l.split(' ')[0] as string),
@@ -258,7 +331,12 @@ export async function treeChanges(
 ): Promise<RawChange[]> {
   const pinned = OID.test(sha) && (parent === undefined || OID.test(parent));
   const key = pinned ? diffKey(parent, sha) : undefined;
-  return [...(await memo(key, () => readTreeChanges(wc, parent, sha)))];
+  const repo = storeFor(wc, parent, sha);
+  return [
+    ...(await memo(key, () =>
+      repo === undefined ? readTreeChanges(wc, parent, sha) : graph.treeChanges(repo, parent, sha),
+    )),
+  ];
 }
 
 const diffKey = (parent: string | undefined, sha: string) => `diff\0${parent ?? ''}\0${sha}`;
@@ -272,12 +350,14 @@ function rawChange(meta: string, path: string): RawChange {
 /**
  * Legt die Änderungen vieler Paare aus vollen IDs mit einem `diff-tree --stdin` in den Cache, damit
  * `treeChanges` sie danach ohne Prozess liefert. Je Commit zählt nur sein erstes Paar, denn die
- * Ausgabe nennt nur den Commit; ein Paar ohne Änderungen nennt git gar nicht, es ist leer.
+ * Ausgabe nennt nur den Commit; ein Paar ohne Änderungen nennt git gar nicht, es ist leer. Mit
+ * Store nichts: `treeChanges` rechnet dann ohnehin im Prozess.
  */
 export async function prefetchTreeChanges(
   wc: string,
   pairs: readonly { parent: string; sha: string }[],
 ): Promise<void> {
+  if (storeOf(wc) !== undefined) return;
   const ask = new Map<string, string>();
   for (const { parent, sha } of pairs) {
     if (ask.has(sha) || !OID.test(parent) || !OID.test(sha)) continue;
@@ -355,7 +435,30 @@ export async function objectInfo(
 /** Einträge eines Baums (nicht rekursiv). */
 export async function listTree(wc: string, tree: string): Promise<TreeEntry[]> {
   const key = OID.test(tree) ? `tree\0${tree}` : undefined;
-  return [...(await memo(key, () => readTree(wc, tree)))];
+  const repo = storeFor(wc, tree);
+  return [
+    ...(await memo(key, () =>
+      repo === undefined ? readTree(wc, tree) : graph.treeEntries(repo, tree),
+    )),
+  ];
+}
+
+/**
+ * Alle Einträge außer Bäumen unter `rev` (`ls-tree -r`), Pfade voll im Feld `name`; mit `dir` nur
+ * der Eintrag dort oder alles darunter.
+ */
+export async function listFiles(wc: string, rev: string, dir?: string): Promise<TreeEntry[]> {
+  const repo = storeFor(wc, rev);
+  if (repo !== undefined) return graph.treeFiles(repo, rev, dir);
+  const paths = dir === undefined ? [] : ['--', dir];
+  const { stdout } = await git(
+    ['ls-tree', '-r', '-z', '--full-tree', '--end-of-options', rev, ...paths],
+    {
+      cwd: wc,
+      env: { ...ENV, GIT_LITERAL_PATHSPECS: '1' },
+    },
+  );
+  return parseLsTree(stdout);
 }
 
 async function readTree(wc: string, tree: string): Promise<TreeEntry[]> {
@@ -363,6 +466,10 @@ async function readTree(wc: string, tree: string): Promise<TreeEntry[]> {
     cwd: wc,
     env: ENV,
   });
+  return parseLsTree(stdout);
+}
+
+function parseLsTree(stdout: string): TreeEntry[] {
   return stdout
     .split('\0')
     .filter((e) => e !== '')
@@ -381,6 +488,8 @@ export async function isAncestor(wc: string, a: string, b: string): Promise<bool
 }
 
 async function readIsAncestor(wc: string, a: string, b: string): Promise<boolean> {
+  const repo = storeFor(wc, a, b);
+  if (repo !== undefined) return (await graph.difference(repo, a, b)).a.size === 0;
   const { exitCode } = await git(['merge-base', '--is-ancestor', '--end-of-options', a, b], {
     cwd: wc,
     env: ENV,
@@ -399,12 +508,51 @@ export async function mergeBase(wc: string, a: string, b: string): Promise<strin
   return exitCode === 0 ? stdout.trim() : undefined;
 }
 
-/** Wurzel-Commits der Historie von `rev`. */
+/**
+ * Commits nur in `a` und nur in `b`, wie `rev-list --left-right --count a...b`; ohne `b` alle
+ * Commits von `a`.
+ */
+export async function countCommits(
+  wc: string,
+  a: string,
+  b: string | undefined,
+): Promise<[number, number]> {
+  const repo = storeFor(wc, a, b);
+  if (repo !== undefined) {
+    if (b === undefined) return [(await graph.ancestors(repo, a)).size, 0];
+    const only = await graph.difference(repo, a, b);
+    return [only.a.size, only.b.size];
+  }
+  const range = b === undefined ? [a] : ['--left-right', `${a}...${b}`];
+  const { stdout } = await git(['rev-list', '--count', ...range], { cwd: wc, env: ENV });
+  const [left = 0, right = 0] = stdout.trim().split('\t').map(Number);
+  return [left, right];
+}
+
+const rootsKey = (rev: string) => `roots\0${rev}`;
+
+/**
+ * Wurzel-Commits der Historie von `rev`. Im Store endet der Gang an Commits, deren Wurzeln schon
+ * gemerkt sind; die Reihenfolge mehrerer Wurzeln ist dort die des Gangs, nicht die der CLI.
+ */
 export async function rootCommits(wc: string, rev: string): Promise<string[]> {
-  return [...(await memo(OID.test(rev) ? `roots\0${rev}` : undefined, () => readRoots(wc, rev)))];
+  return [...(await memo(OID.test(rev) ? rootsKey(rev) : undefined, () => readRoots(wc, rev)))];
 }
 
 async function readRoots(wc: string, rev: string): Promise<string[]> {
+  const repo = storeFor(wc, rev);
+  if (repo !== undefined) {
+    const roots = new Set<string>();
+    const known = (oid: string) => {
+      const found = cached<string[]>(rootsKey(oid));
+      for (const root of found ?? []) roots.add(root);
+      return found !== undefined;
+    };
+    for (const [oid, parents] of await graph.ancestors(repo, rev, known)) {
+      if (parents.length === 0) roots.add(oid);
+    }
+    return [...roots];
+  }
   const { stdout } = await git(['rev-list', '--max-parents=0', '--end-of-options', rev, '--'], {
     cwd: wc,
     env: ENV,
