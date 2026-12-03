@@ -235,8 +235,8 @@ async function localPaths(
  * Darf `start` im Vordergrund enden? Erst wenn kein Auftrag mehr `active` oder `stuck` ist und kein
  * Run und kein Merge-Job mehr auf `running` steht: Nach `stop` enden laufende Phasen und Merge-Jobs
  * regulär (`backstube.md §2.3.1`), und das Ende der Schleife beendete sonst ihre Sessions. Ein Job
- * auf `pending` oder `gated` läuft nicht; der nächste `start` oder `run` nimmt ihn auf, und einen
- * hinter einem abgebrochenen Issue startet die Queue ohnehin nie.
+ * auf `pending` läuft nicht; der nächste `start` oder `run` nimmt ihn auf, und einen hinter einem
+ * abgebrochenen Issue startet die Queue ohnehin nie.
  */
 function foregroundDone(db: DatabaseSync): boolean {
   return (

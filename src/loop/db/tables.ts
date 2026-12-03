@@ -46,14 +46,13 @@ export type StepEventRow = {
 export type MergeJobStatus =
   | 'pending'
   | 'running'
-  | 'gated'
   | 'merged'
   | 'conflict'
   | 'verify_failed'
   | 'push_rejected';
 
 /** Merge-Jobs, die noch laufen oder laufen werden; die übrigen Status sind Endstände eines Versuchs. */
-export const OPEN_JOB: readonly MergeJobStatus[] = ['pending', 'running', 'gated'];
+export const OPEN_JOB: readonly MergeJobStatus[] = ['pending', 'running'];
 
 export type MergeJobRow = {
   id: number;

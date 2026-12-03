@@ -8,7 +8,7 @@ const SETTLED = ['done', 'cancelled', 'rejected'];
 /**
  * Die offenen Entscheidungen eines Arbeits-Issues nach `backstube.md §2.10.1`: Ziele seines
  * `blocked_by` mit `kind: decision`, dem Menschen zugewiesen und noch nicht `done`, `cancelled`
- * oder `rejected`; in der Reihenfolge von `blocked_by`. Das umfasst Rückfragen, Merge-Freigaben
+ * oder `rejected`; in der Reihenfolge von `blocked_by`. Das umfasst Rückfragen, Split-Freigaben
  * und Eskalationen. Ein Ziel, das `blockers` nicht kennt, zählt nicht.
  */
 export function openDecisions(issue: Issue, blockers: Map<string, Issue>, human: string): Issue[] {

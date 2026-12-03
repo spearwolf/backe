@@ -65,7 +65,6 @@ export const BACKSTUBE_PROPS = frozen({
     'default',
     'sprint',
   ]),
-  'backstube.merge': oneOf('manual: obtain an approval before the merge', ['auto', 'manual']),
   'backstube.pr': str('URL of the pull request, only with merge via github-pr'),
   'backstube.gate': oneOf('Overrides the plan gate for this issue', ['none', 'plan']),
   'backstube.skip': bool('Do not touch this issue'),

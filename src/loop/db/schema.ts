@@ -40,8 +40,8 @@ CREATE TABLE merge_jobs (
   repo          TEXT NOT NULL,
   target        TEXT NOT NULL,
   branch        TEXT NOT NULL,
-  status        TEXT NOT NULL DEFAULT 'pending', -- pending | running | gated | merged | conflict | verify_failed | push_rejected
-  step          TEXT,             -- bei running: base | apply | gate | verify | publish | finish (Schritte 1–6 in §2.6.3)
+  status        TEXT NOT NULL DEFAULT 'pending', -- pending | running | merged | conflict | verify_failed | push_rejected
+  step          TEXT,             -- bei running: base | apply | verify | publish | finish (Schritte 1–5 in §2.6.3)
   started_at    TEXT,             -- Beginn des laufenden Versuchs
   verify_started_at TEXT,
   base_sha      TEXT,

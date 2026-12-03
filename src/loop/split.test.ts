@@ -116,7 +116,6 @@ const issue = (over: Partial<Issue> = {}): Issue => ({
   props: {
     'backstube.choices': { execution: 'inline' },
     'backstube.target': 'default',
-    'backstube.merge': 'manual',
     'backstube.harness': 'fake',
     'backstube.dir': 'app',
     'backstube.proposal': 'docs/proposals/x.md',
@@ -143,7 +142,6 @@ describe('splitOps', () => {
       props: {
         'backstube.choices': { execution: 'inline' },
         'backstube.target': 'default',
-        'backstube.merge': 'manual',
         'backstube.harness': 'fake',
         'backstube.dir': 'app',
         'backstube.proposal': 'docs/proposals/x.md',

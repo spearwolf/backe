@@ -40,7 +40,7 @@ test('a minimal file yields the defaults', async () => {
     triage_targets: { relief_min: 0.3, veto_max: 0.1 },
     questions: { via: 'backlog', as: 'bs-ask' },
     human: 'spw',
-    gates: { plan: false, split: true, sprint: false, paths: [] },
+    gates: { plan: false, split: true, sprint: false },
     ports: { base: 41000, span: 100 },
     limits: {
       attempts: 2,
@@ -147,6 +147,13 @@ test('an unknown key is a validation error with its path', async () => {
   const nested = await failure('{ "human": "spw", "limits": { "tickk": 1 } }');
   expect(nested.message).toContain('limits');
   expect(nested.message).toContain('tickk');
+});
+
+test('gates.paths is an unknown key: no path gates before the merge (backstube.md §3.30)', async () => {
+  const error = await failure('{ "human": "spw", "gates": { "paths": ["**/migrations/**"] } }');
+  expect(error.code).toBe('validation');
+  expect(error.message).toContain('gates');
+  expect(error.message).toContain('paths');
 });
 
 test('a missing human is a validation error', async () => {

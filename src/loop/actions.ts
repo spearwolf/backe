@@ -111,15 +111,6 @@ export type Action = { rule: RuleId; expect?: Expect } & (
   | { kind: 'requeue_job'; job: number }
   /** Regel 3.3: Merge-Job im Hintergrund starten (`backstube.md §2.6.3`). */
   | { kind: 'start_job'; job: number; issue: string }
-  /**
-   * Regel 3.3: Frage »Mergen?« vor dem Start (`backstube.md §2.6.5`, Freigabe je Job); `paths` ist
-   * bei `backstube.merge: manual` leer.
-   */
-  | { kind: 'gate_job'; job: number; issue: string; paths: string[] }
-  /** Regel 3.3: freigegebener Job zurück auf `pending`; die Zuordnung `merge_gate:<job>` bleibt. */
-  | { kind: 'ungate_job'; job: number; issue: string }
-  /** Regel 3.3: Freigabe abgelehnt; Issue mit `reason` auf `on_hold`, Job zurück auf `pending`. */
-  | { kind: 'drop_job'; job: number; issue: string; reason: string }
   /** Regel 2.1: laufenden Job eines angehaltenen Issues vor dem Veröffentlichen abbrechen. */
   | { kind: 'abort_job'; job: number; issue: string }
   | {

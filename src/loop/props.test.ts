@@ -5,7 +5,6 @@ import { BACKSTUBE_PROPS } from './props.ts';
 const ENUMS: Record<string, string[]> = {
   'backstube.status': ['running', 'waiting', 'done', 'failed', 'stalled'],
   'backstube.target': ['default', 'sprint'],
-  'backstube.merge': ['auto', 'manual'],
   'backstube.gate': ['none', 'plan'],
   'backstube.route': ['answered', 'escalated', 'invalid'],
 };
@@ -33,7 +32,6 @@ const KEYS = [
   'round',
   'session',
   'target',
-  'merge',
   'pr',
   'gate',
   'skip',

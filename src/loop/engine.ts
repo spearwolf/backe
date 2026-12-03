@@ -135,14 +135,7 @@ const REAP_EVERY = 10;
 /** `started_at` eines nach Verlust der `state.db` rekonstruierten Runs: früher als jede Instanz. */
 const LOST_RUN_STARTED_AT = '1970-01-01T00:00:00.000Z';
 
-const AGAIN: readonly Action['kind'][] = [
-  'kill',
-  'close_run',
-  'book_crash',
-  'stall',
-  'resume',
-  'ungate_job',
-];
+const AGAIN: readonly Action['kind'][] = ['kill', 'close_run', 'book_crash', 'stall', 'resume'];
 
 /**
  * Kontexte der Rollen, je Rolle einmal aufgelöst; alle lesen und schreiben in derselben
@@ -262,11 +255,17 @@ async function reconstructRuns(deps: ReconstructDeps): Promise<void> {
 }
 
 /**
+ * Status, die beim Start zurück auf `pending` gehen: `running` (§2.9.4) und `gated`, den eine
+ * `state.db` aus der Zeit der Freigabe je Job noch tragen kann; ihn erzeugt nichts mehr (§3.30).
+ */
+const REQUEUED: readonly string[] = ['running', 'gated'];
+
+/**
  * Wiederaufnahme nach §2.9.4: Merge-Jobs auf `running` gehen auf `pending`; nach einer neuen
  * `state.db` folgt die Rekonstruktion der Runs. Runs auf `running` gleicht Regel 2.8 ab.
  */
 async function recover(deps: EngineDeps): Promise<void> {
-  for (const job of listMergeJobs(deps.db, { status: ['running'] })) {
+  for (const job of listMergeJobs(deps.db).filter((j) => REQUEUED.includes(j.status))) {
     const entry = {
       tick: deps.tick,
       action: 'requeue_job',

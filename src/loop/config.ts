@@ -132,9 +132,8 @@ export const LoopConfigSchema = z.strictObject({
       plan: z.boolean().default(false),
       split: z.boolean().default(true),
       sprint: z.boolean().default(false),
-      paths: z.array(z.string()).default([]),
     })
-    .default({ plan: false, split: true, sprint: false, paths: [] }),
+    .default({ plan: false, split: true, sprint: false }),
   worktrees: z.string().optional(),
   ports: z
     .strictObject({ base: positive.default(41000), span: positive.default(100) })

@@ -1,5 +1,5 @@
 /**
- * Verify im Merge-Worktree (`backstube.md §2.6.3` Schritt 4, §2.12): die Kommandos nacheinander per
+ * Verify im Merge-Worktree (`backstube.md §2.6.3` Schritt 3, §2.12): die Kommandos nacheinander per
  * `sh -c` in einer eigenen Prozessgruppe, ein hartes Timeout für den ganzen Lauf, das erste rote
  * Kommando beendet ihn.
  */

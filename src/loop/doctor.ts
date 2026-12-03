@@ -508,7 +508,7 @@ async function checkMergePush(r: MergeRepo, remote: string): Promise<DoctorCheck
 
 /**
  * Merge-Checks eines Repos mit `verify` und bekanntem Ziel (`backstube.md §2.6`): Merge-Worktree,
- * bei einem Repo ohne passenden Remote der Ausgecheckt-Test des Ziels (§2.6.3, Schritt 5), bei einem
+ * bei einem Repo ohne passenden Remote der Ausgecheckt-Test des Ziels (§2.6.3, Schritt 4), bei einem
  * mit Remote die Push-Rechte.
  */
 async function checkMerge(

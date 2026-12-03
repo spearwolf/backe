@@ -24,7 +24,6 @@ import {
   type OrderRow,
   type RunRow,
 } from './db/tables.ts';
-import { readMergeGates } from './merge/gates.ts';
 import { roles as loopRoles } from './rules/shared.ts';
 import type { Runtimes } from './runtime/types.ts';
 
@@ -59,11 +58,6 @@ export type LoopSnapshot = {
   denials: ReadonlyMap<string, readonly Denial[]>;
   /** IDs eskalierter Zeilen in `failures` aus `kv` `failure_escalated:<id>` (`backstube.md §2.7.4`). */
   escalatedFailures: Set<number>;
-  /**
-   * Job-ID → Entscheidung »Mergen?« aus `merge_gate:<job>` (`backstube.md §2.6.5`), gelesen aus
-   * der Arbeitskopie von `backstube`; fehlt die Entscheidung dort, fehlt der Eintrag.
-   */
-  gates: Map<number, Issue>;
   /**
    * Issue-ID → sortierte IDs der offenen Entscheidungen, die die letzte Meldung `question`
    * abgedeckt hat, aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12).
@@ -207,16 +201,6 @@ function askSeen(db: DatabaseSync): Map<string, string[]> {
   );
 }
 
-/** Job-ID → Entscheidung aus `kv` `merge_gate:<job>`, sofern die Entscheidung in `all` steht. */
-function mergeGates(db: DatabaseSync, all: Map<string, Issue>): Map<number, Issue> {
-  const gates = new Map<number, Issue>();
-  for (const [job, id] of readMergeGates(db)) {
-    const decision = all.get(id);
-    if (decision !== undefined) gates.set(job, decision);
-  }
-  return gates;
-}
-
 /**
  * Der Auftrag eines Issues, wie `orderOf` ihn im Snapshot eines Ticks findet: der älteste aktive
  * oder hängende, zu dessen Umfang es gehört. Für Prüfungen außerhalb des Ticks (`pickWorkflow`).
@@ -307,7 +291,6 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     activeJobs,
     failures: [...issues.keys()].flatMap((id) => listFailures(db, id)),
     escalatedFailures: escalatedFailures(db),
-    gates: mergeGates(db, all),
     askSeen: askSeen(db),
     stuckSeen: stuckSeen(db, orders),
     paused: readPaused(db),

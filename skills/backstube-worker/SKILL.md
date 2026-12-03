@@ -147,7 +147,7 @@ ask in the session's output.
      placeholders (`["$q1", "$q2"]`);
    - `issue.edit` with `props`: `backstube.status` from `running` to `waiting`; when you decided
      anything in advance in this session, `backstube.predecided` `from` the current value (`null` when
-     unset) `to` the old count (0 when unset) plus the number of entries. Do not set `backstube.merge`.
+     unset) `to` the old count (0 when unset) plus the number of entries.
    - Not `backstube.phase`: the phase stays the same, because it runs again after the answers.
 5. **Stop.** The Backstube ends the session and frees the slot. Do not finish the phase with the
    batch from 4.: this batch replaces it.

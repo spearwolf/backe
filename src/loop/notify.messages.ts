@@ -37,7 +37,7 @@ function hangingLines(hanging: readonly Hanging[], reason: (h: Hanging) => strin
     .join('\n');
 }
 
-const DECISION_KINDS: readonly Hanging['kind'][] = ['decision', 'merge_approval', 'escalated'];
+const DECISION_KINDS: readonly Hanging['kind'][] = ['decision', 'escalated'];
 
 function reasonDe(h: Hanging): string {
   const on = h.on.join(', ');
@@ -46,8 +46,6 @@ function reasonDe(h: Hanging): string {
       return 'angehalten';
     case 'decision':
       return `wartet auf die Entscheidung ${on}`;
-    case 'merge_approval':
-      return `wartet auf die Freigabe zum Mergen ${on}`;
     case 'escalated':
       return `wartet auf die Entscheidung ${on} der Backstube`;
     case 'skip':

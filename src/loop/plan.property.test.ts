@@ -2,7 +2,6 @@ import fc from 'fast-check';
 import {
   arbPlanCase,
   arbSplitCase,
-  decision,
   failure,
   held,
   mergeJob,
@@ -335,9 +334,9 @@ describe('mode repo property', () => {
 
 /**
  * Merge-Queues (`backstube.md §2.9.3` Punkt 3.3): Issues in Phase `merge` ohne Sessions, je eins
- * mit einem Job in einer von 2–3 Queues, `verify_concurrency` 1–3, Pause, `backstube.merge:
- * manual` und Entscheidungen unter `merge_gate:<job>`. Die Eingabe hält ein, was die Engine
- * garantiert: je Queue höchstens ein laufender Job, insgesamt höchstens `verify_concurrency`.
+ * mit einem Job in einer von 2–3 Queues, `verify_concurrency` 1–3 und Pause. Die Eingabe hält ein,
+ * was die Engine garantiert: je Queue höchstens ein laufender Job, insgesamt höchstens
+ * `verify_concurrency`.
  */
 const HALTED = ['blocked', 'on_hold', 'cancelled', 'rejected'] as const;
 const QUEUE_REPOS = ['webapp', 'api', 'lib'];
@@ -366,7 +365,6 @@ const arbQueueCase = fc
         status: fc.oneof(
           { weight: 6, arbitrary: fc.constant<MergeJobStatus>('pending') },
           { weight: 1, arbitrary: fc.constant<MergeJobStatus>('running') },
-          { weight: 2, arbitrary: fc.constant<MergeJobStatus>('gated') },
         ),
         /** Läuft der Strang noch? Ohne stellt Regel 2.9 den Job zurück. */
         live: fc.integer({ min: 0, max: 4 }).map((n) => n !== 0),
@@ -377,10 +375,6 @@ const arbQueueCase = fc
         ),
         skip: fc.integer({ min: 0, max: 9 }).map((n) => n === 0),
         gone: fc.integer({ min: 0, max: 9 }).map((n) => n === 0),
-        manual: fc.integer({ min: 0, max: 3 }).map((n) => n === 0),
-        gate: fc.option(fc.constantFrom<'open' | 'merge' | 'hold'>('open', 'merge', 'hold'), {
-          nil: undefined,
-        }),
       }),
       { minLength: 1, maxLength: 10 },
     ),
@@ -390,7 +384,6 @@ const arbQueueCase = fc
     const issues: Issue[] = [];
     const mergeJobs: MergeJobRow[] = [];
     const activeJobs: number[] = [];
-    const gates: Record<number, Issue> = {};
     const runningIn = new Set<string>();
     specs.forEach((spec, n) => {
       const id = `bck-q${String(n).padStart(4, '0')}`;
@@ -403,15 +396,12 @@ const arbQueueCase = fc
       const job = n + 1;
       mergeJobs.push(mergeJob(job, id, status, { repo }));
       if (status === 'running' && spec.live) activeJobs.push(job);
-      if (spec.gate !== undefined)
-        gates[job] = decision(`bck-d${String(n).padStart(4, '0')}`, id, spec.gate);
       if (spec.gone) return;
       const bs: Record<string, string | boolean> = { phase: 'merge', repo };
-      if (spec.manual) bs.merge = 'manual';
       if (spec.skip) bs.skip = true;
       issues.push(held(id, bs, { state: spec.state as Issue['state'] }));
     });
-    return { cfg, snapshot: snapshot({ issues, mergeJobs, activeJobs, gates, paused }) };
+    return { cfg, snapshot: snapshot({ issues, mergeJobs, activeJobs, paused }) };
   });
 
 describe('merge queue properties (backstube.md §2.9.3 Punkt 3.3, §2.12)', () => {
@@ -442,17 +432,15 @@ describe('merge queue properties (backstube.md §2.9.3 Punkt 3.3, §2.12)', () =
             !backstubeView(issue).skip
           );
         };
-        const ungated = actions.flatMap((a) => (a.kind === 'ungate_job' ? [jobOf(a.job)] : []));
         for (const j of started) {
           expect(j.status).toBe('pending');
           expect(eligible(j)).toBe(true);
           expect(s.paused.all || s.paused.repos.includes(j.repo)).toBe(false);
-          // FIFO: kein älterer startbarer Job derselben Queue wartet, keiner kehrt gerade zurück.
+          // FIFO: kein älterer startbarer Job derselben Queue wartet.
           const older = s.mergeJobs.filter(
             (o) => queue(o) === queue(j) && o.id < j.id && o.status === 'pending' && eligible(o),
           );
           expect(older).toEqual([]);
-          expect(ungated.filter((o) => queue(o) === queue(j) && o.id < j.id)).toEqual([]);
         }
       }),
       { numRuns: 2000 },

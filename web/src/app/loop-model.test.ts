@@ -186,7 +186,7 @@ test('holder, phase start and marks come from the read model and the issue state
     runs: [run(T(1), { started_at: '2026-11-28T09:00:00Z' })],
     attention: [
       { issue: T(1), kind: 'escalated', reason: 'x' },
-      { issue: T(1), kind: 'merge_approval', reason: 'y' },
+      { issue: T(1), kind: 'decision', reason: 'y' },
       { issue: T(3), kind: 'on_hold', reason: 'z' },
     ],
     queues: [
@@ -204,7 +204,7 @@ test('holder, phase start and marks come from the read model and the issue state
   const [a, b, c] = loopGraph(s, l, plain).nodes;
   expect(a?.holder).toEqual({ handle: 'bs-rv', role: 'reviewer' });
   expect(a?.phaseStartedAt).toBe('2026-11-28T09:00:00Z');
-  expect(a?.marks).toEqual([{ kind: 'escalated' }, { kind: 'merge_approval' }]);
+  expect(a?.marks).toEqual([{ kind: 'escalated' }, { kind: 'decision' }]);
   expect(b?.marks).toEqual([{ kind: 'blocked' }]);
   expect(c?.marks).toEqual([{ kind: 'on_hold' }, { kind: 'queued', position: 2, repo: 'webapp' }]);
 });
@@ -363,8 +363,8 @@ test('rows carry phase, status, slot and round; sorting handles every column', (
 });
 
 test('merge step labels count from 1 of 6', () => {
-  expect(mergeStepLabel('verify')).toBe('4/6 verify');
-  expect(mergeStepLabel('base')).toBe('1/6 base');
+  expect(mergeStepLabel('verify')).toBe('3/5 verify');
+  expect(mergeStepLabel('base')).toBe('1/5 base');
   expect(mergeStepLabel(null)).toBeUndefined();
   expect(mergeStepLabel('bogus')).toBeUndefined();
 });

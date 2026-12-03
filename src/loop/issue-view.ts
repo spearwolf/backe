@@ -16,8 +16,6 @@ export type BackstubeView = {
   skip: boolean;
   proposal?: string;
   repo?: string;
-  /** `manual`: Freigabe je Job vor dem Merge (`backstube.md §2.6.5`). */
-  merge?: string;
   /** Vorab gesetzte oder geerbte Antworten auf Prozessfragen; nur ein JSON-Objekt zählt (`backstube.md §2.5.6`). */
   choices?: Record<string, unknown>;
   /** Pfad des Plans (`backstube.plan`, `backstube.md §2.4`). */
@@ -49,7 +47,6 @@ export function backstubeView(issue: Issue): BackstubeView {
     'session',
     'proposal',
     'repo',
-    'merge',
     'plan',
     'gate',
   ] as const) {

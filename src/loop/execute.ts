@@ -65,7 +65,6 @@ import {
   listOrders,
   listRuns,
   type MergeJobRow,
-  type MergeJobStatus,
   type OrderRow,
   type RunRow,
   type RunStatus,
@@ -86,13 +85,7 @@ import {
   SHORT_SHA,
   syncIntegrate,
 } from './merge/integrate.ts';
-import {
-  askMergeApproval,
-  dropApproval,
-  errorLine,
-  type JobPoint,
-  runMergeJob,
-} from './merge/runner.ts';
+import { errorLine, type JobPoint, runMergeJob } from './merge/runner.ts';
 import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
 import { buildOrderReport, type OrderReport } from './order-end.ts';
@@ -265,22 +258,6 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return undefined;
     case 'start_job':
       return startJob(a, deps);
-    case 'gate_job': {
-      const job = jobIn(deps, a.job, 'pending');
-      if (job instanceof Skipped) return job;
-      return { decision: await askMergeApproval(deps, job, a, a.paths) };
-    }
-    case 'ungate_job': {
-      const job = jobIn(deps, a.job, 'gated');
-      if (job instanceof Skipped) return job;
-      updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now());
-      return undefined;
-    }
-    case 'drop_job': {
-      const job = jobIn(deps, a.job, 'gated');
-      if (job instanceof Skipped) return job;
-      return dropApproval(deps, job.id, a, a.reason);
-    }
     case 'abort_job': {
       const running = deps.jobs.running.get(a.job);
       if (running === undefined) return new Skipped('not_running');
@@ -683,7 +660,7 @@ async function enqueueMerge(
   if (ref === undefined) return hold(deps, a, mergeWithoutRepoText());
   // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split (`split.json`) oder nach einer
   // `close`-Session. Sub-Issues allein machen keinen: Ein gewöhnliches Issue mit einem von Hand
-  // angelegten Kind ist ein Issue-Job, und `backstube.merge: manual` hält ihn an.
+  // angelegten Kind ist ein Issue-Job.
   const docs =
     hasManifest(issue) ||
     inCloseRound(listRuns(deps.db, { issues: [id] }), listMergeJobs(deps.db, { issues: [id] }), id);
@@ -704,12 +681,12 @@ async function enqueueMerge(
 // --- Merge-Jobs -------------------------------------------------------------------------------
 
 /**
- * Der Job, wenn er noch auf `status` steht und hier kein Strang für ihn läuft; sonst ist die
+ * Der Job, wenn er noch auf `pending` steht und hier kein Strang für ihn läuft; sonst ist die
  * Aktion überholt (`Skipped`), und der nächste Tick bewertet neu.
  */
-function jobIn(deps: EngineDeps, id: number, status: MergeJobStatus): MergeJobRow | Skipped {
+function pendingJob(deps: EngineDeps, id: number): MergeJobRow | Skipped {
   const job = listMergeJobs(deps.db).find((j) => j.id === id);
-  if (job === undefined || job.status !== status || deps.activeJobs.has(id)) {
+  if (job === undefined || job.status !== 'pending' || deps.activeJobs.has(id)) {
     return new Skipped('job_changed');
   }
   return job;
@@ -724,7 +701,7 @@ async function startJob(
   a: Extract<Action, { kind: 'start_job' }>,
   deps: EngineDeps,
 ): Promise<{ job: number } | Skipped> {
-  const job = jobIn(deps, a.job, 'pending');
+  const job = pendingJob(deps, a.job);
   if (job instanceof Skipped) return job;
   checkExpect(await readIssue(deps, a.issue), a.expect);
   const stamp = deps.now().toISOString();

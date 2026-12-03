@@ -3,7 +3,6 @@
  * zeigt es, und das Ende eines Auftrags (§2.3.3) nennt daraus die Gründe eines hängenden Issues.
  */
 import type { Issue } from '../core/schemas.ts';
-import { isMergeApproval } from './merge/gates.ts';
 import type { LoopState } from './read-model-types.ts';
 import { isSplitApproval } from './split.ts';
 import { backstubeView } from './workflows.ts';
@@ -16,7 +15,6 @@ const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
 export function attentionOf(
   issue: Issue,
   all: Map<string, Issue>,
-  gates: ReadonlySet<string>,
   /** Die Anfragen, an denen die Phase an der Allowlist hängt (`heldAtAllowlist`), sonst nichts. */
   allowlist?: readonly string[],
 ): LoopState['attention'] {
@@ -25,17 +23,6 @@ export function attentionOf(
   for (const blockerId of issue.blocked_by ?? []) {
     const blocker = all.get(blockerId);
     if (blocker === undefined || settled(blocker) || blocker.props?.kind !== 'decision') continue;
-    // Freigabe für einen Merge (`backstube.md §2.6.5`): `merge_gate:<job>` nennt die Entscheidung;
-    // zwischen Batch und Eintrag in `kv` erkennt man sie an Titel und `backstube.asked_by`.
-    if (gates.has(blockerId) || isMergeApproval(blocker, id)) {
-      out.push({
-        issue: id,
-        kind: 'merge_approval',
-        reason: `Waiting for merge approval ${blockerId}`,
-        decision: blockerId,
-      });
-      continue;
-    }
     // Die Freigabe des Plansatzes (§2.5.5) ist eine Entscheidung wie jede Rückfrage.
     if (isSplitApproval(blocker, id)) {
       out.push({

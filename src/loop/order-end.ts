@@ -41,8 +41,8 @@ const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
 /**
  * Fertig, hängt oder läuft der Auftrag `order`? `touched` sind Issues, für die eine frühere Regel
  * dieses Ticks schon eine Aktion geplant hat: Sie bewegen sich, der Auftrag läuft. Ein Merge-Job
- * zählt nur, solange die Queue ihn starten würde (`eligible`); einer auf `gated` oder hinter einem
- * angehaltenen Issue wartet auf den Menschen.
+ * zählt nur, solange die Queue ihn starten würde (`eligible`); einer hinter einem angehaltenen
+ * Issue wartet auf den Menschen.
  */
 export function orderEnd(
   s: LoopSnapshot,
@@ -64,7 +64,6 @@ export function orderEnd(
   if (open.length === 0) return { kind: 'finished' };
 
   const all = new Map([...s.blockers, ...s.issues]);
-  const gates = new Set([...s.gates.values()].map((d) => d.id as string));
   const own = new Set([...roles(cfg), 'backstube']);
   const workflows = resolveWorkflows(cfg);
   const allowlist = (issue: Issue) => heldAtAllowlist(s, issue, { cfg, workflows });
@@ -74,7 +73,7 @@ export function orderEnd(
   const waiting = new Map<string, Issue[]>();
   for (const issue of open) {
     const id = issue.id as string;
-    const direct = directReason(issue, all, gates, own, allowlist(issue));
+    const direct = directReason(issue, all, own, allowlist(issue));
     if (direct !== undefined) {
       hanging.set(id, direct);
       continue;
@@ -94,7 +93,7 @@ export function orderEnd(
   const stalls = (target: Issue): boolean => {
     const id = target.id as string;
     if (inScope.has(id)) return hanging.has(id) || waiting.has(id);
-    if (directReason(target, all, gates, own, allowlist(target)) !== undefined) return true;
+    if (directReason(target, all, own, allowlist(target)) !== undefined) return true;
     return !ordered.has(id) && !own.has(target.assignee ?? '');
   };
   let changed = true;
@@ -141,14 +140,13 @@ function haltedAncestors(issue: Issue, all: Map<string, Issue>): Issue[] {
 function directReason(
   issue: Issue,
   all: Map<string, Issue>,
-  gates: ReadonlySet<string>,
   own: ReadonlySet<string>,
   allowlist: readonly string[] | undefined,
 ): Hanging | undefined {
   const id = issue.id as string;
   const title = issue.title;
   // `stalled` mit Restbudget startet Regel 3.1 neu; ohne Restbudget ist das Issue eskaliert.
-  const attention = attentionOf(issue, all, gates, allowlist);
+  const attention = attentionOf(issue, all, allowlist);
   const first = attention.find((a) => a.kind !== 'stalled');
   if (first?.kind === 'allowlist') {
     return { issue: id, title, kind: 'allowlist', reason: first.reason, on: first.commands ?? [] };
@@ -187,7 +185,7 @@ export function hangingIds(hanging: readonly Hanging[]): string[] {
  * Gründe, die schon eine eigene Meldung hatten (`question`, `escalated`, `backstube.md §2.3.4`):
  * Ein Issue, das nur darauf wartet, macht `stuck` nicht neu meldenswert.
  */
-const ANNOUNCED: readonly HangKind[] = ['decision', 'merge_approval', 'escalated'];
+const ANNOUNCED: readonly HangKind[] = ['decision', 'escalated'];
 
 /** Meldet `stuck`, wenn ein Issue neu hängt, dessen Grund keine andere Meldung schon nannte. */
 export function stuckNews(hanging: readonly Hanging[], seen: readonly string[]): boolean {

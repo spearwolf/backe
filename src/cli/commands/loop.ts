@@ -75,13 +75,8 @@ function actionRow(a: Action): ActionRow {
     case 'requeue_job':
       return { ...base, detail: `job ${a.job}` };
     case 'start_job':
-    case 'ungate_job':
     case 'abort_job':
       return { ...base, issue: a.issue, detail: `job ${a.job}` };
-    case 'gate_job':
-      return { ...base, issue: a.issue, detail: `job ${a.job} ${a.paths.join(',')}`.trim() };
-    case 'drop_job':
-      return { ...base, issue: a.issue, detail: `job ${a.job}: ${a.reason}` };
     case 'enqueue_merge':
       return { ...base, issue: a.issue, detail: '' };
     case 'split':

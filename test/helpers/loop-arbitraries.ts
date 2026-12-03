@@ -131,21 +131,21 @@ export function failure(
   };
 }
 
-/** Die Entscheidung »Mergen?« eines Jobs, wie `merge_gate:<job>` sie nennt. */
+/** Eine Rückfrage an den Menschen, gestellt aus der Arbeit an `asker` (`backstube.md §2.10.2`). */
 export function decision(
   id: string,
   asker: string,
-  answer: 'open' | 'merge' | 'hold' | 'cancelled' = 'open',
+  answer: 'open' | 'done' | 'cancelled' = 'open',
 ): Issue {
   return issue(id, {
-    title: `Merge ${asker}?`,
+    title: `Question of ${asker}`,
     assignee: 'spw',
     creator: 'backstube',
-    state: answer === 'open' ? 'todo' : answer === 'cancelled' ? 'cancelled' : 'done',
+    state: answer === 'open' ? 'todo' : answer,
     props: {
       kind: 'decision',
       'backstube.asked_by': asker,
-      ...(answer === 'merge' || answer === 'hold' ? { 'decision.chosen': answer } : {}),
+      ...(answer === 'done' ? { 'decision.chosen': '1' } : {}),
     },
   });
 }
@@ -178,8 +178,6 @@ export type SnapInput = {
   failures?: FailureRow[];
   /** IDs eskalierter Zeilen in `failures` (`failure_escalated:<id>`, `backstube.md §2.7.4`). */
   escalatedFailures?: number[];
-  /** Job-ID → Entscheidung aus `merge_gate:<job>`. */
-  gates?: Record<number, Issue>;
   blockers?: Issue[];
   /**
    * Sub-Issues außerhalb des Umfangs: Mit den Sub-Issues in `issues` bilden sie `parts` für jedes
@@ -229,7 +227,6 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     activeJobs: new Set(i.activeJobs ?? []),
     failures: i.failures ?? [],
     escalatedFailures: new Set(i.escalatedFailures ?? []),
-    gates: new Map(Object.entries(i.gates ?? {}).map(([k, v]) => [Number(k), v])),
     askSeen: new Map(Object.entries(i.askSeen ?? {})),
     stuckSeen: new Map(Object.entries(i.stuckSeen ?? {}).map(([k, v]) => [Number(k), v])),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
@@ -260,7 +257,7 @@ const STATES = [
   'rejected',
 ] as const;
 const RUN_STATUSES: RunStatus[] = ['running', 'done', 'failed', 'waiting', 'stalled', 'killed'];
-const JOB_STATUSES: MergeJobStatus[] = ['pending', 'running', 'gated', 'merged', 'conflict'];
+const JOB_STATUSES: MergeJobStatus[] = ['pending', 'running', 'merged', 'conflict'];
 const TIMES = [STALE, RECENT, '2026-06-01T10:30:00.000Z', '2026-06-01T07:00:00.000Z'];
 
 const REPOS = ['webapp', 'api'];
@@ -303,12 +300,8 @@ const arbIssueSpec = (roles: string[]) =>
       fc.record({
         status: fc.constantFrom(...JOB_STATUSES),
         active: fc.boolean(),
-        /** Entscheidung unter `merge_gate:<job>`, falls gefragt wurde. */
-        gate: optional(fc.constantFrom<'open' | 'merge' | 'hold'>('open', 'merge', 'hold')),
       }),
     ),
-    /** `backstube.merge: manual` (Freigabe je Job, `backstube.md §2.6.5`). */
-    manual: fc.boolean(),
     ordered: fc.boolean(),
     unblockable: fc.boolean(),
     blocker: optional(
@@ -372,7 +365,6 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
       const busy = new Set<string>();
       const mergeJobs: MergeJobRow[] = [];
       const activeJobs: number[] = [];
-      const gates: Record<number, Issue> = {};
       const blockers: Issue[] = [];
       const unblockable: string[] = [];
       const askSeen: Record<string, string[]> = {};
@@ -387,7 +379,6 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
         if (spec.props.phase) bs.phase = spec.props.phase;
         if (spec.props.workflow) bs.workflow = spec.props.workflow;
         if (spec.skip) bs.skip = true;
-        if (spec.manual) bs.merge = 'manual';
         if (spec.repo && spec.repo.via !== 'repos') {
           bs.repo = spec.repo.via === 'prop' ? spec.repo.name : `${spec.repo.name}@main`;
         }
@@ -447,7 +438,6 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           // Die Queue ist das Haupt-Repo des Issues, wie beim Einstellen (`enqueue_merge`).
           mergeJobs.push(mergeJob(n + 1, id, spec.job.status, { repo: spec.repo?.name ?? 'r' }));
           if (spec.job.active) activeJobs.push(n + 1);
-          if (spec.job.gate) gates[n + 1] = decision(`bck-d000${n}`, id, spec.job.gate);
         }
         if (spec.unblockable) unblockable.push(id);
         if (spec.ordered) ordered.push(id);
@@ -465,7 +455,6 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           live,
           mergeJobs,
           activeJobs,
-          gates,
           blockers,
           unblockable,
           askSeen,
@@ -513,7 +502,6 @@ const arbSplitParent = fc.record({
   docsJob: fc.constantFrom<MergeJobStatus>(
     'pending',
     'running',
-    'gated',
     'conflict',
     'verify_failed',
     'push_rejected',

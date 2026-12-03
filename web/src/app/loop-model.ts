@@ -13,9 +13,9 @@ import type { LoopJson } from '@backe/ui/api.ts';
 import { DEP_NODE_LIMIT, type DepEdge, dependentsOf, prerequisitesOf } from './dep-graph.ts';
 
 /** Schritte eines Merge-Jobs in Reihenfolge (backstube.md §2.6.3). */
-export const MERGE_STEPS = ['base', 'apply', 'gate', 'verify', 'publish', 'finish'] as const;
+export const MERGE_STEPS = ['base', 'apply', 'verify', 'publish', 'finish'] as const;
 
-/** `'4/6 verify'` für `verify`; `undefined` ohne Schritt oder für einen unbekannten. */
+/** `'3/5 verify'` für `verify`; `undefined` ohne Schritt oder für einen unbekannten. */
 export function mergeStepLabel(step: string | null): string | undefined {
   const i = (MERGE_STEPS as readonly string[]).indexOf(step ?? '');
   return i < 0 ? undefined : `${i + 1}/${MERGE_STEPS.length} ${MERGE_STEPS[i]}`;
@@ -23,14 +23,7 @@ export function mergeStepLabel(step: string | null): string | undefined {
 
 export type LoopMark =
   | {
-      kind:
-        | 'escalated'
-        | 'stalled'
-        | 'decision'
-        | 'on_hold'
-        | 'blocked'
-        | 'merge_approval'
-        | 'allowlist';
+      kind: 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'blocked' | 'allowlist';
     }
   | { kind: 'queued'; position: number; repo: string };
 
@@ -87,14 +80,7 @@ export type LoopScopeOpts = {
   activeOnly: boolean;
 };
 
-const ATTENTION_MARKS = [
-  'escalated',
-  'stalled',
-  'decision',
-  'merge_approval',
-  'on_hold',
-  'allowlist',
-] as const;
+const ATTENTION_MARKS = ['escalated', 'stalled', 'decision', 'on_hold', 'allowlist'] as const;
 
 /** Ein Issue, das im Store fehlt, zählt als offen. */
 const isOpen = (s: BacklogSnapshot, id: string): boolean => {

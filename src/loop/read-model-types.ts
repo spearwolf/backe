@@ -10,13 +10,7 @@ export type FailureKind = 'conflict' | 'verify_failed';
 export type OrderKind = 'sprint' | 'issue' | 'project';
 export type OrderState = 'active' | 'stuck' | 'done' | 'stopped';
 
-export type AttentionKind =
-  | 'escalated'
-  | 'stalled'
-  | 'decision'
-  | 'merge_approval'
-  | 'on_hold'
-  | 'allowlist';
+export type AttentionKind = 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'allowlist';
 
 export type LoopState = {
   instance: { running: boolean; host: string | null; pid: number | null; last_tick: string | null };
