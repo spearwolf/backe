@@ -34,7 +34,7 @@ test('an open decision answers with one click: comment, decision.chosen and done
   served.body = undefined;
 });
 
-test('an escalation of the Backstube offers continue, an own answer works too', async () => {
+test('an escalation of the Backstube offers continue and no free answer', async () => {
   served.body = 'The Backstube stopped working on bk-2.';
   view([
     testIssue(1, {
@@ -45,14 +45,36 @@ test('an escalation of the Backstube offers continue, an own answer works too', 
     }),
   ]);
   await flush();
-  expect(screen.getByRole('button', { name: m.answerContinue })).toBeTruthy();
+  expect(screen.queryByLabelText(m.answerOwn)).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: m.answerContinue }));
+  expectOneCall('batch', {
+    ops: [
+      { op: 'comment.add', id: ID, body: m.answerComment(m.answerContinue) },
+      { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'continue' } } },
+      { op: 'issue.move', id: ID, from: 'in_progress', to: 'done' },
+    ],
+  });
+  served.body = undefined;
+});
+
+test('a question of a worker also takes an own answer', async () => {
+  served.body = '**Question:** Which flour?';
+  view([
+    testIssue(1, {
+      state: 'todo',
+      creator: 'bs-w1',
+      assignee: 'spw',
+      props: { kind: 'decision', 'backstube.asked_by': 'bk-t0002' },
+    }),
+  ]);
+  await flush();
   await userEvent.type(screen.getByLabelText(m.answerOwn), 'erst morgen');
   await userEvent.click(screen.getByRole('button', { name: m.answerSubmit }));
   expectOneCall('batch', {
     ops: [
       { op: 'comment.add', id: ID, body: m.answerComment('erst morgen') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'erst morgen' } } },
-      { op: 'issue.move', id: ID, from: 'in_progress', to: 'done' },
+      { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
   });
   served.body = undefined;
@@ -63,4 +85,29 @@ test('no answer block on a settled decision, on other issues or without write ac
   await flush();
   expect(screen.queryByRole('region', { name: m.answerTitle })).toBeNull();
   expect(call).not.toHaveBeenCalled();
+});
+
+test('a merge approval offers merge and hold as buttons and no free answer', async () => {
+  served.body =
+    'Question: Merge?\n\nOptions:\n- merge: merge the change as it is.\n- hold: merge nothing.';
+  view([
+    testIssue(1, {
+      state: 'todo',
+      creator: 'backstube',
+      assignee: 'spw',
+      props: { kind: 'decision', 'backstube.asked_by': 'bk-t0002' },
+    }),
+  ]);
+  await flush();
+  expect(screen.queryByLabelText(m.answerOwn)).toBeNull();
+  expect(screen.queryByRole('button', { name: m.answerContinue })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'merge · merge the change as it is' }));
+  expectOneCall('batch', {
+    ops: [
+      { op: 'comment.add', id: ID, body: m.answerComment('merge · merge the change as it is') },
+      { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'merge' } } },
+      { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
+    ],
+  });
+  served.body = undefined;
 });

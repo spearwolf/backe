@@ -25,7 +25,9 @@ export function DecisionAnswer({ issue, body }: { issue: IssueJson; body: string
   const props = issue.props ?? {};
   if (!canWrite || props.kind !== 'decision' || SETTLED.has(issue.state)) return null;
 
-  const escalation = issue.creator === 'backstube' && props['backstube.asked_by'] === undefined;
+  // Entscheidungen der Backstube nehmen nur ihre festen Werte an; eine eigene Antwort gäbe es nicht.
+  const fixed = issue.creator === 'backstube';
+  const escalation = fixed && props['backstube.asked_by'] === undefined;
   const choices = [
     ...decisionOptions(body ?? '').map((o) => ({ value: o.key, label: `${o.key} · ${o.label}` })),
     ...(escalation ? [{ value: 'continue', label: m.answerContinue }] : []),
@@ -72,21 +74,28 @@ export function DecisionAnswer({ issue, body }: { issue: IssueJson; body: string
           </Button>
         ))}
       </div>
-      <form
-        className="flex flex-wrap items-end gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (own.trim() !== '') void answer(own.trim(), own.trim());
-        }}
-      >
-        <div className="grid min-w-48 flex-1 gap-1 text-xs">
-          <label htmlFor={ownId}>{m.answerOwn}</label>
-          <Input id={ownId} value={own} onChange={(e) => setOwn(e.target.value)} disabled={busy} />
-        </div>
-        <Button type="submit" size="sm" variant="outline" disabled={busy || own.trim() === ''}>
-          {m.answerSubmit}
-        </Button>
-      </form>
+      {!fixed && (
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (own.trim() !== '') void answer(own.trim(), own.trim());
+          }}
+        >
+          <div className="grid min-w-48 flex-1 gap-1 text-xs">
+            <label htmlFor={ownId}>{m.answerOwn}</label>
+            <Input
+              id={ownId}
+              value={own}
+              onChange={(e) => setOwn(e.target.value)}
+              disabled={busy}
+            />
+          </div>
+          <Button type="submit" size="sm" variant="outline" disabled={busy || own.trim() === ''}>
+            {m.answerSubmit}
+          </Button>
+        </form>
+      )}
       <div className="grid gap-1 text-xs">
         <label htmlFor={noteId}>{m.answerNote}</label>
         <Input id={noteId} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
