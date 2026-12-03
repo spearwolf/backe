@@ -14,6 +14,7 @@ Das Skript legt unter dem Verzeichnis an, was der Lauf braucht, und druckt die B
 - `keys/`: Wegwerf-Key zum Signieren des Backlogs; `~/.ssh` bleibt unberührt.
 - `remotes/backlog.git`, `remotes/bakery.git`: Bare-Remotes.
 - `backlog/`: Backlog `abnahme` (Präfix `ab`) mit Sprint `abnahme`.
+- `notify.sh`: Kommando für Meldungen; hängt jede an `notices.log` an und ruft `notify-send`, falls vorhanden.
 - `bakery/`: Code-Repo aus `fixture/` mit Projekt-Harness: `orders.md` spezifiziert, `loyalty.md`
   im Entwurf, `ADR-001`, eine offene Entscheidung in `ROADMAP.md`.
 

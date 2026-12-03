@@ -7,7 +7,7 @@
  *   node scripts/loop-acceptance/setup.ts <verzeichnis>
  */
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, readdir } from 'node:fs/promises';
+import { chmod, cp, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,7 +27,13 @@ export type Role =
   | 'repeat'
   | 'conflict';
 
-export type Sandbox = { env: Record<string, string>; issues: Record<Role, string>; bakery: string };
+export type Sandbox = {
+  env: Record<string, string>;
+  issues: Record<Role, string>;
+  bakery: string;
+  /** Kommando für Meldungen (`backstube.md §2.3.4`): hängt jede an `notices.log` an. */
+  notify: string;
+};
 
 /** Die Issues des Sprints in Rang-Reihenfolge; `dep` nennt eine Rolle davor. */
 const ISSUES: { role: Role; title: string; body: string; props?: string[]; dep?: Role }[] = [
@@ -152,7 +158,22 @@ export async function setupSandbox(dir: string): Promise<Sandbox> {
     inBacklog(['issue', 'rank', issues[spec.role], '--bottom']);
   }
   inBacklog(['sync']);
-  return { env, issues, bakery };
+
+  const notify = join(root, 'notify.sh');
+  await writeFile(
+    notify,
+    [
+      '#!/bin/sh',
+      '# Meldung der Backstube: Text auf stdin, Ereignis in BACKE_LOOP_EVENT (backstube.md §2.3.4).',
+      'text=$(cat)',
+      `{ echo "== $(date +%H:%M:%S) $BACKE_LOOP_EVENT \${BACKE_LOOP_ISSUE:-} \${BACKE_LOOP_ORDER:-}"; echo "$text"; } >> ${join(root, 'notices.log')}`,
+      'command -v notify-send >/dev/null && notify-send "Backstube: $BACKE_LOOP_EVENT" "$text"',
+      'exit 0',
+      '',
+    ].join('\n'),
+  );
+  await chmod(notify, 0o755);
+  return { env, issues, bakery, notify };
 }
 
 const isMain =
@@ -170,6 +191,8 @@ if (isMain) {
       `Sandbox unter ${resolve(target)}`,
       'Issues im Sprint abnahme:',
       ...roles,
+      '',
+      `Kommando für Meldungen (die Einrichtung fragt danach): ${sb.notify}`,
       '',
       'Im eigenen Terminal:',
       `  export BACKE_HOME=${sb.env.BACKE_HOME}`,

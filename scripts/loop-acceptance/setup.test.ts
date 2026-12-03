@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -49,6 +50,12 @@ test('the sandbox holds the sprint of backstube.md §6 and touches nothing outsi
     },
   );
   expect(heads).toMatch(/^[0-9a-f]{40}\trefs\/heads\/main/);
+
+  execFileSync(sandbox.notify, [], {
+    input: 'ab-1 hängt',
+    env: { ...process.env, BACKE_LOOP_EVENT: 'stuck', PATH: '/usr/bin:/bin' },
+  });
+  expect(readFileSync(join(dir, 'sb', 'notices.log'), 'utf8')).toContain('stuck');
 
   const preview = backe(sandbox.env, ['loop', 'start', 'abnahme', '--dry-run', '-B', 'abnahme']);
   expect(preview).toContain(sandbox.issues.draft);
