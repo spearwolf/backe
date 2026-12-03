@@ -36,7 +36,7 @@ export type LoopSnapshot = {
   /** Auftrags-ID → IDs der Issues im Umfang des Auftrags. */
   orderIssues: Map<number, string[]>;
   unblockable: Set<string>;
-  /** Blocker-ID → das Issue, für jedes Ziel in `blocked_by` eines beobachteten Issues. */
+  /** ID → das Issue, für jedes Ziel in `blocked_by` und `depends_on` eines beobachteten Issues. */
   blockers: Map<string, Issue>;
   /**
    * Issue-ID → seine Sub-Issues aus dem ganzen Backlog, für jedes beobachtete Issue mit Sub-Issues:
@@ -246,9 +246,10 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
 
   // Regel 2.5 erkennt eine beantwortete Eskalation am Ersteller des Blockers; Entscheidungen
   // liegen bei Issue-Aufträgen außerhalb des Teilbaums, darum aus `all` statt aus `issues`.
+  // Regel 2.11 sieht an den Zielen von `depends_on`, ob ein Issue nur auf Hängendes wartet.
   const blockers = new Map<string, Issue>();
   for (const issue of issues.values()) {
-    for (const id of issue.blocked_by ?? []) {
+    for (const id of [...(issue.blocked_by ?? []), ...(issue.depends_on ?? [])]) {
       const blocker = all.get(id);
       if (blocker) blockers.set(id, blocker);
     }

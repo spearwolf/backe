@@ -13,7 +13,7 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
-
+import { attentionOf } from './attention.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { hasKvTable, openStateDbReadOnly } from './db/open.ts';
 import {
@@ -30,12 +30,11 @@ import {
 } from './db/tables.ts';
 import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
-import { isMergeApproval, readMergeGates } from './merge/gates.ts';
+import { readMergeGates } from './merge/gates.ts';
 import { loopPaths } from './paths.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
-import { isSplitApproval } from './split.ts';
 import { backstubeView, pickWorkflow, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
 export type {
@@ -67,52 +66,6 @@ export type ReadModelInput = {
 const SETTLED = ['done', 'cancelled', 'rejected'];
 
 const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
-
-/** `attention` eines Issues im Umfang; `reason` ist ein fester englischer Datentext, nicht lokalisiert. */
-function attentionOf(
-  issue: Issue,
-  all: Map<string, Issue>,
-  gates: ReadonlySet<string>,
-): LoopState['attention'] {
-  const id = issue.id as string;
-  const out: LoopState['attention'] = [];
-  for (const blockerId of issue.blocked_by ?? []) {
-    const blocker = all.get(blockerId);
-    if (blocker === undefined || settled(blocker) || blocker.props?.kind !== 'decision') continue;
-    // Freigabe für einen Merge (`backstube.md §2.6.5`): `merge_gate:<job>` nennt die Entscheidung;
-    // zwischen Batch und Eintrag in `kv` erkennt man sie an Titel und `backstube.asked_by`.
-    if (gates.has(blockerId) || isMergeApproval(blocker, id)) {
-      out.push({
-        issue: id,
-        kind: 'merge_approval',
-        reason: `Waiting for merge approval ${blockerId}`,
-      });
-      continue;
-    }
-    // Die Freigabe des Plansatzes (§2.5.5) ist eine Entscheidung wie jede Rückfrage.
-    if (isSplitApproval(blocker, id)) {
-      out.push({ issue: id, kind: 'decision', reason: `Waiting for split approval ${blockerId}` });
-      continue;
-    }
-    // Eine Eskalation erkennt man am Fehlen von `backstube.asked_by` (§2.7.4).
-    const escalated =
-      blocker.creator === 'backstube' && blocker.props?.['backstube.asked_by'] === undefined;
-    out.push(
-      escalated
-        ? {
-            issue: id,
-            kind: 'escalated',
-            reason: `Waiting for decision ${blockerId} from the Backstube`,
-          }
-        : { issue: id, kind: 'decision', reason: `Waiting for decision ${blockerId}` },
-    );
-  }
-  if (backstubeView(issue).status === 'stalled') {
-    out.push({ issue: id, kind: 'stalled', reason: 'The phase stalled' });
-  }
-  if (issue.state === 'on_hold') out.push({ issue: id, kind: 'on_hold', reason: 'On hold' });
-  return out;
-}
 
 function slotEntries(cfg: LoopConfig, runs: RunRow[]): LoopState['slots'] {
   const identities: [string, 'slot' | 'reviewer' | 'triage'][] = [
