@@ -5,6 +5,7 @@ import { IssueDetailModel } from '../app/issue-detail.ts';
 import { ErrorAlert } from '../components/ErrorPage.tsx';
 import { Attachments } from '../components/issue/Attachments.tsx';
 import { DependencySection } from '../components/issue/DependencySection.tsx';
+import { DecisionAnswer } from '../components/issue/edit/DecisionAnswer.tsx';
 import { DescriptionEditor } from '../components/issue/edit/DescriptionEditor.tsx';
 import { IssueActions } from '../components/issue/edit/IssueActions.tsx';
 import { TitleEditor } from '../components/issue/edit/TitleEditor.tsx';
@@ -184,6 +185,12 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
                 <IssueRelations issue={issue} relations={relations} backlog={backlog} />
               )}
             </div>
+          )}
+          {issue !== undefined && (
+            <DecisionAnswer
+              issue={issue}
+              body={detail === undefined ? undefined : (detail.body ?? '')}
+            />
           )}
           <DescriptionEditor
             id={id}

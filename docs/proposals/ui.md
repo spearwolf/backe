@@ -286,6 +286,10 @@ Hat das Issue mindestens eine Kante in `depends_on`, `blocked_by` oder eine in G
 
 Graph oder Baum, »Parent-Kanten zeigen« und der Klappzustand des Abschnitts stehen je Backlog im `localStorage` (§2.5); aufgeklappte Knoten gelten nur, solange das Issue im Tab offen ist. Der Graph rechnet auf dem Client-Store (§2.5) und aktualisiert sich live. Layout-Engine und Graph-Komponente laden als eigener Chunk erst, wenn der offene Abschnitt sichtbar wird.
 
+#### 2.9.6 Entscheidung beantworten
+
+Ein offenes Issue mit `kind: decision` (BK §2.25) zeigt über der Beschreibung den Block »Antworten«: je Option der Beschreibung einen Knopf mit Nummer und Titel, eine Option ist eine nummerierte Zeile, die mit einem fetten Titel beginnt (`1. **Titel**`, so schreiben Worker ihre Rückfragen, BS §2.10.2). Eine Eskalation der Backstube (`creator: backstube` ohne `backstube.asked_by`, BS §2.7.4) hat stattdessen den Knopf »weiter«. Darunter ein Feld für eine eigene Antwort und eine optionale Begründung. Ein Klick schreibt in einem Batch den Kommentar mit der Antwort und der Begründung, `props.decision.chosen` (Nummer der Option, `continue` oder die eigene Antwort) und den Wechsel nach `done`; das ist die Antwort aus BS §2.10.1, und die Backstube setzt danach fort. Ohne Schreibrecht fehlt der Block.
+
 ### 2.10 Tab Settings
 
 Nach `settings.png`: einklappbare Abschnitte, auf breiten Bildschirmen mit Navigation links.
