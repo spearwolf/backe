@@ -1,5 +1,4 @@
 import {
-  decision,
   held,
   issue,
   mergeJob,
@@ -112,17 +111,6 @@ describe('orderEnd', () => {
       },
       [],
       { kind: 'stuck', hanging: [[A, 'escalated']] },
-    ],
-    [
-      'blocked on a merge approval with a gated job',
-      {
-        issues: [held(A, { phase: 'merge' }, { state: 'blocked', blocked_by: [D] })],
-        blockers: [decision(D, A)],
-        mergeJobs: [mergeJob(1, A, 'gated')],
-        gates: { 1: decision(D, A) },
-      },
-      [],
-      { kind: 'stuck', hanging: [[A, 'merge_approval']] },
     ],
     [
       'a dependency on an issue on hold',
@@ -519,7 +507,6 @@ describe('report texts', () => {
     const reasons = [
       h('on_hold', []),
       h('decision', [D]),
-      h('merge_approval', [D]),
       h('escalated', [D]),
       h('skip', []),
       h('assigned', ['spw']),
@@ -528,7 +515,6 @@ describe('report texts', () => {
     expect(reasons).toEqual([
       'angehalten)',
       `wartet auf die Entscheidung ${D})`,
-      `wartet auf die Freigabe zum Mergen ${D})`,
       `wartet auf die Entscheidung ${D} der Backstube)`,
       'per backstube.skip ausgenommen)',
       'zugewiesen an spw)',

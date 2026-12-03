@@ -154,41 +154,6 @@ describe('readLoopState', () => {
     ]);
   });
 
-  test('merge_approval: blocked on the decision a merge_gate key names, not escalated', async () => {
-    const decision = await backstubeDecision();
-    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
-    const job = insertMergeJob(f.db, { issue_id: id, repo: 'app', target: 'main', branch: 'b' });
-    kvSet(f.db, `merge_gate:${job.id}`, decision);
-    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
-    await syncAll();
-
-    expect((await read())?.attention).toEqual([
-      {
-        issue: id,
-        kind: 'merge_approval',
-        reason: `Waiting for merge approval ${decision}`,
-        decision,
-      },
-    ]);
-  });
-
-  test('merge_approval: also recognised by title and asked_by before merge_gate is written', async () => {
-    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
-    await syncAll('backstube');
-    const { id: decision } = await createIssue(await f.as('backstube'), {
-      title: `Merge ${id}?`,
-      state: 'todo',
-      props: ['kind=decision', `backstube.asked_by=${id}`],
-    });
-    await syncAll('backstube');
-    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
-    await syncAll('backstube');
-
-    expect((await read())?.attention).toEqual([
-      expect.objectContaining({ issue: id, kind: 'merge_approval' }),
-    ]);
-  });
-
   test('the split approval of the Backstube is a decision, not an escalation', async () => {
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await syncAll('backstube');

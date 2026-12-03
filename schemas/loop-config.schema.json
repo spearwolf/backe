@@ -437,8 +437,7 @@
       "default": {
         "plan": false,
         "split": true,
-        "sprint": false,
-        "paths": []
+        "sprint": false
       },
       "type": "object",
       "properties": {
@@ -453,13 +452,6 @@
         "sprint": {
           "default": false,
           "type": "boolean"
-        },
-        "paths": {
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         }
       },
       "additionalProperties": false

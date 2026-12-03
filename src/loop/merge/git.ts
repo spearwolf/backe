@@ -261,7 +261,7 @@ export function pushDenial(stderr: string): string | undefined {
 const REF_MISMATCH = /is at \S+ but expected/;
 
 /**
- * Veröffentlicht `newSha` als Compare-and-Swap (backstube.md §2.6.3 Schritt 5). Mit Remote ein Push
+ * Veröffentlicht `newSha` als Compare-and-Swap (backstube.md §2.6.3 Schritt 4). Mit Remote ein Push
  * ohne Force, ohne Remote `update-ref` mit erwartetem alten Stand `baseSha`. Eine Ablehnung ist
  * `rejected`, eine Verweigerung `denied`; jeder andere Fehler eines Pushes wirft `unexpected`.
  */
@@ -307,7 +307,7 @@ export async function publish(i: {
   );
 }
 
-/** Pfad des Worktrees, der `refs/heads/<target>` ausgecheckt hat (backstube.md §2.6.3 Schritt 5). */
+/** Pfad des Worktrees, der `refs/heads/<target>` ausgecheckt hat (backstube.md §2.6.3 Schritt 4). */
 export async function targetCheckedOut(clone: string, target: string): Promise<string | undefined> {
   const wanted = `refs/heads/${target}`;
   return (await registeredWorktrees(clone)).find((w) => w.branch === wanted)?.path;

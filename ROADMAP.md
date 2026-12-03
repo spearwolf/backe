@@ -22,7 +22,6 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 | -------------------------------------------- | ------------- | --------------------------------- |
 | Sandboxing der Agents                        | BS §4.1       | Vorschlag lokal, Container später |
 | Kontext aus zusätzlichen Verzeichnissen      | BS §4.1       | zu prüfen                         |
-| Vorgabe für `gates.paths`                    | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
 | Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                      |
 | Ablage aus `sources` in der Session          | BS §4.1       | Vorschlag: Start-Prompt           |
 | Modell je Phase                              | BS §4.1       | nach Messung im Betrieb           |

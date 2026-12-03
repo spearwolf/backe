@@ -14,10 +14,10 @@ export function decisionOptions(body: string): DecisionOption[] {
   for (const [, key, title] of body.matchAll(/^\s*(\d+)\.\s+\*\*(.+?)\*\*/gm)) {
     add(key as string, title as string);
   }
-  // Entscheidungen der Backstube (Merge- und Split-Freigabe): `- <wert>[ (Hinweis)]: <Text>`
-  // unter `Options:`; der Wert ist das, was `decision.chosen` erwartet.
+  // Entscheidungen der Backstube (Split-Freigabe): `- <wert>: <Text>` unter `Options:`; der Wert
+  // ist das, was `decision.chosen` erwartet.
   const block = /^Options:\n((?:- .*(?:\n|$))+)/m.exec(body)?.[1] ?? '';
-  for (const [, key, text] of block.matchAll(/^- ([\w-]+)(?: \([^)]*\))?: (.*)$/gm)) {
+  for (const [, key, text] of block.matchAll(/^- ([\w-]+): (.*)$/gm)) {
     add(key as string, text as string);
   }
   return out;

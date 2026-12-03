@@ -1,5 +1,5 @@
 /**
- * Fristen der Netz-Aufrufe der Queue (`backstube.md §2.6.3`, Schritte 1 und 5): Ein Remote, der
+ * Fristen der Netz-Aufrufe der Queue (`backstube.md §2.6.3`, Schritte 1 und 4): Ein Remote, der
  * nicht antwortet, hielte den Job sonst ewig auf `running`, den Semaphor belegt und `stop` im
  * Warten auf den Strang. Der Stub für `git push` bzw. `git fetch` antwortet nie; er bricht nur ab,
  * wenn der Aufruf eine Frist mitgibt, und zwar über den gefälschten `setTimeout`.

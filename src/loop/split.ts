@@ -196,7 +196,6 @@ export async function plansInBranch(
 const INHERITED = [
   'backstube.choices',
   'backstube.target',
-  'backstube.merge',
   'backstube.harness',
   'backstube.dir',
   'backstube.proposal',
@@ -365,8 +364,8 @@ const SETTLED = new Set(['done', 'cancelled', 'rejected']);
 
 /**
  * Stand der Freigabe: `done` mit `decision.chosen` `approve` oder `revise` zählt so; jedes andere
- * Ende (`cancelled`, `rejected`, `done` ohne oder mit anderer Wahl) zählt als `cancel`, wie bei der
- * Merge-Freigabe (`backstube.md §2.5.5`, Schritt 1).
+ * Ende (`cancelled`, `rejected`, `done` ohne oder mit anderer Wahl) zählt als `cancel`
+ * (`backstube.md §2.5.5`, Schritt 1).
  */
 export function splitApprovalOf(decision: Issue | undefined): SplitApproval {
   if (!decision) return 'none';

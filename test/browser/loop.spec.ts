@@ -99,7 +99,7 @@ test('shows a slot change and a merge step from state.db live', async ({ app, lo
   const queue = region(app, 'Merge queues')
     .getByRole('listitem')
     .filter({ hasText: `${REPO} → main` });
-  await expect(queue).toContainText('2/6 apply');
+  await expect(queue).toContainText('2/5 apply');
 
   // Run-Wechsel in einer Transaktion: Der alte Lauf endet, der neue beginnt, das Journal meldet ihn.
   const now = new Date().toISOString();
@@ -136,7 +136,7 @@ test('shows a slot change and a merge step from state.db live', async ({ app, lo
   await expect(journal.getByRole('row').filter({ hasText: 'spawn' })).toContainText(loop.ids.next);
 
   updateMergeJob(loop.db, loop.job, { step: 'verify', verify_started_at: now });
-  await expect(queue).toContainText('4/6 verify');
+  await expect(queue).toContainText('3/5 verify');
 });
 
 test('shows journal entries written before the page opened', async ({ app, loop }) => {

@@ -87,9 +87,9 @@ test('no answer block on a settled decision, on other issues or without write ac
   expect(call).not.toHaveBeenCalled();
 });
 
-test('a merge approval offers merge and hold as buttons and no free answer', async () => {
+test('a split approval offers approve, revise and cancel as buttons and no free answer', async () => {
   served.body =
-    'Question: Merge?\n\nOptions:\n- merge: merge the change as it is.\n- hold: merge nothing.';
+    'Question: Split?\n\nOptions:\n- approve: create the sub-issues.\n- revise: send it back.\n- cancel: split nothing.';
   view([
     testIssue(1, {
       state: 'todo',
@@ -101,11 +101,13 @@ test('a merge approval offers merge and hold as buttons and no free answer', asy
   await flush();
   expect(screen.queryByLabelText(m.answerOwn)).toBeNull();
   expect(screen.queryByRole('button', { name: m.answerContinue })).toBeNull();
-  await userEvent.click(screen.getByRole('button', { name: 'merge · merge the change as it is' }));
+  expect(screen.getByRole('button', { name: 'revise · send it back' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'cancel · split nothing' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'approve · create the sub-issues' }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment('merge · merge the change as it is') },
-      { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'merge' } } },
+      { op: 'comment.add', id: ID, body: m.answerComment('approve · create the sub-issues') },
+      { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'approve' } } },
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
   });

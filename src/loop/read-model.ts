@@ -31,7 +31,6 @@ import {
 } from './db/tables.ts';
 import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
-import { readMergeGates } from './merge/gates.ts';
 import { loopPaths } from './paths.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { roles } from './rules/shared.ts';
@@ -169,11 +168,6 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
   });
 }
 
-/** Entscheidungs-IDs der offenen Merge-Freigaben aus `kv` (`merge_gate:<job>`). */
-function mergeGateDecisions(db: DatabaseSync | undefined): Set<string> {
-  return db === undefined ? new Set() : new Set(readMergeGates(db).values());
-}
-
 /**
  * Workflow je Issue im Umfang nach `pickWorkflow`, der Regel der Engine: Issue, Proposal-Bezug,
  * Auftrag, Host-Config. Als Auftrag zählt wie in `orderOf` (`rules/shared.ts`) der aktive oder
@@ -260,7 +254,6 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
     const runs = db === undefined ? [] : listRuns(db);
     const paused = db === undefined ? { all: false, repos: [] } : readPaused(db);
     const workflows = resolveWorkflows(cfg);
-    const gates = mergeGateDecisions(db);
     const denials = db === undefined ? new Map() : listedDenials(db);
     // Wie `heldAtAllowlist` im Planer: jüngster Lauf, Auftrag des Issues (`backstube.md §2.11.2`).
     const allowlist = (issue: Issue) =>
@@ -293,7 +286,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       queues: db === undefined ? [] : queueEntries(db, paused),
       attention: scopeIds.flatMap((id) => {
         const issue = all.get(id) as Issue;
-        return settled(issue) ? [] : attentionOf(issue, all, gates, allowlist(issue));
+        return settled(issue) ? [] : attentionOf(issue, all, allowlist(issue));
       }),
     };
   } finally {

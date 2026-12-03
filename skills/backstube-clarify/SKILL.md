@@ -60,9 +60,6 @@ These are never decided in advance; each one becomes a question:
   migrations; security, licences, costs, dependencies and external services. If a specified
   proposal or an ADR already fixes it, the answer is implementation, not a new decision.
 
-A mandatory escalation does not set `backstube.merge`: the human's answer decides what, the review
-checks how, and risky paths are gated by `gates.paths`.
-
 ## 4. Record it and object to it
 
 Write every decision in advance as a block in the result comment:

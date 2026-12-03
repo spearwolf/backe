@@ -240,7 +240,7 @@ test('a queue shows the running step, kind, base, waiting jobs and the last merg
     }),
   });
   const queues = region(m.queues);
-  expect(within(queues).getByText('4/6 verify')).toBeTruthy();
+  expect(within(queues).getByText('3/5 verify')).toBeTruthy();
   const text = queues.textContent ?? '';
   expect(text).toContain(m.base('0123456'));
   expect(text).toContain(m.verifyFor('1 min'));
@@ -256,18 +256,18 @@ test('needs-you lists each decision to answer with its title and the issue waiti
   view({
     issues: [
       testIssue(7, { title: 'Bake', state: 'blocked', blocked_by: [tid(10), tid(11)] }),
-      testIssue(8, { title: 'Merge me', state: 'blocked', blocked_by: [tid(12)] }),
+      testIssue(8, { title: 'Split me', state: 'blocked', blocked_by: [tid(12)] }),
       testIssue(9, { title: 'Held back', state: 'on_hold' }),
       testIssue(13, { title: 'Needs npm test' }),
       testIssue(10, { title: 'Which flour?', props: { kind: 'decision' } }),
       testIssue(11, { title: 'Rye or wheat?', props: { kind: 'decision' } }),
-      testIssue(12, { title: 'Merge it?', props: { kind: 'decision' } }),
+      testIssue(12, { title: 'Split it?', props: { kind: 'decision' } }),
     ],
     state: loopState({
       attention: [
         { issue: tid(7), kind: 'decision', reason: 'Waiting for decision', decision: tid(10) },
         { issue: tid(7), kind: 'decision', reason: 'Waiting for decision', decision: tid(11) },
-        { issue: tid(8), kind: 'merge_approval', reason: 'Waiting for merge', decision: tid(12) },
+        { issue: tid(8), kind: 'decision', reason: 'Waiting for split', decision: tid(12) },
         { issue: tid(9), kind: 'on_hold', reason: 'On hold' },
         { issue: tid(13), kind: 'allowlist', reason: 'Rejected', commands: ['npm test'] },
       ],
@@ -276,7 +276,7 @@ test('needs-you lists each decision to answer with its title and the issue waiti
   const box = region(m.attention);
   const rows = within(box).getAllByRole('listitem');
   expect(rows).toHaveLength(5);
-  const [first, , merge, held] = rows as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+  const [first, , split, held] = rows as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
   // Verlinkt ist die Entscheidung selbst; dahinter steht, wer darauf wartet.
   expect(within(first).getAllByRole('link')[0]?.getAttribute('href')).toBe(
     `/b/acme/issue/${tid(10)}`,
@@ -284,8 +284,8 @@ test('needs-you lists each decision to answer with its title and the issue waiti
   expect(within(first).getByText('Which flour?')).toBeTruthy();
   expect(within(first).getByText(m.attentionDecision)).toBeTruthy();
   expect(within(first).getByRole('link', { name: tid(7) })).toBeTruthy();
-  expect(within(merge).getByText(m.attentionMergeApproval)).toBeTruthy();
-  expect(within(merge).getByText('Merge it?')).toBeTruthy();
+  expect(within(split).getByText(m.attentionDecision)).toBeTruthy();
+  expect(within(split).getByText('Split it?')).toBeTruthy();
   expect(within(held).getByRole('link', { name: tid(9) })).toBeTruthy();
   expect(within(held).getByText('Held back')).toBeTruthy();
   expect(within(held).getByText(m.attentionOnHold)).toBeTruthy();

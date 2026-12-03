@@ -10,7 +10,6 @@ import {
   CirclePause,
   CircleX,
   Clock,
-  GitMerge,
   Hourglass,
   ListOrdered,
   LoaderCircle,
@@ -32,7 +31,6 @@ export const ATTENTION_KINDS: Record<AttentionKind, Badge> = {
   escalated: { icon: TriangleAlert, label: () => m.attentionEscalated },
   stalled: { icon: Hourglass, label: () => m.attentionStalled },
   decision: { icon: MessageCircleQuestion, label: () => m.attentionDecision },
-  merge_approval: { icon: GitMerge, label: () => m.attentionMergeApproval },
   on_hold: { icon: CirclePause, label: () => m.attentionOnHold },
   allowlist: { icon: ShieldAlert, label: () => m.attentionAllowlist },
 };

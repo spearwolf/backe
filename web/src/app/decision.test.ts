@@ -20,22 +20,27 @@ test('options are numbered lines starting with a bold title, as workers write qu
 });
 
 test('a body without options has none, and a number counts once', () => {
-  expect(decisionOptions('Mergen?')).toEqual([]);
+  expect(decisionOptions('Weiter?')).toEqual([]);
   expect(decisionOptions('1. **A**\n1. **B**')).toEqual([{ key: '1', label: 'A' }]);
 });
 
 test('options of the Backstube are the lines below »Options:«, keyed by their first word', () => {
   const body = [
-    'Question: Merge the change of bk-1 into the target branch?',
+    'Question: Split bk-1 into 2 sub-issues as proposed by its plan set?',
+    '',
+    'Parts:',
+    '- p1 First: one',
     '',
     'Options:',
-    '- merge (recommended if the listed paths look intended): merge the change as it is.',
-    '- hold: merge nothing; bk-1 goes on_hold until you resume it.',
+    '- approve: create the sub-issues as listed; the approval covers the whole set.',
+    '- revise: send it back; add your hint as a comment here.',
+    '- cancel: split nothing; bk-1 goes on_hold until you resume it.',
     '',
-    'Answer: set decision.chosen to merge or hold, then mark this decision done.',
+    'Answer: set decision.chosen to approve, revise or cancel, then mark this decision done.',
   ].join('\n');
   expect(decisionOptions(body)).toEqual([
-    { key: 'merge', label: 'merge the change as it is' },
-    { key: 'hold', label: 'merge nothing; bk-1 goes on_hold until you resume it' },
+    { key: 'approve', label: 'create the sub-issues as listed; the approval covers the whole set' },
+    { key: 'revise', label: 'send it back; add your hint as a comment here' },
+    { key: 'cancel', label: 'split nothing; bk-1 goes on_hold until you resume it' },
   ]);
 });

@@ -61,9 +61,6 @@ function afterBooking(e: Expect, a: Action): Expect {
     case 'restart':
     case 'requeue_job':
     case 'start_job':
-    case 'gate_job':
-    case 'ungate_job':
-    case 'drop_job':
     case 'abort_job':
     case 'start_phase':
     case 'start_integrate':

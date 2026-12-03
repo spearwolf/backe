@@ -163,6 +163,26 @@ describe('startEngine', () => {
     ]);
   });
 
+  test('a merge job on gated in an existing state.db goes back to pending like one on running (backstube.md §3.30)', async () => {
+    const job = insertMergeJob(f.db, {
+      issue_id: 'bk-x',
+      repo: 'r',
+      target: 'default',
+      branch: 'b',
+    });
+    f.db.prepare("UPDATE merge_jobs SET status = 'gated' WHERE id = ?").run(job.id);
+    const engine = await start();
+    expect(listMergeJobs(engine.deps.db)[0]).toMatchObject({ status: 'pending', step: null });
+    expect(
+      journal(engine)
+        .filter((e) => e.action === 'requeue_job')
+        .map((e) => [e.rule, e.status]),
+    ).toEqual([
+      ['recovery', 'started'],
+      ['recovery', 'succeeded'],
+    ]);
+  });
+
   test('a failure during recovery releases the instance; the next start still reconstructs', async () => {
     const id = await heldIssue(['backstube.status=running']);
     await loseStateDb();
