@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import type { Issue } from '../core/schemas.ts';
 import { attentionOf } from './attention.ts';
 import type { LoopConfig } from './config.ts';
-import type { AttentionKind } from './read-model-types.ts';
+import type { MergeJobRow, OrderRow } from './db/tables.ts';
+import type { AttentionKind, OrderKind } from './read-model-types.ts';
 import { hasSession, roles } from './rules/shared.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 import { backstubeView } from './workflows.ts';
@@ -125,4 +126,78 @@ function waitsOn(issue: Issue, all: Map<string, Issue>): Issue[] {
 export function hangingHash(hanging: readonly Hanging[]): string {
   const ids = hanging.map((h) => h.issue).sort();
   return createHash('sha256').update(ids.join('\n')).digest('hex');
+}
+
+/** Bericht zum Abschluss eines Auftrags (`backstube.md §2.3.3`); JSON-Keys in snake_case. */
+export type OrderReport = {
+  order: number;
+  kind: OrderKind;
+  ref: string;
+  repos: { repo: string; issues: { issue: string; title: string; commit: string }[] }[];
+  without_commit: { issue: string; title: string }[];
+  dropped: { issue: string; title: string; state: 'cancelled' | 'rejected' }[];
+  questions: number;
+  predecided: number;
+  duration_s: number;
+  sprint_closed: boolean;
+};
+
+/**
+ * Der Bericht aus dem Umfang: je Repo die erledigten Issues mit dem `new_sha` ihres jüngsten
+ * gemergten Jobs, erledigte ohne Commit und abgebrochene gesondert. Entscheidungen erscheinen nicht
+ * als Issues; `questions` zählt die Rückfragen (`backstube.asked_by` auf ein Issue im Umfang).
+ */
+export function buildOrderReport(i: {
+  order: OrderRow;
+  scope: readonly Issue[];
+  questions: readonly Issue[];
+  jobs: readonly MergeJobRow[];
+  sprintClosed: boolean;
+  now: Date;
+}): OrderReport {
+  const byId = (a: { issue: string }, b: { issue: string }) => a.issue.localeCompare(b.issue);
+  const work = i.scope.filter((x) => x.props?.kind !== 'decision');
+  const ids = new Set(i.scope.map((x) => x.id as string));
+  const repos = new Map<string, { issue: string; title: string; commit: string }[]>();
+  const without: OrderReport['without_commit'] = [];
+  const dropped: OrderReport['dropped'] = [];
+  for (const issue of work) {
+    const id = issue.id as string;
+    if (issue.state === 'cancelled' || issue.state === 'rejected') {
+      dropped.push({ issue: id, title: issue.title, state: issue.state });
+      continue;
+    }
+    if (issue.state !== 'done') continue;
+    const job = i.jobs
+      .filter((j) => j.issue_id === id && j.status === 'merged' && j.new_sha)
+      .sort((a, b) => a.id - b.id)
+      .at(-1);
+    if (job === undefined) {
+      without.push({ issue: id, title: issue.title });
+      continue;
+    }
+    const list = repos.get(job.repo) ?? [];
+    list.push({ issue: id, title: issue.title, commit: job.new_sha as string });
+    repos.set(job.repo, list);
+  }
+  return {
+    order: i.order.id,
+    kind: i.order.kind,
+    ref: i.order.ref,
+    repos: [...repos]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([repo, issues]) => ({ repo, issues: issues.sort(byId) })),
+    without_commit: without.sort(byId),
+    dropped: dropped.sort(byId),
+    questions: i.questions.filter((q) => ids.has(String(q.props?.['backstube.asked_by']))).length,
+    predecided: work.reduce((n, x) => n + predecidedOf(x), 0),
+    duration_s: Math.max(0, Math.floor((i.now.getTime() - Date.parse(i.order.created_at)) / 1000)),
+    sprint_closed: i.sprintClosed,
+  };
+}
+
+/** `backstube.predecided` als ganze Zahl ≥ 0; fehlt es oder ist es keine, zählt es 0. */
+function predecidedOf(issue: Issue): number {
+  const v = issue.props?.['backstube.predecided'];
+  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0;
 }

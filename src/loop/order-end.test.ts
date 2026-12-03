@@ -3,13 +3,23 @@ import {
   held,
   issue,
   mergeJob,
+  order,
   planConfig,
   run,
   type SnapInput,
   snapshot,
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
-import { hangingHash, orderEnd } from './order-end.ts';
+import { setLocale } from '../i18n/locale.ts';
+import { orderReportComment } from './backlog-texts.ts';
+import { m as notifyText } from './notify.messages.ts';
+import {
+  buildOrderReport,
+  type Hanging,
+  hangingHash,
+  type OrderReport,
+  orderEnd,
+} from './order-end.ts';
 
 const A = 'bck-0000a';
 const B = 'bck-0000b';
@@ -208,5 +218,143 @@ describe('hangingHash', () => {
     expect(h([A, B])).toBe(h([B, A]));
     expect(h([A, B])).not.toBe(h([A]));
     expect(h([A])).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe('buildOrderReport', () => {
+  const NOW = new Date('2026-06-01T10:14:30.000Z');
+  const ord = { ...order(1), created_at: '2026-06-01T08:00:00.000Z' };
+  const merged = (id: number, issueId: string, repo: string, sha: string, over = {}) =>
+    mergeJob(id, issueId, 'merged', { repo, new_sha: sha, ...over });
+
+  test('commits per repo, done without commit, dropped issues, questions and predecided', () => {
+    const r = buildOrderReport({
+      order: ord,
+      scope: [
+        issue(B, { state: 'done', title: 'Second', bs: { predecided: 2 } }),
+        issue(A, { state: 'done', title: 'First', bs: { predecided: 3 } }),
+        issue(D, { state: 'done', title: 'Docs parent' }),
+        issue('bck-0000e', { state: 'done', title: 'No code' }),
+        issue('bck-0000f', { state: 'cancelled', title: 'Dropped' }),
+        issue('bck-0000g', { state: 'rejected', title: 'Refused' }),
+        { ...question('bck-0000q', A), state: 'done' },
+      ],
+      questions: [
+        { ...question('bck-0000q', A), state: 'done' },
+        question('bck-0000r', B),
+        question('bck-0000s', 'bck-0000z'),
+      ],
+      jobs: [
+        merged(1, A, 'webapp', 'aaaaaaa1111'),
+        merged(2, A, 'webapp', 'bbbbbbb2222'),
+        merged(3, B, 'api', 'ccccccc3333'),
+        merged(4, D, 'api', 'ddddddd4444', { kind: 'docs' }),
+        mergeJob(5, 'bck-0000e', 'conflict', { repo: 'api' }),
+        merged(6, 'bck-0000e', 'api', null as unknown as string, { new_sha: null }),
+      ],
+      sprintClosed: true,
+      now: NOW,
+    });
+    expect(r).toEqual({
+      order: 1,
+      kind: 'sprint',
+      ref: 's1',
+      repos: [
+        {
+          repo: 'api',
+          issues: [
+            { issue: B, title: 'Second', commit: 'ccccccc3333' },
+            { issue: D, title: 'Docs parent', commit: 'ddddddd4444' },
+          ],
+        },
+        { repo: 'webapp', issues: [{ issue: A, title: 'First', commit: 'bbbbbbb2222' }] },
+      ],
+      without_commit: [{ issue: 'bck-0000e', title: 'No code' }],
+      dropped: [
+        { issue: 'bck-0000f', title: 'Dropped', state: 'cancelled' },
+        { issue: 'bck-0000g', title: 'Refused', state: 'rejected' },
+      ],
+      questions: 2,
+      predecided: 5,
+      duration_s: 8070,
+      sprint_closed: true,
+    });
+  });
+
+  test('an empty scope is an empty report', () => {
+    expect(
+      buildOrderReport({
+        order: ord,
+        scope: [],
+        questions: [],
+        jobs: [],
+        sprintClosed: false,
+        now: NOW,
+      }),
+    ).toMatchObject({ repos: [], without_commit: [], dropped: [], questions: 0, predecided: 0 });
+  });
+});
+
+describe('report texts', () => {
+  const report: OrderReport = {
+    order: 1,
+    kind: 'sprint',
+    ref: 's1',
+    repos: [{ repo: 'webapp', issues: [{ issue: A, title: 'First', commit: 'bbbbbbb2222' }] }],
+    without_commit: [{ issue: 'bck-0000e', title: 'No code' }],
+    dropped: [{ issue: 'bck-0000f', title: 'Dropped', state: 'cancelled' }],
+    questions: 2,
+    predecided: 5,
+    duration_s: 8070,
+    sprint_closed: true,
+  };
+  const hang: Hanging[] = [{ issue: A, title: 'Fix it', kind: 'on_hold', reason: 'On hold' }];
+
+  afterEach(() => setLocale('de'));
+
+  test('the comment is fixed English text', () => {
+    expect(orderReportComment(report)).toBe(
+      [
+        'Sprint s1 is done after 2 h 14 min.',
+        '- bck-0000a First: merge commit webapp@bbbbbbb',
+        '- bck-0000e No code: no merge commit',
+        '- bck-0000f Dropped: cancelled',
+        'Questions to the human: 2; decided upfront: 5.',
+        'The sprint is closed.',
+      ].join('\n'),
+    );
+  });
+
+  test('done in English is the comment', () => {
+    setLocale('en');
+    expect(notifyText.done(report)).toBe(orderReportComment(report));
+  });
+
+  test('done in German names the same facts', () => {
+    const t = notifyText.done(report);
+    expect(t).toContain('Sprint s1 ist fertig nach 2 h 14 min.');
+    expect(t).toContain('- bck-0000a First: Merge-Commit webapp@bbbbbbb');
+    expect(t).toContain('- bck-0000e No code: kein Merge-Commit');
+    expect(t).toContain('- bck-0000f Dropped: cancelled');
+    expect(t).toContain('Rückfragen an dich: 2; vorab entschieden: 5.');
+    expect(t).toContain('Der Sprint ist geschlossen.');
+  });
+
+  test('a short order counts minutes only, an open sprint says nothing about closing', () => {
+    setLocale('en');
+    const t = notifyText.done({ ...report, duration_s: 59, sprint_closed: false, kind: 'project' });
+    expect(t.split('\n')[0]).toBe('Project s1 is done after 0 min.');
+    expect(t).not.toContain('closed');
+  });
+
+  test('stuck lists every hanging issue with its reason', () => {
+    setLocale('en');
+    expect(notifyText.stuck({ kind: 'issue', ref: A }, hang)).toBe(
+      `Issue ${A} is stuck and waits for you:\n- ${A} »Fix it« (On hold)`,
+    );
+    setLocale('de');
+    expect(notifyText.stuck({ kind: 'sprint', ref: 's1' }, hang)).toBe(
+      `Sprint s1 hängt und wartet auf dich:\n- ${A} »Fix it« (On hold)`,
+    );
   });
 });

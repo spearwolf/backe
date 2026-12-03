@@ -1,4 +1,5 @@
 import type { EscalationReason } from './actions.ts';
+import type { OrderReport } from './order-end.ts';
 import type { HoldReason } from './workflows.ts';
 
 /** Feste englische Texte für das Backlog; bewusst nicht im i18n-Katalog (locale-unabhängig). */
@@ -469,4 +470,31 @@ export function splitRevisedText(decision: string, phase: string): string {
 /** Kommentar am Issue, wenn die Freigabe abgelehnt wurde (`backstube.md §2.5.5`, wie §2.6.5). */
 export function splitHeldText(issue: string, decision: string): string {
   return `Split of ${issue} not approved by decision ${decision}; the issue is on_hold and nothing was split. Resuming it asks again.`;
+}
+
+/** Dauer in ganzen Minuten, ab einer Stunde mit Stunden: `2 h 14 min`, `0 min`. */
+export function durationText(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const h = Math.floor(minutes / 60);
+  return h === 0 ? `${minutes} min` : `${h} h ${minutes % 60} min`;
+}
+
+export const ORDER_KIND_EN = { sprint: 'Sprint', issue: 'Issue', project: 'Project' } as const;
+
+/**
+ * Bericht zum Ende eines Auftrags (`backstube.md §2.3.3`): Kommentar am Issue eines Issue-Auftrags
+ * und englische Meldung `done`.
+ */
+export function orderReportComment(r: OrderReport): string {
+  const lines = [`${ORDER_KIND_EN[r.kind]} ${r.ref} is done after ${durationText(r.duration_s)}.`];
+  for (const { repo, issues } of r.repos) {
+    for (const i of issues) {
+      lines.push(`- ${i.issue} ${i.title}: merge commit ${repo}@${i.commit.slice(0, 7)}`);
+    }
+  }
+  for (const i of r.without_commit) lines.push(`- ${i.issue} ${i.title}: no merge commit`);
+  for (const i of r.dropped) lines.push(`- ${i.issue} ${i.title}: ${i.state}`);
+  lines.push(`Questions to the human: ${r.questions}; decided upfront: ${r.predecided}.`);
+  if (r.sprint_closed) lines.push('The sprint is closed.');
+  return lines.join('\n');
 }
