@@ -318,7 +318,8 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   ui.showPreview(preview);
   const shown: StartOutcome = setup === undefined ? { preview } : { preview, setup };
   if (input.dryRun) return { ...shown, ...ignoredBy(live, args) };
-  if (preview.obstacles > 0 && !input.yes) {
+  // Ein laufender Auftrag ist schon angenommen: Der Neustart setzt ihn fort und fragt nicht.
+  if (preview.obstacles > 0 && !input.yes && live === undefined) {
     if (!ui.tty) {
       throw new BackeError('usage', m.obstaclesNoTerminal(preview.obstacles), {
         hint: m.obstaclesNoTerminalHint,

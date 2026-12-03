@@ -84,6 +84,16 @@ describe('buildPreview', () => {
     expect(p.items[0]).toMatchObject({ title: 'open one', state: 'todo', depends_on: [] });
   });
 
+  it('keeps issues of someone outside the roles out, such as decisions to the human', () => {
+    const p = preview([
+      { id: I(1), assignee: 'spw', props: { kind: 'decision' } },
+      { id: I(2), assignee: 'bs-w1' },
+      { id: I(3), assignee: 'backstube' },
+      { id: I(4) },
+    ]);
+    expect(p.items.map((i) => i.id).sort()).toEqual([I(2), I(3), I(4)]);
+  });
+
   it('keeps issues of other sprints out', () => {
     const p = buildPreview({
       ctx,

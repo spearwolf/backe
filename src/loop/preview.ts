@@ -16,7 +16,7 @@ import type { LoopConfig, WorkflowDef } from './config.ts';
 import type { OrderRow } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import type { OrderTarget } from './orders.ts';
-import { repoOf } from './rules/shared.ts';
+import { repoOf, roles } from './rules/shared.ts';
 import { type LoopSnapshot, orderScope } from './snapshot.ts';
 import {
   type HoldReason,
@@ -102,14 +102,30 @@ export function repoObstacle(
   return undefined;
 }
 
-/** Offene Issues des Umfangs in `compareIssues`-Reihenfolge, ohne `backstube.skip`. */
-function openInScope(ctx: ResolvedContext, order: OrderRow, snapshot: BacklogSnapshot): Issue[] {
+/**
+ * Offene Issues des Umfangs in `compareIssues`-Reihenfolge, ohne `backstube.skip` und ohne
+ * Issues, die jemandem außerhalb der Rollen gehören, etwa Entscheidungen an den Menschen: Die
+ * Backstube bearbeitet sie nicht, also sind sie weder bereit noch ein Hindernis.
+ */
+function openInScope(
+  ctx: ResolvedContext,
+  order: OrderRow,
+  snapshot: BacklogSnapshot,
+  cfg: LoopConfig,
+): Issue[] {
+  const ours = new Set([...roles(cfg), 'backstube']);
   const all = new Map<string, Issue>();
   for (const [id, stored] of snapshot.issues) all.set(id, stored.data);
   const scope = new Set(orderScope(ctx, order, snapshot, all));
   return listIssuesIn(ctx, snapshot, { states: ['all'], all: true })
     .items.map((i) => i.issue)
-    .filter((i) => scope.has(i.id) && !isSettled(i.state) && !backstubeView(i).skip);
+    .filter(
+      (i) =>
+        scope.has(i.id) &&
+        !isSettled(i.state) &&
+        !backstubeView(i).skip &&
+        (i.assignee === undefined || ours.has(i.assignee)),
+    );
 }
 
 /**
@@ -197,7 +213,7 @@ export function buildPreview(input: {
   const paused = input.paused ?? { all: false, repos: [] };
   const ctx = withoutFilters(input.ctx);
   const workflows = resolveWorkflows(cfg);
-  const open = openInScope(ctx, order, snapshot);
+  const open = openInScope(ctx, order, snapshot, cfg);
   const held = new Map<string, NotReady>();
   for (const issue of open) {
     const reason = notReady(issue, order, cfg, workflows, paused);

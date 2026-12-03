@@ -634,6 +634,21 @@ describe('startOrder: instance', () => {
     expect(orders()).toEqual([['sprint', 'w47', 'active']]);
   });
 
+  test('a second start with obstacles continues the live order without asking, also without a terminal', async () => {
+    await issue(['backstube.workflow=nope']);
+    runningInstance();
+    await startOrder(await input({ yes: true }));
+    const ui = fakeUi({ confirm: vi.fn(async () => false) });
+
+    const again = await startOrder(await input({ ui }));
+    const headless = await startOrder(await input({ ui: fakeUi({ tty: false }) }));
+
+    expect(ui.confirm).not.toHaveBeenCalled();
+    expect(again.created).toBe(false);
+    expect(headless.created).toBe(false);
+    expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
   test('a second start with other options keeps the live order, previews it and names what it ignores', async () => {
     await issue([]);
     runningInstance();
