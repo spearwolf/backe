@@ -41,8 +41,10 @@ import {
   kvSet,
   listFailures,
   listMergeJobs,
+  listOrders,
   listRuns,
   type RunRow,
+  setOrderState,
   updateMergeJob,
   updateRun,
 } from './db/tables.ts';
@@ -51,6 +53,7 @@ import { readJournal } from './journal.ts';
 import { conflictFingerprint } from './merge/fingerprint.ts';
 import { runMergeJob } from './merge/runner.ts';
 import type { Notice } from './notify.ts';
+import type { OrderReport } from './order-end.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
@@ -3965,4 +3968,185 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
       expect((await seen('backstube', id)).state).toBe('done');
     },
   );
+});
+
+describe('end of an order (backstube.md §2.3.3)', () => {
+  const recording = () => {
+    const notices: Notice[] = [];
+    return { notices, notify: async (n: Notice) => void notices.push(n) };
+  };
+  const orderRow = (id: number) => listOrders(f.db).find((o) => o.id === id);
+
+  async function sprintWith(states: string[]): Promise<{ order: number; ids: string[] }> {
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const ids: string[] = [];
+    for (const [n, state] of states.entries()) {
+      ids.push(await f.issue({ title: `t${n}`, state, sprints: ['s1'] }));
+    }
+    await syncNow(await f.b.context(), noSpawn);
+    return { order: f.order('sprint', 's1'), ids };
+  }
+
+  async function sprintClosed(): Promise<boolean> {
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    return snapshot.sprints.get('s1')?.data.closed === true;
+  }
+
+  test('a finished sprint is closed, reported once and done', async () => {
+    const { order, ids } = await sprintWith(['done', 'cancelled']);
+    const merged = insertMergeJob(f.db, {
+      issue_id: ids[0] as string,
+      repo: 'webapp',
+      target: 'main',
+      branch: 'b',
+    });
+    updateMergeJob(f.db, merged.id, { status: 'merged', new_sha: 'abcdef0123' });
+    kvSet(f.db, `stuck_seen:${order}`, 'h');
+    const r = recording();
+    const reports: OrderReport[] = [];
+
+    const ok = await executeAction(
+      { rule: '2.11', kind: 'finish_order', order, scope: ids },
+      deps({ notify: r.notify, onReport: (x) => void reports.push(x) }),
+    );
+
+    expect(ok).toBe(true);
+    expect(await sprintClosed()).toBe(true);
+    expect(orderRow(order)).toMatchObject({ state: 'done', ended_at: T1 });
+    expect(kvGet(f.db, `stuck_seen:${order}`)).toBeUndefined();
+    expect(r.notices).toEqual([
+      { event: 'done', rule: '2.11', order, text: expect.stringContaining('Sprint s1') },
+    ]);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      order,
+      sprint_closed: true,
+      repos: [{ repo: 'webapp', issues: [{ issue: ids[0], commit: 'abcdef0123' }] }],
+      dropped: [{ issue: ids[1], state: 'cancelled' }],
+    });
+    expect(statuses('finish_order')).toEqual(['started', 'succeeded']);
+    const done = journal().find((e) => e.action === 'finish_order' && e.status === 'succeeded');
+    expect(JSON.parse(done?.payload_json ?? '{}')).toMatchObject({ report: { order } });
+  });
+
+  test('--no-close leaves the sprint open', async () => {
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const order = insertOrder(f.db, { kind: 'sprint', ref: 's1', close: 0 }).id;
+    const r = recording();
+    const reports: OrderReport[] = [];
+
+    await executeAction(
+      { rule: '2.11', kind: 'finish_order', order, scope: [] },
+      deps({ notify: r.notify, onReport: (x) => void reports.push(x) }),
+    );
+
+    expect(await sprintClosed()).toBe(false);
+    expect(reports[0]?.sprint_closed).toBe(false);
+    expect(orderRow(order)?.state).toBe('done');
+  });
+
+  test('a project order closes no sprint and writes no comment', async () => {
+    const id = await f.issue({ title: 'p', state: 'done' });
+    const order = f.order('project', 'p1');
+    await executeAction(
+      { rule: '2.11', kind: 'finish_order', order, scope: [id] },
+      deps({ notify: recording().notify }),
+    );
+    expect(orderRow(order)?.state).toBe('done');
+    const own = (await listIssueComments(await f.as('backstube'), id)).filter(
+      (c) => c.author === 'backstube',
+    );
+    expect(own).toEqual([]);
+  });
+
+  test('an issue order carries the report as a comment by backstube', async () => {
+    const id = await f.issue({ title: 'whole', state: 'done' });
+    await syncNow(await f.b.context(), noSpawn);
+    const order = f.order('issue', id);
+
+    await executeAction(
+      { rule: '2.11', kind: 'finish_order', order, scope: [id] },
+      deps({ notify: recording().notify }),
+    );
+
+    const comments = (await listIssueComments(await f.as('backstube'), id)).filter(
+      (c) => c.author === 'backstube',
+    );
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.author).toBe('backstube');
+    expect(comments[0]?.body).toContain(`Issue ${id} is done after`);
+  });
+
+  test('a crash after closing the sprint finishes on the next try, reported once', async () => {
+    const { order, ids } = await sprintWith(['done']);
+    const r = recording();
+    const a: Action = { rule: '2.11', kind: 'finish_order', order, scope: ids };
+    const crash = (x: Action, p: string) => {
+      if (x.kind === 'finish_order' && p === 'sprint_closed') throw new Error('crash');
+    };
+
+    await expect(
+      executeAction(a, deps({ notify: r.notify, hooks: { crashPoint: crash } })),
+    ).rejects.toThrow('crash');
+    expect(await sprintClosed()).toBe(true);
+    expect(orderRow(order)?.state).toBe('active');
+    expect(r.notices).toEqual([]);
+
+    await executeAction(a, deps({ notify: r.notify }));
+    expect(orderRow(order)?.state).toBe('done');
+    expect(r.notices.map((n) => n.event)).toEqual(['done']);
+
+    await executeAction(a, deps({ notify: r.notify }));
+    expect(r.notices).toHaveLength(1);
+    expect(statuses('finish_order').at(-1)).toBe('skipped');
+  });
+
+  test('a failing notifier does not keep the order open', async () => {
+    const { order, ids } = await sprintWith(['done']);
+    const ok = await executeAction(
+      { rule: '2.11', kind: 'finish_order', order, scope: ids },
+      deps({
+        notify: async () => {
+          throw new Error('down');
+        },
+      }),
+    );
+    expect(ok).toBe(true);
+    expect(orderRow(order)?.state).toBe('done');
+  });
+
+  test('order_stuck sets stuck, remembers the hash and notifies once per new set', async () => {
+    const order = f.order('sprint', 's1');
+    const r = recording();
+    const hanging = [
+      { issue: 'bck-0000a', title: 'Fix it', kind: 'on_hold' as const, reason: 'On hold' },
+    ];
+
+    await executeAction(
+      { rule: '2.11', kind: 'order_stuck', order, hanging, hash: 'h1', notify: true },
+      deps({ notify: r.notify }),
+    );
+    expect(orderRow(order)?.state).toBe('stuck');
+    expect(kvGet(f.db, `stuck_seen:${order}`)).toBe('h1');
+    expect(r.notices).toEqual([
+      { event: 'stuck', rule: '2.11', order, text: expect.stringContaining('»Fix it« (On hold)') },
+    ]);
+
+    await executeAction(
+      { rule: '2.11', kind: 'order_stuck', order, hanging, hash: 'h1', notify: false },
+      deps({ notify: r.notify }),
+    );
+    expect(r.notices).toHaveLength(1);
+  });
+
+  test('order_active returns a stuck order to active and keeps stuck_seen', async () => {
+    const order = f.order('sprint', 's1');
+    setOrderState(f.db, order, 'stuck');
+    kvSet(f.db, `stuck_seen:${order}`, 'h1');
+
+    await executeAction({ rule: '2.11', kind: 'order_active', order }, deps());
+
+    expect(orderRow(order)?.state).toBe('active');
+    expect(kvGet(f.db, `stuck_seen:${order}`)).toBe('h1');
+  });
 });

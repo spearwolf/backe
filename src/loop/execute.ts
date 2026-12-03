@@ -32,6 +32,7 @@ import {
   integrateOverwrittenText,
   integrateWithoutWorktreeText,
   mergeWithoutRepoText,
+  orderReportComment,
   phaseResetComment,
 } from './backlog-texts.ts';
 import {
@@ -68,6 +69,7 @@ import {
   type RunRow,
   type RunStatus,
   setFailureFeedback,
+  setOrderState,
   updateMergeJob,
   updateRun,
 } from './db/tables.ts';
@@ -92,6 +94,7 @@ import {
 } from './merge/runner.ts';
 import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
+import { buildOrderReport, type OrderReport } from './order-end.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import { checkProposal } from './proposal.ts';
@@ -106,6 +109,7 @@ import {
   orderScope,
   parseAskSeen,
   type SnapshotDeps,
+  STUCK_SEEN_PREFIX,
 } from './snapshot.ts';
 import { awaitPartsOps, hasManifest, inDocsLoop, isPaused, runSplit, SPLIT_FILE } from './split.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
@@ -125,7 +129,7 @@ import {
  * der Run-Zeile vor dem Backlog-Write (`run_inserted`), nach dem Backlog-Write vor `spawn`
  * (`props_written`).
  */
-export type CrashPoint = 'claimed' | 'run_inserted' | 'props_written';
+export type CrashPoint = 'claimed' | 'run_inserted' | 'props_written' | 'sprint_closed';
 
 /**
  * Die Merge-Jobs, die diese Engine im Hintergrund ausführt (Regel 3.3): je Job der Abbruch und das
@@ -162,6 +166,8 @@ export type EngineDeps = SnapshotDeps & {
   sync?: ClaimDeps;
   /** Meldungen an den Menschen (`backstube.md §2.3.4`); wirft nie. */
   notify: Notifier;
+  /** Bericht eines Auftrags, der eben fertig wurde (`backstube.md §2.3.3`): `start` gibt ihn aus. */
+  onReport?: (r: OrderReport) => void;
   /** Wie die Sessions `backe mcp` starten (`backstube.md §2.11.3`). */
   backe: BackeLaunch;
 };
@@ -298,6 +304,12 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return closeIssue(a, deps);
     case 'claim_close':
       return claimClose(a, deps);
+    case 'finish_order':
+      return finishOrder(a, deps);
+    case 'order_stuck':
+      return orderStuck(a, deps);
+    case 'order_active':
+      return orderActive(a, deps);
     default: {
       const unreachable: never = a;
       return unreachable;
@@ -428,6 +440,106 @@ async function tell(deps: EngineDeps, notice: () => Promise<Notice>): Promise<vo
   } catch {
     // Der Notifier journalt seine Fehler selbst; ein Wurf hält die Schleife nie auf.
   }
+}
+
+// --- Ende eines Auftrags ---------------------------------------------------------------------
+
+/** Der Auftrag, solange er `active` oder `stuck` ist; sonst ist die Aktion überholt. */
+function liveOrder(deps: EngineDeps, id: number): OrderRow | Skipped {
+  const order = listOrders(deps.db, { state: ['active', 'stuck'] }).find((o) => o.id === id);
+  return order ?? new Skipped('order_ended');
+}
+
+/**
+ * Regel 2.11, fertig (`backstube.md §2.3.3`): `sprint close` als `backstube` (idempotent), Bericht
+ * aus der Arbeitskopie von `backstube`, dann in einer Transaktion Auftrag `done` und
+ * `stuck_seen` weg, dann Kommentar (Issue-Auftrag), Meldung `done` und `onReport`. Bricht es vor
+ * der Transaktion ab, plant der nächste Tick den Abschluss erneut; danach geht nichts doppelt hinaus.
+ */
+async function finishOrder(
+  a: Extract<Action, { kind: 'finish_order' }>,
+  deps: EngineDeps,
+): Promise<{ report: OrderReport } | Skipped> {
+  const order = liveOrder(deps, a.order);
+  if (order instanceof Skipped) return order;
+  const closing = order.kind === 'sprint' && order.close === 1;
+  if (closing) {
+    await writeBackstube(deps, (s) =>
+      s.sprints.get(order.ref)?.data.closed === true
+        ? []
+        : [{ op: 'sprint.close', slug: order.ref }],
+    );
+  }
+  deps.hooks?.crashPoint?.(a, 'sprint_closed');
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  const all = [...snapshot.issues.values()].map((x) => x.data);
+  const scope = new Set(a.scope);
+  const now = deps.now();
+  const report = buildOrderReport({
+    order,
+    scope: all.filter((x) => scope.has(x.id as string)),
+    questions: all.filter((x) => x.props?.kind === 'decision'),
+    jobs: listMergeJobs(deps.db).filter((j) => scope.has(j.issue_id)),
+    sprintClosed: snapshot.sprints.get(order.ref)?.data.closed === true && order.kind === 'sprint',
+    now,
+  });
+  deps.db.exec('BEGIN IMMEDIATE');
+  try {
+    setOrderState(deps.db, order.id, 'done', now.toISOString());
+    kvDelete(deps.db, `${STUCK_SEEN_PREFIX}${order.id}`);
+    deps.db.exec('COMMIT');
+  } catch (error) {
+    deps.db.exec('ROLLBACK');
+    throw error;
+  }
+  if (order.kind === 'issue') {
+    try {
+      await writeBackstube(deps, () => [
+        { op: 'comment.add', id: order.ref, body: orderReportComment(report) },
+      ]);
+    } catch (error) {
+      // Der Auftrag ist schon `done`; ein verlorener Kommentar hält ihn nicht offen.
+      if (!(error instanceof BackeError)) throw error;
+    }
+  }
+  await tell(deps, async () => ({
+    event: 'done',
+    rule: a.rule,
+    order: order.id,
+    text: notifyText.done(report),
+  }));
+  deps.onReport?.(report);
+  return { report };
+}
+
+/** Regel 2.11, hängt: Auftrag `stuck`, `stuck_seen` auf den Hash, bei `notify` Meldung `stuck`. */
+async function orderStuck(
+  a: Extract<Action, { kind: 'order_stuck' }>,
+  deps: EngineDeps,
+): Promise<undefined | Skipped> {
+  const order = liveOrder(deps, a.order);
+  if (order instanceof Skipped) return order;
+  setOrderState(deps.db, order.id, 'stuck');
+  kvSet(deps.db, `${STUCK_SEEN_PREFIX}${order.id}`, a.hash);
+  if (!a.notify) return undefined;
+  await tell(deps, async () => ({
+    event: 'stuck',
+    rule: a.rule,
+    order: order.id,
+    text: notifyText.stuck(order, a.hanging),
+  }));
+  return undefined;
+}
+
+/** Regel 2.11: Ein Auftrag auf `stuck` läuft wieder; `stuck_seen` bleibt (`backstube.md §2.3.3`). */
+function orderActive(
+  a: Extract<Action, { kind: 'order_active' }>,
+  deps: EngineDeps,
+): undefined | Skipped {
+  const order = liveOrder(deps, a.order);
+  if (order instanceof Skipped) return order;
+  setOrderState(deps.db, order.id, 'active');
+  return undefined;
 }
 
 // --- integrate --------------------------------------------------------------------------------

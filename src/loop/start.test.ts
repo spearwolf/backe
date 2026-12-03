@@ -11,7 +11,7 @@ import { fakeWatcher } from '../../test/helpers/watch.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { setLocale } from '../i18n/locale.ts';
-import { editIssue } from '../services/issues.ts';
+import { editIssue, moveIssue } from '../services/issues.ts';
 import { addRepo } from '../services/repos.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
@@ -172,8 +172,8 @@ describe('startOrder: setup', () => {
   test('without config the foreground engine builds its runtimes from the config the setup wrote', async () => {
     await rm(f.paths.config);
     let engine: Engine | undefined;
-    // Ein Auftrag ohne Issues, nach Tick 1 zurückgezogen: Der Vordergrund endet ohne Timer.
-    const ui = fakeUi({ onTick: () => withdrawOrder(f.db, SPRINT) });
+    // Ein Auftrag ohne Issues ist im ersten Tick fertig: Der Vordergrund endet ohne Timer.
+    const ui = fakeUi();
     const cli = engineRuntimes({ homes: f.b.homes, env: f.b.env, backlog: 'acme' });
 
     await startOrder(
@@ -740,7 +740,11 @@ describe('startOrder: instance', () => {
 
   test('without an instance the loop runs in the foreground until no order is live', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    // Ein Auftrag ohne Issues: Nichts läuft, sobald er zurückgezogen ist.
+    // Ein Auftrag, der hängt (sein Issue steht auf `on_hold`): Nichts läuft, sobald er
+    // zurückgezogen ist.
+    const held = await f.issue({ title: 'held back', state: 'todo', sprints: ['w47'] });
+    await moveIssue(owner, held, { to: 'on_hold' });
+    await syncNow(owner, noSpawn);
     const ui = fakeUi({
       onTick: (r) => {
         if (r.tick === 2) withdrawOrder(f.db, SPRINT);
@@ -749,7 +753,7 @@ describe('startOrder: instance', () => {
 
     const done = startOrder(await input({ ui }));
     await ui.ticked(1);
-    // Tick 1 ließ den Auftrag `active`: Die Schleife schläft bis `tick_s` und tickt erneut.
+    // Tick 1 ließ den Auftrag `stuck`: Die Schleife schläft bis `tick_s` und tickt erneut.
     await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
     const outcome = await done;
 

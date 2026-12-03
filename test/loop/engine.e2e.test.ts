@@ -409,8 +409,9 @@ describe('crashes and escalation', () => {
     // Der nächste Tick pusht die Eskalation und merkt sie in `ask_seen` vor, ohne zu melden
     // (§2.7.4: Eskalationen melden sich als `escalated`); solange sie offen ist, geschieht sonst nichts.
     const t5 = await tick(engine);
-    expect(labels(t5)).toEqual(['2.12 announce_questions', '3.2 claim']);
-    expect(t5.actions[0]).toMatchObject({ notify: false });
+    // Der Sprint hängt an der Eskalation: Regel 2.11 setzt den Auftrag auf `stuck` (§2.3.3).
+    expect(labels(t5)).toEqual(['2.11 order_stuck', '2.12 announce_questions', '3.2 claim']);
+    expect(t5.actions[1]).toMatchObject({ notify: false });
     const human = await f.b.context();
     await syncNow(human, noSpawn);
     await addComment(human, decision, 'Go on, the flaky runner is fixed.');
@@ -421,6 +422,7 @@ describe('crashes and escalation', () => {
     const t6 = await tick(engine);
     expect(t6.actions).toMatchObject([
       { rule: '2.5', kind: 'resume', issue: id, resetAttempts: true, resetRound: false },
+      { rule: '2.11', kind: 'order_active' },
     ]);
     expect(await seen('backstube', id)).toMatchObject({ state: 'in_progress' });
     expect(await view(id)).toMatchObject({ status: 'failed', attempts: 0 });
@@ -653,7 +655,10 @@ describe('the backlog wins', () => {
     // Und zurück: Der Mensch nimmt das Issue wieder auf; die Phase startet neu, attempts bleibt.
     await byHuman((human) => moveIssue(human, id, { to: 'in_progress' }));
     const back = await tick(engine);
-    expect(back.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: run?.id }]);
+    expect(back.actions).toMatchObject([
+      { rule: '2.8', kind: 'restart', issue: id, run: run?.id },
+      { rule: '2.11', kind: 'order_active' },
+    ]);
     expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
     await runThrough(engine, id);
     expect(f.runtime.spawned.map((s) => s.phase)).toEqual(['run', 'run']);
