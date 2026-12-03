@@ -18,6 +18,7 @@ import type { Action } from './actions.ts';
 import type { MergeJobRow, MergeJobStatus, RunRow } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { planTick } from './plan.ts';
+import { eligible } from './rules/merge-queues.ts';
 import { openDecisions } from './rules/questions.ts';
 import { hasOpenMergeJob } from './rules/shared.ts';
 import type { LoopSnapshot } from './snapshot.ts';
@@ -212,8 +213,11 @@ describe('planTick properties', () => {
             const issue = snapshot.issues.get(id);
             if (issue) expect(['done', 'cancelled', 'rejected']).toContain(issue.state);
             expect(sessions(snapshot).some((r) => r.issue_id === id)).toBe(false);
+            // Ein Job auf `pending`, den die Queue nie startet, hält den Auftrag nicht auf.
             const merging = snapshot.mergeJobs.filter(
-              (j) => j.issue_id === id && (j.status === 'pending' || j.status === 'running'),
+              (j) =>
+                j.issue_id === id &&
+                (j.status === 'running' || (j.status === 'pending' && eligible(snapshot, j))),
             );
             expect(merging).toEqual([]);
           }

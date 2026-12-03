@@ -1,9 +1,27 @@
 import { catalog } from '../i18n/catalog.ts';
+import type { EscalationReason } from './actions.ts';
 import { durationText, ORDER_KIND_EN, orderReportComment } from './backlog-texts.ts';
 import type { Hanging, OrderReport } from './order-end.ts';
 import type { OrderKind } from './read-model-types.ts';
 
 type OrderName = { kind: OrderKind; ref: string };
+
+/** Der Grund einer Eskalation (`backstube.md §2.7.4`) in Worten statt als Code. */
+const ESCALATION_EN: Record<EscalationReason, string> = {
+  attempts: 'the phase failed too often',
+  review_rounds: 'too many review rounds',
+  integrate_rounds: 'too many integrate rounds',
+  repeated: 'the same error as the round before',
+  oscillation: 'an error of an earlier round came back',
+};
+
+const ESCALATION_DE: Record<EscalationReason, string> = {
+  attempts: 'die Phase ist zu oft gescheitert',
+  review_rounds: 'zu viele Review-Runden',
+  integrate_rounds: 'zu viele Integrate-Runden',
+  repeated: 'derselbe Fehler wie in der Runde davor',
+  oscillation: 'ein Fehler einer früheren Runde ist zurück',
+};
 
 /**
  * Die Zeilen einer Meldung `stuck`. Eine Entscheidung, auf die ein anderes hängendes Issue wartet,
@@ -59,8 +77,8 @@ function doneDe(r: OrderReport): string {
 
 export const m = catalog({
   en: {
-    escalated: (id: string, title: string, reason: string) =>
-      `${id} »${title}« is stuck (${reason}) and needs a decision`,
+    escalated: (id: string, title: string, reason: EscalationReason) =>
+      `${id} »${title}« is stuck (${ESCALATION_EN[reason]}) and needs a decision`,
     stalled: (id: string, title: string, phase: string) =>
       `${id} »${title}« timed out in phase ${phase}; the session was stopped`,
     question: (id: string, title: string, decisions: string[]) =>
@@ -70,8 +88,8 @@ export const m = catalog({
       `${ORDER_KIND_EN[o.kind]} ${o.ref} is stuck and waits for you:\n${hangingLines(hanging, (h) => h.reason)}`,
   },
   de: {
-    escalated: (id: string, title: string, reason: string) =>
-      `${id} »${title}« kommt nicht weiter (${reason}) und braucht eine Entscheidung`,
+    escalated: (id: string, title: string, reason: EscalationReason) =>
+      `${id} »${title}« kommt nicht weiter (${ESCALATION_DE[reason]}) und braucht eine Entscheidung`,
     stalled: (id: string, title: string, phase: string) =>
       `${id} »${title}« hat in der Phase ${phase} das Zeitlimit überschritten; die Session wurde beendet`,
     question: (id: string, title: string, decisions: string[]) =>
