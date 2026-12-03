@@ -111,3 +111,13 @@ test('a merge approval offers merge and hold as buttons and no free answer', asy
   });
   served.body = undefined;
 });
+
+test('the answer block stands above the fields, not below the properties', async () => {
+  served.body = question;
+  view([testIssue(1, { state: 'todo', assignee: 'spw', props: { kind: 'decision' } })]);
+  await flush();
+  const answers = screen.getByRole('region', { name: m.answerTitle });
+  const fields = screen.getByText(m.fieldProps);
+  expect(answers.compareDocumentPosition(fields) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  served.body = undefined;
+});

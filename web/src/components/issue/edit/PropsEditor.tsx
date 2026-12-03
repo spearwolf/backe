@@ -139,7 +139,10 @@ function AddProp({ issue }: { issue: IssueJson }) {
   );
 }
 
-/** Deklarierte Properties zuerst (mit Hilfetext), dann vorhandene undeklarierte, dann »hinzufügen«. */
+/**
+ * Deklarierte Properties mit Wert zuerst (mit Hilfetext), dann vorhandene undeklarierte, dann
+ * »hinzufügen«; deklarierte ohne Wert stehen eingeklappt unter »weitere Properties« (ui.md §2.9.1).
+ */
 export function PropsEditor({ issue, declared }: { issue: IssueJson; declared: DeclaredProps }) {
   // Eine entfernte undeklarierte Property verschwindet samt ihrer Zeile; der Fokus bleibt im Feld.
   const rescue = useFocusRescue<HTMLDivElement>();
@@ -148,15 +151,27 @@ export function PropsEditor({ issue, declared }: { issue: IssueJson; declared: D
   const ownValue = (k: string) => (Object.hasOwn(values, k) ? values[k] : undefined);
   const isDeclared = (k: string) => declared !== undefined && Object.hasOwn(declared, k);
   const declaredKeys = Object.keys(declared ?? {});
+  const set = declaredKeys.filter((k) => ownValue(k) !== undefined);
+  const unset = declaredKeys.filter((k) => ownValue(k) === undefined);
   const undeclared = Object.keys(values).filter((k) => !isDeclared(k));
   return (
     <div ref={rescue} className="space-y-2">
-      {declaredKeys.map((k) => (
+      {set.map((k) => (
         <PropRow key={k} issue={issue} name={k} decl={declared?.[k]} current={ownValue(k)} />
       ))}
       {undeclared.map((k) => (
         <PropRow key={k} issue={issue} name={k} decl={undefined} current={ownValue(k)} />
       ))}
+      {unset.length > 0 && (
+        <details className="space-y-2">
+          <summary className="cursor-pointer text-sm text-muted-foreground">
+            {m.moreProps(unset.length)}
+          </summary>
+          {unset.map((k) => (
+            <PropRow key={k} issue={issue} name={k} decl={declared?.[k]} current={undefined} />
+          ))}
+        </details>
+      )}
       <AddProp issue={issue} />
     </div>
   );

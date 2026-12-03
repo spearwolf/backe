@@ -166,6 +166,10 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
             <>
               <TitleEditor issue={issue} />
               <IssueActions issue={issue} />
+              <DecisionAnswer
+                issue={issue}
+                body={detail === undefined ? undefined : (detail.body ?? '')}
+              />
             </>
           )}
           {issue !== undefined && (
@@ -185,12 +189,6 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
                 <IssueRelations issue={issue} relations={relations} backlog={backlog} />
               )}
             </div>
-          )}
-          {issue !== undefined && (
-            <DecisionAnswer
-              issue={issue}
-              body={detail === undefined ? undefined : (detail.body ?? '')}
-            />
           )}
           <DescriptionEditor
             id={id}

@@ -274,3 +274,21 @@ test('a deleted issue keeps its data but loses its editors', async () => {
   expect(screen.queryByRole('button', { name: m.editTitle })).toBeNull();
   expect(screen.queryByRole('button', { name: m.changeState })).toBeNull();
 });
+
+test('declared properties without a value stay folded under »more properties«', async () => {
+  view([testIssue(1, { props: { prio: 'high' } })], {
+    config: testConfig({
+      props: {
+        prio: { type: 'enum', values: ['low', 'high'], description: 'Wie dringend' },
+        note: { type: 'string', description: 'Notiz' },
+        size: { type: 'integer', description: 'Größe' },
+      },
+    }),
+  });
+  await flush();
+  const more = screen.getByText(m.moreProps(2)).closest('details') as HTMLDetailsElement;
+  expect(more.open).toBe(false);
+  expect(within(more).getByRole('textbox', { name: 'note' })).toBeTruthy();
+  expect(within(more).queryByRole('combobox', { name: 'prio' })).toBeNull();
+  expect(screen.getByRole('combobox', { name: 'prio' })).toBeTruthy();
+});
