@@ -51,11 +51,20 @@ test('the sandbox holds the sprint of backstube.md §6 and touches nothing outsi
   );
   expect(heads).toMatch(/^[0-9a-f]{40}\trefs\/heads\/main/);
 
-  execFileSync(sandbox.notify, [], {
-    input: 'ab-1 hängt',
-    env: { ...process.env, BACKE_LOOP_EVENT: 'stuck', PATH: '/usr/bin:/bin' },
+  // Das notify-send der Sandbox protokolliert und scheitert nie; ohne Session-Bus zeigt ein echtes
+  // notify-send während der Tests nichts an.
+  execFileSync(join(sandbox.bin, 'notify-send'), ['Backstube', 'ab-1 hängt'], {
+    env: {
+      ...process.env,
+      BACKE_LOOP_EVENT: 'stuck',
+      PATH: '/usr/bin:/bin',
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/nonexistent',
+    },
+    stdio: 'pipe',
   });
-  expect(readFileSync(join(dir, 'sb', 'notices.log'), 'utf8')).toContain('stuck');
+  const log = readFileSync(join(dir, 'sb', 'notices.log'), 'utf8');
+  expect(log).toContain('stuck');
+  expect(log).toContain('ab-1 hängt');
 
   const preview = backe(sandbox.env, ['loop', 'start', 'abnahme', '--dry-run', '-B', 'abnahme']);
   expect(preview).toContain(sandbox.issues.draft);

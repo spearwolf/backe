@@ -566,7 +566,7 @@ test('start hands the order over to a running instance with all its options, as 
   const id = await sprintWithIssue(s);
   fakeInstance(s);
   const r = await cli(
-    ['loop', 'start', 's1', '--level', 'top', '--workflow', 'task', '--no-close', '-y', '--json'],
+    ['loop', 'start', 's1', '--level', 'top', '--workflow', 'task', '--no-close', '--json'],
     s,
   );
   expect(r.code).toBe(0);
@@ -578,10 +578,10 @@ test('start hands the order over to a running instance with all its options, as 
     { kind: 'sprint', ref: 's1', level: 'top', workflow: 'task', close: 0, state: 'active' },
   ]);
   // Ein zweiter Start legt keinen zweiten Auftrag an.
-  const again = await cli(['loop', 'start', 's1', '-y', '--json'], s);
+  const again = await cli(['loop', 'start', 's1', '--json'], s);
   expect(JSON.parse(again.stdout).created).toBe(false);
   expect(storedOrders(s)).toHaveLength(1);
-  const text = await cli(['loop', 'start', 's1', '-y'], s);
+  const text = await cli(['loop', 'start', 's1'], s);
   expect(text.stdout).toContain('Order already running: sprint s1');
   expect(text.stdout).toContain(`Handed to the running instance (${hostname()}:${process.pid})`);
 });
@@ -594,7 +594,7 @@ test('start -p orders a project and stores the default merge target', async () =
   expect(created.code).toBe(0);
   expect((await cli(['sync'], s)).code).toBe(0);
   fakeInstance(s);
-  const r = await cli(['loop', 'start', '-p', 'web', '--target', 'default', '-y', '--json'], s);
+  const r = await cli(['loop', 'start', '-p', 'web', '--target', 'default', '--json'], s);
   expect(r.code).toBe(0);
   expect(JSON.parse(r.stdout).preview.target).toEqual({ kind: 'project', ref: 'web' });
   expect(storedOrders(s)).toMatchObject([{ kind: 'project', ref: 'web', target: 'default' }]);
@@ -1258,7 +1258,7 @@ test('loop start brings a sprint of three direct issues into main without a huma
     const w = await worker(s);
     engine = w.engine;
     // Der einzige Befehl des Menschen; die laufende Instanz übernimmt den Auftrag.
-    const start = await cli(['loop', 'start', 's1', '-y', '--format', 'json'], s);
+    const start = await cli(['loop', 'start', 's1', '--format', 'json'], s);
     expect(start.code).toBe(0);
     const out = JSON.parse(start.stdout);
     expect(out.handed_to).toEqual({ host: hostname(), pid: process.pid });
@@ -1353,7 +1353,7 @@ test('an unsolvable conflict with the same fingerprint escalates in round 2 as r
   try {
     const w = await worker(s);
     engine = w.engine;
-    expect((await cli(['loop', 'start', 's1', '-y'], s)).code).toBe(0);
+    expect((await cli(['loop', 'start', 's1'], s)).code).toBe(0);
     decision = await w.settleUntil(() => {
       const [key] = kvKeys(w.engine.deps.db, 'failure_escalated:');
       return key === undefined ? undefined : kvGet(w.engine.deps.db, key);
@@ -1448,7 +1448,7 @@ test('a restart of the engine in the middle of verify leaves exactly one commit 
   try {
     const first = await worker(s);
     engine = first.engine;
-    expect((await cli(['loop', 'start', 's1', '-y'], s)).code).toBe(0);
+    expect((await cli(['loop', 'start', 's1'], s)).code).toBe(0);
     await first.settleUntil(() => listMergeJobs(first.engine.deps.db)[0], 10);
     let inVerify = readFile(started, 'utf8');
     await first.tickUntil(running(first));

@@ -295,6 +295,27 @@ async function setupSkills(
 }
 
 /**
+ * Desktop-Notifier, die die Einrichtung auf dem `PATH` erkennt (`backstube.md §2.3.4`). Die
+ * Backstube gibt den Text auf stdin; `notify-send` nimmt ihn als Argument, `terminal-notifier`
+ * liest stdin selbst.
+ */
+const NOTIFIERS: readonly { bin: string; command: readonly string[] }[] = [
+  { bin: 'notify-send', command: ['sh', '-c', 'notify-send Backstube "$(cat)"'] },
+  { bin: 'terminal-notifier', command: ['terminal-notifier', '-title', 'Backstube'] },
+];
+
+/** Meldungen über den ersten erkannten Notifier; ohne einen bleibt `notify` weg, gefragt wird nie. */
+async function setupNotify(env: Env, emit: Emit): Promise<ConfigSet | undefined> {
+  for (const n of NOTIFIERS) {
+    if ((await findOnPath(env, n.bin)) === undefined) continue;
+    emit('notify', 'done', m.notifyFound(n.bin));
+    return { path: ['notify'], value: { command: [...n.command] } };
+  }
+  emit('notify', 'skipped', m.notifyNone);
+  return undefined;
+}
+
+/**
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
  * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), und die
  * Properties, die noch fehlen; veraltete Skills holt dann `backe loop doctor --fix` nach. Erst
@@ -335,8 +356,8 @@ export async function runSetup(
     const harness = await setupHarness(ctx, base.harness, ask, emit);
     sets.push(harness.set);
     await setupSkills(homes, base.harness, harness.skillsDir, ask, emit);
-    // Meldungen sind eine Wahl des Menschen (`backstube.md §2.3.4`): Die Einrichtung fragt sie nicht ab.
-    emit('notify', 'skipped', m.notifyNone);
+    const notify = await setupNotify(ctx.env, emit);
+    if (notify) sets.push(notify);
     ctx = await setupIdentities(ctx, roles, missing, emit);
     await setupProps(ctx, human, emit);
   } else {

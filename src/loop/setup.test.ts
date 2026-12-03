@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
@@ -482,6 +483,24 @@ test('a repo without a local path is a warning naming backe repo scan and gets n
   expect(repo?.status).toBe('warn');
   expect(repo?.detail).toContain('backe repo scan');
   expect(config.repos).toEqual({});
+});
+
+test('a desktop notifier on PATH becomes notify.command without a question (backstube.md §2.3.4)', async () => {
+  const bin = await tempDir();
+  await mkdir(bin, { recursive: true });
+  const out = join(bin, 'shown');
+  await writeFile(join(bin, 'notify-send'), `#!/bin/sh\nprintf '%s|' "$@" > '${out}'\n`);
+  await chmod(join(bin, 'notify-send'), 0o755);
+  ctx = { ...ctx, env: { ...ctx.env, PATH: [bin, '/usr/bin', '/bin'].join(delimiter) } };
+
+  const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+
+  const command = config.notify?.command ?? [];
+  expect(byStep(steps, 'notify')).toEqual([expect.objectContaining({ status: 'done' })]);
+  // Der Text kommt auf stdin (backstube.md §2.3.4); der Notifier bekommt ihn als ein Argument.
+  const [program, ...args] = command as [string, ...string[]];
+  execFileSync(program, args, { input: 'Zeile 1\n»Zeile« 2', env: { PATH: ctx.env.PATH } });
+  expect(await readFile(out, 'utf8')).toBe('Backstube|Zeile 1\n»Zeile« 2|');
 });
 
 test('an empty harness command is rejected before anything is written', async () => {

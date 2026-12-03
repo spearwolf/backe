@@ -31,8 +31,8 @@ export type Sandbox = {
   env: Record<string, string>;
   issues: Record<Role, string>;
   bakery: string;
-  /** Kommando für Meldungen (`backstube.md §2.3.4`): hängt jede an `notices.log` an. */
-  notify: string;
+  /** Vor den `PATH` zu stellen: Sein `notify-send` hängt jede Meldung an `notices.log` an. */
+  bin: string;
 };
 
 /** Die Issues des Sprints in Rang-Reihenfolge; `dep` nennt eine Rolle davor. */
@@ -73,12 +73,12 @@ const ISSUES: { role: Role; title: string; body: string; props?: string[]; dep?:
   {
     role: 'repeat',
     title: 'Kassenbon: Schlusszeile auf Englisch',
-    body: 'Die letzte Zeile des Kassenbons lautet »Thank you for shopping with us!« statt des deutschen Satzes. Tests anpassen.',
+    body: 'Die letzte Zeile des Kassenbons lautet »Thank you for shopping with us!« statt des deutschen Satzes. Der Test aus »Kassenbon: Dankeszeile absichern« bleibt unverändert.',
   },
   {
     role: 'conflict',
     title: 'Sortiment: Brezel kostet 1,05 €',
-    body: 'Preis der Brezel in `src/menu.js` auf 105 Cent; Tests anpassen.',
+    body: 'Preis der Brezel in `src/menu.js` auf 105 Cent. Die Tests aus »Sortiment: Brezel kostet 99 Cent« bleiben unverändert.',
   },
 ];
 
@@ -159,21 +159,26 @@ export async function setupSandbox(dir: string): Promise<Sandbox> {
   }
   inBacklog(['sync']);
 
-  const notify = join(root, 'notify.sh');
+  // Meldungen (`backstube.md §2.3.4`): Die Einrichtung erkennt `notify-send` auf dem `PATH`. Das
+  // der Sandbox steht davor, schreibt jede Meldung nach `notices.log` und reicht sie weiter.
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  const notifySend = join(bin, 'notify-send');
   await writeFile(
-    notify,
+    notifySend,
     [
       '#!/bin/sh',
-      '# Meldung der Backstube: Text auf stdin, Ereignis in BACKE_LOOP_EVENT (backstube.md §2.3.4).',
-      'text=$(cat)',
-      `{ echo "== $(date +%H:%M:%S) $BACKE_LOOP_EVENT \${BACKE_LOOP_ISSUE:-} \${BACKE_LOOP_ORDER:-}"; echo "$text"; } >> ${join(root, 'notices.log')}`,
-      'command -v notify-send >/dev/null && notify-send "Backstube: $BACKE_LOOP_EVENT" "$text"',
+      '# Aufruf wie notify-send: Titel, dann Text. Das Ereignis steht in BACKE_LOOP_EVENT.',
+      `{ echo "== $(date +%H:%M:%S) \${BACKE_LOOP_EVENT:-} \${BACKE_LOOP_ISSUE:-} \${BACKE_LOOP_ORDER:-}"; echo "$2"; } >> ${join(root, 'notices.log')}`,
+      'for real in /usr/bin/notify-send /usr/local/bin/notify-send; do',
+      '  [ -x "$real" ] && { "$real" "$@"; break; }',
+      'done',
       'exit 0',
       '',
     ].join('\n'),
   );
-  await chmod(notify, 0o755);
-  return { env, issues, bakery, notify };
+  await chmod(notifySend, 0o755);
+  return { env, issues, bakery, bin };
 }
 
 const isMain =
@@ -192,10 +197,9 @@ if (isMain) {
       'Issues im Sprint abnahme:',
       ...roles,
       '',
-      `Kommando für Meldungen (die Einrichtung fragt danach): ${sb.notify}`,
-      '',
       'Im eigenen Terminal:',
       `  export BACKE_HOME=${sb.env.BACKE_HOME}`,
+      `  export PATH=${sb.bin}:$PATH`,
       `  alias backe='node ${CLI}'`,
       `  cd ${sb.bakery}`,
       '  backe loop start abnahme',

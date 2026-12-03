@@ -7,7 +7,10 @@ Kundinnen bestellen Backwaren vor und holen sie zu einer gewählten Zeit ab.
 ## 1. Soll
 
 Vier Bausteine, jeder ein eigenes Modul unter `src/orders/` mit eigenen Tests unter `test/orders/`.
-Sie hängen nur über die hier genannten Funktionen voneinander ab.
+Sie hängen nur über die hier genannten Funktionen voneinander ab. Jeder kommt für sich in den
+Hauptzweig, sobald seine Tests grün sind, und ist für sich nutzbar: Abholzeiten und Preis braucht
+die Kasse schon allein (Aushang der Abholzeiten, Mengenrabatt am Tresen), das Bestellmodell baut
+auf den Abholzeiten auf, die Bestätigung auf Bestellmodell und Preis.
 
 ### 1.1 Bestellmodell (`src/orders/model.js`)
 
