@@ -240,7 +240,9 @@ async function revParseHead(): Promise<string> {
 }
 
 async function remoteHead(): Promise<string> {
-  const { stdout } = await git(['rev-parse', 'main'], { cwd: f.b.remote as string });
+  // Ohne Remote liefe `rev-parse` sonst im Arbeitsverzeichnis des Testprozesses.
+  if (f.b.remote === undefined) throw new Error('the backlog has no remote');
+  const { stdout } = await git(['rev-parse', 'main'], { cwd: f.b.remote });
   return stdout.trim();
 }
 
@@ -1421,7 +1423,8 @@ describe('workflow superpowers', () => {
     await writeFile(join(clone, PROPOSAL), proposalText('spezifiziert'));
     await git(['commit', '-q', '-am', 'specify'], { cwd: clone, env: COMMITTER });
     await git(['push', '-q', 'origin', 'main'], { cwd: clone, env: COMMITTER });
-    await byHuman((human) => moveIssue(human, id, { to: 'in_progress' }));
+    // Der Backlog hat kein Remote: Der Mensch schreibt direkt in die Arbeitskopie.
+    await moveIssue(await f.b.context(), id, { to: 'in_progress' });
     await round(engine);
     expect(f.runtime.spawned.map((s) => [s.issue, s.phase])).toEqual([[id, 'spec']]);
   });
