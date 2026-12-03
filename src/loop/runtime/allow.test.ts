@@ -24,8 +24,24 @@ describe('defaultAllow', () => {
       'mcp:backe',
       'execute:pnpm test',
       'execute:pnpm test *',
+      'execute:pnpm run test',
+      'execute:pnpm run test *',
     ]);
     expect(defaultAllow([], 'worktree')).toHaveLength(6);
+  });
+  it('erlaubt zu `<pm> run test` die Kurzform `<pm> test` und umgekehrt (npm, pnpm, yarn)', () => {
+    const allowed = (verify: string, command: string) =>
+      decide(
+        { kind: 'execute', command, paths: [] },
+        input(defaultAllow([verify], 'worktree'), 'worktree'),
+      ).allow;
+    expect(allowed('npm run test', 'npm test')).toBe(true);
+    expect(allowed('npm run test', 'npm test -- --watch')).toBe(true);
+    expect(allowed('pnpm test', 'pnpm run test')).toBe(true);
+    expect(allowed('yarn run test', 'yarn test')).toBe(true);
+    // `bun test` ist Buns eigener Test-Runner, nicht das Skript `test`.
+    expect(allowed('bun run test', 'bun test')).toBe(false);
+    expect(allowed('npm run lint', 'npm lint')).toBe(false);
   });
   it('zerlegt Kommandos mit Operatoren in ihre Teile, in Normalform und ohne Dubletten', () => {
     expect(
@@ -37,6 +53,8 @@ describe('defaultAllow', () => {
       'execute:pnpm lint *',
       'execute:pnpm test',
       'execute:pnpm test *',
+      'execute:pnpm run test',
+      'execute:pnpm run test *',
       'execute:pnpm i',
       'execute:pnpm i *',
       'execute:make',

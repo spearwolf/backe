@@ -61,7 +61,14 @@ export default defineConfig({
         // Worktrees unter `.claude/` sind eigene Checkouts mit eigenen Tests, nicht Teil dieses Laufs.
         test: {
           name: 'node',
-          exclude: [...configDefaults.exclude, 'web/**', 'test/browser/**', '.claude/**'],
+          exclude: [
+            ...configDefaults.exclude,
+            'web/**',
+            'test/browser/**',
+            '.claude/**',
+            // Das Code-Repo der Abnahme testet mit node:test, nicht mit Vitest.
+            'scripts/loop-acceptance/fixture/**',
+          ],
         },
       },
       {
