@@ -169,11 +169,16 @@ export type EngineDeps = SnapshotDeps & {
 /**
  * Führt eine Aktion aus, mit `started` davor und `succeeded`, `skipped` oder `failed` danach. Ein
  * `BackeError` steht dann im Journal und hält die Schleife nicht an; alles andere wird geworfen.
- * Liefert, ob die Aktion ohne `BackeError` durchlief.
+ * Liefert, ob die Aktion ohne `BackeError` durchlief. `done` sammelt, was gewirkt hat: die Aktion
+ * mit `succeeded` und nach einem Claim dessen Start, nicht aber eine übersprungene.
  */
-export async function executeAction(a: Action, deps: EngineDeps): Promise<boolean> {
+export async function executeAction(
+  a: Action,
+  deps: EngineDeps,
+  done: Action[] = [],
+): Promise<boolean> {
   try {
-    await perform(a, deps);
+    await perform(a, deps, done);
     return true;
   } catch (error) {
     if (!(error instanceof BackeError)) throw error;
@@ -190,11 +195,12 @@ function entryOf(a: Action, tick: number): JournalEntry {
   return entry;
 }
 
-async function perform(a: Action, deps: EngineDeps): Promise<void> {
+async function perform(a: Action, deps: EngineDeps, done: Action[]): Promise<void> {
   const entry = entryOf(a, deps.tick);
   const opts = { now: deps.now };
   if (a.kind !== 'claim') {
-    await journaled(deps.db, entry, () => effect(a, deps), opts);
+    const result = await journaled(deps.db, entry, () => effect(a, deps), opts);
+    if (!(result instanceof Skipped)) done.push(a);
     return;
   }
   // Der Start nach dem Claim ist eine eigene Aktion mit eigenem Eintrag, im selben Tick.
@@ -202,8 +208,9 @@ async function perform(a: Action, deps: EngineDeps): Promise<void> {
     ...opts,
     issueOf: (r) => (r instanceof Skipped ? undefined : r.issue),
   });
-  if (!(claimed instanceof Skipped) && claimed.next !== undefined)
-    await perform(claimed.next, deps);
+  if (claimed instanceof Skipped) return;
+  done.push(a);
+  if (claimed.next !== undefined) await perform(claimed.next, deps, done);
 }
 
 async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): Promise<unknown> {

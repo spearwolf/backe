@@ -52,7 +52,11 @@ import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from 
  * Fehlversuch gebucht (Absturz, Timeout) oder ein Issue fortgesetzt; die
  * Folgephase startet erst im nächsten Tick (Regel 3.1), der darum gleich folgen soll.
  */
-export type TickResult = { tick: number; actions: Action[]; again: boolean };
+/**
+ * `actions` sind die geplanten Aktionen eines Ticks, `done` die, die gewirkt haben: ohne
+ * übersprungene wie einen Claim ohne Kandidaten, mit dem Start, den ein Claim mitbringt.
+ */
+export type TickResult = { tick: number; actions: Action[]; done: Action[]; again: boolean };
 
 /** `dispatch: false`: Der Tick startet keine Session (Default `true`). */
 export type TickOptions = { dispatch?: boolean };
@@ -322,13 +326,14 @@ async function runTick(deps: EngineDeps, opts: TickOptions = {}): Promise<TickRe
     opts.dispatch === false ? { ...built, paused: { ...built.paused, all: true } } : built;
   const actions = planTick(snapshot, { now: deps.now(), cfg: deps.cfg, workflows: deps.workflows });
   let again = false;
+  const done: Action[] = [];
   for (const a of actions) {
-    if ((await executeAction(a, deps)) && AGAIN.includes(a.kind)) again = true;
+    if ((await executeAction(a, deps, done)) && AGAIN.includes(a.kind)) again = true;
   }
   heartbeat(deps, snapshot.live);
   if (tick % REAP_EVERY === 0) await reap(deps);
   kvSet(deps.db, 'last_tick', deps.now().toISOString());
-  return { tick, actions, again };
+  return { tick, actions, done, again };
 }
 
 function releaseAndClose(db: DatabaseSync): void {
@@ -423,7 +428,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   const engine: Engine = {
     deps,
     tick(opts) {
-      if (stopped) return Promise.resolve({ tick: deps.tick, actions: [], again: false });
+      if (stopped) return Promise.resolve({ tick: deps.tick, actions: [], done: [], again: false });
       const run = runTick(deps, opts);
       inflight.add(run);
       run.then(

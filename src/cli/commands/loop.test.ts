@@ -3,7 +3,7 @@ import { catchErrAsync } from '../../../test/helpers/catch.ts';
 import { revParse, testBacklog } from '../../../test/helpers/git.ts';
 import { setLocale } from '../../i18n/locale.ts';
 import { holdText } from '../../loop/backlog-texts.ts';
-import type { Preview, PreviewItem } from '../../loop/index.ts';
+import type { Preview, PreviewItem, StartOutcome } from '../../loop/index.ts';
 import { previewHold } from '../../loop/workflows.messages.ts';
 import { type CliIo, isCliAbort, type PromptOptions, promptAborted, promptOn } from '../io.ts';
 import type { CommandEnv } from '../options.ts';
@@ -286,6 +286,14 @@ describe('outcomeText', () => {
       'Order already running: sprint s1',
       'The running order keeps its own options; ignored: --level, --workflow, --target, --no-close',
       'Handed to the running instance (h:7)',
+    ]);
+  });
+
+  test('an order that finished in the foreground has no order line: the report said it ended', () => {
+    const report = { order: 1 } as NonNullable<StartOutcome['reports']>[number];
+    expect(outcomeText({ preview, order, created: false, reports: [report] }, false)).toEqual([]);
+    expect(outcomeText({ preview, order, created: false }, false)).toEqual([
+      'Order already running: sprint s1',
     ]);
   });
 

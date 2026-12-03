@@ -23,6 +23,7 @@ function stubEngine(
   tick: (n: number) => TickResult | Promise<TickResult> = (n) => ({
     tick: n,
     actions: [],
+    done: [],
     again: false,
   }),
   stop: () => Promise<void> = async () => {},
@@ -59,8 +60,8 @@ function stubEngine(
   return s;
 }
 
-const again = (n: number): TickResult => ({ tick: n, actions: [], again: true });
-const idle = (n: number): TickResult => ({ tick: n, actions: [], again: false });
+const again = (n: number): TickResult => ({ tick: n, actions: [], done: [], again: true });
+const idle = (n: number): TickResult => ({ tick: n, actions: [], done: [], again: false });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
 beforeEach(() => {

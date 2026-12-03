@@ -203,10 +203,10 @@ function showSetup(env: CommandEnv, s: SetupStep): void {
   if (env.format === 'text') env.out(lines([safeText(`${s.status}  ${s.step}  ${s.detail}`)]));
 }
 
-/** Je Tick mit Aktionen deren Zeilen; ein Tick ohne Aktionen bleibt still. */
+/** Je Tick die Zeilen der Aktionen, die gewirkt haben; ein Tick ohne solche bleibt still. */
 function showTick(env: CommandEnv, r: TickResult): void {
-  if (env.format !== 'text' || r.actions.length === 0) return;
-  env.out(lines(actionLines(r.actions.map(actionRow))));
+  if (env.format !== 'text' || r.done.length === 0) return;
+  env.out(lines(actionLines(r.done.map(actionRow))));
 }
 
 /**
@@ -299,9 +299,11 @@ function ignoredText(o: StartOutcome): string[] {
  */
 export function outcomeText(o: StartOutcome, dryRun: boolean): string[] {
   if (dryRun || o.order === undefined) return ignoredText(o);
-  const { kind, ref } = o.order;
+  const { id, kind, ref } = o.order;
+  // Im Vordergrund fertig geworden: Der Bericht hat das Ende schon genannt.
+  const finished = o.reports?.some((r) => r.order === id) === true;
   return [
-    (o.created === true ? m.orderPlaced : m.orderExists)(kind, ref),
+    ...(finished ? [] : [(o.created === true ? m.orderPlaced : m.orderExists)(kind, ref)]),
     ...ignoredText(o),
     ...(o.handedTo === undefined ? [] : [m.handedTo(o.handedTo.host, o.handedTo.pid)]),
   ];

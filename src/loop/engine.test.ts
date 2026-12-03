@@ -302,8 +302,8 @@ describe('restart of the Backstube', () => {
     off();
 
     expect(woken).toHaveLength(1);
-    expect(await Promise.all(woken)).toEqual([{ tick: 1, actions: [], again: false }]);
-    expect(await engine.tick()).toEqual({ tick: 1, actions: [], again: false });
+    expect(await Promise.all(woken)).toEqual([{ tick: 1, actions: [], done: [], again: false }]);
+    expect(await engine.tick()).toEqual({ tick: 1, actions: [], done: [], again: false });
     expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
     expect(readJournal(f.db, { limit: 100 }).events.map((e) => e.action)).not.toContain(
       'book_crash',
@@ -833,13 +833,40 @@ describe('merge jobs in the background (backstube.md §2.9.3 Punkt 3.3)', () => 
 });
 
 describe('tick', () => {
+  test('done holds what took effect: a claim without a candidate is left out, one that claims comes with its start', async () => {
+    await createSprint(await f.b.context(), { slug: 's1' });
+    // Ein Issue des Menschen hält den Auftrag offen, ohne dass es etwas zu claimen gibt.
+    await f.issue({
+      title: 'mine',
+      state: 'todo',
+      sprints: ['s1'],
+      assignee: f.b.handle,
+      props: [TASK],
+    });
+    f.order('sprint', 's1');
+    await syncNow(await f.b.context(), noSpawn);
+    const engine = await start();
+
+    const empty = await engine.tick();
+    expect(empty.actions.map((a) => a.kind)).toContain('claim');
+    expect(empty.done.map((a) => a.kind)).not.toContain('claim');
+
+    const ready = await f.issue({ title: 'ready', state: 'todo', sprints: ['s1'], props: [TASK] });
+    await syncNow(await f.b.context(), noSpawn);
+    const claimed = await engine.tick();
+    expect(claimed.done.filter((a) => a.rule === '3.2' || a.kind === 'start_phase')).toMatchObject([
+      { kind: 'claim', slot: 'bs-w1' },
+      { kind: 'start_phase', issue: ready },
+    ]);
+  });
+
   test('counts the tick, writes heartbeat and last_tick for live runs', async () => {
     await heldIssue();
     const engine = await start();
     expect((await engine.tick()).tick).toBe(1);
     advance(5_000);
     const t2 = await engine.tick();
-    expect(t2).toEqual({ tick: 2, actions: [], again: false });
+    expect(t2).toEqual({ tick: 2, actions: [], done: [], again: false });
     expect(listRuns(engine.deps.db)[0]?.heartbeat_at).toBe(now().toISOString());
     expect(kvGet(engine.deps.db, 'tick')).toBe('2');
     expect(kvGet(engine.deps.db, 'last_tick')).toBe(now().toISOString());
