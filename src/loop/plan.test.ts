@@ -17,6 +17,7 @@ import type { Action } from './actions.ts';
 import { closePartStoppedText, docsChangesText, holdText, mergeHeldText } from './backlog-texts.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow } from './db/tables.ts';
+import { hangingHash } from './order-end.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 
@@ -1153,7 +1154,7 @@ describe('3.2 claim', () => {
     expect(claims(actions).map((c) => c.kind === 'claim' && c.slot)).toEqual(['bs-w2']);
   });
 
-  test('orders in ID order, only active ones; skip and close are excluded', () => {
+  test('orders in ID order, active and stuck ones; skip and close are excluded', () => {
     const s = snapshot({
       issues: [
         issue(A, { bs: { skip: true } }),
@@ -1164,14 +1165,14 @@ describe('3.2 claim', () => {
       orderIssues: { 1: [A, B, 'bck-0000c'], 2: [], 3: [] },
     });
     expect(claims(plan(s, planConfig({ slots: ['bs-w1'] })))).toEqual([
-      { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [1, 3], exclude: [A, B] },
+      { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [1, 2, 3], exclude: [A, B] },
     ]);
   });
 
-  test('no active order → no claim', () => {
-    expect(claims(plan(snapshot({ orders: [order(1, 'stuck')], orderIssues: { 1: [] } })))).toEqual(
-      [],
-    );
+  test('no active or stuck order → no claim', () => {
+    expect(
+      claims(plan(snapshot({ orders: [order(1, 'stopped')], orderIssues: { 1: [] } }))),
+    ).toEqual([]);
   });
 });
 
@@ -2230,6 +2231,75 @@ describe('2.4 and 3.1 circuit breaker (backstube.md §2.7.4)', () => {
       ]);
     },
   );
+});
+
+describe('2.11 end of an order (backstube.md §2.3.3)', () => {
+  const ends = (actions: Action[]) =>
+    actions.filter((a) => ['finish_order', 'order_stuck', 'order_active'].includes(a.kind));
+  const held1 = issue(A, { state: 'on_hold', title: 'Fix it' });
+  const hanging = [{ issue: A, title: 'Fix it', kind: 'on_hold', reason: 'On hold' }] as const;
+
+  test('a finished order is closed', () => {
+    const s = snapshot({ issues: [issue(A, { state: 'done' }), issue(B, { state: 'cancelled' })] });
+    expect(ends(plan(s))).toEqual([
+      { rule: '2.11', kind: 'finish_order', order: 1, scope: [A, B] },
+    ]);
+  });
+
+  test('a stuck order is announced once its set is new', () => {
+    expect(ends(plan(snapshot({ issues: [held1] })))).toEqual([
+      {
+        rule: '2.11',
+        kind: 'order_stuck',
+        order: 1,
+        hanging: [...hanging],
+        hash: hangingHash([...hanging]),
+        notify: true,
+      },
+    ]);
+  });
+
+  test('a stuck order with the announced set gets nothing', () => {
+    const s = snapshot({
+      issues: [held1],
+      orders: [order(1, 'stuck')],
+      stuckSeen: { 1: hangingHash([...hanging]) },
+    });
+    expect(ends(plan(s))).toEqual([]);
+  });
+
+  test('an active order with the announced set goes to stuck without a notice', () => {
+    const s = snapshot({ issues: [held1], stuckSeen: { 1: hangingHash([...hanging]) } });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: false }]);
+  });
+
+  test('a changed set is announced again', () => {
+    const s = snapshot({
+      issues: [held1, issue(B, { state: 'on_hold' })],
+      orders: [order(1, 'stuck')],
+      stuckSeen: { 1: hangingHash([...hanging]) },
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: true }]);
+  });
+
+  test('a stuck order that moves again goes back to active and claims in the same tick', () => {
+    const s = snapshot({ issues: [issue(A)], orders: [order(1, 'stuck')] });
+    const actions = plan(s);
+    expect(ends(actions)).toEqual([{ rule: '2.11', kind: 'order_active', order: 1 }]);
+    expect(claims(actions)).toMatchObject([{ slot: 'bs-w1', orders: [1] }, { slot: 'bs-w2' }]);
+  });
+
+  test('a stopped or done order gets nothing', () => {
+    const s = snapshot({
+      orders: [order(1, 'stopped'), order(2, 'done')],
+      orderIssues: { 1: [], 2: [] },
+    });
+    expect(ends(plan(s))).toEqual([]);
+  });
+
+  test('a running order gets nothing', () => {
+    expect(ends(plan(snapshot({ issues: [issue(A)] })))).toEqual([]);
+  });
 });
 
 describe('expect', () => {

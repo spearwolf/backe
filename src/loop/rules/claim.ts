@@ -4,7 +4,7 @@ import { busyIdentities, dispatchPaused, reservedSlots } from './shared.ts';
 
 /**
  * Regel 3.2 aus `backstube.md §2.9.3`: dann neu anfangen. Je Slot ohne Session, ohne geplanten
- * Start und ohne eigenes Issue, das ihn noch braucht, ein `claim` über alle aktiven Aufträge in
+ * Start und ohne eigenes Issue, das ihn noch braucht, ein `claim` über alle aktiven und hängenden Aufträge in
  * ID-Reihenfolge. Ein Slot braucht ihn noch für ein gehaltenes `in_progress`-Issue und für ein
  * Issue, das dieser Tick fortsetzt; `backe next` lieferte sonst das eigene Issue zuerst
  * (`backe.md §2.22`). Ausgenommen sind Issues mit `backstube.skip` und
@@ -13,8 +13,10 @@ import { busyIdentities, dispatchPaused, reservedSlots } from './shared.ts';
  */
 export const claim: Rule = (s, p) => {
   if (s.paused.all) return [];
+  // Auch aus hängenden Aufträgen: Ein hängender hat nichts Bereites, aber eine Antwort soll im
+  // selben Tick wirken, in dem Regel 2.11 ihn auf `active` zurücksetzt (`backstube.md §2.3.3`).
   const orders = s.orders
-    .filter((o) => o.state === 'active')
+    .filter((o) => o.state === 'active' || o.state === 'stuck')
     .map((o) => o.id)
     .sort((a, b) => a - b);
   if (orders.length === 0) return [];

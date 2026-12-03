@@ -188,6 +188,8 @@ export type SnapInput = {
   parts?: Issue[];
   /** Issue-ID → sortierte IDs aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12). */
   askSeen?: Record<string, string[]>;
+  /** Auftrags-ID → Hash aus `kv` `stuck_seen:<order>` (`backstube.md §2.3.3`). */
+  stuckSeen?: Record<number, string>;
   unblockable?: string[];
   /** Pause-Zustand aus `kv` (`backstube.md §2.6.5`); ohne Angabe ist nichts pausiert. */
   paused?: { all?: boolean; repos?: readonly string[] };
@@ -227,6 +229,7 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     escalatedFailures: new Set(i.escalatedFailures ?? []),
     gates: new Map(Object.entries(i.gates ?? {}).map(([k, v]) => [Number(k), v])),
     askSeen: new Map(Object.entries(i.askSeen ?? {})),
+    stuckSeen: new Map(Object.entries(i.stuckSeen ?? {}).map(([k, v]) => [Number(k), v])),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
   };
 }

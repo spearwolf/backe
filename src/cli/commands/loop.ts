@@ -94,6 +94,11 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: '' };
     case 'claim':
       return { ...base, slot: a.slot, detail: `orders ${a.orders.join(',')}` };
+    case 'finish_order':
+    case 'order_active':
+      return { ...base, detail: `order ${a.order}` };
+    case 'order_stuck':
+      return { ...base, detail: `order ${a.order}: ${a.hanging.map((h) => h.issue).join(',')}` };
   }
 }
 

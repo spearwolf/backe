@@ -78,6 +78,24 @@ describe('buildSnapshot askSeen', () => {
   });
 });
 
+describe('buildSnapshot stuckSeen', () => {
+  test('stuckSeen reads stuck_seen of the loaded orders only', async () => {
+    const one = f.order('sprint', 's1');
+    const two = f.order('sprint', 's2');
+    const gone = f.order('sprint', 's3');
+    setOrderState(f.db, two, 'stuck');
+    setOrderState(f.db, gone, 'stopped');
+    kvSet(f.db, `stuck_seen:${two}`, 'h2');
+    kvSet(f.db, `stuck_seen:${gone}`, 'h3');
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...snap.stuckSeen]).toEqual([[two, 'h2']]);
+    expect(snap.orders.map((o) => o.id)).toEqual([one, two]);
+  });
+});
+
 describe('buildSnapshot', () => {
   test('an issue order reaches open grandchildren below a done child', async () => {
     const top = await f.issue({ title: 'top' });
@@ -220,6 +238,22 @@ describe('buildSnapshot', () => {
     expect([...snap.blockers.keys()]).toEqual([decision]);
     expect(snap.blockers.get(decision)?.state).toBe('done');
     expect(snap.blockers.get(decision)?.creator).toBe(f.b.handle);
+  });
+
+  test('blockers also holds the depends_on targets of observed issues', async () => {
+    const target = await f.issue({ title: 'target', state: 'todo' });
+    const watched = await f.issue({
+      title: 'w',
+      state: 'todo',
+      assignee: 'bs-w1',
+      deps: [target],
+    });
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(snap.issues.has(watched)).toBe(true);
+    expect(snap.blockers.get(target)?.title).toBe('target');
   });
 
   test('parts holds the sub-issues of observed issues from the whole backlog, not only the scope', async () => {

@@ -66,6 +66,8 @@ export type LoopSnapshot = {
    * abgedeckt hat, aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12).
    */
   askSeen: Map<string, string[]>;
+  /** Auftrags-ID → Hash der zuletzt gemeldeten hängenden Menge, aus `kv` `stuck_seen:<order>` (`backstube.md §2.3.3`). */
+  stuckSeen: Map<number, string>;
   paused: { all: boolean; repos: string[] };
 };
 
@@ -170,6 +172,17 @@ export function parseAskSeen(raw: string | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+export const STUCK_SEEN_PREFIX = 'stuck_seen:';
+
+function stuckSeen(db: DatabaseSync, orders: readonly OrderRow[]): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const o of orders) {
+    const hash = kvGet(db, `${STUCK_SEEN_PREFIX}${o.id}`);
+    if (hash !== undefined) out.set(o.id, hash);
+  }
+  return out;
 }
 
 function askSeen(db: DatabaseSync): Map<string, string[]> {
@@ -281,6 +294,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     escalatedFailures: escalatedFailures(db),
     gates: mergeGates(db, all),
     askSeen: askSeen(db),
+    stuckSeen: stuckSeen(db, orders),
     paused: readPaused(db),
   };
 }

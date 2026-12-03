@@ -1,6 +1,7 @@
 import type { State } from '../core/state.ts';
 import type { LoopConfig, WorkflowDef } from './config.ts';
 import type { RunStatus } from './db/tables.ts';
+import type { Hanging } from './order-end.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 import type { PhaseStatus, StartPlan } from './workflows.ts';
 
@@ -173,6 +174,18 @@ export type Action = { rule: RuleId; expect?: Expect } & (
   | { kind: 'close_issue'; issue: string }
   /** Regel 2.6 mit Proposal-Bezug: `slot` claimt das Issue und startet die Phase `close` (`plan`). */
   | { kind: 'claim_close'; issue: string; slot: string; plan: StartPlan }
+  /**
+   * Regel 2.11 (`backstube.md §2.3.3`): Der Auftrag ist fertig; `sprint close`, Bericht über
+   * `scope` (alle Issues des Umfangs), Auftrag `done`, Meldung `done`.
+   */
+  | { kind: 'finish_order'; order: number; scope: string[] }
+  /**
+   * Regel 2.11: Der Auftrag hängt; er geht auf `stuck`, `stuck_seen:<order>` auf `hash`, und bei
+   * `notify` geht die Meldung `stuck` hinaus (die Menge ist neu).
+   */
+  | { kind: 'order_stuck'; order: number; hanging: Hanging[]; hash: string; notify: boolean }
+  /** Regel 2.11: Ein Auftrag auf `stuck` hängt nicht mehr und geht auf `active` zurück. */
+  | { kind: 'order_active'; order: number }
 );
 
 export type PlanContext = {

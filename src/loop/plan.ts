@@ -7,6 +7,7 @@ import { crash } from './rules/crash.ts';
 import { humanFirst } from './rules/human-first.ts';
 import { mergeAbandoned } from './rules/merge-abandoned.ts';
 import { mergeQueues } from './rules/merge-queues.ts';
+import { orderEnds } from './rules/order-end.ts';
 import { phaseEnded } from './rules/phase-ended.ts';
 import { questions } from './rules/questions.ts';
 import { restart } from './rules/restart.ts';
@@ -17,7 +18,7 @@ import { backstubeView } from './workflows.ts';
 
 /**
  * Reconcile und Dispatch aus `backstube.md §2.9.3` in fester Reihenfolge: 2.1, 2.2, 2.8 (geht
- * 2.3 vor), 2.3, 2.4, 2.5, 2.6, 2.7, 2.9, 2.12, dann 3.1, 3.2 und 3.3.
+ * 2.3 vor), 2.3, 2.4, 2.5, 2.6, 2.7, 2.9, 2.11, 2.12, dann 3.1, 3.2 und 3.3.
  */
 export const RULES: readonly Rule[] = [
   humanFirst,
@@ -29,6 +30,7 @@ export const RULES: readonly Rule[] = [
   close,
   timeout,
   mergeAbandoned,
+  orderEnds,
   questions,
   continuePhases,
   claim,
@@ -74,6 +76,9 @@ function afterBooking(e: Expect, a: Action): Expect {
     case 'claim':
     case 'close_issue':
     case 'claim_close':
+    case 'finish_order':
+    case 'order_stuck':
+    case 'order_active':
       return e;
     default: {
       const unreachable: never = a;
