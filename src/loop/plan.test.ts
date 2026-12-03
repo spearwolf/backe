@@ -109,6 +109,26 @@ describe('2.1 human first', () => {
     ]);
   });
 
+  test('a phase that failed at the allowlist books no attempt (backstube.md §2.11.2)', () => {
+    const i = held(A, { status: 'failed', phase: 'build' });
+    const r = run(A);
+    const s = snapshot({ issues: [i], runs: [r], live: [], denials: { [r.id]: ['npm test'] } });
+    expect(forIssue(plan(s), A)).toEqual([
+      { rule: '2.2', kind: 'close_run', issue: A, run: r.id, runStatus: 'failed' },
+    ]);
+  });
+
+  test('it then neither restarts nor escalates until the allowlist allows the request', () => {
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 1 });
+    const r = run(A, { status: 'failed', ended_at: RECENT });
+    const s = snapshot({ issues: [i], runs: [r], live: [], denials: { [r.id]: ['npm test'] } });
+    expect(forIssue(plan(s), A)).toEqual([]);
+    const allowing = planConfig({
+      harnesses: { fake: { runtime: 'acp', command: ['fake'], allow: ['execute:npm test'] } },
+    });
+    expect(kinds(forIssue(plan(s, allowing), A))).toEqual(['start_phase']);
+  });
+
   test('backstube.phase set by hand while running overrules the run', () => {
     const i = held(A, { status: 'running', phase: 'review' });
     const r = run(A, { phase: 'build' });
@@ -2257,6 +2277,26 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
         hanging: [...hanging],
         hash: hangingHash([...hanging]),
         notify: true,
+      },
+    ]);
+  });
+
+  test('an issue that hangs at the allowlist leaves the order stuck, naming the requests', () => {
+    const i = held(A, { status: 'failed', phase: 'build' }, { title: 'Fix it' });
+    const r = run(A, { status: 'failed', ended_at: RECENT });
+    const s = snapshot({ issues: [i], runs: [r], live: [], denials: { [r.id]: ['npm test'] } });
+    expect(ends(plan(s))).toMatchObject([
+      {
+        kind: 'order_stuck',
+        hanging: [
+          {
+            issue: A,
+            title: 'Fix it',
+            kind: 'allowlist',
+            reason: 'Rejected by the allowlist: npm test',
+            on: ['npm test'],
+          },
+        ],
       },
     ]);
   });

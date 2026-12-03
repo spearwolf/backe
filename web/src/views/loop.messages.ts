@@ -47,6 +47,8 @@ export const m = catalog({
     attentionDecision: 'decision',
     attentionMergeApproval: 'merge approval',
     attentionOnHold: 'on hold',
+    attentionAllowlist: 'allowlist',
+    allowlistRejects: (commands: string) => `rejects ${commands}`,
     // Ton eines Knotens
     attentionFor: 'for',
     toneWorking: 'working',
@@ -164,6 +166,8 @@ export const m = catalog({
     attentionDecision: 'Entscheidung',
     attentionMergeApproval: 'Merge-Freigabe',
     attentionOnHold: 'angehalten',
+    attentionAllowlist: 'Allowlist',
+    allowlistRejects: (commands: string) => `lehnt ${commands} ab`,
     // Ton eines Knotens
     attentionFor: 'für',
     toneWorking: 'arbeitet',

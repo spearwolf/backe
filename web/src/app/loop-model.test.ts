@@ -260,6 +260,17 @@ test('the tone tells working, waiting on the human, the human to act, failed and
   expect(tone(10)).toBe('waiting');
 });
 
+test('an issue hanging at the allowlist needs the human and carries the mark', () => {
+  const s = snapshot(testIssue(1, { props: { 'backstube.status': 'failed' } }));
+  const l = loop({
+    scope: [T(1)],
+    attention: [{ issue: T(1), kind: 'allowlist', reason: 'r', commands: ['npm test'] }],
+  });
+  const [n] = loopGraph(s, l, plain).nodes;
+  expect(n?.tone).toBe('needs_you');
+  expect(n?.marks).toEqual([{ kind: 'allowlist' }]);
+});
+
 test('a split issue carries the progress of its children', () => {
   const kids = Array.from({ length: 8 }, (_, i) =>
     testIssue(10 + i, { parent: T(1), state: i < 3 ? 'done' : 'todo' }),

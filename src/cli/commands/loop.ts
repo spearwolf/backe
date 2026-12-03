@@ -352,6 +352,14 @@ const section = (title: string, rows: string[]): string[] => [
   ...(rows.length === 0 ? ['  -'] : rows.map((r) => `  ${r}`)),
 ];
 
+/**
+ * Eine Zeile »Braucht dich« in `loop status`: Issue, Art in der CLI-Sprache, dazu die Entscheidung
+ * oder die abgelehnten Anfragen. Den englischen Datentext `reason` zeigt nur `--format json`.
+ */
+export function attentionColumns(a: LoopState['attention'][number]): string[] {
+  return [a.issue, m.attentionKind(a.kind), a.decision ?? a.commands?.join(', ') ?? ''];
+}
+
 function statusText(s: LoopState): string {
   const instance = s.instance.running
     ? `${m.running} (${s.instance.host ?? '-'}:${s.instance.pid ?? '-'})`
@@ -397,10 +405,7 @@ function statusText(s: LoopState): string {
         ]),
       ),
     ),
-    ...section(
-      m.attention,
-      columns(s.attention.map((a) => [a.issue, m.attentionKind(a.kind), a.reason])),
-    ),
+    ...section(m.attention, columns(s.attention.map(attentionColumns))),
   ]);
 }
 

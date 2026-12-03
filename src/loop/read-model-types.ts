@@ -10,7 +10,13 @@ export type FailureKind = 'conflict' | 'verify_failed';
 export type OrderKind = 'sprint' | 'issue' | 'project';
 export type OrderState = 'active' | 'stuck' | 'done' | 'stopped';
 
-export type AttentionKind = 'escalated' | 'stalled' | 'decision' | 'merge_approval' | 'on_hold';
+export type AttentionKind =
+  | 'escalated'
+  | 'stalled'
+  | 'decision'
+  | 'merge_approval'
+  | 'on_hold'
+  | 'allowlist';
 
 export type LoopState = {
   instance: { running: boolean; host: string | null; pid: number | null; last_tick: string | null };
@@ -76,8 +82,17 @@ export type LoopState = {
     pending: { id: number; issue: string; kind: MergeJobKind }[];
     last_merge?: { issue: string; new_sha: string; updated_at: string };
   }[];
-  /** `decision`: die offene Entscheidung aus `blocked_by`, auf die das Issue wartet. */
-  attention: { issue: string; kind: AttentionKind; reason: string; decision?: string }[];
+  /**
+   * `decision`: die offene Entscheidung aus `blocked_by`, auf die das Issue wartet; `commands`: bei
+   * `allowlist` die abgelehnten Anfragen (`backstube.md §2.11.2`).
+   */
+  attention: {
+    issue: string;
+    kind: AttentionKind;
+    reason: string;
+    decision?: string;
+    commands?: string[];
+  }[];
 };
 
 /** Ein Journal-Eintrag für `loop log`: `payload` geparst, alle Keys snake_case. */

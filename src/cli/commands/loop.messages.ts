@@ -104,6 +104,7 @@ export const m = catalog({
         decision: 'decision',
         merge_approval: 'merge approval',
         on_hold: 'on hold',
+        allowlist: 'allowlist',
       })[kind] ?? kind,
   },
   de: {
@@ -215,6 +216,7 @@ export const m = catalog({
         decision: 'Entscheidung',
         merge_approval: 'Merge-Freigabe',
         on_hold: 'zurückgestellt',
+        allowlist: 'Allowlist',
       })[kind] ?? kind,
   },
 });

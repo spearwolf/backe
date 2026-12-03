@@ -174,8 +174,6 @@ export async function sessionParts(i: {
   mode: SessionMode;
 }): Promise<Pick<SpawnSpec, 'env' | 'mcpServers' | 'allow'>> {
   const harness = i.cfg.harnesses[i.harness];
-  const repo = i.repo === undefined || i.mode === 'scratch' ? undefined : i.cfg.repos[i.repo];
-  const commands = [...(repo?.verify ?? []), ...(repo?.prepare?.run ?? [])];
   const backe = backeMcpServer({
     backeCommand: i.backe.command,
     backlog: i.backe.backlog,
@@ -194,6 +192,22 @@ export async function sessionParts(i: {
       ...(home === undefined ? {} : { backeHome: home }),
     }),
     mcpServers: [backe, ...project],
-    allow: harness?.allow ?? defaultAllow(commands, i.mode),
+    allow: allowFor(i.cfg, i.harness, i.repo, i.mode),
   };
+}
+
+/**
+ * Die Allowlist eines Starts: `harnesses.<h>.allow`, sonst die Vorgabe für `mode` mit den
+ * `verify`- und `prepare.run`-Kommandos des Haupt-Repos; in `scratch` und ohne Repo ohne diese.
+ */
+export function allowFor(
+  cfg: LoopConfig,
+  harness: string,
+  repoName: string | undefined,
+  mode: SessionMode,
+): string[] {
+  const own = cfg.harnesses[harness]?.allow;
+  if (own !== undefined) return own;
+  const repo = repoName === undefined || mode === 'scratch' ? undefined : cfg.repos[repoName];
+  return defaultAllow([...(repo?.verify ?? []), ...(repo?.prepare?.run ?? [])], mode);
 }

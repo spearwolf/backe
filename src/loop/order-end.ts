@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Issue } from '../core/schemas.ts';
+import { heldAtAllowlist } from './allowlist-hold.ts';
 import { attentionOf } from './attention.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow, OrderRow } from './db/tables.ts';
@@ -11,7 +12,7 @@ import type { AttentionKind, OrderKind } from './read-model-types.ts';
 import { eligible } from './rules/merge-queues.ts';
 import { hasSession, roles } from './rules/shared.ts';
 import type { LoopSnapshot } from './snapshot.ts';
-import { backstubeView } from './workflows.ts';
+import { backstubeView, resolveWorkflows } from './workflows.ts';
 
 export type HangKind = Exclude<AttentionKind, 'stalled'> | 'skip' | 'assigned' | 'waiting';
 
@@ -66,13 +67,15 @@ export function orderEnd(
   const all = new Map([...s.blockers, ...s.issues]);
   const gates = new Set([...s.gates.values()].map((d) => d.id as string));
   const own = new Set([...roles(cfg), 'backstube']);
+  const workflows = resolveWorkflows(cfg);
+  const allowlist = (issue: Issue) => heldAtAllowlist(s, issue, { cfg, workflows });
   const hanging = new Map<string, Hanging>();
   // Wer nur wartet: auf Ziele aus `depends_on` und `blocked_by`, auf offene Teile eines Splits
   // oder auf einen angehaltenen Vorfahren.
   const waiting = new Map<string, Issue[]>();
   for (const issue of open) {
     const id = issue.id as string;
-    const direct = directReason(issue, all, gates, own);
+    const direct = directReason(issue, all, gates, own, allowlist(issue));
     if (direct !== undefined) {
       hanging.set(id, direct);
       continue;
@@ -92,7 +95,7 @@ export function orderEnd(
   const stalls = (target: Issue): boolean => {
     const id = target.id as string;
     if (inScope.has(id)) return hanging.has(id) || waiting.has(id);
-    if (directReason(target, all, gates, own) !== undefined) return true;
+    if (directReason(target, all, gates, own, allowlist(target)) !== undefined) return true;
     return !ordered.has(id) && !own.has(target.assignee ?? '');
   };
   let changed = true;
@@ -141,11 +144,15 @@ function directReason(
   all: Map<string, Issue>,
   gates: ReadonlySet<string>,
   own: ReadonlySet<string>,
+  allowlist: readonly string[] | undefined,
 ): Hanging | undefined {
   const id = issue.id as string;
   const title = issue.title;
   // `stalled` mit Restbudget startet Regel 3.1 neu; ohne Restbudget ist das Issue eskaliert.
-  const first = attentionOf(issue, all, gates).find((a) => a.kind !== 'stalled');
+  const first = attentionOf(issue, all, gates, allowlist).find((a) => a.kind !== 'stalled');
+  if (first?.kind === 'allowlist') {
+    return { issue: id, title, kind: 'allowlist', reason: first.reason, on: first.commands ?? [] };
+  }
   if (first !== undefined) {
     // Wie in `attentionOf`: Ein Grund aus `blocked_by` ist dessen erste offene Entscheidung.
     const decision = (issue.blocked_by ?? []).find((b) => {

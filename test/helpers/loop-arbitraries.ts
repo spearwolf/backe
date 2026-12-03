@@ -190,6 +190,8 @@ export type SnapInput = {
   askSeen?: Record<string, string[]>;
   /** Auftrags-ID → Hash aus `kv` `stuck_seen:<order>` (`backstube.md §2.3.3`). */
   stuckSeen?: Record<number, string>;
+  /** Run-ID → abgelehnte Kommandos mit Grund `not_listed` (`backstube.md §2.11.2`). */
+  denials?: Record<string, string[]>;
   unblockable?: string[];
   /** Pause-Zustand aus `kv` (`backstube.md §2.6.5`); ohne Angabe ist nichts pausiert. */
   paused?: { all?: boolean; repos?: readonly string[] };
@@ -231,6 +233,15 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     askSeen: new Map(Object.entries(i.askSeen ?? {})),
     stuckSeen: new Map(Object.entries(i.stuckSeen ?? {}).map(([k, v]) => [Number(k), v])),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
+    denials: new Map(
+      Object.entries(i.denials ?? {}).map(([run, commands]) => [
+        run,
+        commands.map((command) => ({
+          view: { kind: 'execute', command, paths: [] },
+          reason: 'not_listed',
+        })),
+      ]),
+    ),
   };
 }
 

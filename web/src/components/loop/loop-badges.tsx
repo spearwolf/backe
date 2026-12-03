@@ -18,6 +18,7 @@ import {
   MessageCircleQuestion,
   MessageCircleReply,
   OctagonX,
+  ShieldAlert,
   TriangleAlert,
 } from 'lucide-react';
 import type { LoopMark, LoopTone } from '../../app/loop-model.ts';
@@ -33,6 +34,7 @@ export const ATTENTION_KINDS: Record<AttentionKind, Badge> = {
   decision: { icon: MessageCircleQuestion, label: () => m.attentionDecision },
   merge_approval: { icon: GitMerge, label: () => m.attentionMergeApproval },
   on_hold: { icon: CirclePause, label: () => m.attentionOnHold },
+  allowlist: { icon: ShieldAlert, label: () => m.attentionAllowlist },
 };
 
 /**

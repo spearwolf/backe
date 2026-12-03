@@ -1,4 +1,5 @@
 import type { Action, Rule } from '../actions.ts';
+import { hitAllowlist } from '../allowlist-hold.ts';
 import { backstubeView } from '../workflows.ts';
 import { lastRun } from './shared.ts';
 
@@ -24,9 +25,11 @@ export const phaseEnded: Rule = (s, p) => {
     // `waiting` gilt nur auf `blocked`; sonst fehlt die Antwort, die es auflöst: Fehlversuch.
     const failWaiting = status === 'waiting' && issue.state !== 'blocked';
     const runStatus = failWaiting ? 'failed' : status;
+    // Gescheitert an der Allowlist ist kein Fehlversuch (`backstube.md §2.11.2`).
     const booked =
       (status === 'failed' || failWaiting) &&
       r.handle !== null &&
+      !hitAllowlist(s, r.id) &&
       lastRun(s, r.issue_id)?.id === r.id
         ? { attempts: view.attempts + 1 }
         : {};

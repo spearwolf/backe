@@ -13,6 +13,7 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
+import { allowlistHold, listedDenials } from './allowlist-hold.ts';
 import { attentionOf } from './attention.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { hasKvTable, openStateDbReadOnly } from './db/open.ts';
@@ -260,6 +261,17 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
     const paused = db === undefined ? { all: false, repos: [] } : readPaused(db);
     const workflows = resolveWorkflows(cfg);
     const gates = mergeGateDecisions(db);
+    const denials = db === undefined ? new Map() : listedDenials(db);
+    // Wie `heldAtAllowlist` im Planer: jüngster Lauf, Auftrag des Issues (`backstube.md §2.11.2`).
+    const allowlist = (issue: Issue) =>
+      allowlistHold({
+        issue,
+        run: runs.filter((r) => r.issue_id === issue.id).at(-1),
+        denials,
+        cfg,
+        workflows,
+        order: orderIssues.find((o) => o.ids.includes(issue.id as string))?.order,
+      });
 
     return {
       instance: instanceOf(db, input.lock),
@@ -281,7 +293,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       queues: db === undefined ? [] : queueEntries(db, paused),
       attention: scopeIds.flatMap((id) => {
         const issue = all.get(id) as Issue;
-        return settled(issue) ? [] : attentionOf(issue, all, gates);
+        return settled(issue) ? [] : attentionOf(issue, all, gates, allowlist(issue));
       }),
     };
   } finally {

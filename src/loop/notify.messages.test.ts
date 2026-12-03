@@ -34,3 +34,20 @@ describe('escalated (backstube.md §2.3.4)', () => {
     ]);
   });
 });
+
+describe('stuck (backstube.md §2.3.4)', () => {
+  test('names an issue hanging at the allowlist with the rejected requests', () => {
+    const hanging = [
+      {
+        issue: 'bck-0000a',
+        title: 'Fix it',
+        kind: 'allowlist' as const,
+        reason: 'Rejected by the allowlist: npm test',
+        on: ['npm test'],
+      },
+    ];
+    expect(notifyText.stuck({ kind: 'sprint', ref: 's1' }, hanging)).toContain(
+      '- bck-0000a »Fix it« (die Allowlist lehnt npm test ab)',
+    );
+  });
+});

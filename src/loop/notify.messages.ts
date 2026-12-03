@@ -56,6 +56,8 @@ function reasonDe(h: Hanging): string {
       return `zugewiesen an ${on}`;
     case 'waiting':
       return `wartet auf ${on}`;
+    case 'allowlist':
+      return `die Allowlist lehnt ${on} ab`;
   }
 }
 

@@ -258,6 +258,7 @@ test('needs-you lists each decision to answer with its title and the issue waiti
       testIssue(7, { title: 'Bake', state: 'blocked', blocked_by: [tid(10), tid(11)] }),
       testIssue(8, { title: 'Merge me', state: 'blocked', blocked_by: [tid(12)] }),
       testIssue(9, { title: 'Held back', state: 'on_hold' }),
+      testIssue(13, { title: 'Needs npm test' }),
       testIssue(10, { title: 'Which flour?', props: { kind: 'decision' } }),
       testIssue(11, { title: 'Rye or wheat?', props: { kind: 'decision' } }),
       testIssue(12, { title: 'Merge it?', props: { kind: 'decision' } }),
@@ -268,12 +269,13 @@ test('needs-you lists each decision to answer with its title and the issue waiti
         { issue: tid(7), kind: 'decision', reason: 'Waiting for decision', decision: tid(11) },
         { issue: tid(8), kind: 'merge_approval', reason: 'Waiting for merge', decision: tid(12) },
         { issue: tid(9), kind: 'on_hold', reason: 'On hold' },
+        { issue: tid(13), kind: 'allowlist', reason: 'Rejected', commands: ['npm test'] },
       ],
     }),
   });
   const box = region(m.attention);
   const rows = within(box).getAllByRole('listitem');
-  expect(rows).toHaveLength(4);
+  expect(rows).toHaveLength(5);
   const [first, , merge, held] = rows as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
   // Verlinkt ist die Entscheidung selbst; dahinter steht, wer darauf wartet.
   expect(within(first).getAllByRole('link')[0]?.getAttribute('href')).toBe(
@@ -287,6 +289,9 @@ test('needs-you lists each decision to answer with its title and the issue waiti
   expect(within(held).getByRole('link', { name: tid(9) })).toBeTruthy();
   expect(within(held).getByText('Held back')).toBeTruthy();
   expect(within(held).getByText(m.attentionOnHold)).toBeTruthy();
+  const allow = rows[4] as HTMLElement;
+  expect(within(allow).getByText(m.attentionAllowlist)).toBeTruthy();
+  expect(within(allow).getByText(m.allowlistRejects('npm test'))).toBeTruthy();
   // Der englische Datentext des Lesemodells erscheint nicht.
   expect(box.textContent).not.toContain('Waiting for');
 });

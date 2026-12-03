@@ -1,5 +1,6 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
+import { heldAtAllowlist } from '../allowlist-hold.ts';
 import { docsChangesText, holdText } from '../backlog-texts.ts';
 import type { MergeJobRow } from '../db/tables.ts';
 import { inDocsLoop, SPLIT_FILE } from '../split.ts';
@@ -63,6 +64,8 @@ export const continuePhases: Rule = (s, p) => {
     }
     const failed = view.status === 'failed' || view.status === 'stalled';
     if (failed && view.attempts >= p.cfg.limits.attempts) continue;
+    // Hängt an der Allowlist: erst neu starten, wenn sie die abgelehnten Anfragen erlaubt.
+    if (failed && heldAtAllowlist(s, issue, p) !== undefined) continue;
     const plan = resolveStart(issue, orderOf(s, id), p.cfg, p.workflows);
     if ('hold' in plan) {
       out.push({ rule: '3.1', kind: 'hold', issue: id, reason: holdText(plan.hold) });

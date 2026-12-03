@@ -15,6 +15,7 @@ import type { CommandEnv } from '../options.ts';
 import { run } from '../run.ts';
 import { m } from './loop.messages.ts';
 import {
+  attentionColumns,
   commandWords,
   outcomeText,
   previewLines,
@@ -455,5 +456,24 @@ describe('startUi', () => {
     const { io } = fake([]);
     const env = { io, format: 'json' } as unknown as CommandEnv;
     expect(startUi(env, holdText).tty).toBe(false);
+  });
+});
+
+describe('attention lines of loop status', () => {
+  afterEach(() => setLocale('de'));
+
+  test('name the decision or the rejected requests instead of the English data text', () => {
+    setLocale('de');
+    expect(
+      [
+        { issue: 'ab-1', kind: 'escalated', reason: 'Waiting for…', decision: 'ab-9' },
+        { issue: 'ab-2', kind: 'allowlist', reason: 'Rejected…', commands: ['npm test', 'fetch'] },
+        { issue: 'ab-3', kind: 'on_hold', reason: 'On hold' },
+      ].map((a) => attentionColumns(a as never)),
+    ).toEqual([
+      ['ab-1', 'eskaliert', 'ab-9'],
+      ['ab-2', 'Allowlist', 'npm test, fetch'],
+      ['ab-3', 'zurückgestellt', ''],
+    ]);
   });
 });

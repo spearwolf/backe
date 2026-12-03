@@ -23,7 +23,14 @@ export function mergeStepLabel(step: string | null): string | undefined {
 
 export type LoopMark =
   | {
-      kind: 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'blocked' | 'merge_approval';
+      kind:
+        | 'escalated'
+        | 'stalled'
+        | 'decision'
+        | 'on_hold'
+        | 'blocked'
+        | 'merge_approval'
+        | 'allowlist';
     }
   | { kind: 'queued'; position: number; repo: string };
 
@@ -80,7 +87,14 @@ export type LoopScopeOpts = {
   activeOnly: boolean;
 };
 
-const ATTENTION_MARKS = ['escalated', 'stalled', 'decision', 'merge_approval', 'on_hold'] as const;
+const ATTENTION_MARKS = [
+  'escalated',
+  'stalled',
+  'decision',
+  'merge_approval',
+  'on_hold',
+  'allowlist',
+] as const;
 
 /** Ein Issue, das im Store fehlt, zählt als offen. */
 const isOpen = (s: BacklogSnapshot, id: string): boolean => {
@@ -173,8 +187,9 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   const waitsOn = [...new Set(own.flatMap((a) => (a.decision === undefined ? [] : [a.decision])))];
   if (node.faded) node.tone = 'settled';
   else if (decision) node.tone = 'answer';
-  else if (kinds.has('on_hold') || kinds.has('stalled')) node.tone = 'needs_you';
-  else if (started !== undefined) node.tone = 'working';
+  else if (kinds.has('on_hold') || kinds.has('stalled') || kinds.has('allowlist')) {
+    node.tone = 'needs_you';
+  } else if (started !== undefined) node.tone = 'working';
   else if (waitsOn.length > 0) {
     node.tone = 'waiting';
     node.waitsOn = waitsOn;

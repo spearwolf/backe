@@ -54,6 +54,11 @@ function Row({ backlog, entry }: { backlog: string; entry: Entry }) {
         <IssueLink backlog={backlog} id={target} />
       </div>
       <Title id={target} className="text-sm" />
+      {entry.commands !== undefined && (
+        <p className="font-mono text-xs text-muted-foreground">
+          {m.allowlistRejects(entry.commands.join(', '))}
+        </p>
+      )}
       {entry.decision !== undefined && (
         <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
           <span>{m.attentionFor}</span>

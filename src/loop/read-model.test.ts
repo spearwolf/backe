@@ -15,6 +15,7 @@ import {
   insertMergeJob,
   insertOrder,
   insertRun,
+  insertStepEvent,
   kvSet,
   setOrderState,
   updateMergeJob,
@@ -272,6 +273,48 @@ describe('readLoopState', () => {
 
     expect((await read())?.attention).toEqual([
       expect.objectContaining({ issue: id, kind: 'on_hold' }),
+    ]);
+  });
+
+  test('allowlist: a failed phase whose last run hit the allowlist, with the requests', async () => {
+    const id = await f.issue({
+      title: 'w',
+      state: 'in_progress',
+      assignee: 'bs-w1',
+      props: ['backstube.workflow=direct', 'backstube.phase=build', 'backstube.status=failed'],
+    });
+    await syncAll();
+    const r = insertRun(f.db, {
+      issue_id: id,
+      phase: 'build',
+      slot: 'bs-w1',
+      harness: 'fake',
+      cwd: '/x',
+      handle: 'h1',
+      status: 'failed',
+      started_at: '2026-06-01T10:00:00.000Z',
+      heartbeat_at: '2026-06-01T10:00:00.000Z',
+    });
+    insertStepEvent(f.db, {
+      tick: 1,
+      action: 'permission',
+      rule: 'runtime',
+      status: 'skipped',
+      run_id: r.id,
+      issue_id: id,
+      payload_json: JSON.stringify({
+        view: { kind: 'execute', command: 'npm test', paths: [] },
+        reason: 'not_listed',
+      }),
+    });
+
+    expect((await read())?.attention).toEqual([
+      {
+        issue: id,
+        kind: 'allowlist',
+        reason: 'Rejected by the allowlist: npm test',
+        commands: ['npm test'],
+      },
     ]);
   });
 

@@ -9,6 +9,7 @@ import type { Issue } from '../core/schemas.ts';
 import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
+import { type Denial, listedDenials } from './allowlist-hold.ts';
 import type { LoopConfig } from './config.ts';
 import {
   type FailureRow,
@@ -54,6 +55,8 @@ export type LoopSnapshot = {
    */
   activeJobs: Set<number>;
   failures: FailureRow[];
+  /** Run-ID → Ablehnungen der Allowlist mit Grund `not_listed` aus dem Journal (`backstube.md §2.11.2`). */
+  denials: ReadonlyMap<string, readonly Denial[]>;
   /** IDs eskalierter Zeilen in `failures` aus `kv` `failure_escalated:<id>` (`backstube.md §2.7.4`). */
   escalatedFailures: Set<number>;
   /**
@@ -298,5 +301,6 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     askSeen: askSeen(db),
     stuckSeen: stuckSeen(db, orders),
     paused: readPaused(db),
+    denials: listedDenials(db),
   };
 }

@@ -17,6 +17,8 @@ export function attentionOf(
   issue: Issue,
   all: Map<string, Issue>,
   gates: ReadonlySet<string>,
+  /** Die Anfragen, an denen die Phase an der Allowlist hängt (`heldAtAllowlist`), sonst nichts. */
+  allowlist?: readonly string[],
 ): LoopState['attention'] {
   const id = issue.id as string;
   const out: LoopState['attention'] = [];
@@ -62,6 +64,14 @@ export function attentionOf(
             decision: blockerId,
           },
     );
+  }
+  if (allowlist !== undefined && allowlist.length > 0) {
+    out.push({
+      issue: id,
+      kind: 'allowlist',
+      reason: `Rejected by the allowlist: ${allowlist.join(', ')}`,
+      commands: [...allowlist],
+    });
   }
   if (backstubeView(issue).status === 'stalled') {
     out.push({ issue: id, kind: 'stalled', reason: 'The phase stalled' });
