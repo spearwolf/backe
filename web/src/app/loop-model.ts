@@ -175,11 +175,10 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   else if (decision) node.tone = 'answer';
   else if (kinds.has('on_hold') || kinds.has('stalled')) node.tone = 'needs_you';
   else if (started !== undefined) node.tone = 'working';
-  else if (view?.status === 'failed') node.tone = 'failed';
   else if (waitsOn.length > 0) {
     node.tone = 'waiting';
     node.waitsOn = waitsOn;
-  }
+  } else if (view?.status === 'failed') node.tone = 'failed';
 
   const children = graphOf(s).children.get(id) ?? [];
   if (children.length > 0) {

@@ -226,14 +226,21 @@ test('the tone tells working, waiting on the human, the human to act, failed and
     testIssue(7, { state: 'done' }),
     testIssue(8, { depends_on: [T(7)] }),
     testIssue(9, { state: 'in_progress', props: { 'backstube.status': 'stalled' } }),
+    testIssue(10, {
+      state: 'blocked',
+      blocked_by: [T(11)],
+      props: { 'backstube.phase': 'build', 'backstube.status': 'failed' },
+    }),
+    testIssue(11, { props: { kind: 'decision' } }),
   );
   const l = loop({
-    scope: [T(1), T(2), T(3), T(4), T(5), T(6), T(8), T(9)],
+    scope: [T(1), T(2), T(3), T(4), T(5), T(6), T(8), T(9), T(10), T(11)],
     runs: [run(T(1))],
     attention: [
       { issue: T(3), kind: 'decision', reason: 'r', decision: T(2) },
       { issue: T(4), kind: 'on_hold', reason: 'On hold' },
       { issue: T(9), kind: 'stalled', reason: 'The phase stalled' },
+      { issue: T(10), kind: 'escalated', reason: 'r', decision: T(11) },
     ],
   });
   const byId = new Map(loopGraph(s, l, plain).nodes.map((n) => [n.id, n]));
@@ -249,6 +256,8 @@ test('the tone tells working, waiting on the human, the human to act, failed and
   expect(tone(6)).toBe('idle');
   expect(tone(7)).toBe('settled');
   expect(tone(9)).toBe('needs_you');
+  // Gescheitert und eskaliert: dran ist der Mensch, nicht mehr die Backstube.
+  expect(tone(10)).toBe('waiting');
 });
 
 test('a split issue carries the progress of its children', () => {
