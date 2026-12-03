@@ -203,6 +203,42 @@ describe('planTick properties', () => {
     );
   });
 
+  test('2.11 finishes an order only when none of its issues is open, live or merging', () => {
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
+        for (const a of planTick(snapshot, planCtx(cfg))) {
+          if (a.kind !== 'finish_order') continue;
+          for (const id of snapshot.orderIssues.get(a.order) ?? []) {
+            const issue = snapshot.issues.get(id);
+            if (issue) expect(['done', 'cancelled', 'rejected']).toContain(issue.state);
+            expect(sessions(snapshot).some((r) => r.issue_id === id)).toBe(false);
+            const merging = snapshot.mergeJobs.filter(
+              (j) => j.issue_id === id && (j.status === 'pending' || j.status === 'running'),
+            );
+            expect(merging).toEqual([]);
+          }
+        }
+      }),
+    );
+  });
+
+  test('2.11 never declares an order stuck while the tick starts work for one of its issues', () => {
+    const work = ['start_phase', 'restart', 'start_integrate', 'start_job', 'enqueue_merge'];
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
+        const actions = planTick(snapshot, planCtx(cfg));
+        for (const a of actions) {
+          if (a.kind !== 'order_stuck') continue;
+          const scope = new Set(snapshot.orderIssues.get(a.order) ?? []);
+          const started = actions.filter(
+            (x) => work.includes(x.kind) && 'issue' in x && scope.has(x.issue),
+          );
+          expect(started).toEqual([]);
+        }
+      }),
+    );
+  });
+
   test('every action carries a rule, and planning is deterministic', () => {
     fc.assert(
       fc.property(arbPlanCase(), ({ snapshot, cfg }) => {

@@ -12,7 +12,7 @@ sonst.
 
 Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
 
-Stand: Module 1–6 (Engine, Aufträge und Einrichtung, Worker, Merge, Rückfragen, Superpowers) sind gebaut, dazu der Tab Loop in `backe ui`; als Nächstes kommt Modul 7 (Ende eines Auftrags) nach BS §6.
+Stand: Module 1–7 (Engine, Aufträge und Einrichtung, Worker, Merge, Rückfragen, Superpowers, Ende eines Auftrags) sind gebaut, dazu der Tab Loop in `backe ui`; als Nächstes kommt die Abnahme nach BS §6.
 
 Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe loop guard` (BS §3.32, §2.11.2); gebaut ist der Modus `default` mit Allowlist.
 

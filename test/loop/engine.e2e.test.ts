@@ -15,7 +15,7 @@ import { git } from '../../src/git/exec.ts';
 import { parseCommitMessage, TRAILER_ACTOR } from '../../src/git/message.ts';
 import type { Action } from '../../src/loop/actions.ts';
 import { SCHEMA_VERSION } from '../../src/loop/db/schema.ts';
-import { kvGet, kvSet, listMergeJobs, listRuns } from '../../src/loop/db/tables.ts';
+import { kvGet, kvSet, listMergeJobs, listOrders, listRuns } from '../../src/loop/db/tables.ts';
 import { type Engine, startEngine, type TickResult } from '../../src/loop/engine.ts';
 import { instanceStatus } from '../../src/loop/instance.ts';
 import { readJournal } from '../../src/loop/journal.ts';
@@ -24,7 +24,7 @@ import { backstubeView } from '../../src/loop/workflows.ts';
 import { addAttachment } from '../../src/services/attachments.ts';
 import { runBatch } from '../../src/services/batch.ts';
 import { addComment, listIssueComments } from '../../src/services/comments.ts';
-import { editIssue, moveIssue } from '../../src/services/issues.ts';
+import { editIssue, moveIssue, resumeIssue } from '../../src/services/issues.ts';
 import { openSnapshot } from '../../src/services/read.ts';
 import { createSprint } from '../../src/services/sprints.ts';
 import { syncNow } from '../../src/services/sync.ts';
@@ -859,16 +859,23 @@ describe('questions through the backlog', () => {
     await runBatch(ctx, `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`);
   }
 
-  /** `direct`-Issues in Sprint `s1` als Auftrag; `slots` Slots, der erste Issue fragt einmal. */
-  async function directFixture(count: number, slots: string[]): Promise<string[]> {
-    let asked = false;
+  /**
+   * `direct`-Issues in Sprint `s1` als Auftrag; `slots` Slots. Der erste Issue fragt einmal, außer
+   * bei `ask: false`; mit `chain` hängt jedes Issue per `depends_on` am vorigen.
+   */
+  async function directFixture(
+    count: number,
+    slots: string[],
+    opts: { events?: string[]; ask?: boolean; chain?: boolean } = {},
+  ): Promise<string[]> {
+    let asked = opts.ask === false;
     captured = join(await tempDir(), 'notify.txt');
     f = await loopFixture({
       slots,
       remote: false,
       config: {
         repos: { webapp: { verify: ['true'] } },
-        notify: { command: [NOTIFY, captured], events: ['question'] },
+        notify: { command: [NOTIFY, captured], events: opts.events ?? ['question'] },
       },
       script: (spec) => {
         if (spec.phase === 'build' && spec.issue === asker && !asked) {
@@ -890,6 +897,7 @@ describe('questions through the backlog', () => {
           sprints: ['s1'],
           repos: ['webapp'],
           props: ['backstube.workflow=direct'],
+          ...(opts.chain === true && ids.length > 0 ? { deps: [ids.at(-1) as string] } : {}),
         }),
       );
     }
@@ -982,6 +990,61 @@ describe('questions through the backlog', () => {
     expect(backstubeView(await seen('backstube', a))).toMatchObject({ attempts: 0 });
     expect(notices(engine)).toHaveLength(1);
     expect(seenActions.map(label)).toContain('2.12 announce_questions');
+  });
+
+  const events = (engine: Engine) =>
+    notices(engine).map((e) => JSON.parse(e.payload_json ?? '{}').event as string);
+  const orderState = (engine: Engine) => listOrders(engine.deps.db).map((o) => o.state);
+  const sprintClosed = async () => {
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    return snapshot.sprints.get('s1')?.data.closed === true;
+  };
+
+  test('a sprint runs to the notice done and is closed', async () => {
+    const [a, b] = (await directFixture(2, ['bs-w1', 'bs-w2'], {
+      events: ['question', 'stuck', 'done'],
+      ask: false,
+      chain: true,
+    })) as [string, string];
+    const engine = await start();
+
+    for (let i = 0; i < 30 && orderState(engine)[0] !== 'done'; i++) await round(engine);
+
+    expect(await landed(a)).toBe(true);
+    expect(await landed(b)).toBe(true);
+    expect(orderState(engine)).toEqual(['done']);
+    expect(await sprintClosed()).toBe(true);
+    expect(events(engine)).toEqual(['done']);
+    const text = await readFile(captured, 'utf8');
+    expect(text).toContain('Sprint s1');
+    expect(text).toContain(`webapp@`);
+    expect(text).toContain('EVENT=done\nISSUE=<unset>\nORDER=1\n');
+  });
+
+  test('a stuck sprint is notified once; released by the human, it runs to done', async () => {
+    const [a] = (await directFixture(1, ['bs-w1'], {
+      events: ['question', 'stuck', 'done'],
+      ask: false,
+    })) as [string];
+    const human = await f.b.context();
+    await moveIssue(human, a, { to: 'on_hold' });
+    await syncNow(human, noSpawn);
+    const engine = await start();
+
+    for (let i = 0; i < 5; i++) await round(engine);
+    expect(orderState(engine)).toEqual(['stuck']);
+    expect(events(engine)).toEqual(['stuck']);
+    expect(await readFile(captured, 'utf8')).toContain(`${a} »bake 1« (On hold)`);
+    expect(f.runtime.spawned).toEqual([]);
+
+    await syncNow(human, noSpawn);
+    await resumeIssue(human, a);
+    await syncNow(human, noSpawn);
+    for (let i = 0; i < 30 && orderState(engine)[0] !== 'done'; i++) await round(engine);
+
+    expect(await landed(a)).toBe(true);
+    expect(orderState(engine)).toEqual(['done']);
+    expect(events(engine)).toEqual(['stuck', 'done']);
   });
 
   test('a restart of the Backstube does not announce the same bundle again', async () => {
