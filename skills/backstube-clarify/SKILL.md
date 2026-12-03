@@ -83,4 +83,7 @@ not carry the answer is a finding (verdict changes), not a new issue. The count 
 you decided in this session goes to `backstube.predecided` as `backstube-worker` describes it.
 
 A human who objects to a decision in advance creates a `kind: decision` in the project. Once it
-is `done` it is source 1 from the next phase on.
+is `done` it is source 1 from the next phase on. Work already built on the old answer is found by
+the review: as reviewer, check every "Decided in advance" entry and "Constraints" item also
+against human decisions that came after it; a contradiction is a finding (verdict changes), and
+the build that follows brings constraints, spec and plan in line with the decision first.

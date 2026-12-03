@@ -158,6 +158,18 @@ When the issue resumes, section 1 has you read the answers: the comment, `props.
 and state `done` on each decision. Continue from the intermediate state; do not ask the same
 question again, and ask a new one only if the answers raise it.
 
+**A later decision contradicts an earlier answer.** The human objects to an answer decided in
+advance by creating a decision in the project, possibly after work was built on that answer.
+Nobody asks you to go back; the review finds it:
+
+- As reviewer, check every "Decided in advance" entry in the comments of this issue and every
+  "Constraints" item of the spec against the done human decisions of the project (source 1 of
+  `backstube-clarify`), including those created after the entry. A contradiction is a finding
+  like an error in the code: the verdict is changes, and the comment names the decision ID and
+  the entry it contradicts.
+- In `build` after such a review, first bring the "Constraints", the spec and the plan in the
+  branch in line with the decision and commit that, then change the code to match.
+
 ## 7. Never
 
 - claim or change any other issue (except creating questions, 6.),
@@ -209,9 +221,12 @@ These rules come before the superpowers skills.
 - **Phase `plan`.** `writing-plans` writes one plan or a plan set under `docs/superpowers/plans/`
   (Plan or plan set) and asks the process choice `execution`.
 - **Phase `build`.** Implement the plan in `backstube.plan`, otherwise the plan in the branch.
-  With a proposal reference, the build also brings the proposal up to date (Proposal).
+  With a proposal reference, the build also brings the proposal up to date (Proposal). After a
+  review that found a contradicting decision, first bring constraints, spec and plan in line
+  with it (6.).
 - **Phase `review`.** Besides spec, plan and diff, check the proof of every "Constraints" item
-  and every "Decided in advance" entry, and with a proposal reference whether the updated
+  and every "Decided in advance" entry, also against decisions that came later (6.), and with a
+  proposal reference whether the updated
   current state of the proposal matches the diff. A proof that does not carry its answer is a
   finding like an error in the code: the verdict is changes.
 
