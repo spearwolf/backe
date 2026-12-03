@@ -60,11 +60,8 @@ These are never decided in advance; each one becomes a question:
   migrations; security, licences, costs, dependencies and external services. If a specified
   proposal or an ADR already fixes it, the answer is implementation, not a new decision.
 
-When a question escalates because of scope, interfaces and formats, or security, licences and
-costs, `backstube.merge` becomes `manual` on the work issue. The worker sets it in its question
-batch (`backstube-worker`, "Questions", item 4); do not write it earlier with a single
-`issue_update`, the batch's `from` would no longer match. Triage sets it on the work issue named
-in `backstube.asked_by` of the question.
+A mandatory escalation does not set `backstube.merge`: the human's answer decides what, the review
+checks how, and risky paths are gated by `gates.paths`.
 
 ## 4. Record it and object to it
 
