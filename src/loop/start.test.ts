@@ -28,6 +28,7 @@ import {
 import { type Engine, startEngine, type TickResult } from './engine.ts';
 import { acquireInstance, instanceStatus } from './instance.ts';
 import { readJournal } from './journal.ts';
+import type { OrderReport } from './order-end.ts';
 import { withdrawOrder } from './orders.ts';
 import { setPaused } from './pause.ts';
 import type { Preview } from './preview.ts';
@@ -84,6 +85,7 @@ type Ui = StartUi & {
   previews: Preview[];
   steps: SetupStep[];
   ticks: TickResult[];
+  reports: OrderReport[];
   /** Erfüllt sich, sobald Tick `n` gemeldet ist. */
   ticked(n: number): Promise<void>;
 };
@@ -95,6 +97,7 @@ function fakeUi(over: Partial<StartUi> & { onTick?: (r: TickResult) => void } = 
     previews: [],
     steps: [],
     ticks: [],
+    reports: [],
     tty: true,
     verify: vi.fn(async () => []),
     harnessCommand: vi.fn(async () => ['fake']),
@@ -113,6 +116,10 @@ function fakeUi(over: Partial<StartUi> & { onTick?: (r: TickResult) => void } = 
       ui.ticks.push(r);
       over.onTick?.(r);
       waiting.get(r.tick)?.();
+    },
+    showReport(r) {
+      ui.log.push('report');
+      ui.reports.push(r);
     },
     ticked(n) {
       if (ui.ticks.some((t) => t.tick === n)) return Promise.resolve();
@@ -736,6 +743,20 @@ describe('startOrder: instance', () => {
     } finally {
       other.close();
     }
+  });
+
+  test('a finished order shows its report, and the foreground ends after it', async () => {
+    await f.issue({ title: 'already done', state: 'done', sprints: ['w47'] });
+    await syncNow(owner, noSpawn);
+    const ui = fakeUi();
+
+    const outcome = await startOrder(await input({ ui }));
+
+    expect(ui.reports).toHaveLength(1);
+    expect(ui.reports[0]).toMatchObject({ kind: 'sprint', ref: 'w47', sprint_closed: true });
+    expect(outcome.reports).toEqual(ui.reports);
+    expect(ui.log.indexOf('report')).toBeLessThan(ui.log.indexOf('tick:1'));
+    expect(orders()).toEqual([['sprint', 'w47', 'done']]);
   });
 
   test('without an instance the loop runs in the foreground until no order is live', async () => {

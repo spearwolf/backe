@@ -36,6 +36,7 @@ import { backgroundJobs, type EngineDeps, executeAction } from './execute.ts';
 import { acquireInstance, instanceStatus, releaseInstance } from './instance.ts';
 import { journalEvent, journaled, journalFailed } from './journal.ts';
 import { createNotifier } from './notify.ts';
+import type { OrderReport } from './order-end.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
 import { planTick } from './plan.ts';
 import { reap, reaperMemory } from './reaper.ts';
@@ -118,6 +119,8 @@ export type EngineInput = {
    * vor der Engine, ihr `report` braucht `engine.runtimeEvent` als nachgereichte Senke.
    */
   onEngine?: (engine: Engine) => void;
+  /** Bericht eines Auftrags, der eben fertig wurde (`backstube.md §2.3.3`). */
+  onReport?: (r: OrderReport) => void;
 };
 
 export type PlanInput = Omit<EngineInput, 'runtimes' | 'backeCommand'> & {
@@ -392,6 +395,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
     now,
     tick: Number(kvGet(db, 'tick') ?? 0),
     ...(input.sync === undefined ? {} : { sync: input.sync }),
+    ...(input.onReport === undefined ? {} : { onReport: input.onReport }),
     notify: createNotifier({
       cfg,
       db,

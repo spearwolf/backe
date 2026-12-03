@@ -10,12 +10,14 @@ import { resolveIssueRef } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import {
   insertOrder,
+  kvDelete,
   listOrders,
   type OrderKind,
   type OrderRow,
   setOrderState,
 } from './db/tables.ts';
 import { m } from './orders.messages.ts';
+import { STUCK_SEEN_PREFIX } from './snapshot.ts';
 
 export type OrderArgs = {
   ref?: string;
@@ -164,5 +166,6 @@ export function withdrawOrder(db: DatabaseSync, target: OrderTarget, now?: Date)
   }
   const endedAt = (now ?? new Date()).toISOString();
   setOrderState(db, existing.id, 'stopped', endedAt);
+  kvDelete(db, `${STUCK_SEEN_PREFIX}${existing.id}`);
   return { ...existing, state: 'stopped', ended_at: endedAt };
 }

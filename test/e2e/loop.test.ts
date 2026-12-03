@@ -616,6 +616,7 @@ function foregroundUi() {
     notifyCommand: async () => undefined,
     confirm: async () => true,
     showPreview: () => {},
+    showReport: () => {},
     showSetup: (step) => {
       steps.push(step);
     },

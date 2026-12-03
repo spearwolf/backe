@@ -35,6 +35,8 @@ import {
 import { type Engine, type EngineInput, startEngine, type TickResult } from './engine.ts';
 import { type InstanceStatus, instanceStatus, NO_INSTANCE } from './instance.ts';
 import { backstubeView } from './issue-view.ts';
+import { m as notifyText } from './notify.messages.ts';
+import type { OrderReport } from './order-end.ts';
 import {
   ignoredOptions,
   liveOrder,
@@ -63,6 +65,11 @@ export type StartUi = SetupAsk & {
   showPreview(p: Preview): void;
   showSetup(s: SetupStep): void;
   showTick(r: TickResult): void;
+  /**
+   * Bericht eines Auftrags, der im Vordergrund fertig wurde (`backstube.md §2.3.3`), samt dem Text
+   * der Meldung `done`: Die CLI lädt `src/loop/` nur per `await import()` und rendert ihn nicht selbst.
+   */
+  showReport(r: OrderReport, text: string): void;
 };
 
 /** Testhaken der Schleife: Ersatz für `fs.watch` der Watch auf die Arbeitskopie (`runLoop`). */
@@ -91,6 +98,8 @@ export type StartOutcome = {
   setup?: SetupStep[];
   /** Angegebene Optionen, die vom laufenden Auftrag des Ziels abweichen und darum nicht gelten. */
   ignored?: OrderOption[];
+  /** Berichte der Aufträge, die im Vordergrund fertig wurden, in dieser Reihenfolge. */
+  reports?: OrderReport[];
 };
 
 export type ServiceInput = EngineInput &
@@ -326,9 +335,14 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   };
   if (instance.running) return { ...outcome, handedTo: { host: instance.host, pid: instance.pid } };
 
+  const reports: OrderReport[] = [];
+  const onReport = (r: OrderReport) => {
+    reports.push(r);
+    ui.showReport(r, notifyText.done(r));
+  };
   let engine: Engine;
   try {
-    engine = await startEngine(input);
+    engine = await startEngine({ ...input, onReport });
   } catch (error) {
     // Eine Instanz, die nach der Prüfung startete, übernimmt den schon angenommenen Auftrag.
     if (!isConflict(error)) throw error;
@@ -338,7 +352,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
     throw new BackeError('conflict', (error as BackeError).message, { hint: m.orderPlacedHint });
   }
   await loop(engine, input, foregroundDone);
-  return outcome;
+  return reports.length === 0 ? outcome : { ...outcome, reports };
 }
 
 /** `ignored` für das Ergebnis, sofern `args` vom laufenden Auftrag abweicht. */

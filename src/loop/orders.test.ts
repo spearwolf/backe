@@ -3,7 +3,7 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError, type ErrorCode } from '../core/errors.ts';
 import { setLocale } from '../i18n/locale.ts';
 import { openMemoryStateDb } from './db/open.ts';
-import { listOrders, type OrderRow, setOrderState } from './db/tables.ts';
+import { kvGet, kvSet, listOrders, type OrderRow, setOrderState } from './db/tables.ts';
 import { m } from './orders.messages.ts';
 import {
   ignoredOptions,
@@ -217,6 +217,14 @@ describe('placeOrder and withdrawOrder', () => {
     const stopped = withdrawOrder(db, target, now);
     expect(stopped).toMatchObject({ id: order.id, state: 'stopped', ended_at: now.toISOString() });
     expect(listOrders(db)).toEqual([stopped]);
+  });
+
+  it('withdrawing forgets the announced stuck set', () => {
+    const db = openMemoryStateDb();
+    const { order } = placeOrder(db, target, {});
+    kvSet(db, `stuck_seen:${order.id}`, 'h');
+    withdrawOrder(db, target, now);
+    expect(kvGet(db, `stuck_seen:${order.id}`)).toBeUndefined();
   });
 
   it.each(['empty table', 'only a finished order'])('rejects withdrawing with %s', (setup) => {

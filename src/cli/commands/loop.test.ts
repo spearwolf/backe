@@ -429,6 +429,28 @@ describe('startUi', () => {
     expect(startUi(env, holdText).tty).toBe(tty);
   });
 
+  test('showReport prints the report in text mode and stays silent with --format json', () => {
+    const { io } = fake([]);
+    const report = {
+      order: 1,
+      kind: 'sprint' as const,
+      ref: 's1',
+      repos: [],
+      without_commit: [],
+      dropped: [],
+      questions: 0,
+      predecided: 0,
+      duration_s: 60,
+      sprint_closed: true,
+    };
+    const text = { io, format: 'text', out: vi.fn() } as unknown as CommandEnv;
+    startUi(text, holdText).showReport(report, 'Sprint s1 is done after 1 min.');
+    expect(text.out).toHaveBeenCalledWith(expect.stringContaining('Sprint s1'));
+    const json = { io, format: 'json', out: vi.fn() } as unknown as CommandEnv;
+    startUi(json, holdText).showReport(report, 'Sprint s1 is done after 1 min.');
+    expect(json.out).not.toHaveBeenCalled();
+  });
+
   test('--format json never asks, even in a terminal', () => {
     const { io } = fake([]);
     const env = { io, format: 'json' } as unknown as CommandEnv;

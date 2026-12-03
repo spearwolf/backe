@@ -232,6 +232,9 @@ export function startUi(env: CommandEnv, hold: HoldText, signal?: AbortSignal): 
     },
     showSetup: (step) => showSetup(env, step),
     showTick: (r) => showTick(env, r),
+    showReport: (_r, text) => {
+      if (env.format === 'text') env.out(lines(text.split('\n').map(safeText)));
+    },
   };
 }
 
