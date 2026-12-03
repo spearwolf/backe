@@ -149,18 +149,17 @@ function directReason(
   const id = issue.id as string;
   const title = issue.title;
   // `stalled` mit Restbudget startet Regel 3.1 neu; ohne Restbudget ist das Issue eskaliert.
-  const first = attentionOf(issue, all, gates, allowlist).find((a) => a.kind !== 'stalled');
+  const attention = attentionOf(issue, all, gates, allowlist);
+  const first = attention.find((a) => a.kind !== 'stalled');
   if (first?.kind === 'allowlist') {
     return { issue: id, title, kind: 'allowlist', reason: first.reason, on: first.commands ?? [] };
   }
   if (first !== undefined) {
-    // Wie in `attentionOf`: Ein Grund aus `blocked_by` ist dessen erste offene Entscheidung.
-    const decision = (issue.blocked_by ?? []).find((b) => {
-      const blocker = all.get(b);
-      return blocker !== undefined && !settled(blocker) && blocker.props?.kind === 'decision';
-    });
-    const on = first.kind === 'on_hold' || decision === undefined ? [] : [decision];
-    return { issue: id, title, kind: first.kind as HangKind, reason: first.reason, on };
+    // Alle offenen Entscheidungen derselben Art: Keine soll in `stuck` nur als »zugewiesen« stehen.
+    const same = attention.filter((a) => a.kind === first.kind && a.decision !== undefined);
+    const on = same.map((a) => a.decision as string);
+    const reason = same.length === 0 ? first.reason : same.map((a) => a.reason).join('; ');
+    return { issue: id, title, kind: first.kind as HangKind, reason, on };
   }
   if (backstubeView(issue).skip) {
     return { issue: id, title, kind: 'skip', reason: 'Skipped by backstube.skip', on: [] };

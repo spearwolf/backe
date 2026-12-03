@@ -318,6 +318,29 @@ describe('orderEnd', () => {
   });
 });
 
+describe('several open decisions of one issue', () => {
+  test('stuck names all of them, so none shows up as merely assigned to the human', () => {
+    const r = orderEnd(
+      snapshot({
+        issues: [issue(A, { state: 'blocked', blocked_by: [X, D], paused_from: 'todo' })],
+        blockers: [question(D, A), question(X, A)],
+      }),
+      planConfig(),
+      new Set(),
+      1,
+    );
+    expect(r.kind === 'stuck' && r.hanging).toEqual([
+      {
+        issue: A,
+        title: expect.any(String),
+        kind: 'decision',
+        reason: `Waiting for decision ${X}; Waiting for decision ${D}`,
+        on: [X, D],
+      },
+    ]);
+  });
+});
+
 describe('hangingHash', () => {
   const h = (ids: string[]) =>
     hangingHash(
