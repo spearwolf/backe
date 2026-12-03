@@ -4155,7 +4155,7 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     expect(orderRow(order)?.state).toBe('done');
   });
 
-  test('order_stuck sets stuck, remembers the hash and notifies once per new set', async () => {
+  test('order_stuck sets stuck, remembers the set and notifies only when told', async () => {
     const order = f.order('sprint', 's1');
     const r = recording();
     const hanging = [
@@ -4163,11 +4163,11 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     ];
 
     await executeAction(
-      { rule: '2.11', kind: 'order_stuck', order, hanging, hash: 'h1', notify: true },
+      { rule: '2.11', kind: 'order_stuck', order, hanging, seen: ['bck-0000a'], notify: true },
       deps({ notify: r.notify }),
     );
     expect(orderRow(order)?.state).toBe('stuck');
-    expect(kvGet(f.db, `stuck_seen:${order}`)).toBe('h1');
+    expect(kvGet(f.db, `stuck_seen:${order}`)).toBe('["bck-0000a"]');
     expect(r.notices).toEqual([
       {
         event: 'stuck',
@@ -4178,7 +4178,7 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     ]);
 
     await executeAction(
-      { rule: '2.11', kind: 'order_stuck', order, hanging, hash: 'h1', notify: false },
+      { rule: '2.11', kind: 'order_stuck', order, hanging, seen: ['bck-0000a'], notify: false },
       deps({ notify: r.notify }),
     );
     expect(r.notices).toHaveLength(1);

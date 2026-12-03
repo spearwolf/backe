@@ -17,7 +17,7 @@ import type { Action } from './actions.ts';
 import { closePartStoppedText, docsChangesText, holdText, mergeHeldText } from './backlog-texts.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow } from './db/tables.ts';
-import { hangingHash } from './order-end.ts';
+import { hangingIds } from './order-end.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 
@@ -2275,7 +2275,7 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
         kind: 'order_stuck',
         order: 1,
         hanging: [...hanging],
-        hash: hangingHash([...hanging]),
+        seen: hangingIds([...hanging]),
         notify: true,
       },
     ]);
@@ -2305,13 +2305,13 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
     const s = snapshot({
       issues: [held1],
       orders: [order(1, 'stuck')],
-      stuckSeen: { 1: hangingHash([...hanging]) },
+      stuckSeen: { 1: hangingIds([...hanging]) },
     });
     expect(ends(plan(s))).toEqual([]);
   });
 
   test('an active order with the announced set goes to stuck without a notice', () => {
-    const s = snapshot({ issues: [held1], stuckSeen: { 1: hangingHash([...hanging]) } });
+    const s = snapshot({ issues: [held1], stuckSeen: { 1: hangingIds([...hanging]) } });
     expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: false }]);
   });
 
@@ -2319,9 +2319,35 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
     const s = snapshot({
       issues: [held1, issue(B, { state: 'on_hold' })],
       orders: [order(1, 'stuck')],
-      stuckSeen: { 1: hangingHash([...hanging]) },
+      stuckSeen: { 1: hangingIds([...hanging]) },
     });
     expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: true }]);
+  });
+
+  test('a set that only shrinks is not announced again', () => {
+    const s = snapshot({
+      issues: [held1],
+      orders: [order(1, 'stuck')],
+      stuckSeen: { 1: [A, B] },
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', seen: [A], notify: false }]);
+  });
+
+  test('a hang that only waits on decisions is not announced, the question already was', () => {
+    const s = snapshot({
+      issues: [issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: ['bck-0000x'] })],
+      blockers: [decision('bck-0000x', A)],
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: false }]);
+  });
+
+  test('a new issue on hold is announced even when the others were seen', () => {
+    const s = snapshot({
+      issues: [held1, issue(B, { state: 'on_hold' })],
+      orders: [order(1, 'stuck')],
+      stuckSeen: { 1: [A, 'bck-0000z'] },
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', seen: [A, B], notify: true }]);
   });
 
   test('a stuck order that moves again goes back to active and claims in the same tick', () => {

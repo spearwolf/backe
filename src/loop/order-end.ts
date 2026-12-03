@@ -2,7 +2,6 @@
  * Ende eines Auftrags nach `backstube.md §2.3.3`: fertig, hängt oder läuft. Rein, ohne I/O; Regel
  * 2.11 (§2.9.3) plant daraus Abschluss und Meldung.
  */
-import { createHash } from 'node:crypto';
 import type { Issue } from '../core/schemas.ts';
 import { heldAtAllowlist } from './allowlist-hold.ts';
 import { attentionOf } from './attention.ts';
@@ -179,10 +178,21 @@ function waitsOn(issue: Issue, all: Map<string, Issue>): Issue[] {
     .filter((t): t is Issue => !!t && !settled(t) && t.props?.kind !== 'decision');
 }
 
-/** Hash der gemeldeten Menge (`kv` `stuck_seen:<order>`): sha256 über die sortierten IDs. */
-export function hangingHash(hanging: readonly Hanging[]): string {
-  const ids = hanging.map((h) => h.issue).sort();
-  return createHash('sha256').update(ids.join('\n')).digest('hex');
+/** Die zuletzt gesehene hängende Menge (`kv` `stuck_seen:<order>`): die sortierten IDs. */
+export function hangingIds(hanging: readonly Hanging[]): string[] {
+  return [...new Set(hanging.map((h) => h.issue))].sort();
+}
+
+/**
+ * Gründe, die schon eine eigene Meldung hatten (`question`, `escalated`, `backstube.md §2.3.4`):
+ * Ein Issue, das nur darauf wartet, macht `stuck` nicht neu meldenswert.
+ */
+const ANNOUNCED: readonly HangKind[] = ['decision', 'merge_approval', 'escalated'];
+
+/** Meldet `stuck`, wenn ein Issue neu hängt, dessen Grund keine andere Meldung schon nannte. */
+export function stuckNews(hanging: readonly Hanging[], seen: readonly string[]): boolean {
+  const known = new Set(seen);
+  return hanging.some((h) => !known.has(h.issue) && !ANNOUNCED.includes(h.kind));
 }
 
 /** Bericht zum Abschluss eines Auftrags (`backstube.md §2.3.3`); JSON-Keys in snake_case. */

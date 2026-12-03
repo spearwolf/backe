@@ -16,7 +16,7 @@ import { m as notifyText } from './notify.messages.ts';
 import {
   buildOrderReport,
   type Hanging,
-  hangingHash,
+  hangingIds,
   type OrderReport,
   orderEnd,
 } from './order-end.ts';
@@ -341,16 +341,14 @@ describe('several open decisions of one issue', () => {
   });
 });
 
-describe('hangingHash', () => {
+describe('hangingIds', () => {
   const h = (ids: string[]) =>
-    hangingHash(
+    hangingIds(
       ids.map((id) => ({ issue: id, title: id, kind: 'on_hold', reason: 'On hold', on: [] })),
     );
 
-  test('depends on the set of issues, not on their order or reasons', () => {
-    expect(h([A, B])).toBe(h([B, A]));
-    expect(h([A, B])).not.toBe(h([A]));
-    expect(h([A])).toMatch(/^[0-9a-f]{64}$/);
+  test('is the sorted set of issues, not their order or reasons', () => {
+    expect(h([B, A, B])).toEqual([A, B]);
   });
 });
 

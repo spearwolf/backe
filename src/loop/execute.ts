@@ -517,7 +517,7 @@ async function finishOrder(
   return { report };
 }
 
-/** Regel 2.11, hängt: Auftrag `stuck`, `stuck_seen` auf den Hash, bei `notify` Meldung `stuck`. */
+/** Regel 2.11, hängt: Auftrag `stuck`, `stuck_seen` auf die Menge, bei `notify` Meldung `stuck`. */
 async function orderStuck(
   a: Extract<Action, { kind: 'order_stuck' }>,
   deps: EngineDeps,
@@ -527,7 +527,7 @@ async function orderStuck(
   if (!setOrderState(deps.db, order.id, 'stuck', undefined, LIVE_ORDER)) {
     return new Skipped('order_ended');
   }
-  kvSet(deps.db, `${STUCK_SEEN_PREFIX}${order.id}`, a.hash);
+  kvSet(deps.db, `${STUCK_SEEN_PREFIX}${order.id}`, JSON.stringify(a.seen));
   if (!a.notify) return undefined;
   await tell(deps, async () => ({
     event: 'stuck',

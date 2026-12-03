@@ -180,10 +180,10 @@ export type Action = { rule: RuleId; expect?: Expect } & (
    */
   | { kind: 'finish_order'; order: number; scope: string[] }
   /**
-   * Regel 2.11: Der Auftrag hängt; er geht auf `stuck`, `stuck_seen:<order>` auf `hash`, und bei
-   * `notify` geht die Meldung `stuck` hinaus (die Menge ist neu).
+   * Regel 2.11: Der Auftrag hängt; er geht auf `stuck`, `stuck_seen:<order>` auf `seen` (die IDs
+   * der hängenden Menge), und bei `notify` geht die Meldung `stuck` hinaus (etwas hängt neu).
    */
-  | { kind: 'order_stuck'; order: number; hanging: Hanging[]; hash: string; notify: boolean }
+  | { kind: 'order_stuck'; order: number; hanging: Hanging[]; seen: string[]; notify: boolean }
   /** Regel 2.11: Ein Auftrag auf `stuck` hängt nicht mehr und geht auf `active` zurück. */
   | { kind: 'order_active'; order: number }
 );

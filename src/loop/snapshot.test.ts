@@ -85,13 +85,13 @@ describe('buildSnapshot stuckSeen', () => {
     const gone = f.order('sprint', 's3');
     setOrderState(f.db, two, 'stuck');
     setOrderState(f.db, gone, 'stopped');
-    kvSet(f.db, `stuck_seen:${two}`, 'h2');
+    kvSet(f.db, `stuck_seen:${two}`, '["bck-0000a"]');
     kvSet(f.db, `stuck_seen:${gone}`, 'h3');
     await syncAll('backstube');
 
     const snap = await buildSnapshot(deps(), 1);
 
-    expect([...snap.stuckSeen]).toEqual([[two, 'h2']]);
+    expect([...snap.stuckSeen]).toEqual([[two, ['bck-0000a']]]);
     expect(snap.orders.map((o) => o.id)).toEqual([one, two]);
   });
 });
@@ -325,5 +325,14 @@ describe('buildSnapshot', () => {
     const snap = await buildSnapshot(deps(), 1);
 
     expect([...snap.issues.keys()]).toEqual([open]);
+  });
+});
+
+describe('stuck_seen of an older version', () => {
+  test('a hash instead of a list counts as nothing seen', async () => {
+    const order = f.order('sprint', 's1');
+    kvSet(f.db, `stuck_seen:${order}`, 'a'.repeat(64));
+    await syncAll('backstube');
+    expect((await buildSnapshot(deps(), 1)).stuckSeen.get(order)).toEqual([]);
   });
 });
