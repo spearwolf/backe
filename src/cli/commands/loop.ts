@@ -475,7 +475,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
       action(
         rt,
         async (env, ref: string | undefined, opts: StartOpts) => {
-          const { startOrder, holdText, engineRuntimes } = await loadLoop();
+          const { startOrder, previewHold, engineRuntimes } = await loadLoop();
           const args = orderArgs(ref, opts);
           const { ctx, input } = await engineInput(env);
           const runtimes = engineRuntimes(input);
@@ -487,7 +487,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
               args,
               dryRun: opts.dryRun === true,
               yes: opts.yes === true,
-              ui: startUi(env, holdText, signal),
+              ui: startUi(env, previewHold, signal),
               signal,
             }),
           );

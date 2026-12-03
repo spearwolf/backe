@@ -8,6 +8,7 @@ import { setLocale } from '../../i18n/locale.ts';
 import { holdText } from '../../loop/backlog-texts.ts';
 import type { Preview, PreviewItem } from '../../loop/index.ts';
 import { loopPaths } from '../../loop/paths.ts';
+import { previewHold } from '../../loop/workflows.messages.ts';
 import { createIssue } from '../../services/issues.ts';
 import { createSprint } from '../../services/sprints.ts';
 import { type CliIo, isCliAbort, type PromptOptions, promptAborted, promptOn } from '../io.ts';
@@ -305,6 +306,13 @@ test('previewLines shows target, one row per issue and the obstacle in plain Eng
   expect(out[2]).toContain('The workflow needs a repository');
   expect(out.at(-1)).toBe('1 on hold');
   expect(out.join('\n')).not.toContain('Dispatch paused');
+});
+
+test('previewLines speaks German with a German locale, obstacles included', () => {
+  setLocale('de');
+  const out = previewLines(preview, previewHold);
+  expect(out[2]).toContain('Der Workflow braucht ein Repository');
+  expect(out.at(-1)).toBe('1 zurückgestellt');
 });
 
 test('previewLines names why the claim leaves an issue out and shows the emergency brake', () => {
