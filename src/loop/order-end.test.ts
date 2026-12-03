@@ -25,6 +25,7 @@ const A = 'bck-0000a';
 const B = 'bck-0000b';
 const D = 'bck-0000d';
 const X = 'bck-0000x';
+const P = 'bck-0000p';
 
 /** Eine Rückfrage eines Workers an den Menschen (`backstube.md §2.10.2`). */
 function question(id: string, asker: string): Issue {
@@ -160,6 +161,90 @@ describe('orderEnd', () => {
       },
       [],
       { kind: 'running' },
+    ],
+    [
+      'a split parent waits on parts that hang',
+      {
+        issues: [
+          issue(P, { bs: { phase: 'close', status: 'done' } }),
+          issue(A, { state: 'on_hold', parent: P }),
+          issue(B, { parent: P, depends_on: [A] }),
+        ],
+      },
+      [],
+      {
+        kind: 'stuck',
+        hanging: [
+          [P, 'waiting'],
+          [A, 'on_hold'],
+          [B, 'waiting'],
+        ],
+      },
+    ],
+    [
+      'a split parent with a ready part',
+      {
+        issues: [
+          issue(P, { bs: { phase: 'close', status: 'done' } }),
+          issue(A, { state: 'on_hold', parent: P }),
+          issue(B, { parent: P }),
+        ],
+      },
+      [],
+      { kind: 'running' },
+    ],
+    [
+      'a child below a parent on hold',
+      { issues: [issue(P, { state: 'on_hold' }), issue(A, { parent: P })] },
+      [],
+      {
+        kind: 'stuck',
+        hanging: [
+          [P, 'on_hold'],
+          [A, 'waiting'],
+        ],
+      },
+    ],
+    [
+      'a cycle of depends_on and blocked_by',
+      {
+        issues: [
+          issue(A, { depends_on: [B] }),
+          issue(B, { state: 'blocked', blocked_by: [A], paused_from: 'todo' }),
+        ],
+      },
+      [],
+      {
+        kind: 'stuck',
+        hanging: [
+          [A, 'waiting'],
+          [B, 'waiting'],
+        ],
+      },
+    ],
+    [
+      'a dependency in another order that hangs there',
+      {
+        issues: [issue(B, { depends_on: [X] }), issue(X, { state: 'on_hold' })],
+        orderIssues: { 1: [B], 2: [X] },
+      },
+      [],
+      { kind: 'stuck', hanging: [[B, 'waiting']] },
+    ],
+    [
+      'a pending merge job parked behind an issue on hold',
+      { issues: [issue(A, { state: 'on_hold' })], mergeJobs: [mergeJob(1, A, 'pending')] },
+      [],
+      { kind: 'stuck', hanging: [[A, 'on_hold']] },
+    ],
+    [
+      'a pending merge job of a cancelled issue',
+      {
+        issues: [issue(A, { state: 'cancelled' }), issue(B, { state: 'done' })],
+        mergeJobs: [mergeJob(1, A, 'pending')],
+      },
+      [],
+      { kind: 'finished' },
     ],
     [
       'on_hold next to a live session',

@@ -256,6 +256,16 @@ describe('buildSnapshot', () => {
     expect(snap.blockers.get(target)?.title).toBe('target');
   });
 
+  test('blockers also holds the parent of an observed issue', async () => {
+    const parent = await f.issue({ title: 'parent', state: 'todo' });
+    await f.issue({ title: 'child', state: 'todo', assignee: 'bs-w1', parent });
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect(snap.blockers.get(parent)?.title).toBe('parent');
+  });
+
   test('parts holds the sub-issues of observed issues from the whole backlog, not only the scope', async () => {
     for (const slug of ['s1', 's2']) await createSprint(await f.b.context(), { slug });
     const parent = await f.issue({ title: 'p', sprints: ['s1'] });

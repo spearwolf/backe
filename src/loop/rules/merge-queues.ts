@@ -47,7 +47,7 @@ function published(s: LoopSnapshot, head: MergeJobRow): boolean {
 }
 
 /** Darf die Queue diesen Job starten oder für ihn fragen? Sonst wird er übergangen. */
-function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
+export function eligible(s: LoopSnapshot, j: MergeJobRow): boolean {
   const issue = s.issues.get(j.issue_id);
   if (issue === undefined || backstubeView(issue).skip) return false;
   return !(j.kind === 'revert' ? REVERT_HALTED : HALTED).includes(issue.state);

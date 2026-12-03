@@ -8,6 +8,7 @@ import { attentionOf } from './attention.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow, OrderRow } from './db/tables.ts';
 import type { AttentionKind, OrderKind } from './read-model-types.ts';
+import { eligible } from './rules/merge-queues.ts';
 import { hasSession, roles } from './rules/shared.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 import { backstubeView } from './workflows.ts';
@@ -29,7 +30,8 @@ const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
 /**
  * Fertig, hängt oder läuft der Auftrag `order`? `touched` sind Issues, für die eine frühere Regel
  * dieses Ticks schon eine Aktion geplant hat: Sie bewegen sich, der Auftrag läuft. Ein Merge-Job
- * auf `gated` wartet auf den Menschen und hält das Hängen nicht auf.
+ * zählt nur, solange die Queue ihn starten würde (`eligible`); einer auf `gated` oder hinter einem
+ * angehaltenen Issue wartet auf den Menschen.
  */
 export function orderEnd(
   s: LoopSnapshot,
@@ -42,7 +44,8 @@ export function orderEnd(
     touched.has(id) ||
     hasSession(s, id) ||
     s.mergeJobs.some(
-      (j) => j.issue_id === id && (j.status === 'pending' || j.status === 'running'),
+      (j) =>
+        j.issue_id === id && (j.status === 'running' || (j.status === 'pending' && eligible(s, j))),
     );
   if (scope.some(busy)) return { kind: 'running' };
 
@@ -53,42 +56,71 @@ export function orderEnd(
   const gates = new Set([...s.gates.values()].map((d) => d.id as string));
   const own = new Set([...roles(cfg), 'backstube']);
   const hanging = new Map<string, Hanging>();
-  const rest: Issue[] = [];
+  // Wer nur wartet: auf Ziele aus `depends_on` und `blocked_by`, auf offene Teile eines Splits
+  // oder auf einen angehaltenen Vorfahren.
+  const waiting = new Map<string, Issue[]>();
   for (const issue of open) {
+    const id = issue.id as string;
     const direct = directReason(issue, all, gates, own);
-    if (direct === undefined) rest.push(issue);
-    else hanging.set(issue.id as string, direct);
+    if (direct !== undefined) {
+      hanging.set(id, direct);
+      continue;
+    }
+    const targets = [
+      ...waitsOn(issue, all),
+      ...(s.parts.get(id) ?? []).filter((p) => !settled(p)),
+      ...haltedAncestors(issue, all),
+    ];
+    if (targets.length > 0) waiting.set(id, targets);
   }
 
-  // Wer nur auf Hängendes wartet, hängt mit; bis sich nichts mehr ändert.
+  // Größter Fixpunkt: Erst gilt jeder Wartende als hängend, dann fällt heraus, wer auf etwas
+  // wartet, das sich bewegen kann. So hängt auch ein Zyklus, in dem keiner weiterkommt.
   const inScope = new Set(scope);
   const ordered = new Set([...s.orderIssues.values()].flat());
   const stalls = (target: Issue): boolean => {
     const id = target.id as string;
-    if (inScope.has(id)) return hanging.has(id);
+    if (inScope.has(id)) return hanging.has(id) || waiting.has(id);
+    if (directReason(target, all, gates, own) !== undefined) return true;
     return !ordered.has(id) && !own.has(target.assignee ?? '');
   };
   let changed = true;
   while (changed) {
     changed = false;
-    for (const issue of rest) {
-      const id = issue.id as string;
-      if (hanging.has(id)) continue;
-      const targets = waitsOn(issue, all);
-      if (targets.length === 0 || !targets.every(stalls)) continue;
-      const ids = targets.map((t) => t.id as string);
-      hanging.set(id, {
-        issue: id,
-        title: issue.title,
-        kind: 'waiting',
-        reason: `Waiting for ${ids.join(', ')}`,
-      });
+    for (const [id, targets] of waiting) {
+      if (targets.every(stalls)) continue;
+      waiting.delete(id);
       changed = true;
     }
+  }
+  for (const issue of open) {
+    const id = issue.id as string;
+    const targets = waiting.get(id);
+    if (targets === undefined) continue;
+    const ids = [...new Set(targets.map((t) => t.id as string))];
+    hanging.set(id, {
+      issue: id,
+      title: issue.title,
+      kind: 'waiting',
+      reason: `Waiting for ${ids.join(', ')}`,
+    });
   }
 
   if (hanging.size < open.length) return { kind: 'running' };
   return { kind: 'stuck', hanging: open.map((i) => hanging.get(i.id as string) as Hanging) };
+}
+
+/** Vorfahren auf `on_hold` oder `blocked`: Unter ihnen ist nichts bereit (`backe.md §2.22`). */
+function haltedAncestors(issue: Issue, all: Map<string, Issue>): Issue[] {
+  const out: Issue[] = [];
+  const seen = new Set<string>();
+  let parent = issue.parent === undefined ? undefined : all.get(issue.parent);
+  while (parent !== undefined && !seen.has(parent.id as string)) {
+    seen.add(parent.id as string);
+    if (parent.state === 'on_hold' || parent.state === 'blocked') out.push(parent);
+    parent = parent.parent === undefined ? undefined : all.get(parent.parent);
+  }
+  return out;
 }
 
 /** Der erste Grund, aus dem ein Issue selbst auf den Menschen wartet oder ihm gehört. */
