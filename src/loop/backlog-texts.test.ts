@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, test } from 'vitest';
 import {
   closeComment,
   closePartStoppedText,
   docsChangesText,
   docsWithoutPartsText,
+  holdText,
   mergeApprovalBody,
   mergeApprovalTitle,
   mergeHeldText,
@@ -85,5 +86,18 @@ describe('Abschluss eines aufgeteilten Issues', () => {
       'Fix the docs in the branch, then set backstube.phase to review and resume this issue; or cancel the issue.',
     );
     expect(t).toContain('Resuming it as it is holds it again');
+  });
+});
+
+describe('hold at the proposal gate (backstube.md §2.5.7)', () => {
+  test('names what the human does: the Status line, a push, then resume', () => {
+    expect(
+      holdText({
+        code: 'proposal_not_specified',
+        detail: { path: 'docs/proposals/loyalty.md', status: 'entwurf' },
+      }),
+    ).toBe(
+      "Proposal 'docs/proposals/loyalty.md' has status 'entwurf' in the target branch. A comment or a claim does not change that: set its Status line to 'spezifiziert', push it to the target branch, then resume this issue (backe issue resume).",
+    );
   });
 });

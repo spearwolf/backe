@@ -1480,7 +1480,7 @@ describe('workflow superpowers', () => {
     const comments = await listIssueComments(await f.as('backstube'), id);
     expect(comments.map((c) => c.body)).toEqual([
       expect.stringContaining(
-        `Proposal '${PROPOSAL}' has status 'entwurf'; specify the proposal first`,
+        `Proposal '${PROPOSAL}' has status 'entwurf' in the target branch. A comment or a claim does not change that`,
       ),
     ]);
     for (let i = 0; i < 2; i++) await round(engine);

@@ -31,7 +31,7 @@ export function holdText(r: HoldReason): string {
     case 'prepare_failed':
       return `Preparing the working directory failed ${d.attempts} times in a row; last error: ${d.message}`;
     case 'proposal_not_specified':
-      return `Proposal '${d.path}' has status '${d.status}'; specify the proposal first, then resume the issue`;
+      return `Proposal '${d.path}' has status '${d.status}' in the target branch. A comment or a claim does not change that: set its Status line to 'spezifiziert', push it to the target branch, then resume this issue (backe issue resume).`;
     case 'proposal_built':
       return `Proposal '${d.path}' is already built; for an extension, add the target state first, then resume the issue`;
     case 'proposal_rejected':

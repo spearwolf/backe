@@ -433,7 +433,7 @@ describe('start_phase', () => {
       expect((await seen('backstube', id)).state).toBe('on_hold');
       const comments = await listIssueComments(await f.as('backstube'), id);
       expect(comments.at(-1)?.body).toContain(
-        `Proposal '${PROPOSAL}' has status 'entwurf'; specify the proposal first`,
+        `Proposal '${PROPOSAL}' has status 'entwurf' in the target branch. A comment or a claim does not change that`,
       );
     });
 
