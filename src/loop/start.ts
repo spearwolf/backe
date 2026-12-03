@@ -51,7 +51,7 @@ import { loopPaths } from './paths.ts';
 import { buildPreview, type LocalRepo, type Preview } from './preview.ts';
 import { checkProposal } from './proposal.ts';
 import { runLoop } from './run-loop.ts';
-import { missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
+import { findHarness, missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 import { readPaused } from './snapshot.ts';
 import { m } from './start.messages.ts';
 import { type HoldReason, resolveWorkflows } from './workflows.ts';
@@ -268,6 +268,17 @@ async function loop(
   });
 }
 
+/** Die Config ohne Datei: Defaults samt dem Harness, den `findHarness` auf dem `PATH` findet. */
+async function previewConfig(ctx: ResolvedContext): Promise<LoopConfig> {
+  const base = LoopConfigSchema.parse({ human: requireUser(ctx) });
+  const found = await findHarness(ctx.env);
+  if (found === undefined) return base;
+  return LoopConfigSchema.parse({
+    human: base.human,
+    harnesses: { [base.harness]: { runtime: 'acp', command: [...found.command] } },
+  });
+}
+
 /**
  * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, bei fehlender Config oder neuen
  * Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau zeigen, bei Hindernissen
@@ -288,8 +299,9 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   if (stored === undefined && !input.dryRun && !ui.tty) {
     throw new BackeError('usage', m.noConfigNoTerminal(paths.config), { hint: m.noConfigHint });
   }
-  // Ohne Config rechnet die Vorschau mit den Defaults; die Einrichtung ändert keine Workflows.
-  let cfg = stored ?? LoopConfigSchema.parse({ human: requireUser(ctx) });
+  // Ohne Config rechnet die Vorschau mit den Defaults und dem Harness, den die Einrichtung auf dem
+  // `PATH` fände; die Einrichtung ändert keine Workflows.
+  let cfg = stored ?? (await previewConfig(ctx));
   checkWorkflow(cfg, args.workflow);
 
   // Läuft für das Ziel schon ein Auftrag, bleibt er, wie er ist: Die Vorschau rechnet mit ihm.

@@ -185,7 +185,7 @@ Fehlt die Konfiguration des Backlogs, richtet der erste `start` die Backstube ei
 3. **Repos**, die die Issues des Auftrags brauchen: lokaler Pfad über `backe repo where`; `verify` und `prepare` aus dem Repo erkannt, etwa die Skripte `lint`, `typecheck` und `test` aus `package.json` mit dem Paketmanager des Lockfiles und dessen Install mit dem Lockfile als `when_changed`; `local_files` aus den vorhandenen, nicht eingecheckten Kontextdateien des Clones (§2.5.3, Punkt 4).
 4. **Harness und Kanäle:** der ACP-Adapter von Claude Code, die Skills aus §2.14 (Installation nach Bestätigung) und das Kommando für Meldungen (§2.3.4).
 
-Danach schreibt die Einrichtung `config.jsonc` (§2.3.5); ihre Commits pusht der Sync des ersten Ticks. Braucht ein späterer Auftrag ein neues Repo, fragt `start` nur dessen Werte nach. Ohne Terminal richtet nichts ein, und `start` mit `--format json` richtet auch im Terminal nicht ein: Ohne Konfiguration bricht `start` dann mit dem Hinweis auf `backe loop init` ab, ebenso `run`, das nie einrichtet. `backe loop doctor` prüft dieselben Punkte jederzeit.
+Danach schreibt die Einrichtung `config.jsonc` (§2.3.5); ihre Commits pusht der Sync des ersten Ticks. Braucht ein späterer Auftrag ein neues Repo, fragt `start` nur dessen Werte nach. Ohne Terminal richtet nichts ein, und `start` mit `--format json` richtet auch im Terminal nicht ein: Ohne Konfiguration bricht `start` dann mit dem Hinweis auf `backe loop init` ab, ebenso `run`, das nie einrichtet. `--dry-run` richtet nie ein; ohne Konfiguration rechnet seine Vorschau mit den Defaults und dem Harness, den die Einrichtung auf dem `PATH` fände. `backe loop doctor` prüft dieselben Punkte jederzeit.
 
 #### 2.3.3 Ende eines Auftrags
 

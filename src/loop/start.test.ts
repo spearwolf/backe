@@ -467,6 +467,21 @@ describe('startOrder: workflow and obstacles', () => {
     expect(orders()).toEqual([]);
   });
 
+  test('a dry run without config knows the harness the setup would find on PATH', async () => {
+    await rm(f.paths.config);
+    await issue([TASK]);
+    const bin = join(f.b.homes.home, 'bin');
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, 'npx'), '#!/bin/sh\n');
+    await chmod(join(bin, 'npx'), 0o755);
+    const ctx = { ...owner, env: { ...owner.env, PATH: bin } };
+
+    const outcome = await startOrder(await input({ ctx, dryRun: true }));
+
+    expect(outcome.preview.items.map((i) => i.obstacle?.code)).not.toContain('unknown_harness');
+    expect(existsSync(f.paths.config)).toBe(false);
+  });
+
   describe('proposal reference in the preview (backstube.md §2.5.7)', () => {
     const PROPOSAL = 'docs/proposals/sessions.md';
 
