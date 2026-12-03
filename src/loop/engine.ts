@@ -47,8 +47,8 @@ import { loopWorkdirs } from './workdirs.ts';
 import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
 /**
- * Ergebnis eines Ticks. `again`: Der Tick hat eine Session beendet, einen Run geschlossen, eine
- * Slot-Kopie gesynct, einen Fehlversuch gebucht (Absturz, Timeout) oder ein Issue fortgesetzt; die
+ * Ergebnis eines Ticks. `again`: Der Tick hat eine Session beendet, einen Run geschlossen, einen
+ * Fehlversuch gebucht (Absturz, Timeout) oder ein Issue fortgesetzt; die
  * Folgephase startet erst im nächsten Tick (Regel 3.1), der darum gleich folgen soll.
  */
 export type TickResult = { tick: number; actions: Action[]; again: boolean };

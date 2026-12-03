@@ -262,7 +262,7 @@ test('an error while stopping propagates when the loop ended cleanly', async () 
   ).rejects.toThrow('stop failed');
 });
 
-describe('commits of sessions', () => {
+describe('commits in the working copy', () => {
   /** Fixture mit echter Arbeitskopie; `tick` darf als `backstube` schreiben. */
   async function setup(tick?: (n: number) => Promise<TickResult>) {
     const f = await loopFixture();
@@ -276,8 +276,8 @@ describe('commits of sessions', () => {
       new Promise<void>((resolve) => {
         asleep = resolve;
       });
-    const write = async (title: string) => {
-      await writeOp(worker, { op: 'issue.create', title });
+    const write = async (title: string, as = worker) => {
+      await writeOp(as, { op: 'issue.create', title });
       fw.flush();
     };
     return { f, s, fw, write, nextSleep, sleeping: () => asleep() };
@@ -330,6 +330,25 @@ describe('commits of sessions', () => {
 
     slept = nextSleep();
     await write('fremd');
+    await vi.advanceTimersByTimeAsync(SESSION_DEBOUNCE_MS);
+    await slept;
+    expect(s.ticks).toBe(2);
+
+    ac.abort();
+    await done;
+  });
+
+  test('a commit of the human wakes the loop', async () => {
+    const { f, s, fw, write, nextSleep, sleeping } = await setup();
+    const human = await f.as(f.b.handle);
+    const ac = new AbortController();
+    let slept = nextSleep();
+    const done = runLoop(s.engine, { signal: ac.signal, watch: fw.watch, sleeping });
+    await slept;
+    expect(s.ticks).toBe(1);
+
+    slept = nextSleep();
+    await write('Antwort', human);
     await vi.advanceTimersByTimeAsync(SESSION_DEBOUNCE_MS);
     await slept;
     expect(s.ticks).toBe(2);

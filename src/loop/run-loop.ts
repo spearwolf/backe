@@ -1,6 +1,6 @@
 /**
  * Die Schleife der Backstube (`backstube.md §2.9.3` »Wann ein Tick läuft«): Tick, dann schlafen bis
- * zum ersten Anlass — ein Commit einer Session in der Arbeitskopie (500 ms entprellt), Ende einer
+ * zum ersten Anlass — ein fremder Commit in der Arbeitskopie (500 ms entprellt), Ende einer
  * Session (`engine.onExit`), ein ausdrücklicher Weckruf (`wakeup`, etwa das Ende eines Merge-Jobs)
  * oder `limits.tick_s` als Sicherheitsnetz.
  */
@@ -10,9 +10,8 @@ import { type WatchFn, watchWorkingCopy } from '../services/watch.ts';
 import { listRuns } from './db/tables.ts';
 import type { Engine, TickResult } from './engine.ts';
 import { journalFailed } from './journal.ts';
-import { roles } from './rules/shared.ts';
 
-/** Entprellung der Commits einer Session (`backstube.md §2.9.3`). */
+/** Entprellung der Commits in der Arbeitskopie (`backstube.md §2.9.3`). */
 export const SESSION_DEBOUNCE_MS = 500;
 
 /** Wie viele Ticks in Folge ohne Wartezeit laufen, wenn jeder `again` meldet (Schutz vor Dauerlauf). */
@@ -36,20 +35,20 @@ export type LoopOptions = {
 };
 
 /**
- * Weckt die Schleife, wenn eine Session in die Arbeitskopie schreibt: Jede Bewegung von `HEAD` (500
- * ms entprellt) und jedes Ende eines Ticks (`seen`) vergleicht `HEAD` mit dem zuletzt gesehenen
- * Stand. Weckt nur ein neuer Commit einer Session-Identität (`roles`), nicht einer von `backstube`
- * selbst oder einer, den der Sync des Ticks geholt hat; sonst folgte auf jeden Tick, der schreibt,
- * ein zweiter. Lesefehler kosten nur diesen Vergleich. `undefined` ohne Arbeitskopie.
+ * Weckt die Schleife, wenn jemand anderes als `backstube` in die Arbeitskopie schreibt — Sessions,
+ * der Mensch per CLI, `backe ui` oder MCP: Jede Bewegung von `HEAD` (500 ms entprellt) und jedes
+ * Ende eines Ticks (`seen`) vergleicht `HEAD` mit dem zuletzt gesehenen Stand. Eigene Commits wecken
+ * nicht, sonst folgte auf jeden Tick, der schreibt, ein zweiter. Bringt der Sync eines Ticks fremde
+ * Commits mit, folgt höchstens ein weiterer Tick. Lesefehler kosten nur diesen Vergleich.
+ * `undefined` ohne Arbeitskopie.
  */
-async function watchSessions(
+async function watchCommits(
   engine: Engine,
   wake: () => void,
   watch: WatchFn | undefined,
 ): Promise<{ seen(): Promise<void>; close(): void } | undefined> {
   const own = (await engine.deps.as('backstube')).backlog.root;
   if (own === undefined) return undefined;
-  const sessions = roles(engine.deps.cfg);
   let known = await resolveCommit(own, 'HEAD').catch(() => undefined);
   let queue = Promise.resolve();
   const compare = async () => {
@@ -59,7 +58,7 @@ async function watchSessions(
     known = head;
     const commits = await listCommits(own, { from, to: head }).catch(() => []);
     const actors = commits.map((c) => parseCommitMessage(c.message).trailers.get(TRAILER_ACTOR));
-    if (actors.some((a) => a?.length === 1 && sessions.has(a[0] as string))) wake();
+    if (actors.some((a) => a?.length !== 1 || a[0] !== 'backstube')) wake();
   };
   const seen = () => {
     queue = queue.then(compare, compare);
@@ -115,18 +114,18 @@ export async function runLoop(engine: Engine, opts: LoopOptions): Promise<void> 
   };
 
   const offs: (() => void)[] = [];
-  let sessions: Awaited<ReturnType<typeof watchSessions>>;
+  let commits: Awaited<ReturnType<typeof watchCommits>>;
   let failure: { error: unknown } | undefined;
   try {
     offs.push(engine.onExit(wake));
     if (opts.wakeup !== undefined) offs.push(opts.wakeup(wake));
-    sessions = await watchSessions(engine, wake, opts.watch);
+    commits = await watchCommits(engine, wake, opts.watch);
 
     let immediate = 0;
     while (!signal.aborted) {
       pending = false;
       const result = await engine.tick();
-      await sessions?.seen();
+      await commits?.seen();
       if (opts.until?.(result) === true || signal.aborted) break;
       if (result.again && immediate < MAX_IMMEDIATE_TICKS) {
         immediate += 1;
@@ -140,7 +139,7 @@ export async function runLoop(engine: Engine, opts: LoopOptions): Promise<void> 
   }
   signal.removeEventListener('abort', onAbort);
   for (const off of offs) off();
-  sessions?.close();
+  commits?.close();
   try {
     await engine.stop();
   } catch (error) {
