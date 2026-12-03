@@ -159,6 +159,16 @@ describe('git', () => {
     expect(err.hint).toBeUndefined();
   });
 
+  test('without a working directory nothing starts in the directory of the process', async () => {
+    for (const cwd of [undefined, '']) {
+      const err = await catchErrAsync(() =>
+        git(['rev-parse', 'HEAD'], { cwd: cwd as unknown as string }),
+      );
+      expect(err.code).toBe('unexpected');
+      expect(err.message).toBe('git rev-parse: kein Arbeitsverzeichnis angegeben');
+    }
+  });
+
   test('other spawn errors are wrapped as unexpected errors', async () => {
     const dir = await tempDir();
     const file = join(dir, 'file');

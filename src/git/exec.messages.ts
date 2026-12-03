@@ -7,6 +7,7 @@ export const m = catalog({
     binNotFound: (bin: string) => `${bin} not found`,
     binNotFoundHint: (pkg: string) => `Install ${pkg}; backe doctor checks the prerequisites`,
     cwdNotFound: (cwd: string) => `Working directory not found: ${cwd}`,
+    cwdMissing: (command: string) => `${command}: no working directory given`,
     killedBySignal: (command: string, signal: string) =>
       `${command} terminated by signal (${signal})`,
     unknownSignal: 'unknown',
@@ -21,6 +22,7 @@ export const m = catalog({
     binNotFoundHint: (pkg: string) =>
       `${pkg} installieren; backe doctor prüft die Voraussetzungen.`,
     cwdNotFound: (cwd: string) => `Arbeitsverzeichnis nicht gefunden: ${cwd}`,
+    cwdMissing: (command: string) => `${command}: kein Arbeitsverzeichnis angegeben`,
     killedBySignal: (command: string, signal: string) =>
       `${command} durch Signal beendet (${signal})`,
     unknownSignal: 'unbekannt',

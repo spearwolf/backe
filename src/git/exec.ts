@@ -189,6 +189,12 @@ function trace(bin: Bin, args: readonly string[], cwd: string): void {
 }
 
 function run(bin: Bin, args: readonly string[], opts: GitOptions): Promise<GitBytesResult> {
+  // `spawn` nähme für ein fehlendes oder leeres `cwd` still das Verzeichnis des Prozesses.
+  if (typeof opts.cwd !== 'string' || opts.cwd === '') {
+    return Promise.reject(
+      new BackeError('unexpected', m.cwdMissing(label(bin, args)), { details: { args } }),
+    );
+  }
   trace(bin, args, opts.cwd);
   const inherited: Record<string, string | undefined> = { ...process.env };
   for (const name of REPO_LOCAL_ENV) delete inherited[name];
