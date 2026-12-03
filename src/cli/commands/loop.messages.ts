@@ -21,7 +21,6 @@ export const m = catalog({
     targetOption: 'Merge target of this order (default|sprint)',
     noCloseOption: 'Do not close finished issues',
     dryRunOption: 'Only show the preview',
-    yesOption: 'Accept obstacles without asking',
     invalidLevel: (v: string) => `Invalid level: ${v}`,
     invalidLevelHint: 'Use `--level leaf` or `--level top`',
     invalidTarget: (v: string) => `Invalid merge target: ${v}`,
@@ -37,14 +36,11 @@ export const m = catalog({
     askVerify: (repo: string) => `Verify commands for ${repo}, separated by ";" (empty for none): `,
     askHarness:
       'Command of the ACP adapter (an executable and its arguments; quote arguments with spaces in \'…\' or "…"): ',
-    askNotify:
-      'Command for notifications (empty for none; quote arguments with spaces in \'…\' or "…"): ',
     unclosedQuote: (answer: string) => `Unclosed quote in: ${answer}`,
     unclosedQuoteHint: 'Close the quote, or drop it if the argument has no spaces',
     confirmSuffix: ' [y/N] ',
     orderPlaced: (kind: string, ref: string) => `Order placed: ${kind} ${ref}`,
     orderExists: (kind: string, ref: string) => `Order already running: ${kind} ${ref}`,
-    orderDeclined: 'No order placed',
     optionsIgnored: (flags: string) => `The running order keeps its own options; ignored: ${flags}`,
     handedTo: (host: string, pid: number) => `Handed to the running instance (${host}:${pid})`,
     orderStopped: (kind: string, ref: string) => `Order withdrawn: ${kind} ${ref}`,
@@ -127,7 +123,6 @@ export const m = catalog({
     targetOption: 'Merge-Ziel dieses Auftrags (default|sprint)',
     noCloseOption: 'Fertige Issues nicht schließen',
     dryRunOption: 'Nur die Vorschau zeigen',
-    yesOption: 'Hindernisse ohne Rückfrage annehmen',
     invalidLevel: (v: string) => `Ungültige Ebene: ${v}`,
     invalidLevelHint: 'Mit `--level leaf` oder `--level top`',
     invalidTarget: (v: string) => `Ungültiges Merge-Ziel: ${v}`,
@@ -144,15 +139,12 @@ export const m = catalog({
       `Verify-Kommandos für ${repo}, getrennt durch ";" (leer für keine): `,
     askHarness:
       'Kommando des ACP-Adapters (Programm samt Argumenten; Argumente mit Leerzeichen in \'…\' oder "…" setzen): ',
-    askNotify:
-      'Kommando für Meldungen (leer für keins; Argumente mit Leerzeichen in \'…\' oder "…" setzen): ',
     unclosedQuote: (answer: string) => `Nicht geschlossenes Anführungszeichen in: ${answer}`,
     unclosedQuoteHint:
       'Das Anführungszeichen schließen oder weglassen, wenn das Argument keine Leerzeichen hat',
     confirmSuffix: ' [j/N] ',
     orderPlaced: (kind: string, ref: string) => `Auftrag erteilt: ${kind} ${ref}`,
     orderExists: (kind: string, ref: string) => `Auftrag läuft schon: ${kind} ${ref}`,
-    orderDeclined: 'Kein Auftrag erteilt',
     optionsIgnored: (flags: string) =>
       `Der laufende Auftrag behält seine Optionen; ignoriert: ${flags}`,
     handedTo: (host: string, pid: number) => `An die laufende Instanz übergeben (${host}:${pid})`,

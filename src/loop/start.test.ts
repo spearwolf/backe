@@ -102,7 +102,6 @@ function fakeUi(over: Partial<StartUi> & { onTick?: (r: TickResult) => void } = 
     tty: true,
     verify: vi.fn(async () => []),
     harnessCommand: vi.fn(async () => ['fake']),
-    notifyCommand: vi.fn(async () => undefined),
     confirm: vi.fn(async () => true),
     showPreview(p) {
       ui.log.push('preview');
@@ -143,7 +142,6 @@ async function input(over: Partial<StartInput> = {}): Promise<StartInput> {
     ctx: owner,
     args: { ref: 'w47' },
     dryRun: false,
-    yes: false,
     ui: fakeUi(),
     signal: new AbortController().signal,
     ...over,
@@ -285,7 +283,7 @@ describe('startOrder: setup', () => {
     runningInstance();
     const ui = fakeUi({ tty: false });
 
-    const outcome = await startOrder(await input({ ui, yes: true }));
+    const outcome = await startOrder(await input({ ui }));
 
     expect(ui.steps).toEqual([]);
     expect(outcome.setup).toBeUndefined();
@@ -312,7 +310,7 @@ describe('startOrder: setup', () => {
       // Ohne Suchrecht im Elternverzeichnis scheitert schon `stat` auf den Pfad (`EACCES`).
       await chmod(locked, 0o000);
       try {
-        const outcome = await startOrder(await input({ ui: fakeUi({ tty: false }), yes: true }));
+        const outcome = await startOrder(await input({ ui: fakeUi({ tty: false }) }));
 
         expect(outcome.preview.items[0]?.obstacle).toEqual({
           code: 'repo_not_local',
@@ -341,7 +339,7 @@ describe('startOrder: setup', () => {
       const ui = fakeUi();
       await chmod(locked, 0o000);
       try {
-        const outcome = await startOrder(await input({ ui, yes: true }));
+        const outcome = await startOrder(await input({ ui }));
 
         expect(ui.steps.find((st) => st.step === 'repos')).toMatchObject({
           status: 'warn',
@@ -401,42 +399,17 @@ describe('startOrder: workflow and obstacles', () => {
     expect(orders()).toEqual([]);
   });
 
-  test('with obstacles and a declined question there is no order', async () => {
+  test('obstacles are shown, not asked: the order is placed, also without a terminal', async () => {
     await issue(['backstube.workflow=nope']);
-    const ui = fakeUi({ confirm: vi.fn(async () => false) });
+    runningInstance();
+    const ui = fakeUi({ tty: false });
 
     const outcome = await startOrder(await input({ ui }));
 
-    expect(ui.confirm).toHaveBeenCalledWith(
-      'Issues, die auf on_hold gingen: 1. Den Auftrag trotzdem annehmen?',
-    );
-    expect(outcome.preview.obstacles).toBe(1);
-    expect(outcome.order).toBeUndefined();
-    expect(orders()).toEqual([]);
-  });
-
-  test('with obstacles -y places the order without asking', async () => {
-    await issue(['backstube.workflow=nope']);
-    runningInstance();
-    const ui = fakeUi();
-
-    const outcome = await startOrder(await input({ ui, yes: true }));
-
     expect(ui.confirm).not.toHaveBeenCalled();
+    expect(outcome.preview.obstacles).toBe(1);
     expect(outcome).toMatchObject({ created: true, order: { kind: 'sprint', ref: 'w47' } });
     expect(orders()).toEqual([['sprint', 'w47', 'active']]);
-  });
-
-  test('with obstacles, without a terminal and without -y it is usage with a hint on -y', async () => {
-    await issue(['backstube.workflow=nope']);
-    const ui = fakeUi({ tty: false });
-
-    const err = await catchErrAsync(async () => startOrder(await input({ ui })));
-
-    expect(err.code).toBe('usage');
-    expect(err.hint).toContain('-y');
-    expect(ui.confirm).not.toHaveBeenCalled();
-    expect(orders()).toEqual([]);
   });
 
   test('a dry run without config and without a resolved user is usage', async () => {
@@ -652,7 +625,7 @@ describe('startOrder: instance', () => {
   test('a second start with obstacles continues the live order without asking, also without a terminal', async () => {
     await issue(['backstube.workflow=nope']);
     runningInstance();
-    await startOrder(await input({ yes: true }));
+    await startOrder(await input());
     const ui = fakeUi({ confirm: vi.fn(async () => false) });
 
     const again = await startOrder(await input({ ui }));

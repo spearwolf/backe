@@ -26,7 +26,6 @@ import { offerSkills, skillsDirPath } from './skills.ts';
 export type SetupAsk = {
   verify(repo: string, detected: RepoDetection): Promise<string[]>;
   harnessCommand(): Promise<string[]>;
-  notifyCommand(): Promise<string[] | undefined>;
   confirm(message: string): Promise<boolean>;
 };
 
@@ -295,21 +294,11 @@ async function setupSkills(
   else emit('skills', 'warn', m.skillsDeclined(names));
 }
 
-async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undefined> {
-  const command = await ask.notifyCommand();
-  if (command === undefined || command.length === 0) {
-    emit('notify', 'skipped', m.notifyNone);
-    return undefined;
-  }
-  emit('notify', 'done', m.notifyGiven(command.join(' ')));
-  return { path: ['notify'], value: { command } };
-}
-
 /**
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
  * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), und die
  * Properties, die noch fehlen; veraltete Skills holt dann `backe loop doctor --fix` nach. Erst
- * prüft und fragt sie alles (Rollen, Repos, Harness samt Skills, Meldungen), dann schreibt sie
+ * prüft und fragt sie alles (Rollen, Repos, Harness samt Skills), dann schreibt sie
  * Identitäten und Properties: Ein Abbruch bei einer Frage hinterlässt nichts im Backlog. Jeder Schritt
  * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt;
  * was noch ungepusht ist, pusht sie vor der Config (`pushSetup`). Geschrieben wird die Config
@@ -346,8 +335,8 @@ export async function runSetup(
     const harness = await setupHarness(ctx, base.harness, ask, emit);
     sets.push(harness.set);
     await setupSkills(homes, base.harness, harness.skillsDir, ask, emit);
-    const notify = await setupNotify(ask, emit);
-    if (notify) sets.push(notify);
+    // Meldungen sind eine Wahl des Menschen (`backstube.md §2.3.4`): Die Einrichtung fragt sie nicht ab.
+    emit('notify', 'skipped', m.notifyNone);
     ctx = await setupIdentities(ctx, roles, missing, emit);
     await setupProps(ctx, human, emit);
   } else {

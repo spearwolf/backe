@@ -604,7 +604,11 @@ describe('loop.notify', () => {
     const { notify: _drop, ...rest } = config;
     config = rest;
     await writeConfig();
-    expect(await one('loop.notify')).toMatchObject({ status: 'warn' });
+    // Die Rückfrage-Session gibt es nicht (`backstube.md §3.31`): Der Text nennt Status und UI.
+    expect(await one('loop.notify')).toMatchObject({
+      status: 'warn',
+      detail: expect.stringContaining('backe ui'),
+    });
   });
 
   test('a program missing on PATH fails', async () => {
@@ -791,13 +795,12 @@ describe('--fix', () => {
     expect((error as { hint?: string }).hint).toBeDefined();
   });
 
-  test('installs missing skills after confirmation', async () => {
+  test('installs missing skills without a question: nothing is overwritten', async () => {
     await rm(skillsDir(), { recursive: true });
     const confirm = vi.fn(async (_message: string) => true);
     const checks = await fix(confirm);
 
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm.mock.calls[0]?.[0]).toContain(`nach ${skillsDir()} installieren?`);
+    expect(confirm).not.toHaveBeenCalled();
     expect(byId(checks, 'loop.skills.claude-acp')).toEqual([
       expect.objectContaining({ status: 'ok' }),
     ]);

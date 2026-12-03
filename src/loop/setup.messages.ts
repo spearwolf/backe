@@ -35,8 +35,8 @@ export const m = catalog({
     skillsDeclined: (names: string) =>
       `Not installed: ${names}; backe loop doctor --fix installs them later`,
     skillsInstalled: (names: string, dir: string) => `Installed ${names} into ${dir}`,
-    notifyGiven: (command: string) => `Notifications via ${command}`,
-    notifyNone: 'No notification command; backe loop doctor will warn',
+    notifyNone:
+      'No notifications: backe loop status and backe ui show what needs you; for push notifications set notify.command in the config',
     configWritten: (file: string) => `Wrote ${file}`,
     configUnchanged: (file: string) => `${file} stays as it is`,
   },
@@ -74,8 +74,8 @@ export const m = catalog({
     skillsDeclined: (names: string) =>
       `Nicht installiert: ${names}; backe loop doctor --fix installiert sie später`,
     skillsInstalled: (names: string, dir: string) => `${names} nach ${dir} installiert`,
-    notifyGiven: (command: string) => `Meldungen über ${command}`,
-    notifyNone: 'Kein Kommando für Meldungen; backe loop doctor warnt',
+    notifyNone:
+      'Keine Meldungen: backe loop status und backe ui zeigen, was dich braucht; für Push-Meldungen notify.command in der Config setzen',
     configWritten: (file: string) => `${file} geschrieben`,
     configUnchanged: (file: string) => `${file} bleibt, wie sie ist`,
   },

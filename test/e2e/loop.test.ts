@@ -613,7 +613,6 @@ function foregroundUi() {
     tty: true,
     verify: async () => [],
     harnessCommand: async () => [process.execPath],
-    notifyCommand: async () => undefined,
     confirm: async () => true,
     showPreview: () => {},
     showReport: () => {},
@@ -675,7 +674,6 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
       ctx: await s.b.context(),
       args: { ref: 's1' },
       dryRun: false,
-      yes: true,
       ui,
       signal: new AbortController().signal,
     }).finally(() => {

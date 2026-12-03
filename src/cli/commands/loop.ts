@@ -160,10 +160,6 @@ export function setupAsk(io: CliIo, signal?: AbortSignal): SetupAsk {
         .map((c) => c.trim())
         .filter((c) => c !== ''),
     harnessCommand: async () => words(await ask(m.askHarness)),
-    notifyCommand: async () => {
-      const command = words(await ask(m.askNotify));
-      return command.length === 0 ? undefined : command;
-    },
     confirm: async (message) => isYes(await ask(`${message}${m.confirmSuffix}`)),
   };
 }
@@ -265,7 +261,6 @@ type StartOpts = {
   target?: string;
   close?: boolean;
   dryRun?: boolean;
-  yes?: boolean;
 };
 
 /** Auftragsargumente aus Positionsargument und Optionen; Werte der Auswahlflags werden geprüft. */
@@ -308,8 +303,7 @@ function ignoredText(o: StartOutcome): string[] {
  * bei `--dry-run` nur der Hinweis auf ignorierte Optionen.
  */
 export function outcomeText(o: StartOutcome, dryRun: boolean): string[] {
-  if (dryRun) return ignoredText(o);
-  if (o.order === undefined) return [m.orderDeclined];
+  if (dryRun || o.order === undefined) return ignoredText(o);
   const { kind, ref } = o.order;
   return [
     (o.created === true ? m.orderPlaced : m.orderExists)(kind, ref),
@@ -470,7 +464,6 @@ export function loopCommands(program: Command, rt: Runtime): void {
     .option('--target <default|sprint>', m.targetOption)
     .option('--no-close', m.noCloseOption)
     .option('--dry-run', m.dryRunOption)
-    .option('-y, --yes', m.yesOption)
     .action(
       action(
         rt,
@@ -486,7 +479,6 @@ export function loopCommands(program: Command, rt: Runtime): void {
               ctx,
               args,
               dryRun: opts.dryRun === true,
-              yes: opts.yes === true,
               ui: startUi(env, previewHold, signal),
               signal,
             }),

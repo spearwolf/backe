@@ -100,7 +100,7 @@ export const m = catalog({
     contextMissing: (harness: string, files: string) =>
       `${harness}: none of ${files} in the repo; sessions would run without project conventions`,
     contextHint: 'Add one of the files to the repo; the backstube creates none',
-    notifyMissing: 'no notify command; questions only reach the question session and the status',
+    notifyMissing: 'no notify command; what needs you shows only in backe loop status and backe ui',
     notifyMissingHint: 'Add notify.command to the config',
     notifyOk: (file: string) => file,
     notifyNotFound: (bin: string) => `${bin} not found on PATH`,
@@ -212,7 +212,7 @@ export const m = catalog({
       `${harness}: keine von ${files} im Repo; Sessions liefen ohne Projektkonventionen`,
     contextHint: 'Eine der Dateien im Repo anlegen; die Backstube erzeugt keine',
     notifyMissing:
-      'kein Kommando für Meldungen; Rückfragen erreichen nur die Rückfrage-Session und den Status',
+      'kein Kommando für Meldungen; was dich braucht, zeigen nur backe loop status und backe ui',
     notifyMissingHint: 'notify.command in der Config ergänzen',
     notifyOk: (file: string) => file,
     notifyNotFound: (bin: string) => `${bin} nicht auf dem PATH`,

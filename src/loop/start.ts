@@ -59,7 +59,7 @@ import { type HoldReason, resolveWorkflows } from './workflows.ts';
 export type StartUi = SetupAsk & {
   /**
    * Fragen sind möglich: Ein Terminal ist da (`io.stdinIsTTY && io.isTTY`), und die Ausgabe ist
-   * Text. Nur dann richtet `start` ein und fragt bei Hindernissen nach.
+   * Text. Nur dann richtet `start` ein.
    */
   tty: boolean;
   showPreview(p: Preview): void;
@@ -80,7 +80,6 @@ export type StartInput = EngineInput &
     ctx: ResolvedContext;
     args: OrderArgs;
     dryRun: boolean;
-    yes: boolean;
     ui: StartUi;
     signal: AbortSignal;
   };
@@ -281,8 +280,7 @@ async function previewConfig(ctx: ResolvedContext): Promise<LoopConfig> {
 
 /**
  * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, bei fehlender Config oder neuen
- * Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau zeigen, bei Hindernissen
- * nachfragen (`yes` nimmt an; ohne `ui.tty` ist es `usage`), Auftrag ablegen; ist `signal` bis
+ * Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau zeigen, Auftrag ablegen; ist `signal` bis
  * dahin abgebrochen, wirft `start` dessen `AbortError`, und kein Auftrag entsteht. Läuft eine
  * Instanz, auch eine, die erst nach der Prüfung startet, übernimmt sie ihn; sonst läuft die
  * Schleife im Vordergrund, bis `foregroundDone` passt oder `signal` abbricht. Die Datenbank ist
@@ -330,16 +328,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   ui.showPreview(preview);
   const shown: StartOutcome = setup === undefined ? { preview } : { preview, setup };
   if (input.dryRun) return { ...shown, ...ignoredBy(live, args) };
-  // Ein laufender Auftrag ist schon angenommen: Der Neustart setzt ihn fort und fragt nicht.
-  if (preview.obstacles > 0 && !input.yes && live === undefined) {
-    if (!ui.tty) {
-      throw new BackeError('usage', m.obstaclesNoTerminal(preview.obstacles), {
-        hint: m.obstaclesNoTerminalHint,
-      });
-    }
-    if (!(await ui.confirm(m.confirmObstacles(preview.obstacles)))) return shown;
-  }
-
+  // Hindernisse sind keine Fehler (`backstube.md §2.3.1`): Die Vorschau nennt sie, gefragt wird nicht.
   input.signal.throwIfAborted();
   const { placed, instance } = admit(paths.stateDb, target, args, now, input.lock);
   const outcome: StartOutcome = {
