@@ -5,8 +5,41 @@ import type { OrderKind } from './read-model-types.ts';
 
 type OrderName = { kind: OrderKind; ref: string };
 
-const hangingLines = (hanging: readonly Hanging[]): string =>
-  hanging.map((h) => `- ${h.issue} »${h.title}« (${h.reason})`).join('\n');
+/**
+ * Die Zeilen einer Meldung `stuck`. Eine Entscheidung, auf die ein anderes hängendes Issue wartet,
+ * steht schon in dessen Grund und fällt als eigene Zeile weg.
+ */
+function hangingLines(hanging: readonly Hanging[], reason: (h: Hanging) => string): string {
+  const named = new Set(
+    hanging.filter((h) => DECISION_KINDS.includes(h.kind)).flatMap((h) => h.on),
+  );
+  return hanging
+    .filter((h) => !named.has(h.issue))
+    .map((h) => `- ${h.issue} »${h.title}« (${reason(h)})`)
+    .join('\n');
+}
+
+const DECISION_KINDS: readonly Hanging['kind'][] = ['decision', 'merge_approval', 'escalated'];
+
+function reasonDe(h: Hanging): string {
+  const on = h.on.join(', ');
+  switch (h.kind) {
+    case 'on_hold':
+      return 'angehalten';
+    case 'decision':
+      return `wartet auf die Entscheidung ${on}`;
+    case 'merge_approval':
+      return `wartet auf die Freigabe zum Mergen ${on}`;
+    case 'escalated':
+      return `wartet auf die Entscheidung ${on} der Backstube`;
+    case 'skip':
+      return 'per backstube.skip ausgenommen';
+    case 'assigned':
+      return `zugewiesen an ${on}`;
+    case 'waiting':
+      return `wartet auf ${on}`;
+  }
+}
 
 const KIND_DE = { sprint: 'Sprint', issue: 'Issue', project: 'Projekt' } as const;
 
@@ -34,7 +67,7 @@ export const m = catalog({
       `${id} »${title}« is waiting for your decision: ${decisions.join(', ')}`,
     done: (r: OrderReport) => orderReportComment(r),
     stuck: (o: OrderName, hanging: readonly Hanging[]) =>
-      `${ORDER_KIND_EN[o.kind]} ${o.ref} is stuck and waits for you:\n${hangingLines(hanging)}`,
+      `${ORDER_KIND_EN[o.kind]} ${o.ref} is stuck and waits for you:\n${hangingLines(hanging, (h) => h.reason)}`,
   },
   de: {
     escalated: (id: string, title: string, reason: string) =>
@@ -45,6 +78,6 @@ export const m = catalog({
       `${id} »${title}« wartet auf deine Entscheidung: ${decisions.join(', ')}`,
     done: (r: OrderReport) => doneDe(r),
     stuck: (o: OrderName, hanging: readonly Hanging[]) =>
-      `${KIND_DE[o.kind]} ${o.ref} hängt und wartet auf dich:\n${hangingLines(hanging)}`,
+      `${KIND_DE[o.kind]} ${o.ref} hängt und wartet auf dich:\n${hangingLines(hanging, reasonDe)}`,
   },
 });

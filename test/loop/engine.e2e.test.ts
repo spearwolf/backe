@@ -1034,7 +1034,7 @@ describe('questions through the backlog', () => {
     for (let i = 0; i < 5; i++) await round(engine);
     expect(orderState(engine)).toEqual(['stuck']);
     expect(events(engine)).toEqual(['stuck']);
-    expect(await readFile(captured, 'utf8')).toContain(`${a} »bake 1« (On hold)`);
+    expect(await readFile(captured, 'utf8')).toContain(`${a} »bake 1« (angehalten)`);
     expect(f.runtime.spawned).toEqual([]);
 
     await syncNow(human, noSpawn);

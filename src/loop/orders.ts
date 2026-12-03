@@ -11,6 +11,7 @@ import type { BacklogSnapshot } from '../store/snapshot.ts';
 import {
   insertOrder,
   kvDelete,
+  LIVE_ORDER,
   listOrders,
   type OrderKind,
   type OrderRow,
@@ -165,7 +166,11 @@ export function withdrawOrder(db: DatabaseSync, target: OrderTarget, now?: Date)
     });
   }
   const endedAt = (now ?? new Date()).toISOString();
-  setOrderState(db, existing.id, 'stopped', endedAt);
+  if (!setOrderState(db, existing.id, 'stopped', endedAt, LIVE_ORDER)) {
+    throw new BackeError('not_found', m.noActiveOrder(target.kind, target.ref), {
+      hint: m.noActiveOrderHint,
+    });
+  }
   kvDelete(db, `${STUCK_SEEN_PREFIX}${existing.id}`);
   return { ...existing, state: 'stopped', ended_at: endedAt };
 }

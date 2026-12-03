@@ -25,10 +25,10 @@ import {
 } from './db/open.ts';
 import {
   kvSet,
+  LIVE_ORDER,
   listMergeJobs,
   listOrders,
   listRuns,
-  OPEN_JOB,
   type OrderRow,
   RECONSTRUCT_KEY,
 } from './db/tables.ts';
@@ -233,16 +233,17 @@ async function localPaths(
 }
 
 /**
- * Darf `start` im Vordergrund enden? Erst wenn kein Auftrag mehr `active` oder `stuck` ist, kein
- * Run mehr auf `running` steht und kein Merge-Job mehr offen ist: Nach `stop` enden laufende
- * Phasen und Merge-Jobs regulär (`backstube.md §2.3.1`), und das Ende der Schleife beendete sonst
- * ihre Sessions.
+ * Darf `start` im Vordergrund enden? Erst wenn kein Auftrag mehr `active` oder `stuck` ist und kein
+ * Run und kein Merge-Job mehr auf `running` steht: Nach `stop` enden laufende Phasen und Merge-Jobs
+ * regulär (`backstube.md §2.3.1`), und das Ende der Schleife beendete sonst ihre Sessions. Ein Job
+ * auf `pending` oder `gated` läuft nicht; der nächste `start` oder `run` nimmt ihn auf, und einen
+ * hinter einem abgebrochenen Issue startet die Queue ohnehin nie.
  */
 function foregroundDone(db: DatabaseSync): boolean {
   return (
-    listOrders(db, { state: ['active', 'stuck'] }).length === 0 &&
+    listOrders(db, { state: [...LIVE_ORDER] }).length === 0 &&
     listRuns(db, { status: ['running'] }).length === 0 &&
-    listMergeJobs(db, { status: [...OPEN_JOB] }).length === 0
+    listMergeJobs(db, { status: ['running'] }).length === 0
   );
 }
 

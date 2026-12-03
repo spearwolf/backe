@@ -184,6 +184,14 @@ describe('orders', () => {
     setOrderState(db, a.id, 'stuck');
     expect(listOrders(db, { state: ['stuck'] })[0]?.ended_at).toBeNull();
   });
+
+  test('setOrderState mit from ändert nur aus diesen Zuständen', async () => {
+    const db = await open();
+    const a = insertOrder(db, { kind: 'issue', ref: 'bk-a' });
+    expect(setOrderState(db, a.id, 'stopped', T1.toISOString(), ['active', 'stuck'])).toBe(true);
+    expect(setOrderState(db, a.id, 'done', T1.toISOString(), ['active', 'stuck'])).toBe(false);
+    expect(listOrders(db)[0]?.state).toBe('stopped');
+  });
 });
 
 describe('merge_jobs', () => {

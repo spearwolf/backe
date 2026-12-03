@@ -18,6 +18,7 @@ import { syncNow } from '../services/sync.ts';
 import { readLoopConfig } from './config.ts';
 import { openStateDb } from './db/open.ts';
 import {
+  insertMergeJob,
   insertOrder,
   insertRun,
   kvGet,
@@ -757,6 +758,24 @@ describe('startOrder: instance', () => {
     expect(outcome.reports).toEqual(ui.reports);
     expect(ui.log.indexOf('report')).toBeLessThan(ui.log.indexOf('tick:1'));
     expect(orders()).toEqual([['sprint', 'w47', 'done']]);
+  });
+
+  test('a pending merge job the queue never starts does not keep the foreground loop', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Der Mensch brach das Issue während seines Merges ab: Der Job steht wieder auf `pending`,
+    // und die Queue startet ihn nicht, solange das Issue `cancelled` ist.
+    const dropped = await f.issue({ title: 'dropped', state: 'cancelled', sprints: ['w47'] });
+    await syncNow(owner, noSpawn);
+    insertMergeJob(f.db, { issue_id: dropped, repo: 'webapp', target: 'main', branch: 'b' });
+    const ui = fakeUi();
+
+    const done = startOrder(await input({ ui }));
+    await ui.ticked(1);
+    await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
+    await done;
+
+    expect(orders()).toEqual([['sprint', 'w47', 'done']]);
+    expect(ui.ticks.map((t) => t.tick)).toEqual([1]);
   });
 
   test('without an instance the loop runs in the foreground until no order is live', async () => {

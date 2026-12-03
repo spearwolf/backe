@@ -23,6 +23,7 @@ import {
 
 const A = 'bck-0000a';
 const B = 'bck-0000b';
+const C = 'bck-0000c';
 const D = 'bck-0000d';
 const X = 'bck-0000x';
 const P = 'bck-0000p';
@@ -280,7 +281,7 @@ describe('orderEnd', () => {
     );
     expect(r).toEqual({
       kind: 'stuck',
-      hanging: [{ issue: A, title: 'Fix it', kind: 'on_hold', reason: 'On hold' }],
+      hanging: [{ issue: A, title: 'Fix it', kind: 'on_hold', reason: 'On hold', on: [] }],
     });
   });
 
@@ -291,13 +292,37 @@ describe('orderEnd', () => {
       new Set(),
       1,
     );
-    expect(r.kind === 'stuck' && r.hanging[1]?.reason).toBe(`Waiting for ${A}`);
+    expect(r.kind === 'stuck' && r.hanging[1]).toMatchObject({
+      reason: `Waiting for ${A}`,
+      on: [A],
+    });
+  });
+
+  test('a decision, a merge approval and an assignee name what they wait on', () => {
+    const r = orderEnd(
+      snapshot({
+        issues: [
+          issue(A, { state: 'blocked', blocked_by: [D], paused_from: 'todo' }),
+          issue(B, { assignee: 'someone' }),
+        ],
+        blockers: [question(D, A)],
+      }),
+      planConfig(),
+      new Set(),
+      1,
+    );
+    expect(r.kind === 'stuck' && r.hanging.map((h) => [h.kind, h.on])).toEqual([
+      ['decision', [D]],
+      ['assigned', ['someone']],
+    ]);
   });
 });
 
 describe('hangingHash', () => {
   const h = (ids: string[]) =>
-    hangingHash(ids.map((id) => ({ issue: id, title: id, kind: 'on_hold', reason: 'On hold' })));
+    hangingHash(
+      ids.map((id) => ({ issue: id, title: id, kind: 'on_hold', reason: 'On hold', on: [] })),
+    );
 
   test('depends on the set of issues, not on their order or reasons', () => {
     expect(h([A, B])).toBe(h([B, A]));
@@ -366,6 +391,23 @@ describe('buildOrderReport', () => {
     });
   });
 
+  test('a revert commit is no merge commit of the issue', () => {
+    const r = buildOrderReport({
+      order: ord,
+      scope: [issue(A, { state: 'done', title: 'First' })],
+      questions: [],
+      jobs: [
+        merged(1, A, 'webapp', 'aaaaaaa1111'),
+        merged(2, A, 'webapp', 'rrrrrrr9999', { kind: 'revert' }),
+      ],
+      sprintClosed: false,
+      now: NOW,
+    });
+    expect(r.repos).toEqual([
+      { repo: 'webapp', issues: [{ issue: A, title: 'First', commit: 'aaaaaaa1111' }] },
+    ]);
+  });
+
   test('an empty scope is an empty report', () => {
     expect(
       buildOrderReport({
@@ -393,7 +435,9 @@ describe('report texts', () => {
     duration_s: 8070,
     sprint_closed: true,
   };
-  const hang: Hanging[] = [{ issue: A, title: 'Fix it', kind: 'on_hold', reason: 'On hold' }];
+  const hang: Hanging[] = [
+    { issue: A, title: 'Fix it', kind: 'on_hold', reason: 'On hold', on: [] },
+  ];
 
   afterEach(() => setLocale('de'));
 
@@ -439,7 +483,46 @@ describe('report texts', () => {
     );
     setLocale('de');
     expect(notifyText.stuck({ kind: 'sprint', ref: 's1' }, hang)).toBe(
-      `Sprint s1 hängt und wartet auf dich:\n- ${A} »Fix it« (On hold)`,
+      `Sprint s1 hängt und wartet auf dich:\n- ${A} »Fix it« (angehalten)`,
     );
+  });
+
+  test('stuck in German names every reason in German', () => {
+    const h = (kind: Hanging['kind'], on: string[]): Hanging => ({
+      issue: A,
+      title: 'T',
+      kind,
+      reason: 'x',
+      on,
+    });
+    const reasons = [
+      h('on_hold', []),
+      h('decision', [D]),
+      h('merge_approval', [D]),
+      h('escalated', [D]),
+      h('skip', []),
+      h('assigned', ['spw']),
+      h('waiting', [B, C]),
+    ].map((x) => notifyText.stuck({ kind: 'sprint', ref: 's1' }, [x]).split('(')[1]);
+    expect(reasons).toEqual([
+      'angehalten)',
+      `wartet auf die Entscheidung ${D})`,
+      `wartet auf die Freigabe zum Mergen ${D})`,
+      `wartet auf die Entscheidung ${D} der Backstube)`,
+      'per backstube.skip ausgenommen)',
+      'zugewiesen an spw)',
+      `wartet auf ${B}, ${C})`,
+    ]);
+  });
+
+  test('stuck leaves out a decision another hanging issue waits on', () => {
+    const lines = notifyText
+      .stuck({ kind: 'sprint', ref: 's1' }, [
+        { issue: A, title: 'Fix it', kind: 'decision', reason: 'x', on: [D] },
+        { issue: D, title: 'Which?', kind: 'assigned', reason: 'x', on: ['spw'] },
+        { issue: B, title: 'Own', kind: 'assigned', reason: 'x', on: ['spw'] },
+      ])
+      .split('\n');
+    expect(lines.slice(1).map((l) => l.split(' ')[1])).toEqual([A, B]);
   });
 });

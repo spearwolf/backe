@@ -16,7 +16,18 @@ import { backstubeView } from './workflows.ts';
 export type HangKind = Exclude<AttentionKind, 'stalled'> | 'skip' | 'assigned' | 'waiting';
 
 /** Ein hängendes Issue; `reason` ist ein fester englischer Datentext wie bei `attention`. */
-export type Hanging = { issue: string; title: string; kind: HangKind; reason: string };
+/**
+ * Ein hängendes Issue: `reason` ist ein fester englischer Datentext (`backstube.md §2.14`), `on`
+ * nennt, worauf es wartet (Entscheidung, Assignee, Ziele), damit eine Meldung den Grund in ihrer
+ * Sprache sagen kann.
+ */
+export type Hanging = {
+  issue: string;
+  title: string;
+  kind: HangKind;
+  reason: string;
+  on: readonly string[];
+};
 
 export type OrderEnd =
   | { kind: 'finished' }
@@ -103,6 +114,7 @@ export function orderEnd(
       title: issue.title,
       kind: 'waiting',
       reason: `Waiting for ${ids.join(', ')}`,
+      on: ids,
     });
   }
 
@@ -135,13 +147,20 @@ function directReason(
   // `stalled` mit Restbudget startet Regel 3.1 neu; ohne Restbudget ist das Issue eskaliert.
   const first = attentionOf(issue, all, gates).find((a) => a.kind !== 'stalled');
   if (first !== undefined) {
-    return { issue: id, title, kind: first.kind as HangKind, reason: first.reason };
+    // Wie in `attentionOf`: Ein Grund aus `blocked_by` ist dessen erste offene Entscheidung.
+    const decision = (issue.blocked_by ?? []).find((b) => {
+      const blocker = all.get(b);
+      return blocker !== undefined && !settled(blocker) && blocker.props?.kind === 'decision';
+    });
+    const on = first.kind === 'on_hold' || decision === undefined ? [] : [decision];
+    return { issue: id, title, kind: first.kind as HangKind, reason: first.reason, on };
   }
   if (backstubeView(issue).skip) {
-    return { issue: id, title, kind: 'skip', reason: 'Skipped by backstube.skip' };
+    return { issue: id, title, kind: 'skip', reason: 'Skipped by backstube.skip', on: [] };
   }
   if (issue.assignee !== undefined && !own.has(issue.assignee)) {
-    return { issue: id, title, kind: 'assigned', reason: `Assigned to ${issue.assignee}` };
+    const reason = `Assigned to ${issue.assignee}`;
+    return { issue: id, title, kind: 'assigned', reason, on: [issue.assignee] };
   }
   return undefined;
 }
@@ -201,7 +220,13 @@ export function buildOrderReport(i: {
     }
     if (issue.state !== 'done') continue;
     const job = i.jobs
-      .filter((j) => j.issue_id === id && j.status === 'merged' && j.new_sha)
+      .filter(
+        (j) =>
+          j.issue_id === id &&
+          (j.kind === 'issue' || j.kind === 'docs') &&
+          j.status === 'merged' &&
+          j.new_sha,
+      )
       .sort((a, b) => a.id - b.id)
       .at(-1);
     if (job === undefined) {

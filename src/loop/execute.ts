@@ -59,6 +59,7 @@ import {
   kvDeletePrefix,
   kvGet,
   kvSet,
+  LIVE_ORDER,
   listFailures,
   listMergeJobs,
   listOrders,
@@ -446,7 +447,7 @@ async function tell(deps: EngineDeps, notice: () => Promise<Notice>): Promise<vo
 
 /** Der Auftrag, solange er `active` oder `stuck` ist; sonst ist die Aktion überholt. */
 function liveOrder(deps: EngineDeps, id: number): OrderRow | Skipped {
-  const order = listOrders(deps.db, { state: ['active', 'stuck'] }).find((o) => o.id === id);
+  const order = listOrders(deps.db, { state: [...LIVE_ORDER] }).find((o) => o.id === id);
   return order ?? new Skipped('order_ended');
 }
 
@@ -485,7 +486,11 @@ async function finishOrder(
   });
   deps.db.exec('BEGIN IMMEDIATE');
   try {
-    setOrderState(deps.db, order.id, 'done', now.toISOString());
+    // Ein `stop` seit `liveOrder` gewinnt: kein Bericht, keine Meldung.
+    if (!setOrderState(deps.db, order.id, 'done', now.toISOString(), LIVE_ORDER)) {
+      deps.db.exec('ROLLBACK');
+      return new Skipped('order_ended');
+    }
     kvDelete(deps.db, `${STUCK_SEEN_PREFIX}${order.id}`);
     deps.db.exec('COMMIT');
   } catch (error) {
@@ -519,7 +524,9 @@ async function orderStuck(
 ): Promise<undefined | Skipped> {
   const order = liveOrder(deps, a.order);
   if (order instanceof Skipped) return order;
-  setOrderState(deps.db, order.id, 'stuck');
+  if (!setOrderState(deps.db, order.id, 'stuck', undefined, LIVE_ORDER)) {
+    return new Skipped('order_ended');
+  }
   kvSet(deps.db, `${STUCK_SEEN_PREFIX}${order.id}`, a.hash);
   if (!a.notify) return undefined;
   await tell(deps, async () => ({
@@ -538,7 +545,9 @@ function orderActive(
 ): undefined | Skipped {
   const order = liveOrder(deps, a.order);
   if (order instanceof Skipped) return order;
-  setOrderState(deps.db, order.id, 'active');
+  if (!setOrderState(deps.db, order.id, 'active', undefined, LIVE_ORDER)) {
+    return new Skipped('order_ended');
+  }
   return undefined;
 }
 
@@ -1288,7 +1297,7 @@ async function claim(
   deps: EngineDeps,
 ): Promise<Claimed | Skipped> {
   const ctx = await deps.as(a.slot);
-  const active = new Map(listOrders(deps.db, { state: ['active'] }).map((o) => [o.id, o]));
+  const active = new Map(listOrders(deps.db, { state: [...LIVE_ORDER] }).map((o) => [o.id, o]));
   for (const id of a.orders) {
     const order = active.get(id);
     if (order === undefined) continue;

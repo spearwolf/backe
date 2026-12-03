@@ -54,6 +54,7 @@ import { conflictFingerprint } from './merge/fingerprint.ts';
 import { runMergeJob } from './merge/runner.ts';
 import type { Notice } from './notify.ts';
 import type { OrderReport } from './order-end.ts';
+import { withdrawOrder } from './orders.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
@@ -1173,6 +1174,20 @@ describe('claim', () => {
     expect(statuses('start_phase')).toEqual(['started', 'succeeded']);
     expect(f.runtime.spawned).toHaveLength(1);
     expect(backstubeView(await seen('backstube', id)).status).toBe('running');
+  });
+
+  test('a stuck order claims as well (backstube.md §2.3.3)', async () => {
+    await createSprint(await f.b.context(), { slug: 's1' });
+    const id = await f.issue({ title: 'answered', state: 'todo', sprints: ['s1'] });
+    const order = f.order('sprint', 's1');
+    setOrderState(f.db, order, 'stuck');
+
+    await executeAction(
+      { rule: '3.2', kind: 'claim', slot: 'bs-w1', orders: [order], exclude: [] },
+      deps(),
+    );
+
+    expect((await seen('bs-w1', id)).assignee).toBe('bs-w1');
   });
 
   test('a project order claims; excluded issues are passed over', async () => {
@@ -4101,6 +4116,31 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     expect(statuses('finish_order').at(-1)).toBe('skipped');
   });
 
+  test('a stop between plan and finish wins: no report, no notice, the order stays stopped', async () => {
+    const { order, ids } = await sprintWith(['done']);
+    const r = recording();
+    const reports: OrderReport[] = [];
+    const stopMeanwhile = (x: Action, p: string) => {
+      if (x.kind === 'finish_order' && p === 'sprint_closed') {
+        withdrawOrder(f.db, { kind: 'sprint', ref: 's1' });
+      }
+    };
+
+    await executeAction(
+      { rule: '2.11', kind: 'finish_order', order, scope: ids },
+      deps({
+        notify: r.notify,
+        onReport: (x) => void reports.push(x),
+        hooks: { crashPoint: stopMeanwhile },
+      }),
+    );
+
+    expect(orderRow(order)?.state).toBe('stopped');
+    expect(r.notices).toEqual([]);
+    expect(reports).toEqual([]);
+    expect(statuses('finish_order').at(-1)).toBe('skipped');
+  });
+
   test('a failing notifier does not keep the order open', async () => {
     const { order, ids } = await sprintWith(['done']);
     const ok = await executeAction(
@@ -4119,7 +4159,7 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     const order = f.order('sprint', 's1');
     const r = recording();
     const hanging = [
-      { issue: 'bck-0000a', title: 'Fix it', kind: 'on_hold' as const, reason: 'On hold' },
+      { issue: 'bck-0000a', title: 'Fix it', kind: 'on_hold' as const, reason: 'On hold', on: [] },
     ];
 
     await executeAction(
@@ -4129,7 +4169,12 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     expect(orderRow(order)?.state).toBe('stuck');
     expect(kvGet(f.db, `stuck_seen:${order}`)).toBe('h1');
     expect(r.notices).toEqual([
-      { event: 'stuck', rule: '2.11', order, text: expect.stringContaining('»Fix it« (On hold)') },
+      {
+        event: 'stuck',
+        rule: '2.11',
+        order,
+        text: expect.stringContaining('»Fix it« (angehalten)'),
+      },
     ]);
 
     await executeAction(

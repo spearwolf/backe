@@ -304,17 +304,23 @@ export function listOrders(db: DatabaseSync, filter: { state?: OrderState[] } = 
   return db.prepare(`SELECT * FROM orders${sql} ORDER BY id`).all(...params) as OrderRow[];
 }
 
+/** Zustände eines Auftrags, der noch zieht (`backstube.md §2.3.3`). */
+export const LIVE_ORDER: readonly OrderState[] = ['active', 'stuck'];
+
 export function setOrderState(
   db: DatabaseSync,
   id: number,
   state: OrderState,
   endedAt?: string,
-): void {
-  db.prepare('UPDATE orders SET state = ?, ended_at = ? WHERE id = ?').run(
-    state,
-    endedAt ?? null,
-    id,
-  );
+  from?: readonly OrderState[],
+): boolean {
+  // Mit `from` ändert nur, wer den Zustand noch so vorfindet: Ein paralleles `stop` und ein
+  // Abschluss überschreiben einander nicht.
+  const guard = from === undefined ? '' : ` AND state IN (${from.map(() => '?').join(', ')})`;
+  const result = db
+    .prepare(`UPDATE orders SET state = ?, ended_at = ? WHERE id = ?${guard}`)
+    .run(state, endedAt ?? null, id, ...(from ?? []));
+  return Number(result.changes) > 0;
 }
 
 // --- merge_jobs -----------------------------------------------------------

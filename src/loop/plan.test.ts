@@ -2237,7 +2237,9 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
   const ends = (actions: Action[]) =>
     actions.filter((a) => ['finish_order', 'order_stuck', 'order_active'].includes(a.kind));
   const held1 = issue(A, { state: 'on_hold', title: 'Fix it' });
-  const hanging = [{ issue: A, title: 'Fix it', kind: 'on_hold', reason: 'On hold' }] as const;
+  const hanging = [
+    { issue: A, title: 'Fix it', kind: 'on_hold', reason: 'On hold', on: [] },
+  ] as const;
 
   test('a finished order is closed', () => {
     const s = snapshot({ issues: [issue(A, { state: 'done' }), issue(B, { state: 'cancelled' })] });
