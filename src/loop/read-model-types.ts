@@ -76,7 +76,8 @@ export type LoopState = {
     pending: { id: number; issue: string; kind: MergeJobKind }[];
     last_merge?: { issue: string; new_sha: string; updated_at: string };
   }[];
-  attention: { issue: string; kind: AttentionKind; reason: string }[];
+  /** `decision`: die offene Entscheidung aus `blocked_by`, auf die das Issue wartet. */
+  attention: { issue: string; kind: AttentionKind; reason: string; decision?: string }[];
 };
 
 /** Ein Journal-Eintrag für `loop log`: `payload` geparst, alle Keys snake_case. */

@@ -14,7 +14,7 @@ import { m } from '../../views/loop.messages.ts';
 import type { FlowIssueNode } from '../deps/DepGraph.tsx';
 import { Handles, POINTER, useReveal } from '../deps/DepNode.tsx';
 import type { NodeSize } from '../deps/dep-layout.ts';
-import { MarkList, STATUSES, StatusIcon } from './loop-badges.tsx';
+import { MarkList, STATUSES, StatusIcon, TONES } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
 /** Größer als im Abschnitt Abhängigkeiten: Stepper, Slot, Laufzeit und Marken brauchen Zeilen. */
@@ -103,16 +103,20 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
   const flash = useFlashOnChange(sig);
   const dim = node.faded ? 'text-muted-foreground' : undefined;
   const meta = [node.holder?.handle, node.phaseStartedAt, node.round].some((v) => v !== undefined);
+  const tone = TONES[node.tone];
 
   return (
     <div
       data-loop-node={node.id}
       data-faded={node.faded ? 'true' : undefined}
+      data-tone={node.tone}
       data-live={flash ? 'fresh' : undefined}
       aria-current={selected ? 'true' : undefined}
       style={POINTER}
       className={cn(
-        'relative flex h-full w-full flex-col gap-0.5 overflow-hidden rounded-md border border-l-2 bg-card px-2 py-1.5 text-xs text-card-foreground transition-colors duration-300',
+        'relative flex h-full w-full flex-col gap-0.5 overflow-hidden rounded-md border border-l-4 bg-card px-2 py-1.5 text-xs text-card-foreground transition-colors duration-300',
+        // Farbe zusätzlich zu Icon und Text, nie statt ihrer (ui.md §2.13).
+        tone?.color,
         // Erledigt: gestrichelt und gedämpft wie im Abschnitt Abhängigkeiten (ui.md §2.9.5).
         node.faded && 'border-dashed',
         // Auswahl als Ring in Vordergrundfarbe, nicht als Fläche wie die Hervorhebung einer
@@ -154,6 +158,15 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
           </span>
         )}
       </button>
+      {tone !== undefined && (
+        <span
+          data-tone-label=""
+          className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-(--tone)"
+        >
+          <tone.icon className="size-3.5 shrink-0" aria-hidden="true" />
+          {tone.label(node.waitsOn ?? [])}
+        </span>
+      )}
       <Stepper phases={node.stepper} />
       {meta && (
         <div className="flex min-w-0 items-center gap-x-2 overflow-hidden whitespace-nowrap text-muted-foreground">

@@ -88,6 +88,27 @@ test('a node shows id, title, stepper, slot, runtime, round and marks as icon an
   expect(within(node(T2)).queryByText(/running/)).toBeNull();
 });
 
+test('a node names its tone in icon and text and carries it for the colour', async () => {
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { title: 'Which flour?', props: { kind: 'decision' } });
+  issues[2] = testIssue(3, { title: 'Bake the bread', state: 'blocked', blocked_by: [T2] });
+  view({
+    issues,
+    state: scopeState({
+      attention: [{ issue: T3, kind: 'decision', reason: 'r', decision: T2 }],
+    }),
+  });
+  await settle();
+  const tone = (id: string) => node(id).querySelector('[data-tone-label]');
+  expect(node(T1).getAttribute('data-tone')).toBe('working');
+  expect(tone(T1)?.textContent).toBe(m.toneWorking);
+  expect(node(T2).getAttribute('data-tone')).toBe('answer');
+  expect(tone(T2)?.textContent).toBe(m.toneAnswer);
+  expect(node(T3).getAttribute('data-tone')).toBe('waiting');
+  expect(tone(T3)?.textContent).toBe(m.toneWaiting(T2));
+  for (const id of [T1, T2, T3]) expect(tone(id)?.querySelector('svg')).toBeTruthy();
+});
+
 test('a split issue shows the progress of its parts', async () => {
   view({
     issues: [

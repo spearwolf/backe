@@ -149,7 +149,7 @@ describe('readLoopState', () => {
     await syncAll();
 
     expect((await read())?.attention).toEqual([
-      expect.objectContaining({ issue: id, kind: 'escalated' }),
+      expect.objectContaining({ issue: id, kind: 'escalated', decision }),
     ]);
   });
 
@@ -166,6 +166,7 @@ describe('readLoopState', () => {
         issue: id,
         kind: 'merge_approval',
         reason: `Waiting for merge approval ${decision}`,
+        decision,
       },
     ]);
   });
@@ -200,7 +201,12 @@ describe('readLoopState', () => {
     await syncAll('backstube');
 
     expect((await read())?.attention).toEqual([
-      { issue: id, kind: 'decision', reason: `Waiting for split approval ${decision}` },
+      {
+        issue: id,
+        kind: 'decision',
+        reason: `Waiting for split approval ${decision}`,
+        decision,
+      },
     ]);
   });
 
@@ -221,14 +227,14 @@ describe('readLoopState', () => {
     ]);
   });
 
-  test('decision: blocked on an open decision of someone else', async () => {
+  test('decision: blocked on an open decision of someone else, naming it', async () => {
     const decision = await f.issue({ title: 'decision', state: 'todo', props: ['kind=decision'] });
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
     await syncAll();
 
     expect((await read())?.attention).toEqual([
-      expect.objectContaining({ issue: id, kind: 'decision' }),
+      expect.objectContaining({ issue: id, kind: 'decision', decision }),
     ]);
   });
 

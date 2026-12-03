@@ -252,24 +252,43 @@ test('a queue shows the running step, kind, base, waiting jobs and the last merg
   ]);
 });
 
-test('needs-you lists the reason with a link to the issue tab', () => {
+test('needs-you lists each decision to answer with its title and the issue waiting for it', () => {
   view({
+    issues: [
+      testIssue(7, { title: 'Bake', state: 'blocked', blocked_by: [tid(10), tid(11)] }),
+      testIssue(8, { title: 'Merge me', state: 'blocked', blocked_by: [tid(12)] }),
+      testIssue(9, { title: 'Held back', state: 'on_hold' }),
+      testIssue(10, { title: 'Which flour?', props: { kind: 'decision' } }),
+      testIssue(11, { title: 'Rye or wheat?', props: { kind: 'decision' } }),
+      testIssue(12, { title: 'Merge it?', props: { kind: 'decision' } }),
+    ],
     state: loopState({
       attention: [
-        { issue: tid(7), kind: 'escalated', reason: 'three rounds failed' },
-        { issue: tid(8), kind: 'merge_approval', reason: 'manual merge' },
+        { issue: tid(7), kind: 'decision', reason: 'Waiting for decision', decision: tid(10) },
+        { issue: tid(7), kind: 'decision', reason: 'Waiting for decision', decision: tid(11) },
+        { issue: tid(8), kind: 'merge_approval', reason: 'Waiting for merge', decision: tid(12) },
+        { issue: tid(9), kind: 'on_hold', reason: 'On hold' },
       ],
     }),
   });
   const box = region(m.attention);
-  expect(within(box).getByText('three rounds failed')).toBeTruthy();
-  expect(within(box).getByText(m.attentionEscalated)).toBeTruthy();
-  expect(within(box).getByText(m.attentionMergeApproval)).toBeTruthy();
-  expect(
-    within(box)
-      .getByRole('link', { name: tid(7) })
-      .getAttribute('href'),
-  ).toBe(`/b/acme/issue/${tid(7)}`);
+  const rows = within(box).getAllByRole('listitem');
+  expect(rows).toHaveLength(4);
+  const [first, , merge, held] = rows as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+  // Verlinkt ist die Entscheidung selbst; dahinter steht, wer darauf wartet.
+  expect(within(first).getAllByRole('link')[0]?.getAttribute('href')).toBe(
+    `/b/acme/issue/${tid(10)}`,
+  );
+  expect(within(first).getByText('Which flour?')).toBeTruthy();
+  expect(within(first).getByText(m.attentionDecision)).toBeTruthy();
+  expect(within(first).getByRole('link', { name: tid(7) })).toBeTruthy();
+  expect(within(merge).getByText(m.attentionMergeApproval)).toBeTruthy();
+  expect(within(merge).getByText('Merge it?')).toBeTruthy();
+  expect(within(held).getByRole('link', { name: tid(9) })).toBeTruthy();
+  expect(within(held).getByText('Held back')).toBeTruthy();
+  expect(within(held).getByText(m.attentionOnHold)).toBeTruthy();
+  // Der englische Datentext des Lesemodells erscheint nicht.
+  expect(box.textContent).not.toContain('Waiting for');
 });
 
 const journal = () =>

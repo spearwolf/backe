@@ -209,6 +209,48 @@ test('holder, phase start and marks come from the read model and the issue state
   expect(c?.marks).toEqual([{ kind: 'on_hold' }, { kind: 'queued', position: 2, repo: 'webapp' }]);
 });
 
+test('the tone tells working, waiting on the human, the human to act, failed and idle apart', () => {
+  const s = snapshot(
+    testIssue(1),
+    testIssue(2, { props: { kind: 'decision', 'backstube.workflow': 'direct' } }),
+    testIssue(3, { state: 'blocked', blocked_by: [T(2)] }),
+    testIssue(4, { state: 'on_hold' }),
+    testIssue(5, {
+      props: {
+        'backstube.workflow': 'direct',
+        'backstube.phase': 'build',
+        'backstube.status': 'failed',
+      },
+    }),
+    testIssue(6),
+    testIssue(7, { state: 'done' }),
+    testIssue(8, { depends_on: [T(7)] }),
+    testIssue(9, { state: 'in_progress', props: { 'backstube.status': 'stalled' } }),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3), T(4), T(5), T(6), T(8), T(9)],
+    runs: [run(T(1))],
+    attention: [
+      { issue: T(3), kind: 'decision', reason: 'r', decision: T(2) },
+      { issue: T(4), kind: 'on_hold', reason: 'On hold' },
+      { issue: T(9), kind: 'stalled', reason: 'The phase stalled' },
+    ],
+  });
+  const byId = new Map(loopGraph(s, l, plain).nodes.map((n) => [n.id, n]));
+  const tone = (n: number) => byId.get(T(n))?.tone;
+  expect(tone(1)).toBe('working');
+  expect(tone(2)).toBe('answer');
+  // Eine Entscheidung durchläuft keinen Workflow: kein Stepper, auch mit Property.
+  expect(byId.get(T(2))?.stepper).toEqual([]);
+  expect(tone(3)).toBe('waiting');
+  expect(byId.get(T(3))?.waitsOn).toEqual([T(2)]);
+  expect(tone(4)).toBe('needs_you');
+  expect(tone(5)).toBe('failed');
+  expect(tone(6)).toBe('idle');
+  expect(tone(7)).toBe('settled');
+  expect(tone(9)).toBe('needs_you');
+});
+
 test('a split issue carries the progress of its children', () => {
   const kids = Array.from({ length: 8 }, (_, i) =>
     testIssue(10 + i, { parent: T(1), state: i < 3 ? 'done' : 'todo' }),
@@ -222,7 +264,7 @@ test('a split issue carries the progress of its children', () => {
 test('a scope id missing from the store becomes a node with just its id', () => {
   const s = snapshot(testIssue(1));
   const g = loopGraph(s, loop({ scope: [T(99), T(1)] }), plain);
-  expect(g.nodes[0]).toEqual({ id: T(99), faded: false, stepper: [], marks: [] });
+  expect(g.nodes[0]).toEqual({ id: T(99), tone: 'idle', faded: false, stepper: [], marks: [] });
 });
 
 test('beyond the node limit the rest goes into the collector', () => {

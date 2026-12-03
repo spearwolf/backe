@@ -30,12 +30,18 @@ export function attentionOf(
         issue: id,
         kind: 'merge_approval',
         reason: `Waiting for merge approval ${blockerId}`,
+        decision: blockerId,
       });
       continue;
     }
     // Die Freigabe des Plansatzes (§2.5.5) ist eine Entscheidung wie jede Rückfrage.
     if (isSplitApproval(blocker, id)) {
-      out.push({ issue: id, kind: 'decision', reason: `Waiting for split approval ${blockerId}` });
+      out.push({
+        issue: id,
+        kind: 'decision',
+        reason: `Waiting for split approval ${blockerId}`,
+        decision: blockerId,
+      });
       continue;
     }
     // Eine Eskalation erkennt man am Fehlen von `backstube.asked_by` (§2.7.4).
@@ -47,8 +53,14 @@ export function attentionOf(
             issue: id,
             kind: 'escalated',
             reason: `Waiting for decision ${blockerId} from the Backstube`,
+            decision: blockerId,
           }
-        : { issue: id, kind: 'decision', reason: `Waiting for decision ${blockerId}` },
+        : {
+            issue: id,
+            kind: 'decision',
+            reason: `Waiting for decision ${blockerId}`,
+            decision: blockerId,
+          },
     );
   }
   if (backstubeView(issue).status === 'stalled') {

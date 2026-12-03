@@ -34,8 +34,26 @@ export type StepperPhase = {
   status?: PhaseStatus;
 };
 
+/**
+ * Was ein Knoten dem Menschen sagt (ui.md §2.18): `working` die Backstube arbeitet daran, `answer`
+ * eine offene Entscheidung an ihn, `needs_you` ein Issue, das er selbst anfassen muss (`on_hold`,
+ * hängt), `waiting` wartet auf seine Antwort in `waitsOn`, `failed` die Phase scheiterte, `settled`
+ * erledigt, sonst `idle`.
+ */
+export type LoopTone =
+  | 'working'
+  | 'answer'
+  | 'needs_you'
+  | 'waiting'
+  | 'failed'
+  | 'settled'
+  | 'idle';
+
 export type LoopNode = {
   id: string;
+  tone: LoopTone;
+  /** Bei `waiting`: die offenen Entscheidungen, auf die das Issue wartet. */
+  waitsOn?: string[];
   /** `undefined`: das Issue fehlt im Store (Knoten nur mit ID). */
   title?: string;
   /** Erledigte direkte Voraussetzung eines offenen Knotens. */
@@ -104,16 +122,19 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   const view = issue === undefined ? undefined : backstubeView(issue);
   const node: LoopNode = {
     id,
+    tone: 'idle',
     faded: issue !== undefined && isSettled(issue.state),
     stepper: [],
     marks: [],
   };
   if (issue !== undefined) node.title = issue.title;
+  // Eine Entscheidung gehört dem Menschen und durchläuft keinen Workflow (backstube.md §2.10.1).
+  const decision = issue?.props?.kind === 'decision';
 
   // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
   const workflow = loop.issue_workflows[id] ?? view?.workflow;
   const phases = workflow === undefined ? undefined : loop.workflows[workflow];
-  if (view !== undefined && phases !== undefined) {
+  if (view !== undefined && phases !== undefined && !decision) {
     const current = view.phase === undefined ? -1 : phases.indexOf(view.phase);
     node.stepper = phases.map((phase, i): StepperPhase => {
       if (i < current) return { phase, state: 'done' };
@@ -146,6 +167,18 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   for (const q of loop.queues) {
     const at = q.pending.findIndex((p) => p.issue === id);
     if (at >= 0) node.marks.push({ kind: 'queued', position: at + 1, repo: q.repo });
+  }
+
+  const own = loop.attention.filter((a) => a.issue === id);
+  const waitsOn = [...new Set(own.flatMap((a) => (a.decision === undefined ? [] : [a.decision])))];
+  if (node.faded) node.tone = 'settled';
+  else if (decision) node.tone = 'answer';
+  else if (kinds.has('on_hold') || kinds.has('stalled')) node.tone = 'needs_you';
+  else if (started !== undefined) node.tone = 'working';
+  else if (view?.status === 'failed') node.tone = 'failed';
+  else if (waitsOn.length > 0) {
+    node.tone = 'waiting';
+    node.waitsOn = waitsOn;
   }
 
   const children = graphOf(s).children.get(id) ?? [];

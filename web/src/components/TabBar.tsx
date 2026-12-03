@@ -36,9 +36,10 @@ const FOCUS = 'outline-none focus-visible:ring-[3px] focus-visible:ring-ring';
 // Die Leiste scrollt und schneidet ab, was über ihren Rand ragt; der Ring der Tabs liegt innen.
 const TAB_FOCUS =
   'outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring';
-// Auswahl über Umrandung und Schriftgewicht, nicht über Farbe (ui.md §2.13).
+// Auswahl über Umrandung und Schriftgewicht, dazu die Akzentlinie oben (ui.md §2.13).
 const TAB = 'flex h-9 shrink-0 items-center -mb-px rounded-t-md border border-b-0 text-sm';
-const SELECTED = 'border-foreground/60 bg-background font-semibold';
+const SELECTED =
+  'border-foreground/60 bg-background font-semibold shadow-[inset_0_2px_0_var(--brand)]';
 const IDLE = 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground';
 
 export function TabBar({ backlog, loopPresent = false, route, tabs, onClose }: Props) {

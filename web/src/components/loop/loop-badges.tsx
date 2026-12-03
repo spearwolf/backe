@@ -4,6 +4,7 @@
  */
 import type { AttentionKind, RunStatus } from '@backe/loop/read-model-types.ts';
 import {
+  Activity,
   Ban,
   Check,
   CirclePause,
@@ -15,10 +16,11 @@ import {
   LoaderCircle,
   type LucideIcon,
   MessageCircleQuestion,
+  MessageCircleReply,
   OctagonX,
   TriangleAlert,
 } from 'lucide-react';
-import type { LoopMark } from '../../app/loop-model.ts';
+import type { LoopMark, LoopTone } from '../../app/loop-model.ts';
 import { useReducedMotion } from '../../lib/use-reduced-motion.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -31,6 +33,43 @@ export const ATTENTION_KINDS: Record<AttentionKind, Badge> = {
   decision: { icon: MessageCircleQuestion, label: () => m.attentionDecision },
   merge_approval: { icon: GitMerge, label: () => m.attentionMergeApproval },
   on_hold: { icon: CirclePause, label: () => m.attentionOnHold },
+};
+
+/**
+ * Ton eines Knotens: Icon, Text und Farbe zusammen (ui.md §2.13). Lila heißt »die Backstube
+ * arbeitet«, Bernstein »du bist dran«, Rot »gescheitert«; erledigt und ruhend haben keinen Ton.
+ */
+export const TONES: Partial<
+  Record<
+    LoopTone,
+    { icon: LucideIcon; label: (waitsOn: readonly string[]) => string; color: string }
+  >
+> = {
+  working: {
+    icon: Activity,
+    label: () => m.toneWorking,
+    color: 'border-l-brand bg-brand/10 [--tone:var(--brand)]',
+  },
+  answer: {
+    icon: MessageCircleReply,
+    label: () => m.toneAnswer,
+    color: 'border-l-attention bg-attention/15 [--tone:var(--attention)]',
+  },
+  needs_you: {
+    icon: TriangleAlert,
+    label: () => m.toneNeedsYou,
+    color: 'border-l-attention bg-attention/15 [--tone:var(--attention)]',
+  },
+  waiting: {
+    icon: Hourglass,
+    label: (ids) => m.toneWaiting(ids.join(', ')),
+    color: 'border-l-attention/60 [--tone:var(--attention)]',
+  },
+  failed: {
+    icon: CircleX,
+    label: () => m.toneFailed,
+    color: 'border-l-destructive bg-destructive/10 [--tone:var(--destructive)]',
+  },
 };
 
 /** Status einer Phase (`backstube.status`) und eines Laufs; `killed` kennt nur der Lauf. */

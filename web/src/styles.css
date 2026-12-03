@@ -24,6 +24,9 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-attention: var(--attention);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -47,10 +50,15 @@
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
+  /* Akzent Lila (ui.md §2.13): Auswahl, Fokus und »die Backstube arbeitet«. Text ≥ 4,5:1 auf Weiß. */
+  --brand: oklch(0.541 0.247 293);
+  --brand-foreground: oklch(0.985 0 0);
+  /* Bernstein: »braucht dich«. Text ≥ 4,5:1 auf Weiß. */
+  --attention: oklch(0.555 0.163 49);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   /* Fokusring mit voller Deckkraft: ≥ 3:1 gegen Hintergrund und Hover-Flächen (WCAG 1.4.11). */
-  --ring: oklch(0.556 0 0);
+  --ring: var(--brand);
 }
 
 [data-theme="dark"] {
@@ -70,9 +78,12 @@
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
+  --brand: oklch(0.714 0.17 293);
+  --brand-foreground: oklch(0.145 0 0);
+  --attention: oklch(0.828 0.169 84);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.708 0 0);
+  --ring: var(--brand);
 }
 
 @layer base {
