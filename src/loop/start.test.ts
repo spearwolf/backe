@@ -231,7 +231,6 @@ describe('startOrder: setup', () => {
     expect(ui.steps.map((s) => [s.step, s.status])).toEqual([
       ['repos', 'warn'],
       ['props', 'done'],
-      ['push', 'done'],
       ['config', 'done'],
     ]);
     expect(ui.verify).toHaveBeenCalledWith('webapp', { verify: [], local_files: [] });
@@ -785,6 +784,9 @@ describe('startOrder: instance', () => {
     });
     await ui.ticked(1);
     expect(f.runtime.spawned).toHaveLength(1);
+    // Die Fake-Session richtet erst ihre Arbeitskopie ein (Sync mit echtem Fetch); die Fake-Uhr
+    // darf erst danach springen, sonst läuft die Frist des Fetch ab, bevor git fertig ist.
+    await f.as(f.runtime.spawned[0]?.slot as string);
     withdrawOrder(f.db, SPRINT);
     await vi.advanceTimersByTimeAsync(f.cfg.limits.tick_s * 1000);
     await ui.ticked(2);

@@ -1,11 +1,10 @@
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { editIssue, moveIssue } from '../services/issues.ts';
+import { moveIssue } from '../services/issues.ts';
 import { createProject } from '../services/projects.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { insertRun, kvSet, setOrderState, updateRun } from './db/tables.ts';
-import { backstubeView } from './issue-view.ts';
 import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
@@ -35,7 +34,7 @@ function deps(over: Partial<SnapshotDeps> = {}): SnapshotDeps {
 }
 
 /** Wie `f.as(role)`, aber mit `sync.mode manual`: Writes bleiben lokal. */
-async function manual(role: string): Promise<ResolvedContext> {
+async function _manual(role: string): Promise<ResolvedContext> {
   const ctx = await f.as(role);
   return {
     ...ctx,
@@ -187,41 +186,6 @@ describe('buildSnapshot', () => {
       [livingRun, deadRun, unknownHarness, noHandle, finished].map((r) => r.id).sort(),
     );
     expect((await buildSnapshot(deps({ runtimes: {} }), 2)).live.size).toBe(0);
-  });
-
-  test('a completion only bs-w1 wrote locally is in slotViews, not in issues', async () => {
-    const id = await f.issue({ title: 'x', assignee: 'bs-w1' });
-    f.order('issue', id);
-    await syncAll('backstube', 'bs-w1');
-    await editIssue(await manual('bs-w1'), id, { props: ['backstube.status=done'] });
-    await syncNow(await f.as('backstube'), noSpawn);
-
-    const snap = await buildSnapshot(deps(), 1);
-
-    expect(backstubeView(snap.issues.get(id) as never).status).toBeUndefined();
-    expect(backstubeView(snap.slotViews.get(id) as never).status).toBe('done');
-  });
-
-  test('slotViews follow the identity of the latest run, not the assignee', async () => {
-    const id = await f.issue({ title: 'x', assignee: 'bs-w1' });
-    f.order('issue', id);
-    insertRun(f.db, {
-      issue_id: id,
-      phase: 'review',
-      slot: 'bs-review',
-      harness: 'fake',
-      cwd: '/x',
-      handle: null,
-      status: 'running',
-      started_at: '2026-01-01T00:00:00.000Z',
-      heartbeat_at: '2026-01-01T00:00:00.000Z',
-    });
-    await syncAll('backstube', 'bs-w1', 'bs-review');
-    await editIssue(await manual('bs-review'), id, { props: ['backstube.status=done'] });
-
-    const snap = await buildSnapshot(deps(), 1);
-
-    expect(backstubeView(snap.slotViews.get(id) as never).status).toBe('done');
   });
 
   test('unblockable keeps only observed issues', async () => {

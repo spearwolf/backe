@@ -17,3 +17,4 @@ Was gilt, steht in den Proposals (`docs/proposals/`); die ADRs tragen die Histor
 | [ADR-006](./006-zufalls-ids-mit-sharding.md) | Issue-IDs sind zufällig, die Ablage ist nach ID geshardet | akzeptiert |
 | [ADR-007](./007-git-native-ssh-signaturen.md) | Writes sind über git-native SSH-Commit-Signaturen zurechenbar | akzeptiert |
 | [ADR-008](./008-entscheidungen-als-issues.md) | Offene Entscheidungen sind eigene Issues | akzeptiert |
+| [ADR-009](./009-backlog-repos-im-eigenen-prozess.md) | Backlog-Repos liest und schreibt backe im eigenen Prozess | akzeptiert |

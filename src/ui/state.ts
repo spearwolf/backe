@@ -13,10 +13,9 @@ import { entityLists } from './delta.ts';
 
 export { userJson } from './delta.ts';
 
-/** Ob die Identität eine eigene Arbeitskopie des Backlogs hat (dann gibt es einen Sync-Zustand). */
+/** Ob der Host schon eine Arbeitskopie des Backlogs hat (dann gibt es einen Sync-Zustand). */
 export async function hasOwnCopy(ctx: ResolvedContext): Promise<boolean> {
-  const wc = ctx.backlog.workingCopy;
-  return wc !== undefined && (await exists(join(wc, BACKLOG_CONFIG)));
+  return exists(join(ctx.backlog.workingCopy, BACKLOG_CONFIG));
 }
 
 /** JSON von `sync status` der eigenen Arbeitskopie; ohne eine `null`. */

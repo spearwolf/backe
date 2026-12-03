@@ -1,1 +1,1 @@
-[{"name":"acme","remote":"<remote>","current":false,"paths":{}},{"name":"beta","current":true,"paths":{}}]
+[{"name":"acme","remote":"<remote>","current":false},{"name":"beta","current":true}]

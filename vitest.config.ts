@@ -36,7 +36,7 @@ export default defineConfig({
       // setzen, und die E2E-Tests, die `BACKE_LANG` im Kind-Env weglassen.
       BACKE_LANG: 'de',
     },
-    setupFiles: ['test/setup-locale.ts'],
+    setupFiles: ['test/setup-locale.ts', 'test/setup-git-cache.ts'],
     coverage: {
       provider: 'v8',
       include: ['src/**', 'web/src/**'],

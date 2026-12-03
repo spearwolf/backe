@@ -24,7 +24,7 @@ import {
   type RunRow,
 } from './db/tables.ts';
 import { readMergeGates } from './merge/gates.ts';
-import { roles as loopRoles, viewIdentity } from './rules/shared.ts';
+import { roles as loopRoles } from './rules/shared.ts';
 import type { Runtimes } from './runtime/types.ts';
 
 export type LoopSnapshot = {
@@ -61,11 +61,6 @@ export type LoopSnapshot = {
    * der Arbeitskopie von `backstube`; fehlt die Entscheidung dort, fehlt der Eintrag.
    */
   gates: Map<number, Issue>;
-  /**
-   * Issue-ID → das Issue, wie es die Arbeitskopie der Identität seines jüngsten Runs sieht (der
-   * Reviewer bei Review-Phasen), ohne Run die seines Assignees; nur für Rollen.
-   */
-  slotViews: Map<string, Issue>;
   /**
    * Issue-ID → sortierte IDs der offenen Entscheidungen, die die letzte Meldung `question`
    * abgedeckt hat, aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12).
@@ -266,22 +261,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     children.set(issue.parent, [...(children.get(issue.parent) ?? []), issue]);
   }
 
-  // Ein Abschluss steht zuerst in der Arbeitskopie der Identität, die die Phase ausgeführt hat.
   const runs = listRuns(db);
-  const byRole = new Map<string, Issue[]>();
-  for (const issue of issues.values()) {
-    const role = viewIdentity(runs, issue, cfg);
-    if (role === undefined || !roles.has(role)) continue;
-    byRole.set(role, [...(byRole.get(role) ?? []), issue]);
-  }
-  const slotViews = new Map<string, Issue>();
-  for (const [role, assigned] of byRole) {
-    const { snapshot: view } = await openSnapshot(await deps.as(role));
-    for (const issue of assigned) {
-      const seen = view.issues.get(issue.id as string);
-      if (seen) slotViews.set(issue.id as string, seen.data);
-    }
-  }
 
   return {
     tick,
@@ -299,7 +279,6 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     failures: [...issues.keys()].flatMap((id) => listFailures(db, id)),
     escalatedFailures: escalatedFailures(db),
     gates: mergeGates(db, all),
-    slotViews,
     askSeen: askSeen(db),
     paused: readPaused(db),
   };

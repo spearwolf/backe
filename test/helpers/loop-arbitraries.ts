@@ -180,7 +180,6 @@ export type SnapInput = {
   escalatedFailures?: number[];
   /** Job-ID → Entscheidung aus `merge_gate:<job>`. */
   gates?: Record<number, Issue>;
-  slotViews?: Issue[];
   blockers?: Issue[];
   /**
    * Sub-Issues außerhalb des Umfangs: Mit den Sub-Issues in `issues` bilden sie `parts` für jedes
@@ -227,7 +226,6 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     failures: i.failures ?? [],
     escalatedFailures: new Set(i.escalatedFailures ?? []),
     gates: new Map(Object.entries(i.gates ?? {}).map(([k, v]) => [Number(k), v])),
-    slotViews: new Map((i.slotViews ?? []).map((x) => [x.id as string, x])),
     askSeen: new Map(Object.entries(i.askSeen ?? {})),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
   };
@@ -297,7 +295,6 @@ const arbIssueSpec = (roles: string[]) =>
     ),
     /** `backstube.merge: manual` (Freigabe je Job, `backstube.md §2.6.5`). */
     manual: fc.boolean(),
-    slotView: optional(fc.constantFrom('running', 'done', 'failed', 'waiting')),
     ordered: fc.boolean(),
     unblockable: fc.boolean(),
     blocker: optional(
@@ -361,7 +358,6 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
       const mergeJobs: MergeJobRow[] = [];
       const activeJobs: number[] = [];
       const gates: Record<number, Issue> = {};
-      const slotViews: Issue[] = [];
       const blockers: Issue[] = [];
       const unblockable: string[] = [];
       const askSeen: Record<string, string[]> = {};
@@ -436,9 +432,6 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           if (spec.job.active) activeJobs.push(n + 1);
           if (spec.job.gate) gates[n + 1] = decision(`bck-d000${n}`, id, spec.job.gate);
         }
-        if (spec.slotView) {
-          slotViews.push(issue(id, { state: spec.state, bs: { ...bs, status: spec.slotView } }));
-        }
         if (spec.unblockable) unblockable.push(id);
         if (spec.ordered) ordered.push(id);
       });
@@ -456,7 +449,6 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
           mergeJobs,
           activeJobs,
           gates,
-          slotViews,
           blockers,
           unblockable,
           askSeen,

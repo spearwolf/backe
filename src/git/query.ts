@@ -1,7 +1,10 @@
+import { join } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from './exec.ts';
 import { m } from './query.messages.ts';
+import { type ConfigEntry, openRepo, parseConfig, readIfExists } from './store/profile.ts';
+import { listRefs } from './store/refs.ts';
 
 /** Physischer Pfad der Wurzel des Arbeitsverzeichnisses, `undefined` außerhalb eines Repos. */
 export async function gitToplevel(cwd: string): Promise<string | undefined> {
@@ -27,8 +30,40 @@ export async function gitRemotes(cwd: string): Promise<{ name: string; url: stri
   return remotes.sort((a, b) => rank(a.name) - rank(b.name) || compareCodeUnits(a.name, b.name));
 }
 
+/**
+ * Einträge der Config des Repos selbst (`$GIT_DIR/config`, was `git config --local` liest), wenn
+ * der Store das Repo bedient (backe.md §2.26); sonst `undefined`, und git muss gefragt werden.
+ */
+export function localConfig(wc: string): ConfigEntry[] | undefined {
+  const profile = openRepo(wc);
+  const text = profile && readIfExists(join(profile.commonDir, 'config'));
+  return text === undefined ? undefined : parseConfig(text);
+}
+
+/** Wie `git config --get`: der letzte Eintrag gewinnt. */
+export function lastEntry(
+  entries: readonly ConfigEntry[],
+  section: string,
+  subsection: string | undefined,
+  key: string,
+): ConfigEntry | undefined {
+  return entries.findLast(
+    (e) => e.section === section && e.subsection === subsection && e.key === key,
+  );
+}
+
 /** URL des Git-Remotes `name`; `undefined`, wenn es ihn nicht gibt. */
 export async function remoteUrl(cwd: string, name: string): Promise<string | undefined> {
+  // Ein Wert aus der Repo-Config überstimmt global und system; fehlt er dort, steht er ohne `=`
+  // oder könnte eine Worktree-Config ihn überstimmen, entscheidet git über alle Ebenen.
+  const entries = localConfig(cwd);
+  if (
+    entries !== undefined &&
+    lastEntry(entries, 'extensions', undefined, 'worktreeconfig') === undefined
+  ) {
+    const url = lastEntry(entries, 'remote', name, 'url')?.value;
+    if (url !== undefined) return url;
+  }
   const r = await git(['config', '--get', `remote.${name}.url`], { cwd, okExitCodes: [1] });
   return r.exitCode === 1 ? undefined : r.stdout.replace(/\n$/, '');
 }
@@ -38,11 +73,14 @@ export async function remoteUrl(cwd: string, name: string): Promise<string | und
  * --not --remotes` ist nicht leer), nach Name sortiert. Ohne Remotes zählt jeder Branch mit Commits.
  */
 export async function branchesWithUnpushed(cwd: string): Promise<string[]> {
+  const profile = openRepo(cwd);
   // `lstrip=2` statt `short`: Bei einem gleichnamigen Tag macht `short` aus `x` ein `heads/x`.
-  const refs = await git(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'], {
-    cwd,
-  });
-  const names = refs.stdout.split('\n').filter((n) => n !== '');
+  const names =
+    profile === undefined
+      ? (await git(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'], { cwd })).stdout
+          .split('\n')
+          .filter((n) => n !== '')
+      : [...listRefs(profile, 'refs/heads/').keys()].map((n) => n.slice('refs/heads/'.length));
   const out: string[] = [];
   for (const name of names.sort()) {
     const r = await git(['rev-list', '--count', `refs/heads/${name}`, '--not', '--remotes', '--'], {

@@ -692,7 +692,6 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
       'identities',
       'identities',
       'props',
-      'push',
       'config',
     ]);
     const cfg = (await readLoopConfig(s.paths.config)) as LoopConfig;

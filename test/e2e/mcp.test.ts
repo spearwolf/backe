@@ -8,13 +8,14 @@ import { Client } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { Env } from '../../src/context/paths.ts';
-import { managedClonePath, setIdentity } from '../../src/context/registry.ts';
+import { managedClonePath } from '../../src/context/registry.ts';
+import { git } from '../../src/git/exec.ts';
 import { readSyncState, syncFile } from '../../src/services/sync-state.ts';
 import { executeWrite } from '../../src/services/write.ts';
 import { exists } from '../../src/store/files.ts';
 import { tempDir } from '../helpers/backlog.ts';
 import { findGermanLiterals } from '../helpers/german-literals.ts';
-import { type TestBacklog, testBacklog, testKey } from '../helpers/git.ts';
+import { otherHost, type TestBacklog, testBacklog, testKey } from '../helpers/git.ts';
 import { SPEC_TOOLS } from '../helpers/mcp.ts';
 import { CLI, childEnv, cli } from './cli.ts';
 
@@ -110,10 +111,10 @@ test('stdout carries only JSON-RPC over a full flow', async () => {
   });
 });
 
-test('stdout carries only JSON-RPC when a write clones through the hub and starts a sync', async () => {
-  // Ohne Remote: Der erste Write des Agents legt den lokalen Hub an, klont seine Arbeitskopie
-  // daraus (git als Kindprozess) und startet danach den Hintergrund-Sync (ein eigener Prozess).
-  const b = await testBacklog();
+test('stdout carries only JSON-RPC when a write clones and starts a sync', async () => {
+  // Auf einem zweiten Host: Der erste Write des Agents klont die Arbeitskopie des Hosts (git als
+  // Kindprozess) und startet danach den Hintergrund-Sync (ein eigener Prozess).
+  const b = await testBacklog({ remote: true });
   const key = await testKey('claude-1');
   await executeWrite(await b.context(), {
     kind: 'op',
@@ -126,16 +127,16 @@ test('stdout carries only JSON-RPC when a write clones through the hub and start
       keys: [key.line],
     },
   });
-  await setIdentity(b.homes, 'acme', 'claude-1', key.priv);
-  const s = await serve(b, { as: 'claude-1' });
+  await git(['push', '-q', 'origin', 'main'], { cwd: b.root });
+  const host = await otherHost(b, 'claude-1', key.priv);
+  const s = await serve(b, { as: 'claude-1', env: host.env });
   const created = await s.call('issue_create', { title: 'Vom Agent' });
-  expect(created.notices).toEqual([expect.objectContaining({ code: 'hub_created' })]);
   // Genau ein Hintergrund-Sync: Der zweite Write soll keinen weiteren Prozess starten, der nach
   // dem Ende des Tests noch in die Arbeitskopie schreibt (das Aufräumen scheitert sonst an
   // ENOTEMPTY). Der Server liest die User-Config bei jedem Aufruf neu.
   const manual = await cli(['config', 'set', 'backlogs.acme.sync.mode', 'manual'], {
-    env: { ...b.env, BACKE_USER: 'claude-1', NO_COLOR: '1' },
-    cwd: b.root,
+    env: { ...host.env, BACKE_USER: 'claude-1', NO_COLOR: '1' },
+    cwd: host.homes.backeHome,
   });
   expect({ code: manual.code, stderr: manual.stderr }).toEqual({ code: 0, stderr: '' });
   expect(await s.call('comment_add', { id: created.id, body: 'zweiter Write' })).toHaveProperty(
@@ -150,7 +151,7 @@ test('stdout carries only JSON-RPC when a write clones through the hub and start
   });
   // Der Hintergrund-Sync lief als eigener Prozess, hat seine Runde abgeschlossen und `sync.lock`
   // freigegeben; danach legt er in der Arbeitskopie nichts mehr an.
-  const wc = managedClonePath(b.homes, 'acme', 'claude-1');
+  const wc = managedClonePath(host.homes, 'acme');
   const lock = await syncFile(wc, 'sync.lock');
   await vi.waitFor(
     async () => {

@@ -54,7 +54,6 @@ function afterBooking(e: Expect, a: Action): Expect {
       };
     // Folgt im selben Tick keine Aktion desselben Issues (Regeln überspringen `touched`), oder
     // sie bucht nichts, das eine spätere Aktion vorfände.
-    case 'sync_slot':
     case 'escalate':
     case 'resume':
     case 'restart':

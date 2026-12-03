@@ -67,7 +67,7 @@ export const spawnDetached: SpawnFn = ({ argv, cwd, env, log }) => {
 };
 
 /** Kommandozeile des Hintergrund-Prozesses: derselbe Node, dasselbe Skript, `sync --background`. */
-function backgroundArgv(backlog: string, handle: string): string[] {
+function backgroundArgv(backlog: string): string[] {
   return [
     process.execPath,
     ...process.execArgv,
@@ -76,8 +76,6 @@ function backgroundArgv(backlog: string, handle: string): string[] {
     '--background',
     '--backlog',
     backlog,
-    '--as',
-    handle,
   ];
 }
 
@@ -166,15 +164,15 @@ async function startIfDue(
   deps: SyncDeps,
 ): Promise<boolean> {
   const wc = ctx.backlog.workingCopy;
-  const handle = ctx.user.value;
-  if (wc === undefined || handle === undefined) return false;
   if (!(await exists(join(wc, BACKLOG_CONFIG)))) return false;
+  // Setzt die User-Config den Modus auf `manual`, steht das Ergebnis ohne die Config aus HEAD fest.
+  if (ctx.userConfig.backlogs?.[ctx.backlog.value]?.sync?.mode === 'manual') return false;
   const config = await requireHeadConfig(wc);
   if (effectiveMode(ctx, config) === 'manual') return false;
   if ((await syncRemote(wc, config.sync.remote)) === undefined) return false;
   if (reason === 'read' && !(await pullDue(wc, config.sync.pull_interval, deps))) return false;
   (deps.spawn ?? spawnDetached)({
-    argv: backgroundArgv(ctx.backlog.value, handle),
+    argv: backgroundArgv(ctx.backlog.value),
     cwd: wc,
     env: ctx.env,
     log: await syncFile(wc, 'sync.log'),

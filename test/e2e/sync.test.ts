@@ -1,23 +1,35 @@
 /**
  * Sync über die CLI (backe.md §2.16): `backe sync`, `sync status`, `sync resolve`, `issue claim`,
  * `next --claim`, `commit --resign`, Frische beim Lesen und die Kopfzeile auf stderr. Remotes sind
- * bare Repos im Temp-Verzeichnis; der zweite Client ist der Agent `bot-1` mit eigener Arbeitskopie.
+ * bare Repos im Temp-Verzeichnis; der zweite Client ist der Agent `bot-1` auf einem zweiten Host
+ * (eigenes `BACKE_HOME`, backe.md §2.16.1).
  * Alle Setups stehen auf `sync.mode manual`, damit kein Write einen Hintergrund-Prozess startet;
  * nur die Claims laufen kurz in `auto` — ein Claim startet selbst keinen.
  */
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Env } from '../../src/context/paths.ts';
-import { managedClonePath } from '../../src/context/registry.ts';
+import { type Env, resolveHomes } from '../../src/context/paths.ts';
+import { managedClonePath, registerBacklog, setIdentity } from '../../src/context/registry.ts';
+import { identityKey } from '../../src/context/resolve.ts';
+import { readUserConfig } from '../../src/context/user-config.ts';
 import { git } from '../../src/git/exec.ts';
 import { issueFile } from '../../src/store/layout.ts';
 import { tempDir } from '../helpers/backlog.ts';
 import { rawCommit, revParse, type TestBacklog, testBacklog } from '../helpers/git.ts';
 import { type CliResult, cli, normalize, transcript } from './cli.ts';
 
-type Setup = { b: TestBacklog; env: Env; cwd: string; names: Record<string, string> };
+type Setup = {
+  b: TestBacklog;
+  env: Env;
+  /** Env des zweiten Hosts, auf dem `bot-1` arbeitet. */
+  botEnv: Env;
+  cwd: string;
+  names: Record<string, string>;
+};
 
-const run = (s: Setup, args: string[]) => cli(args, { env: s.env, cwd: s.cwd });
+/** Ruft die CLI auf; Aufrufe als `bot-1` laufen auf dessen Host. */
+const run = (s: Setup, args: string[]) =>
+  cli(args, { env: args[1] === 'bot-1' ? s.botEnv : s.env, cwd: s.cwd });
 const bot = (args: string[]) => ['--as', 'bot-1', ...args];
 
 /** Erfolg ohne jede Ausgabe auf stderr; liefert stdout. */
@@ -39,23 +51,37 @@ const norm = (s: Setup, text: string) =>
 
 /**
  * Backlog `acme` mit bare Remote, aufgerufen als `spw` aus einem fremden Verzeichnis, Modus
- * `manual`. Mit `agent` dazu `bot-1` mit gepushtem User und eigener Arbeitskopie.
+ * `manual`. Mit `agent` dazu `bot-1` mit gepushtem User und der Arbeitskopie eines zweiten Hosts,
+ * ebenfalls im Modus `manual`.
  */
 async function setup(opts: { remote?: boolean; agent?: boolean } = {}): Promise<Setup> {
   const b = await testBacklog({ remote: opts.remote ?? true });
   const cwd = await tempDir();
+  const botTmp = await tempDir();
+  const botEnv: Env = {
+    HOME: join(botTmp, 'home'),
+    BACKE_HOME: join(botTmp, 'backe'),
+    BACKE_USER: 'bot-1',
+    NO_COLOR: '1',
+  };
   const names: Record<string, string> = {
     [b.root]: '<root>',
     [b.env.HOME as string]: '<home>',
     [b.env.BACKE_HOME as string]: '<backe>',
+    [botEnv.BACKE_HOME as string]: '<bot-backe>',
     [cwd]: '<cwd>',
   };
   if (b.remote !== undefined) names[b.remote] = '<remote>';
-  const s = { b, env: { ...b.env, BACKE_USER: 'spw', NO_COLOR: '1' }, cwd, names };
+  const s = { b, env: { ...b.env, BACKE_USER: 'spw', NO_COLOR: '1' }, botEnv, cwd, names };
   ok(await run(s, ['config', 'set', 'backlogs.acme.sync.mode', 'manual']));
   if (opts.agent === true) {
     done(await run(s, ['user', 'create-agent', 'bot-1']));
     ok(await run(s, ['sync']));
+    const homes = resolveHomes(botEnv, botTmp);
+    const cfg = await readUserConfig(b.homes.backeHome);
+    await registerBacklog(homes, { name: 'acme', remote: b.remote as string });
+    await setIdentity(homes, 'acme', 'bot-1', identityKey(cfg, b.homes, 'acme', 'bot-1') as string);
+    ok(await run(s, bot(['config', 'set', 'backlogs.acme.sync.mode', 'manual'])));
     ok(await run(s, bot(['sync'])));
   }
   return s;
@@ -78,7 +104,7 @@ async function nameHead(s: Setup, wc: string, label: string): Promise<string> {
   return head;
 }
 
-const botCopy = (s: Setup) => managedClonePath(s.b.homes, 'acme', 'bot-1');
+const botCopy = (s: Setup) => managedClonePath(resolveHomes(s.botEnv, s.cwd), 'acme');
 
 /** Mehrere Aufrufe als ein Golden-Text, je Aufruf mit Befehlszeile. */
 async function session(s: Setup, calls: (string[] | (() => Promise<void>))[]): Promise<string> {
@@ -211,13 +237,14 @@ test('a shelved conflict is listed, applied and dropped via sync resolve', async
   expect(status.conflicts).toEqual([]);
 });
 
-test('issue claim pushes; a second claim from another clone exits 4', async () => {
+test('issue claim pushes; a second claim from another host exits 4', async () => {
   const s = await setup({ agent: true });
   const id = await create(s, 'Claimbar', '<id>');
   ok(await run(s, ['sync']));
   ok(await run(s, bot(['sync'])));
 
   await setMode(s, 'auto');
+  ok(await run(s, bot(['config', 'set', 'backlogs.acme.sync.mode', 'auto'])));
   expect(ok(await run(s, ['issue', 'claim', id]))).toBe(`issue claim ${id}\n`);
   expect(await remoteHead(s)).toBe(await revParse(s.b.root, 'HEAD'));
   const lost = await run(s, bot(['issue', 'claim', id, '--json']));

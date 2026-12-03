@@ -10,21 +10,14 @@ permissions:
   contents: read
 
 jobs:
-  # Vitest braucht auf macOS etwa dreimal so lange wie auf Ubuntu, daher doppelt so viele Shards.
-  # Die Coverage-Schwellen prüft nur Ubuntu; sie hängen nicht vom Betriebssystem ab.
+  # Die Coverage-Schwellen prüft nur Ubuntu; sie hängen nicht vom Betriebssystem ab. macOS läuft
+  # erst nach einem grünen Lauf hier, höchstens einmal am Tag (macos.yml).
   ubuntu:
     uses: ./.github/workflows/test.yml
     with:
       os: ubuntu-latest
       shards: "[1, 2]"
       coverage: true
-      checks: true
-
-  macos:
-    uses: ./.github/workflows/test.yml
-    with:
-      os: macos-latest
-      shards: "[1, 2, 3, 4]"
       checks: true
 
   # Browser-E2E gegen das gebaute backe ui (playwright.config.ts) in chromium, firefox und webkit.

@@ -1,7 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expandPath } from '../../src/context/paths.ts';
-import { registerBacklog } from '../../src/context/registry.ts';
 import { git } from '../../src/git/exec.ts';
 import { formatCommitMessage } from '../../src/git/message.ts';
 import { assertOnBranch } from '../../src/git/repo.ts';
@@ -20,17 +19,6 @@ describe('context and git messages in English', () => {
     );
     expect(error.message).toBe("Path '~bob/x': ~name is not supported");
     expect(error.hint).toBe('Use ~/… or an absolute path');
-  });
-
-  test('registering a path without a handle names the missing option', async () => {
-    const dir = await tempDir();
-    const error = await catchErrAsync(() =>
-      registerBacklog(
-        { home: dir, backeHome: join(dir, '.backe') },
-        { name: 'demo', path: join(dir, 'wc') },
-      ),
-    );
-    expect(error.message).toBe('--path needs --user (handle) that owns the path');
   });
 
   test('being on the wrong branch is a conflict with a switch hint', async () => {

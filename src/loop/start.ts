@@ -65,7 +65,7 @@ export type StartUi = SetupAsk & {
   showTick(r: TickResult): void;
 };
 
-/** Testhaken der Schleife: Ersatz für `fs.watch` der Nachbar-Watch (`runLoop`). */
+/** Testhaken der Schleife: Ersatz für `fs.watch` der Watch auf die Arbeitskopie (`runLoop`). */
 export type LoopHooks = { watch?: WatchFn };
 
 export type StartInput = EngineInput &
@@ -296,7 +296,6 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
       repos,
       ask: ui,
       report,
-      ...(input.sync === undefined ? {} : { sync: input.sync }),
     }));
     // Ctrl-C außerhalb einer Frage bricht nur das Signal ab; die Einrichtung endet regulär.
     input.signal.throwIfAborted();

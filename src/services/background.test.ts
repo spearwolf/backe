@@ -320,18 +320,12 @@ describe('runBackground', () => {
     });
   });
 
-  test('a failure before the round is logged when the working copy is known', async () => {
-    const ctx: ResolvedContext = { ...agent(), user: { ...agent().user, key: undefined } };
-
-    expect(await runBackground(ctx, deps())).toEqual({ rounds: 0, deferred: false });
-
-    const log = await readFile(await state('sync.log'), 'utf8');
-    expect(log).toMatch(/^2026-11-20T08:00:00Z usage: Für »claude-1« ist kein Signing-Key/);
-  });
-
-  test('without an identity nothing happens and nothing is thrown', async () => {
-    const ctx: ResolvedContext = { ...agent(), user: { ...agent().user, value: undefined } };
-    expect(await runBackground(ctx, deps())).toEqual({ rounds: 0, deferred: false });
+  test('a run needs no identity of its own: each commit is signed by its author', async () => {
+    const ctx: ResolvedContext = {
+      ...agent(),
+      user: { ...agent().user, value: undefined, key: undefined },
+    };
+    expect(await runBackground(ctx, deps())).toEqual({ rounds: 1, deferred: false });
   });
 });
 
@@ -353,7 +347,7 @@ describe('deferred background runs', () => {
 
     await syncNow(agent(), deferDuringFetch());
 
-    expect(spawned.map((c) => c.argv.slice(-6, -4))).toEqual([['sync', '--background']]);
+    expect(spawned.map((c) => c.argv.slice(-4, -2))).toEqual([['sync', '--background']]);
     expect(await exists(await state('sync.dirty'))).toBe(true);
   });
 
@@ -421,11 +415,9 @@ describe('scheduleSync', () => {
     expect(await scheduleSync(await solo.context(), 'write', deps())).toBe(false);
     const none: ResolvedContext = {
       ...agent(),
-      backlog: { ...agent().backlog, workingCopy: undefined },
+      backlog: { ...agent().backlog, workingCopy: '/nonexistent/backe-working-copy' },
     };
     expect(await scheduleSync(none, 'write', deps())).toBe(false);
-    const anonymous: ResolvedContext = { ...agent(), user: { ...agent().user, value: undefined } };
-    expect(await scheduleSync(anonymous, 'write', deps())).toBe(false);
     expect(spawned).toHaveLength(1);
   });
 
@@ -434,19 +426,12 @@ describe('scheduleSync', () => {
     expect(await scheduleSync(agent(), 'write', deps())).toBe(true);
   });
 
-  test('the spawned argv names sync --background with backlog and handle', async () => {
+  test('the spawned argv names sync --background with the backlog, without an identity', async () => {
     await scheduleSync(agent(), 'write', deps());
 
     const [call] = spawned;
     expect(call?.argv[0]).toBe(process.execPath);
-    expect(call?.argv.slice(-6)).toEqual([
-      'sync',
-      '--background',
-      '--backlog',
-      'acme',
-      '--as',
-      'claude-1',
-    ]);
+    expect(call?.argv.slice(-4)).toEqual(['sync', '--background', '--backlog', 'acme']);
     expect(call?.cwd).toBe(agentWc());
     expect(call?.env).toBe(agent().env);
     expect(call?.log).toBe(await state('sync.log'));
@@ -552,7 +537,7 @@ describe('freshen', () => {
     expect(await scheduleSync(await solo.context(), 'periodic', deps())).toBe(false);
     const none: ResolvedContext = {
       ...agent(),
-      backlog: { ...agent().backlog, workingCopy: undefined },
+      backlog: { ...agent().backlog, workingCopy: '/nonexistent/backe-working-copy' },
     };
     expect(await scheduleSync(none, 'periodic', deps())).toBe(false);
     expect(spawned).toEqual([]);
@@ -633,6 +618,17 @@ describe('syncStatus', () => {
     expect((await syncStatus(agent())).unpushed).toBe(2);
   });
 
+  test('for the status line unpushed counts only where the line shows it', async () => {
+    await syncNow(agent(), deps());
+    await create(agent(), 'B');
+    expect((await syncStatus(agent(), {}, { line: true })).unpushed).toBe(0);
+    expect((await syncStatus(manual(agent()), {}, { line: true })).unpushed).toBe(1);
+    await writeSyncState(agentWc(), {
+      last_error: { code: 'sync', message: 'x', at: '2026-11-20T08:00:00Z' },
+    });
+    expect((await syncStatus(agent(), {}, { line: true })).unpushed).toBe(1);
+  });
+
   test('without upstream unpushed counts against the remote-tracking ref', async () => {
     await create(agent(), 'B');
     await clearLocalState(agentWc(), 'upstream');
@@ -690,14 +686,6 @@ describe('syncStatus', () => {
     expect(s.mode).toBe('manual');
     expect(s.state.last_error?.message).toBe('x');
     expect(s.conflicts.map((c) => c.id)).toEqual([entry.id]);
-  });
-
-  test('without working copy the status is a usage error', async () => {
-    const ctx: ResolvedContext = {
-      ...agent(),
-      backlog: { ...agent().backlog, workingCopy: undefined },
-    };
-    expect((await catchErrAsync(() => syncStatus(ctx))).code).toBe('usage');
   });
 
   test('a working copy not yet cloned is not found', async () => {

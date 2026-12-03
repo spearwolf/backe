@@ -14,14 +14,15 @@ import type { Operation } from '../ops/operation.ts';
 import { type TranslateResult, translateEdits } from '../ops/translate.ts';
 import type { FileChange } from '../store/files.ts';
 import { entriesInFileOrder, parseEntityFile, serializeEntityFile } from '../store/frontmatter.ts';
-import { classifyPath, isJunkFile } from '../store/layout.ts';
+import { BACKLOG_CONFIG, classifyPath, isJunkFile } from '../store/layout.ts';
 import {
   type BacklogSnapshot,
   listComments,
-  orphanedProjectPaths,
+  loadConfig,
   type StoredEntity,
   snapshotAt,
 } from '../store/snapshot.ts';
+import { fsSource } from '../store/source.ts';
 import { m } from './hand-edits.messages.ts';
 
 export type HandEdits = {
@@ -54,10 +55,6 @@ const ENTITY_KINDS: ReadonlySet<string> = new Set<EntityKind>([
 function entityKind(path: string): EntityKind | undefined {
   const { kind } = classifyPath(path);
   return ENTITY_KINDS.has(kind) ? (kind as EntityKind) : undefined;
-}
-
-function utf8(b: Buffer | null): string | null {
-  return b === null ? null : b.toString('utf8');
 }
 
 function sameBytes(a: string | Uint8Array | null, b: string | Uint8Array | null): boolean {
@@ -106,14 +103,12 @@ export function canonicalEdit(path: string, after: Buffer | null): string | Buff
 }
 
 /**
- * Liest die Hand-Edits unter dem Lock: `before` aus `head`, `after` aus der Arbeitskopie. Die
- * `HEAD`-Basis entsteht aus `wcSnapshot` mit den Vorher-Inhalten plus den Projektdateien, die nur
- * mangels (von Hand gelöschtem) Elternprojekt fehlen; `wcSnapshot.config` muss schon die Config
- * aus `HEAD` sein (`snapshotAt` liest die Config nicht). `undefined`, wenn nichts geändert ist.
+ * Liest die Hand-Edits unter dem Lock: `before` aus `head`, `after` aus der Arbeitskopie. `base`
+ * ist der Stand von `head` (`headSource`). `undefined`, wenn nichts geändert ist.
  */
 export async function readHandEdits(
   wc: string,
-  wcSnapshot: BacklogSnapshot,
+  base: BacklogSnapshot,
   head: string,
   actor: string,
 ): Promise<HandEdits | undefined> {
@@ -128,21 +123,13 @@ export async function readHandEdits(
     });
   }
   const edited = entries.map((e) => e.path);
-  const editedSet = new Set(edited);
   const specs = edited.map((p) => `${head}:${p}`);
   const blobs = await readBlobs(wc, specs);
   const before = new Map(edited.map((p, i) => [p, blobs.get(specs[i] as string) ?? null]));
   const after = new Map<string, Buffer | null>();
   for (const p of edited) after.set(p, await readWorktree(wc, p));
-
-  const orphans: { path: string; content: string | null }[] = [];
-  for (const path of orphanedProjectPaths(wcSnapshot)) {
-    if (!editedSet.has(path)) orphans.push({ path, content: utf8(await readWorktree(wc, path)) });
-  }
-  const base = snapshotAt(wcSnapshot, [
-    ...edited.map((path) => ({ path, content: utf8(before.get(path) ?? null) })),
-    ...orphans,
-  ]);
+  // Eine von Hand geänderte Config muss gelten können, bevor sie Teil eines Commits wird.
+  if (after.has(BACKLOG_CONFIG)) await loadConfig(fsSource(wc), wc);
 
   // Fremde Dateien und Anhänge vergleicht `translateEdits` nur auf Gleichheit; latin1 bildet
   // Bytes eins zu eins ab, auch wenn sie kein gültiges UTF-8 sind.

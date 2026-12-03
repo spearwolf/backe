@@ -36,7 +36,8 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------- |
 | Custom Git-Merge-Driver für Issue-Dateien                   | mehr als ein Replay-Konflikt pro 100 Sync-Runden im Realbetrieb                                         | BK §4.2       |
 | Volltext-Index                                              | `issue list -q` über 1 s bei 10⁴ Issues                                                                 | BK §4.2       |
-| Graph-Patch und Statusabfrage beschleunigen                 | messbar langsam bei 10⁴ Issues                                                                          | BK §4.2       |
+| Graph-Patch beschleunigen                                   | messbar langsam bei 10⁴ Issues                                                                          | BK §4.2       |
+| Index der Arbeitskopie im Prozess                           | Loop-Tests überschreiten auf den macOS-Runnern ihr Zeitbudget                                           | BK §4.2       |
 | `issue.link` zeichnet den Repo-Namen auf                    | Replay-Konflikte im Realbetrieb zeigen die Abweichung                                                   | BK §4.2       |
 | Serverseitiges Paging und Filtern in der UI                 | Ziel für `GET /state` aus UI §2.17 gerissen                                                             | UI §3.4, §4.3 |
 | `SharedWorker` für eine Event-Verbindung aller Browser-Tabs | Grenze von sechs Verbindungen je Origin stört im Betrieb                                                | UI §3.1, §4.3 |
@@ -63,7 +64,6 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 - LFS-Idempotenz unabhängig von `filter.lfs.process` (BK §4.2)
 - Alte LFS-Pointer erkennen, nachdem `attachments.lfs` ausgeschaltet wurde (BK §4.2)
 - Gescheiterte GitHub-Abfragen von `repo check --remote` cachen (BK §4.2)
-- Lokalen Hub auf ein später ergänztes Remote umhängen (BK §4.2)
 - Zugriff auf die UI von anderen Rechnern mit echter Authentifizierung (UI §4.3)
 - Weitere Steuerung im Tab Loop: `kick`, `revert` (UI §4.3)
 - `backe loop kick`: Phase von Hand starten oder zurücksetzen (BS §2.13)

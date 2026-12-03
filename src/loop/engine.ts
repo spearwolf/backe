@@ -135,7 +135,6 @@ const LOST_RUN_STARTED_AT = '1970-01-01T00:00:00.000Z';
 const AGAIN: readonly Action['kind'][] = [
   'kill',
   'close_run',
-  'sync_slot',
   'book_crash',
   'stall',
   'resume',
@@ -143,9 +142,10 @@ const AGAIN: readonly Action['kind'][] = [
 ];
 
 /**
- * Kontexte der Rollen, je Rolle einmal aufgelöst. Der cwd ist `BACKE_HOME`, fern jedem Clone:
- * Sonst bände der Kontext an die Arbeitskopie, in der der Prozess gerade steht. Fehlt die
- * Arbeitskopie der Rolle, legt `ensureWorkingCopy` sie an. Ein Fehlschlag wird nicht gemerkt.
+ * Kontexte der Rollen, je Rolle einmal aufgelöst; alle lesen und schreiben in derselben
+ * Arbeitskopie des Hosts (backe.md §2.16.1), jede mit ihrer Identität. Der cwd ist `BACKE_HOME`,
+ * fern jedem Clone: Sonst bände der Kontext an die Arbeitskopie, in der der Prozess gerade steht.
+ * Fehlt die Arbeitskopie noch, legt `ensureWorkingCopy` sie an. Ein Fehlschlag wird nicht gemerkt.
  */
 export function roleContexts(
   homes: Homes,
@@ -160,9 +160,8 @@ export function roleContexts(
     if (ctx === undefined) {
       ctx = (async () => {
         const first = await resolve(role);
-        const wc = first.backlog.workingCopy;
-        if (wc !== undefined && first.backlog.root === wc) return first;
-        await ensureWorkingCopy(first, role);
+        if (first.backlog.root === first.backlog.workingCopy) return first;
+        await ensureWorkingCopy(first);
         return resolve(role);
       })();
       cache.set(role, ctx);

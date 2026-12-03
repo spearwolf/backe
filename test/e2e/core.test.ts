@@ -320,9 +320,9 @@ test('backlog list, use, show', async () => {
     cwd: s.cwd,
   });
   expect(beta.code).toBe(0);
-  s.names[join(s.b.env.BACKE_HOME as string, 'backlogs/beta/spw')] = '<beta>';
+  s.names[join(s.b.env.BACKE_HOME as string, 'backlogs/beta/clone')] = '<beta>';
   const betaAnchor = await revParse(
-    join(s.b.env.BACKE_HOME as string, 'backlogs/beta/spw'),
+    join(s.b.env.BACKE_HOME as string, 'backlogs/beta/clone'),
     'HEAD',
   );
   s.names[betaAnchor.slice(0, 7)] = '<beta-anchor7>';

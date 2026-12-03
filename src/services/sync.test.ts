@@ -10,6 +10,8 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { writeOp } from '../../test/helpers/context.ts';
 import {
+  logTrailers,
+  otherHost,
   rawCommit,
   revParse,
   statusShort,
@@ -25,6 +27,7 @@ import { type BackeError, EXIT_CODES } from '../core/errors.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import { BacklogConfigSchema } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
+import { clearGitCache } from '../git/history.ts';
 import { clearLocalState, readLocalState, stateDir } from '../git/local-state.ts';
 import type { Operation } from '../ops/operation.ts';
 import { exists } from '../store/files.ts';
@@ -36,6 +39,11 @@ import { listConflicts, readSyncState, syncFile } from './sync-state.ts';
 import { removeUser, revokeKey } from './users.ts';
 import { verifyRange } from './verify.ts';
 import { executeWrite } from './write.ts';
+
+vi.mock('../git/exec.ts', async (orig) => {
+  const actual = await orig<typeof import('../git/exec.ts')>();
+  return { ...actual, git: vi.fn(actual.git) };
+});
 
 let t: Awaited<ReturnType<typeof twoClones>>;
 let sleeps: number[];
@@ -120,6 +128,15 @@ test('a round pushes local commits when the remote did not move', async () => {
   expect(r).toMatchObject({ fetched: 0, replayed: 0, pushed: head, rounds: 1 });
   expect(await remoteHead()).toBe(head);
   expect(await readLocalState(agentWc(), 'upstream')).toBe(head);
+  expect(await revParse(agentWc(), 'refs/remotes/origin/main')).toBe(head);
+});
+
+test('without a fetch refspec backe moves the remote-tracking ref itself', async () => {
+  await git(['config', '--unset-all', 'remote.origin.fetch'], { cwd: agentWc() });
+  await create(agent(), 'B');
+  const head = await revParse(agentWc(), 'HEAD');
+
+  expect(await syncNow(agent(), deps())).toMatchObject({ pushed: head });
   expect(await revParse(agentWc(), 'refs/remotes/origin/main')).toBe(head);
 });
 
@@ -592,8 +609,8 @@ describe('a replay verify would reject', () => {
 
   test('a configured key that is not one of the identity stops the round', async () => {
     const { head, tip } = await diverge(() => create(spw(), 'A'));
-    await setIdentity(t.spw.homes, 'acme', 'claude-1', (await testKey('other')).priv);
-    const other = await t.spw.context({ as: 'claude-1', backlog: 'acme' });
+    await setIdentity(t.agent.host.homes, 'acme', 'claude-1', (await testKey('other')).priv);
+    const other = await t.agent.host.context();
 
     const err = await catchErrAsync(() => syncNow(other, deps()));
 
@@ -687,6 +704,80 @@ describe('a foreground round waits for sync.lock', () => {
 
     expect(err.code).toBe('conflict');
     expect(offset).toBe(2_000);
+  });
+});
+
+describe('several identities write on one host', () => {
+  /** claude-1 schreibt auch auf dem Host von spw, mit seinem Key; liefert seinen Kontext dort. */
+  async function claudeOnSpwHost(): Promise<ResolvedContext> {
+    await setIdentity(t.spw.homes, 'acme', 'claude-1', agent().user.key as string);
+    return t.spw.context({ as: 'claude-1', backlog: 'acme' });
+  }
+
+  /** Ein Commit des Agent-Hosts landet zuerst auf dem Remote. */
+  async function foreignPush(): Promise<void> {
+    await create(agent(), 'fremd');
+    await syncNow(agent(), deps());
+  }
+
+  const authorOf = async (sha: string) =>
+    (await git(['log', '-1', '--format=%an <%ae>', sha], { cwd: t.spw.root })).stdout.trim();
+
+  test('a replay after a foreign push re-signs each local commit with the key of its author', async () => {
+    const asClaude = await claudeOnSpwHost();
+    await create(spw(), 'von spw');
+    await create(asClaude, 'von claude');
+    await foreignPush();
+    const foreign = await remoteHead();
+
+    const r = await syncNow(await t.spw.context(), deps());
+
+    const head = await revParse(t.spw.root, 'HEAD');
+    expect(r).toMatchObject({ fetched: 1, replayed: 2, conflicts: [], pushed: head });
+    expect(await revParse(t.spw.root, 'HEAD~2')).toBe(foreign);
+    expect((await logTrailers(t.spw.root)).slice(0, 2).map((c) => c.actor)).toEqual([
+      'claude-1',
+      'spw',
+    ]);
+    expect([await authorOf('HEAD'), await authorOf('HEAD~1')]).toEqual([
+      'Claude <claude-1@backe.invalid>',
+      'spw <spw@backe.invalid>',
+    ]);
+    expect((await verifyRange(t.spw.root)).invalid).toEqual([]);
+    expect(await statusShort(t.spw.root)).toEqual([]);
+  });
+
+  test('a local author without key on this host stops the round; nothing is lost', async () => {
+    const asClaude = await claudeOnSpwHost();
+    const id = await create(asClaude, 'von claude');
+    await foreignPush();
+    const head = await revParse(t.spw.root, 'HEAD');
+    const remote = await remoteHead();
+    // Die Config dieses Hosts kennt den Key von claude-1 nicht mehr.
+    const ctx = await t.spw.context();
+    const withoutKey = {
+      ...ctx,
+      userConfig: {
+        ...ctx.userConfig,
+        identities: { acme: { spw: { key: t.spw.key.priv } } },
+      },
+    };
+
+    const err = await catchErrAsync(() => syncNow(withoutKey, deps()));
+
+    expect(err.code).toBe('usage');
+    expect(err.message).toBe(
+      'Lokale Commits von »claude-1« brauchen zum Neusignieren dessen Key auf diesem Host',
+    );
+    expect(err.hint).toContain('identities.acme.claude-1.key');
+    expect(await revParse(t.spw.root, 'HEAD')).toBe(head);
+    expect(await remoteHead()).toBe(remote);
+    expect(existsSync(join(t.spw.root, issueFile(id)))).toBe(true);
+    expect(await statusShort(t.spw.root)).toEqual([]);
+
+    // Mit dem Key geht die nächste Runde durch.
+    expect(await syncNow(ctx, deps())).toMatchObject({ replayed: 1, conflicts: [] });
+    expect((await verifyRange(t.spw.root)).invalid).toEqual([]);
   });
 });
 
@@ -895,6 +986,115 @@ test('effectiveMode prefers the user config', async () => {
   expect(effectiveMode(ctx, config)).toBe('manual');
 });
 
+describe('the incoming check after an own push', () => {
+  /**
+   * Die Commits je Signaturprüfung über git, die eine Runde des Agents startet, wie in einem
+   * frischen Prozess; scheitert die Runde, steht ihr Fehler daneben.
+   */
+  async function checkedRound(): Promise<{ checks: string[][]; error?: BackeError }> {
+    clearGitCache();
+    const calls = vi.mocked(git).mock.calls;
+    const before = calls.length;
+    const error = await syncNow(agent(), deps()).then(
+      () => undefined,
+      (err: BackeError) => err,
+    );
+    const checks = calls
+      .slice(before)
+      .filter(([args]) => args.includes('log') && args.includes('--stdin'))
+      .map(([, opts]) =>
+        String(opts?.input ?? '')
+          .trim()
+          .split('\n'),
+      );
+    return error === undefined ? { checks } : { checks, error };
+  }
+
+  /** Der Agent schreibt zwei Issues und pusht sie; danach liegt sein `written` auf dem Remote. */
+  async function pushOwn(): Promise<string> {
+    await create(agent(), 'B1');
+    await create(agent(), 'B2');
+    await syncNow(agent(), deps());
+    return revParse(agentWc(), 'HEAD');
+  }
+
+  test('a round after the own push checks no signature with git and records the state', async () => {
+    const head = await pushOwn();
+
+    expect(await checkedRound()).toEqual({ checks: [] });
+    for (const name of ['upstream', 'verified', 'clean'] as const) {
+      expect(await readLocalState(agentWc(), name)).toBe(head);
+    }
+  });
+
+  test('a round after a pushed part of the written chain checks no signature with git', async () => {
+    await pushOwn();
+    await create(agent(), 'B3');
+    const head = await revParse(agentWc(), 'HEAD');
+
+    expect(await checkedRound()).toEqual({ checks: [] });
+    expect(await remoteHead()).toBe(head);
+    expect(await readLocalState(agentWc(), 'clean')).not.toBe(head);
+    expect(await checkedRound()).toEqual({ checks: [] });
+    expect(await readLocalState(agentWc(), 'clean')).toBe(head);
+  });
+
+  test('a foreign valid commit after the own push is the only one checked', async () => {
+    await pushOwn();
+    await syncNow(spw(), deps());
+    await create(spw(), 'C');
+    await pushSpw();
+    const foreign = await revParse(t.spw.root, 'HEAD');
+
+    expect(await checkedRound()).toEqual({ checks: [[foreign]] });
+    expect(await readLocalState(agentWc(), 'clean')).toBe(foreign);
+  });
+
+  test('a foreign invalid commit after the own push stops the round', async () => {
+    const head = await pushOwn();
+    await syncNow(spw(), deps());
+    // Signiert mit einem Key, der zu keinem User gehört: Nur die Prüfung über git erkennt das.
+    const bad = await rawCommit(t.spw.root, {
+      files: { 'notes.md': 'x\n' },
+      key: await testKey('mallory'),
+      actor: 'spw',
+      op: 'manual',
+    });
+    await pushSpw();
+    const clean = await readLocalState(agentWc(), 'clean');
+
+    const { checks, error } = await checkedRound();
+
+    // Danach liest der Modus den Stand vor dem ungültigen Commit, mit einem Gang ab dem Anker.
+    expect(checks[0]).toEqual([bad]);
+    expect(error?.code).toBe('verify');
+    expect(await revParse(agentWc(), 'HEAD')).toBe(head);
+    expect(await readLocalState(agentWc(), 'clean')).toBe(clean);
+  });
+
+  test('a remote reset onto an older commit of the own chain is refused', async () => {
+    const head = await pushOwn();
+    await git(['push', '-q', '-f', 'origin', `${head}~1:refs/heads/main`], { cwd: agentWc() });
+
+    const { checks, error } = await checkedRound();
+
+    expect(checks).toEqual([]);
+    expect(error?.code).toBe('verify');
+    expect(await revParse(agentWc(), 'HEAD')).toBe(head);
+  });
+
+  test('replayed commits are no longer in the chain and are checked once by git', async () => {
+    await create(spw(), 'A');
+    await pushSpw();
+    await create(agent(), 'B');
+    await syncNow(agent(), deps());
+    const head = await revParse(agentWc(), 'HEAD');
+
+    expect(await checkedRound()).toEqual({ checks: [[head]] });
+    expect(await checkedRound()).toEqual({ checks: [] });
+  });
+});
+
 test('a round with nothing to do changes nothing', async () => {
   await syncNow(agent(), deps());
   const head = await revParse(agentWc(), 'HEAD');
@@ -931,7 +1131,7 @@ test('without upstream a rewritten remote must still descend from the last known
   expect(await revParse(agentWc(), 'HEAD')).toBe(head);
 });
 
-test('an identity without working copy is cloned first', async () => {
+test('a host without working copy clones it first', async () => {
   const key = await testKey('claude-2');
   await writeOp(spw(), {
     op: 'user.add',
@@ -942,15 +1142,12 @@ test('an identity without working copy is cloned first', async () => {
     keys: [key.line],
   });
   await syncNow(spw(), deps());
-  await setIdentity(t.spw.homes, 'acme', 'claude-2', key.priv);
-  const ctx = await t.spw.context({ as: 'claude-2', backlog: 'acme' });
+  const host = await otherHost(t.spw, 'claude-2', key.priv);
 
-  const r = await syncNow(ctx, deps());
+  const r = await syncNow(await host.context(), deps());
 
   expect(r).toMatchObject({ fetched: 0, pushed: undefined, rounds: 1 });
-  expect(await revParse(managedClonePath(t.spw.homes, 'acme', 'claude-2'), 'HEAD')).toBe(
-    await remoteHead(),
-  );
+  expect(await revParse(managedClonePath(host.homes, 'acme'), 'HEAD')).toBe(await remoteHead());
 });
 
 test('an id collision in the replay is reported as a notice', async () => {

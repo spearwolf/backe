@@ -6,7 +6,6 @@ import { lstat, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { type LockOptions, withFileLock } from '../context/lock.ts';
-import { workingCopyPath } from '../context/registry.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
@@ -23,8 +22,8 @@ import {
 } from '../core/schemas.ts';
 import { commitPaths } from '../git/commit.ts';
 import { git } from '../git/exec.ts';
-import { objectInfo, readBlobs, removedHandles } from '../git/history.ts';
-import { readLocalState, stateDir, writeLocalState } from '../git/local-state.ts';
+import { listFiles, objectInfo, readBlobs, removedHandles, resolveCommit } from '../git/history.ts';
+import { stateDir } from '../git/local-state.ts';
 import {
   formatCommitMessage,
   parseCommitMessage,
@@ -33,6 +32,7 @@ import {
 } from '../git/message.ts';
 import { assertOnBranch, dirtyPaths, headState, rollbackPaths } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
+import { headSource } from '../git/tree-source.ts';
 import {
   type ApplyContext,
   applyOperation,
@@ -53,7 +53,6 @@ import {
 import { checkCommitPolicy, type PolicyState, type TreeChange } from '../ops/verify-policy.ts';
 import {
   applyFileChanges,
-  exists,
   type FileChange,
   isIssueDirPath,
   writeFileAtomic,
@@ -71,7 +70,7 @@ import {
 import {
   type BacklogSnapshot,
   listComments,
-  loadSnapshot,
+  loadSnapshotFrom,
   type StoredEntity,
 } from '../store/snapshot.ts';
 import { authorOf, isoNow } from './env.ts';
@@ -84,9 +83,15 @@ import {
 } from './hand-edits.ts';
 import { setUpLfs } from './lfs.ts';
 import { raiseSignal, withDeferredSignals } from './signals.ts';
-import { coversOpen, type FrozenBasis, pathTaintReasons, writeCommitBasis } from './verify.ts';
+import {
+  coversOpen,
+  type FrozenBasis,
+  pathTaintReasons,
+  recordWritten,
+  writeCommitBasis,
+} from './verify.ts';
 import { activeFingerprints, parseJsoncAs, type State } from './verify-state.ts';
-import { ensureWorkingCopy, hubNotices, identityMismatch } from './working-copy.ts';
+import { ensureWorkingCopy } from './working-copy.ts';
 import { m } from './write.messages.ts';
 
 export type WriteInput =
@@ -405,19 +410,6 @@ export async function recoverJournal(wc: string): Promise<void> {
   await rm(journal, { force: true });
 }
 
-/** Die Arbeitskopie gehört genau einer Identität; der erste Write legt sie fest (backe.md §2.16.1). */
-async function checkIdentity(ctx: ResolvedContext, wc: string, handle: string): Promise<void> {
-  const identity = await readLocalState(wc, 'identity');
-  if (identity === undefined) {
-    await writeLocalState(wc, 'identity', handle);
-    return;
-  }
-  if (identity !== handle) {
-    const own = workingCopyPath(ctx.userConfig, ctx.homes, ctx.backlog.value, handle);
-    throw identityMismatch(wc, identity, handle, own);
-  }
-}
-
 /**
  * Der Signier-Key ist ein aktiver Key des Schreibenden in `users`, dem Stand, gegen den `verify`
  * den Commit beurteilt; sonst verwürfe es ihn.
@@ -437,17 +429,18 @@ async function checkSigningKey(
 }
 
 /**
- * Liest `version` roh, bevor das Schema greift: ein neueres Format schreibt dieses backe nicht.
- * Ohne `rev` aus der Arbeitskopie, sonst aus `rev` — bei Hand-Edits aus HEAD, denn eine von Hand
- * geänderte Config ist selbst erst ein Teil des Writes.
+ * Liest `version` aus HEAD roh, bevor das Schema greift: ein neueres Format schreibt dieses backe
+ * nicht. Eine von Hand geänderte Config ist selbst erst ein Teil des Writes.
  */
-async function checkFormatVersion(wc: string, rev?: string): Promise<void> {
-  const spec = `${rev}:${BACKLOG_CONFIG}`;
-  const text =
-    rev === undefined
-      ? await readFile(join(wc, BACKLOG_CONFIG), 'utf8')
-      : (await readBlobs(wc, [spec])).get(spec)?.toString('utf8');
-  // Ohne Config in `rev` scheitert schon das Laden der Arbeitskopie.
+async function checkFormatVersion(wc: string): Promise<void> {
+  const head = await resolveCommit(wc, 'HEAD').catch((error: unknown) => {
+    if (error instanceof BackeError && error.code === 'not_found') return undefined;
+    throw error;
+  });
+  // Ohne Commit oder Config in HEAD scheitert schon `requireHeadConfig`.
+  if (head === undefined) return;
+  const spec = `${head}:${BACKLOG_CONFIG}`;
+  const text = (await readBlobs(wc, [spec])).get(spec)?.toString('utf8');
   if (text === undefined) return;
   const raw = readJsonc(text, BACKLOG_CONFIG);
   const version = (raw as { version?: unknown } | null)?.version;
@@ -612,11 +605,7 @@ function chainTree(wc: string, head: string) {
     content === null ? undefined : cleanBlobId(wc, path, content);
   /** Dateien unter `dir` im Parent des nächsten Schritts. */
   async function filesUnder(dir: string): Promise<string[]> {
-    const { stdout } = await git(
-      ['ls-tree', '-r', '-z', '--name-only', '--end-of-options', head, '--', dir],
-      { cwd: wc, env: { GIT_LITERAL_PATHSPECS: '1' } },
-    );
-    const files = new Set(stdout.split('\0').filter((f) => f !== ''));
+    const files = new Set((await listFiles(wc, head, dir)).map((e) => e.name));
     for (const [path, content] of written) {
       if (!path.startsWith(`${dir}/`)) continue;
       if (content === null) files.delete(path);
@@ -847,11 +836,9 @@ async function markRenormalization(
       next = change.content === null ? undefined : Buffer.from(change.content).toString('utf8');
     }
     if (!hasLfsRule(current) && hasLfsRule(next)) {
-      const { stdout } = await git(
-        ['ls-tree', '-r', '-z', '--name-only', '--end-of-options', head, '--', 'issues'],
-        { cwd: wc },
+      const inTree = new Set(
+        (await listFiles(wc, head, 'issues')).map((e) => e.name).filter(isLfsPath),
       );
-      const inTree = new Set(stdout.split('\0').filter(isLfsPath));
       // Was frühere Schritte der Kette an Anhängen schreiben oder löschen, liegt so im Baum.
       for (const c of steps.slice(0, i).flatMap((s) => s.changes)) {
         for (const p of inTree) if (touches(c, p)) inTree.delete(p);
@@ -864,10 +851,17 @@ async function markRenormalization(
   }
 }
 
-/** Die Backlog-Config in `HEAD`; `undefined` ohne Commit oder Datei. */
-/** Die Backlog-Config im `HEAD` von `wc`; ohne eine `undefined`. */
+/**
+ * Die Backlog-Config im `HEAD` von `wc`; ohne Commit oder Datei `undefined`. HEAD wird zuerst zur
+ * ID, damit der Store die Datei liest (backe.md §2.26).
+ */
 export async function headConfig(wc: string): Promise<BacklogConfig | undefined> {
-  const spec = `HEAD:${BACKLOG_CONFIG}`;
+  const head = await resolveCommit(wc, 'HEAD').catch((error: unknown) => {
+    if (error instanceof BackeError && error.code === 'not_found') return undefined;
+    throw error;
+  });
+  if (head === undefined) return undefined;
+  const spec = `${head}:${BACKLOG_CONFIG}`;
   const blob = (await readBlobs(wc, [spec])).get(spec);
   return blob == null
     ? undefined
@@ -914,70 +908,64 @@ async function settleWorkingCopy(
 }
 
 /**
- * Führt einen Write aus (backe.md §2.16.1): fehlt die Arbeitskopie der Identität, wird sie zuerst
- * geklont; dann Lock, Journal-Recovery, Identität, Formatversion, Branch, Änderungen berechnen,
+ * Führt einen Write aus (backe.md §2.16.1): fehlt die Arbeitskopie des Hosts, wird sie zuerst
+ * geklont; dann Lock, Journal-Recovery, Formatversion, Branch, Änderungen berechnen,
  * Schutz ungesicherter Änderungen, Dateien schreiben und signiert committen — bei Hand-Edits als
  * Kette, bei der HEAD einmal springt. Scheitert etwas nach dem Schreiben, kommt der Inhalt vor
- * dem Write zurück (Hand-Edits bleiben Hand-Edits). Geprüft wird gegen den Stand, gegen den
- * `verify` den Commit beurteilt (`writeCommitBasis`, einmal je Write): Solange ungültige Commits
- * offen sind, ist das der eingefrorene Stand — für Signier-Key, Policy (auch von Operationen) und
- * verseuchte Pfade.
- * Quarantäne-Writes (`manual` mit `signers`) bringen ihren Stand selbst mit. SIGINT/SIGTERM im
- * kritischen Abschnitt werden aufgeschoben (`withDeferredSignals`) und, wenn dieser Write der
- * äußerste Abschnitt ist, erst nach Freigabe des Locks ausgelöst.
+ * dem Write zurück (Hand-Edits bleiben Hand-Edits). Zustand, Config und Users kommen aus HEAD,
+ * nie aus ungesicherten Dateien der Arbeitskopie: Die gelten erst, wenn `backe commit` sie geprüft
+ * hat. Geprüft wird gegen den Stand, gegen den `verify` den Commit beurteilt (`writeCommitBasis`,
+ * einmal je Write): Solange ungültige Commits offen sind, ist das der eingefrorene Stand — für
+ * Signier-Key, Policy (auch von Operationen) und verseuchte Pfade. Sonst merkt sich der Write
+ * seinen Commit als `written` (`recordWritten`), wenn `verify` ihn annimmt; der nächste Write
+ * prüft erst ab dort. Quarantäne-Writes (`manual` mit `signers`) bringen ihren Stand selbst mit. SIGINT/SIGTERM im kritischen Abschnitt werden
+ * aufgeschoben (`withDeferredSignals`) und, wenn dieser Write der äußerste Abschnitt ist, erst nach
+ * Freigabe des Locks ausgelöst.
  */
 export async function executeWrite(
   ctx: ResolvedContext,
   input: WriteInput,
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
-  const { handle, key, workingCopy } = requireWriter(ctx);
-  const cloned: { root: string; notices: string[]; hub?: string } = (await exists(
-    join(workingCopy, BACKLOG_CONFIG),
-  ))
-    ? { root: workingCopy, notices: [] }
-    : await ensureWorkingCopy(ctx, handle);
-  const { root: wc, notices: verifyNotices } = cloned;
-  // Ein neu angelegter Hub ist ein Hinweis zum Ergebnis, keine Warnung des Klons.
-  const hub = hubNotices(cloned.hub);
+  const { handle, key } = requireWriter(ctx);
+  const { root: wc, notices: verifyNotices } = await ensureWorkingCopy(ctx);
   const dir = await stateDir(wc);
   const journal = join(dir, 'write.journal');
   let deferred: NodeJS.Signals | undefined;
 
   async function locked(): Promise<WriteResult> {
     await recoverJournal(wc);
-    await checkIdentity(ctx, wc, handle);
-    await checkFormatVersion(wc, input.kind === 'edits' ? 'HEAD' : undefined);
-    const wcSnapshot = await loadSnapshot(wc);
-    // Hand-Edits gelten erst nach ihrer Prüfung; bis dahin regiert die Config aus HEAD.
-    const config =
-      input.kind === 'edits' ? ((await headConfig(wc)) ?? wcSnapshot.config) : wcSnapshot.config;
+    await checkFormatVersion(wc);
+    // Hand-Edits gelten erst nach ihrer Prüfung; bis dahin regieren Config und Users aus HEAD.
+    const config = await requireHeadConfig(wc);
     const head = await assertOnBranch(wc, config.sync.branch);
     const lfs = config.attachments.lfs;
     if (lfs) await setUpLfs(wc);
     if (input.kind === 'manual' && input.expectHead !== undefined && input.expectHead !== head) {
       throw new BackeError('conflict', m.stateChangedSinceCheck);
     }
+    // Der Stand von HEAD, im Prozess und ohne dessen Objekte auszupacken, wo Index und Arbeitsbaum
+    // ihn tragen (`headSource`, backe.md §2.26) — ungesicherte Dateien zählen so nie mit. Hand-Edits
+    // liest `readHandEdits` darüber aus der Arbeitskopie.
+    const atHead = await loadSnapshotFrom(await headSource(wc, head), wc);
     const edits =
-      input.kind === 'edits'
-        ? await readHandEdits(wc, { ...wcSnapshot, config }, head, handle)
-        : undefined;
-    // Hand-Edits prüft backe gegen HEAD; die Arbeitskopie trägt ja gerade die Änderungen.
-    const snapshot = edits?.base ?? wcSnapshot;
+      input.kind === 'edits' ? await readHandEdits(wc, atHead, head, handle) : undefined;
+    const snapshot = edits?.base ?? atHead;
     assertActorIsUser(snapshot, handle);
     const resolved: ResolvedInput | undefined =
       input.kind === 'derive' ? resolveDerived(await input.derive(snapshot, handle)) : input;
     // Ein Quarantäne-Write bringt den Stand mit, gegen den er geprüft hat; jeder andere fragt
     // `verify` einmal. Nur solange ungültige Commits offen sind, weicht dieser Stand von HEAD ab.
     const quarantineSigners = resolved?.kind === 'manual' ? resolved.signers : undefined;
-    const basis = quarantineSigners === undefined ? await writeCommitBasis(wc) : undefined;
+    const basis = quarantineSigners === undefined ? await writeCommitBasis(wc, head) : undefined;
     const frozen =
       basis?.frozen === undefined ? undefined : { ...basis.frozen, state: basis.state };
-    const signers =
-      quarantineSigners ??
-      frozen?.state.users ??
-      new Map([...snapshot.users].map(([h, u]) => [h, u.data]));
-    await checkSigningKey(ctx, key, handle, signers);
+    await checkSigningKey(
+      ctx,
+      key,
+      handle,
+      quarantineSigners ?? (basis as { state: State }).state.users,
+    );
 
     const empty: WriteResult = {
       commit: undefined,
@@ -1100,17 +1088,21 @@ export async function executeWrite(
       return settle(commits);
     };
     // Ist dieser Write der äußerste Abschnitt, löst er das Signal erst nach dem Lock aus.
-    return withDeferredSignals(critical, {
+    const out = await withDeferredSignals(critical, {
       raise: (signal) => {
         deferred = signal;
       },
     });
+    if (basis !== undefined && basis.frozen === undefined && out.commit !== undefined) {
+      // Der Commit steht; scheitert nur das Merken, beginnt der nächste Write seinen Gang früher.
+      await recordWritten(wc, { base: head, head: out.commit }).catch(() => undefined);
+    }
+    return out;
   }
 
   await deps.hooks?.beforeLock?.();
   try {
-    const r = await withFileLock(join(dir, 'write.lock'), locked, deps.lock);
-    return hub.length === 0 ? r : { ...r, notices: [...hub, ...r.notices] };
+    return await withFileLock(join(dir, 'write.lock'), locked, deps.lock);
   } finally {
     if (deferred !== undefined) (deps.raise ?? raiseSignal)(deferred);
   }

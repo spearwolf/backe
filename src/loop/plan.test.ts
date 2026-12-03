@@ -268,15 +268,6 @@ describe('2.8 restart of the Backstube', () => {
     ]);
   });
 
-  test('a stale run whose completion only the slot copy shows → sync_slot, no restart', () => {
-    const i = held(A, { status: 'running', phase: 'build' });
-    const r = run(A, { started_at: STALE });
-    const view = held(A, { status: 'done', phase: 'review' });
-    expect(
-      forIssue(plan(snapshot({ issues: [i], runs: [r], live: [], slotViews: [view] })), A),
-    ).toEqual([{ rule: '2.3', kind: 'sync_slot', issue: A, slot: 'bs-w1' }]);
-  });
-
   test('a run of this instance without handle never spawned: restart, no book_crash', () => {
     const i = held(A, { status: 'running', phase: 'build', attempts: 1 });
     const r = run(A, { handle: null });
@@ -405,30 +396,12 @@ describe('2.8 restart of the Backstube', () => {
 });
 
 describe('2.3 crash', () => {
-  test('completion visible only in the slot copy → sync_slot, no book_crash', () => {
-    const i = held(A, { status: 'running', phase: 'build' });
-    const view = held(A, { status: 'done', phase: 'review' });
-    expect(forIssue(plan(snapshot({ issues: [i], slotViews: [view] })), A)).toEqual([
-      { rule: '2.3', kind: 'sync_slot', issue: A, slot: 'bs-w1' },
-    ]);
-  });
-
-  test('a review completion only in the reviewer copy → sync_slot with bs-review', () => {
-    const i = held(A, { status: 'running', phase: 'review' }, { state: 'review' });
-    const r = run(A, { phase: 'review', slot: 'bs-review' });
-    const view = held(A, { status: 'done', phase: 'merge' }, { state: 'review' });
-    expect(
-      forIssue(plan(snapshot({ issues: [i], runs: [r], live: [], slotViews: [view] })), A),
-    ).toEqual([{ rule: '2.3', kind: 'sync_slot', issue: A, slot: 'bs-review' }]);
-  });
-
   test('running without a session → book_crash with attempts + 1', () => {
     const i = held(A, { status: 'running', phase: 'build', attempts: 0 });
     const r = run(A);
-    const view = held(A, { status: 'running', phase: 'build' });
-    expect(
-      forIssue(plan(snapshot({ issues: [i], runs: [r], live: [], slotViews: [view] })), A),
-    ).toEqual([{ rule: '2.3', kind: 'book_crash', issue: A, run: r.id, attempts: 1 }]);
+    expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
+      { rule: '2.3', kind: 'book_crash', issue: A, run: r.id, attempts: 1 },
+    ]);
   });
 
   test('running without any run → book_crash without run', () => {

@@ -5,12 +5,10 @@
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { lockHeld, withFileLock } from '../context/lock.ts';
-import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
-import { userConfigPath } from '../context/user-config.ts';
+import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { syncLineParts } from '../core/sync-line.ts';
-import { git } from '../git/exec.ts';
-import { resolveCommit } from '../git/history.ts';
+import { countCommits, resolveCommit } from '../git/history.ts';
 import { readLocalState } from '../git/local-state.ts';
 import { exists } from '../store/files.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
@@ -72,7 +70,7 @@ export async function runBackground(
   try {
     log = await logPath(ctx.backlog.workingCopy);
     if (log !== undefined) rotateSyncLog(log);
-    const { workingCopy: wc } = requireWriter(ctx);
+    const wc = ctx.backlog.workingCopy;
     const lock = await syncFile(wc, 'sync.lock');
     const dirty = await syncFile(wc, 'sync.dirty');
     /** Mit dem Lock alle fälligen Runden; `false`, wenn ein anderer ihn hält. */
@@ -150,22 +148,21 @@ async function countUnpushed(wc: string, remote: string, branch: string): Promis
     (await readLocalState(wc, 'upstream')) ??
     (await resolveCommit(wc, `refs/remotes/${remote}/${branch}`).catch(() => undefined)) ??
     (await readLocalState(wc, 'verified'));
-  const range = base === undefined ? 'HEAD' : `${base}..HEAD`;
-  const { stdout } = await git(['rev-list', '--count', range], { cwd: wc });
-  return Number(stdout.trim());
+  const [unpushed] = await countCommits(wc, await resolveCommit(wc, 'HEAD'), base);
+  return unpushed;
 }
 
-/** Zustand des Syncs der Arbeitskopie (`backe sync status`, Kopfzeile). */
+/**
+ * Zustand des Syncs der Arbeitskopie (`backe sync status`, Kopfzeile). Mit `line` nur, was die
+ * Kopfzeile zeigt: Ungepushtes zählt sie nur nach einem Fehler oder im Modus `manual`
+ * (`syncLineParts`), sonst bleibt `unpushed` 0.
+ */
 export async function syncStatus(
   ctx: ResolvedContext,
   deps: Pick<SyncDeps, 'lock'> = {},
+  opts: { line?: boolean } = {},
 ): Promise<SyncStatus> {
   const wc = ctx.backlog.workingCopy;
-  if (wc === undefined) {
-    throw new BackeError('usage', m.noUserResolved, {
-      hint: m.noUserResolvedHint(userConfigPath(ctx.homes.backeHome)),
-    });
-  }
   if (!(await exists(join(wc, BACKLOG_CONFIG)))) {
     throw new BackeError('not_found', m.noWorkingCopy(wc), {
       hint: m.noWorkingCopyHint,
@@ -173,13 +170,18 @@ export async function syncStatus(
   }
   const config = await requireHeadConfig(wc);
   const remote = await syncRemote(wc, config.sync.remote);
+  const mode = effectiveMode(ctx, config);
+  const state = await readSyncState(wc);
+  const shown = opts.line !== true || mode === 'manual' || state.last_error != null;
   return {
     remote,
-    mode: effectiveMode(ctx, config),
+    mode,
     unpushed:
-      remote === undefined ? 0 : await countUnpushed(wc, config.sync.remote, config.sync.branch),
+      remote === undefined || !shown
+        ? 0
+        : await countUnpushed(wc, config.sync.remote, config.sync.branch),
     running: await lockHeld(await syncFile(wc, 'sync.lock'), deps.lock),
-    state: await readSyncState(wc),
+    state,
     conflicts: await listConflicts(wc),
   };
 }

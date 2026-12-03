@@ -106,7 +106,6 @@ describe('runDoctor', () => {
       'identity',
       'lfs-rule',
       'bindings',
-      'alternates',
       'temp',
       'problems',
       'references',
@@ -238,7 +237,7 @@ describe('runDoctor', () => {
     expect(one(checks, 'backlog').detail).toContain('other');
   });
 
-  test('identity: unreadable key, key not in the snapshot and a foreign identity file', async () => {
+  test('identity: unreadable key, key not in the snapshot and no user', async () => {
     const ctx = await b.context();
     const noKey = { ...ctx, user: { ...ctx.user, key: join(b.homes.backeHome, 'nope') } };
     let checks = await runDoctor({ env: b.env, cwd: b.root, ctx: noKey }, deps());
@@ -249,24 +248,9 @@ describe('runDoctor', () => {
     checks = await runDoctor({ env: b.env, cwd: b.root, ctx: wrongKey }, deps());
     expect(one(checks, 'identity').detail).toContain('Snapshot');
 
-    await writeFile(join(b.root, '.git/backe/identity'), 'zed\n');
-    checks = await runDoctor(await input(), deps());
-    expect(one(checks, 'identity')).toMatchObject({ status: 'fail' });
-    expect(one(checks, 'identity').detail).toContain('zed');
-
     const noUser = { ...ctx, user: { ...ctx.user, value: undefined, key: undefined } };
     checks = await runDoctor({ env: b.env, cwd: b.root, ctx: noUser }, deps());
     expect(one(checks, 'identity').status).toBe('warn');
-  });
-
-  test('identity fails instead of aborting when the local state cannot be read', async () => {
-    const start = await input();
-    const identity = join(b.root, '.git/backe/identity');
-    await rm(identity, { force: true });
-    await mkdir(identity);
-    const checks = await runDoctor(start, deps());
-    expect(one(checks, 'identity')).toMatchObject({ status: 'fail' });
-    expect(one(checks, 'identity').detail).toMatch(/EISDIR/);
   });
 
   test('lfs-rule warns about a missing rule and a missing local filter', async () => {
@@ -311,51 +295,15 @@ describe('runDoctor', () => {
       join(b.homes.backeHome, 'config.jsonc'),
       JSON.stringify({
         current: 'acme',
-        backlogs: { acme: { paths: { spw: b.root, bob: gone, amy: '/nonexistent/amy' } } },
+        backlogs: { acme: { path: gone }, beta: { path: '/nonexistent/amy' } },
         identities: { acme: { spw: { key: b.key.priv } } },
       }),
     );
     const checks = await runDoctor(await input(), deps());
     const bindings = find(checks, 'bindings');
     expect(bindings.map((c) => c.status)).toEqual(['warn', 'warn']);
-    expect(bindings[0]?.detail).toContain('/nonexistent/amy');
-    expect(bindings[0]?.hint).toBe('backe backlog remove acme oder backe backlog add');
-  });
-
-  test('broken alternates fail', async () => {
-    const dir = await tempDir();
-    const src = join(dir, 'src');
-    await git(['init', '-q', '-b', 'main', src], { cwd: dir });
-    await git(
-      ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'i'],
-      { cwd: src },
-    );
-    const clone = join(b.homes.backeHome, 'backlogs', 'acme', 'bob');
-    await git(['clone', '-q', '--reference', src, src, clone], { cwd: dir });
-    expect(one(await runDoctor(await input(), deps()), 'alternates').status).toBe('ok');
-    await rm(src, { recursive: true });
-    const alt = one(await runDoctor(await input(), deps()), 'alternates');
-    expect(alt.status).toBe('fail');
-    expect(alt.hint).toBe(
-      `git -C ${clone} repack -a -d && rm ${join(clone, '.git/objects/info/alternates')}`,
-    );
-  });
-
-  test('relative alternates resolve against the objects directory, as git does', async () => {
-    const dir = await tempDir();
-    const src = join(dir, 'src');
-    await git(['init', '-q', '-b', 'main', src], { cwd: dir });
-    await git(
-      ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'i'],
-      { cwd: src },
-    );
-    const clone = join(b.homes.backeHome, 'backlogs', 'acme', 'bob');
-    await git(['clone', '-q', '--reference', src, src, clone], { cwd: dir });
-    const objects = join(clone, '.git', 'objects');
-    const rel = relative(objects, join(src, '.git', 'objects'));
-    await writeFile(join(objects, 'info', 'alternates'), `${rel}\n`);
-    expect(await git(['cat-file', '-e', 'HEAD'], { cwd: clone })).toMatchObject({ exitCode: 0 });
-    expect(one(await runDoctor(await input(), deps()), 'alternates').status).toBe('ok');
+    expect(bindings[0]?.detail).toBe(`acme: ${gone} existiert nicht`);
+    expect(bindings[1]?.hint).toBe('backe backlog remove beta oder backe backlog add');
   });
 
   test('leftover temp files are reported and removed with fix', async () => {

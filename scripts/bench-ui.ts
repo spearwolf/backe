@@ -1,11 +1,10 @@
 /**
  * Misst `backe ui` gegen die Ziele aus ui.md §2.17 an einem Backlog mit 10⁴ Issues
- * (`scripts/bench-backlog.ts`) samt Nachbar-Arbeitskopien: `GET /state`, erste Darstellung des
- * Tabs Backlog, Write im CLI bis zur Anzeige, Board-Drag, Scrollen und Commit in `state.db` bis
+ * (`scripts/bench-backlog.ts`): `GET /state`, erste Darstellung des Tabs Backlog, Write im CLI bis zur Anzeige, Board-Drag, Scrollen und Commit in `state.db` bis
  * zur Anzeige im Tab Loop (gegen einen Fake-Loop ohne Engine). Gemessen wird gegen das
  * gebaute `dist/cli.js` (vorher `pnpm run build`) mit Chromium aus `@playwright/test`.
  *
- * Aufruf: `node scripts/bench-ui.ts [--issues 10000] [--neighbors 20] [--runs 5]`. Kein Teil von
+ * Aufruf: `node scripts/bench-ui.ts [--issues 10000] [--runs 5]`. Kein Teil von
  * `mise run check`. Gedrosselt wird nur die Messseite per CDP (`Emulation.setCPUThrottlingRate`),
  * nie die Maschine. Alles liegt in einem Temp-Verzeichnis mit eigenem `HOME` und `BACKE_HOME`, das
  * der Lauf in `finally` abräumt, auch nach einem Fehler oder Ctrl-C.
@@ -61,7 +60,6 @@ const LOADING = ['Loading …', 'Lädt …'];
 const { values: opts } = parseArgs({
   options: {
     issues: { type: 'string', default: '10000' },
-    neighbors: { type: 'string', default: '20' },
     runs: { type: 'string', default: '5' },
     // Zeichnet die Board-Szenarien per Chromium-Tracing auf (`board-<Gruppierung>.json` darin),
     // zum Öffnen in den DevTools (Performance) oder in Perfetto.
@@ -71,20 +69,18 @@ const { values: opts } = parseArgs({
   },
 });
 const N = Number(opts.issues);
-const NEIGHBORS = Number(opts.neighbors);
 const RUNS = Number(opts.runs);
 const TRACE = opts.trace;
 const MEASURES = ['state', 'backlog', 'write', 'board', 'scroll', 'loop'] as const;
 const ONLY = new Set(opts.only.split(','));
 if (
-  ![N, NEIGHBORS, RUNS].every(Number.isInteger) ||
+  ![N, RUNS].every(Number.isInteger) ||
   N < 100 ||
-  NEIGHBORS < 0 ||
   RUNS < 1 ||
   [...ONLY].some((m) => !(MEASURES as readonly string[]).includes(m))
 ) {
   console.error(
-    'Aufruf: node scripts/bench-ui.ts [--issues <n ≥ 100>] [--neighbors <n ≥ 0>] [--runs <n ≥ 1>] [--trace <dir>] [--only state,backlog,write,board,scroll,loop]',
+    'Aufruf: node scripts/bench-ui.ts [--issues <n ≥ 100>] [--runs <n ≥ 1>] [--trace <dir>] [--only state,backlog,write,board,scroll,loop]',
   );
   process.exit(2);
 }
@@ -209,18 +205,6 @@ async function setUp(dir: string): Promise<Bench> {
   await cli(['sync']);
   console.log(`, gesynct (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
 
-  // Nachbarn nach ui.md §2.4.1 Punkt 3: Klone ohne Checkout tragen `refs/remotes/origin/main`.
-  const neighbors = join(env.BACKE_HOME as string, 'backlogs', BACKLOG);
-  await mkdir(neighbors, { recursive: true });
-  for (let k = 1; k <= NEIGHBORS; k++) {
-    await run(
-      'git',
-      ['clone', '-q', '--no-checkout', remote, join(neighbors, `agent-${k}`)],
-      dir,
-      env,
-    );
-  }
-  console.log(`Nachbarn: ${NEIGHBORS} unter ${neighbors}`);
   return { dir, env, wc, cli };
 }
 
@@ -764,7 +748,7 @@ async function cliWrites(
       pages.push([name, page]);
     }
     for (const [, page] of pages) await quiet(page);
-    // Leerlauf mit drei Abonnenten: zwei Takte des Sicherheitsnetzes samt Blick auf die Nachbarn.
+    // Leerlauf mit drei Abonnenten: zwei Takte des Sicherheitsnetzes.
     // Erst wenn der Server ruhig ist: Nach dem Laden der Seiten arbeitet er noch Sekunden nach.
     await serverCalm(s.child.pid);
     const before = await cpuOf(s.child.pid);
@@ -946,7 +930,7 @@ for (const event of ['uncaughtException', 'unhandledRejection'] as const) {
 
 const wall = performance.now();
 try {
-  console.log(`bench-ui: ${N} Issues, ${NEIGHBORS} Nachbarn, ${RUNS} Läufe; Temp ${dir}`);
+  console.log(`bench-ui: ${N} Issues, ${RUNS} Läufe; Temp ${dir}`);
   const bench = await setUp(dir);
   // Ziel der CLI-Writes: das Issue in `todo` mit kleinstem Rang (Rang = Index × 1000).
   let target: string | undefined;
@@ -1005,7 +989,7 @@ try {
     const writeGoal = 'CLI-Write → sichtbar ≤ 300 ms';
     rows.push({
       goal: writeGoal,
-      what: `Server-CPU im Leerlauf (3 Abonnenten, ${NEIGHBORS} Nachbarn) je 10 s: Node / git`,
+      what: 'Server-CPU im Leerlauf (3 Abonnenten) je 10 s: Node / git',
       value:
         writes.idleCpu === undefined
           ? '–'
@@ -1128,7 +1112,7 @@ try {
   }
 
   console.log(`\nRechner: ${context}`);
-  console.log(`Backlog: ${N} Issues, ${NEIGHBORS} Nachbarn, ${RUNS} Läufe je Messung\n`);
+  console.log(`Backlog: ${N} Issues, ${RUNS} Läufe je Messung\n`);
   console.log('| Ziel | Messung | Wert | erreicht |');
   console.log('| --- | --- | --- | --- |');
   for (const r of rows) {

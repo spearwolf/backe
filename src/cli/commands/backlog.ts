@@ -22,14 +22,13 @@ function hints(env: CommandEnv, notices: readonly string[]): void {
   if (env.format !== 'json' && notices.length > 0) env.io.stderr(renderHints(notices));
 }
 
-function workingCopyRow(wc: WorkingCopyInfo): string[] {
+/** `working copy: <pfad> (verwaltet|gebunden, Anker <sha7>|fehlt)`. */
+function workingCopyLine(wc: WorkingCopyInfo): string {
   const kind = wc.managed ? m.kindManaged : m.kindBound;
-  if (!wc.exists) return [wc.handle, wc.path, kind, m.missing];
-  const parts = [
-    m.identity(wc.identity ?? '-'),
-    m.anchor(wc.anchor === undefined ? '-' : shortSha(wc.anchor)),
-  ];
-  return [wc.handle, wc.path, kind, parts.join(', ')];
+  const state = wc.exists
+    ? m.anchor(wc.anchor === undefined ? '-' : shortSha(wc.anchor))
+    : m.missing;
+  return m.workingCopyLine(wc.path, `${kind}, ${state}`);
 }
 
 export function backlogCommands(program: Command, rt: Runtime): void {
@@ -66,7 +65,6 @@ export function backlogCommands(program: Command, rt: Runtime): void {
           homes: env.homes,
           env: env.io.env,
           url: PATH_LIKE.test(url) ? absPath(url, env.io) : url,
-          handle: env.handle(),
           ...(opts.name === undefined ? {} : { name: opts.name }),
         });
         emit(env, r, () => safeText(`${r.root}\n`));
@@ -81,7 +79,6 @@ export function backlogCommands(program: Command, rt: Runtime): void {
         env: env.io.env,
         name,
         path: absPath(path, env.io),
-        handle: env.handle(),
       });
       emit(env, r, () => safeText(`${r.root}\n`));
       hints(env, r.notices);
@@ -112,19 +109,13 @@ export function backlogCommands(program: Command, rt: Runtime): void {
     action(rt, async (env, given: string | undefined) => {
       const name = given ?? (await env.context()).backlog.value;
       const r = await showBacklog(env.homes, env.userConfig, name);
-      // JSON mit snake_case-Keys (`working_copies`).
-      emit(env, { entry: r.entry, working_copies: r.workingCopies }, () => {
-        const { entry, workingCopies } = r;
+      // JSON mit snake_case-Keys (`working_copy`).
+      emit(env, { entry: r.entry, working_copy: r.workingCopy }, () => {
+        const { entry, workingCopy } = r;
         const out = [`name: ${entry.name}`];
         if (entry.remote !== undefined) out.push(`remote: ${entry.remote}`);
         if (entry.user !== undefined) out.push(`user: ${entry.user}`);
-        out.push(m.currentFlag(entry.current));
-        if (workingCopies.length === 0) out.push(m.workingCopiesNone);
-        else
-          out.push(
-            m.workingCopiesLabel,
-            ...columns(workingCopies.map(workingCopyRow)).map((l) => `  ${l}`),
-          );
+        out.push(m.currentFlag(entry.current), workingCopyLine(workingCopy));
         return safeText(lines(out));
       });
     }),

@@ -60,12 +60,6 @@ function config(over: Record<string, unknown> = {}): LoopConfig {
 const workdirs = (cfg: LoopConfig = config()) =>
   loopWorkdirs({ paths: f.paths, homes: f.b.homes, cfg, as: f.as });
 
-/** Backstube holt den Stand des Owners. */
-async function refresh(): Promise<void> {
-  await syncNow(owner, noSpawn);
-  await syncNow(await f.as('backstube'), noSpawn);
-}
-
 async function issueOf(id: string): Promise<Issue> {
   const { snapshot } = await openSnapshot(await f.as('backstube'));
   return snapshot.issues.get(id)?.data as Issue;
@@ -73,7 +67,6 @@ async function issueOf(id: string): Promise<Issue> {
 
 async function newIssue(repos?: string[], extra: Partial<Issue> = {}): Promise<Issue> {
   const id = await f.issue({ title: 't', ...(repos === undefined ? {} : { repos }) });
-  await refresh();
   return { ...(await issueOf(id)), ...extra };
 }
 
@@ -164,7 +157,6 @@ describe('worktree', () => {
     await syncNow(await f.as('backstube'), noSpawn);
     await syncNow(owner, noSpawn);
     await linkIssue(owner, id, 'web');
-    await refresh();
     expect((await issueOf(id)).repos).toEqual(['web']);
 
     await wd.prepare({ issue: await issueOf(id), workflow: direct });
@@ -535,7 +527,6 @@ describe('cleanup', () => {
     await syncNow(await f.as('backstube'), noSpawn);
     await syncNow(owner, noSpawn);
     await unlinkIssue(owner, id, 'web');
-    await refresh();
     expect((await issueOf(id)).repos).toEqual(['docs']);
 
     await wd.cleanup(id);

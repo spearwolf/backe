@@ -45,7 +45,7 @@ export const SYNC_TOOLS: readonly ToolDef[] = [
 /** `sync.pull_interval` aus `HEAD` der Arbeitskopie; ohne Arbeitskopie der Default des Schemas. */
 async function pullInterval(ctx: ResolvedContext): Promise<number> {
   const wc = ctx.backlog.workingCopy;
-  if (wc === undefined || !(await exists(join(wc, BACKLOG_CONFIG)))) {
+  if (!(await exists(join(wc, BACKLOG_CONFIG)))) {
     return BacklogConfigSchema.shape.sync.parse(undefined).pull_interval;
   }
   return (await requireHeadConfig(wc)).sync.pull_interval;

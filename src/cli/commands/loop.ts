@@ -52,8 +52,6 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: `run ${a.run} (${a.runStatus})` };
     case 'book_crash':
       return { ...base, issue: a.issue, detail: `attempts ${a.attempts}` };
-    case 'sync_slot':
-      return { ...base, issue: a.issue, slot: a.slot, detail: '' };
     case 'escalate':
       return { ...base, issue: a.issue, detail: `${a.reason} ${a.count}` };
     case 'resume':

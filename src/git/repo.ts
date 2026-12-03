@@ -1,7 +1,11 @@
+import { join } from 'node:path';
 import { BackeError } from '../core/errors.ts';
 import { applyFileChanges, exists, type FileChange, isIssueDirPath } from '../store/files.ts';
 import { forChunks, git, PATH_CHUNK } from './exec.ts';
+import { knownCommit } from './history.ts';
 import { m } from './repo.messages.ts';
+import { openRepo } from './store/profile.ts';
+import { readHead } from './store/refs.ts';
 
 export type Operation = 'rebase' | 'merge' | 'cherry-pick' | 'revert';
 
@@ -19,17 +23,42 @@ const OPERATION_MARKERS: readonly (readonly [string, Operation])[] = [
   ['REVERT_HEAD', 'revert'],
 ];
 
-/** Absolute Pfade aller Marker in der Reihenfolge von `OPERATION_MARKERS`, mit einem Git-Aufruf. */
-async function markerPaths(wc: string): Promise<string[]> {
-  const args = OPERATION_MARKERS.flatMap(([marker]) => ['--git-path', marker]);
-  const { stdout } = await git(['rev-parse', '--path-format=absolute', ...args], { cwd: wc });
-  return stdout.replace(/\n$/, '').split('\n');
+/**
+ * Branch, Commit und laufende Operation von `wc`. Bedient der Store das Repo (backe.md §2.26),
+ * liest er HEAD selbst; die Marker liegen dann alle im Git-Dir des Worktrees, denn keiner gehört
+ * zu den gemeinsamen Pfaden von `git rev-parse --git-path`. Sonst zwei Git-Aufrufe: `rev-parse`
+ * nennt die absoluten Pfade aller Marker in der Reihenfolge von `OPERATION_MARKERS` und danach
+ * HEAD, sofern es schon einen Commit gibt (sonst Exit 1, die Pfade stehen trotzdem da).
+ */
+export async function headState(wc: string): Promise<HeadState> {
+  const profile = openRepo(wc);
+  if (profile === undefined) return headStateCli(wc);
+  const { symref, oid } = readHead(profile);
+  if (oid !== undefined) knownCommit(wc, oid);
+  let operation: Operation | undefined;
+  for (const [marker, op] of OPERATION_MARKERS) {
+    if (await exists(join(profile.gitDir, marker))) {
+      operation = op;
+      break;
+    }
+  }
+  // Nur `refs/heads/` fällt weg; `symbolic-ref --short` machte neben einem Tag `x` `heads/x` daraus.
+  return { branch: symref?.replace(/^refs\/heads\//, ''), head: oid, operation };
 }
 
-export async function headState(wc: string): Promise<HeadState> {
-  const sym = await git(['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: wc, okExitCodes: [1] });
-  const rev = await git(['rev-parse', '-q', '--verify', 'HEAD'], { cwd: wc, okExitCodes: [1] });
-  const paths = await markerPaths(wc);
+async function headStateCli(wc: string): Promise<HeadState> {
+  const markers = OPERATION_MARKERS.flatMap(([marker]) => ['--git-path', marker]);
+  const [sym, rev] = await Promise.all([
+    git(['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: wc, okExitCodes: [1] }),
+    git(['rev-parse', '--path-format=absolute', ...markers, '-q', '--verify', 'HEAD'], {
+      cwd: wc,
+      okExitCodes: [1],
+    }),
+  ]);
+  const lines = rev.stdout.replace(/\n$/, '').split('\n');
+  const paths = lines.slice(0, OPERATION_MARKERS.length);
+  const head = rev.exitCode === 0 ? lines[OPERATION_MARKERS.length] : undefined;
+  if (head !== undefined) knownCommit(wc, head);
   let operation: Operation | undefined;
   for (const [i, [, op]] of OPERATION_MARKERS.entries()) {
     if (await exists(paths[i] as string)) {
@@ -39,7 +68,7 @@ export async function headState(wc: string): Promise<HeadState> {
   }
   return {
     branch: sym.exitCode === 0 ? sym.stdout.trim() : undefined,
-    head: rev.exitCode === 0 ? rev.stdout.trim() : undefined,
+    head,
     operation,
   };
 }

@@ -1,10 +1,8 @@
 import { writeOp } from '../../test/helpers/context.ts';
 import { loopFixture } from '../../test/helpers/loop.ts';
 import { fakeWatcher } from '../../test/helpers/watch.ts';
-import { NeighborWatch } from '../services/neighbors.ts';
-import { syncNow } from '../services/sync.ts';
 import type { Engine, TickResult } from './engine.ts';
-import { MAX_IMMEDIATE_TICKS, NEIGHBOR_DEBOUNCE_MS, runLoop } from './run-loop.ts';
+import { MAX_IMMEDIATE_TICKS, runLoop, SESSION_DEBOUNCE_MS } from './run-loop.ts';
 
 const TICK_S = 60;
 const TICK_MS = TICK_S * 1000;
@@ -20,7 +18,7 @@ type Stub = {
   exit(): void;
 };
 
-/** Engine, deren Tick der Test steuert; ohne Arbeitskopie, also ohne Nachbar-Watch. */
+/** Engine, deren Tick der Test steuert; ohne Arbeitskopie, also ohne Watch. */
 function stubEngine(
   tick: (n: number) => TickResult | Promise<TickResult> = (n) => ({
     tick: n,
@@ -264,54 +262,43 @@ test('an error while stopping propagates when the loop ended cleanly', async () 
   ).rejects.toThrow('stop failed');
 });
 
-describe('neighbor watch', () => {
-  async function setup() {
+describe('commits of sessions', () => {
+  /** Fixture mit echter Arbeitskopie; `tick` darf als `backstube` schreiben. */
+  async function setup(tick?: (n: number) => Promise<TickResult>) {
     const f = await loopFixture();
-    await f.as('backstube');
     const worker = await f.as('bs-w1');
-    const s = stubEngine();
+    const s = stubEngine(tick);
     (s.engine as { deps: unknown }).deps = f.deps();
     const fw = fakeWatcher();
-    let nw: NeighborWatch | undefined;
-    let started: () => void = () => {};
-    const whenStarted = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const start = NeighborWatch.start.bind(NeighborWatch);
-    vi.spyOn(NeighborWatch, 'start').mockImplementation(async (opts) => {
-      nw = await start(opts);
-      started();
-      return nw;
-    });
-    /** Ein Nachbar pusht: seine Arbeitskopie bewegt `refs/remotes/<remote>/<branch>` der Nachbarn. */
-    const push = async (title: string) => {
+    let asleep: () => void = () => {};
+    /** Erfüllt sich, wenn die Schleife das nächste Mal einschläft. */
+    const nextSleep = () =>
+      new Promise<void>((resolve) => {
+        asleep = resolve;
+      });
+    const write = async (title: string) => {
       await writeOp(worker, { op: 'issue.create', title });
-      await syncNow(worker, { sleep: async () => {}, spawn: () => {} });
       fw.flush();
     };
-    return { s, fw, push, whenStarted, nw: () => nw as NeighborWatch };
+    return { f, s, fw, write, nextSleep, sleeping: () => asleep() };
   }
 
-  test('two moves within the debounce window give one tick', async () => {
-    const { s, fw, push, whenStarted, nw } = await setup();
+  test('two commits of a session within the debounce window give one tick', async () => {
+    const { s, fw, write, nextSleep, sleeping } = await setup();
     const ac = new AbortController();
-    const done = runLoop(s.engine, { signal: ac.signal, watch: fw.watch });
-    await whenStarted;
-    await vi.advanceTimersByTimeAsync(0);
-    await nw().idle();
+    let slept = nextSleep();
+    const done = runLoop(s.engine, { signal: ac.signal, watch: fw.watch, sleeping });
+    await slept;
     expect(s.ticks).toBe(1);
 
-    await push('eins');
-    await vi.advanceTimersByTimeAsync(NEIGHBOR_DEBOUNCE_MS - 1);
-    await push('zwei');
-    await vi.advanceTimersByTimeAsync(NEIGHBOR_DEBOUNCE_MS - 1);
+    await write('eins');
+    await vi.advanceTimersByTimeAsync(SESSION_DEBOUNCE_MS - 1);
+    await write('zwei');
+    await vi.advanceTimersByTimeAsync(SESSION_DEBOUNCE_MS - 1);
     expect(s.ticks).toBe(1);
+    slept = nextSleep();
     await vi.advanceTimersByTimeAsync(1);
-    await nw().idle();
-    await settle();
-    expect(s.ticks).toBe(2);
-    await vi.advanceTimersByTimeAsync(NEIGHBOR_DEBOUNCE_MS * 4);
-    await nw().idle();
+    await slept;
     expect(s.ticks).toBe(2);
 
     ac.abort();
@@ -320,36 +307,46 @@ describe('neighbor watch', () => {
     expect(fw.watches.every((w) => w.closed)).toBe(true);
   });
 
+  test('a commit of backstube itself does not wake the loop', async () => {
+    const ctx: { f?: Awaited<ReturnType<typeof loopFixture>>; flush?: () => number } = {};
+    const { f, s, fw, write, nextSleep, sleeping } = await setup(async (n) => {
+      if (n === 1) {
+        await writeOp(await (ctx.f as typeof f).as('backstube'), {
+          op: 'issue.create',
+          title: 'eigen',
+        });
+        ctx.flush?.();
+      }
+      return idle(n);
+    });
+    ctx.f = f;
+    ctx.flush = () => fw.flush();
+    const ac = new AbortController();
+    let slept = nextSleep();
+    const done = runLoop(s.engine, { signal: ac.signal, watch: fw.watch, sleeping });
+    await slept;
+    await vi.advanceTimersByTimeAsync(SESSION_DEBOUNCE_MS * 4);
+    expect(s.ticks).toBe(1);
+
+    slept = nextSleep();
+    await write('fremd');
+    await vi.advanceTimersByTimeAsync(SESSION_DEBOUNCE_MS);
+    await slept;
+    expect(s.ticks).toBe(2);
+
+    ac.abort();
+    await done;
+  });
+
   test('the watches are closed when the tick fails', async () => {
-    const { s, fw } = await setup();
     const boom = new Error('boom');
-    const failing = stubEngine(() => {
+    const { s, fw } = await setup(async () => {
       throw boom;
     });
-    (failing.engine as { deps: unknown }).deps = s.engine.deps;
     await expect(
-      runLoop(failing.engine, { signal: new AbortController().signal, watch: fw.watch }),
+      runLoop(s.engine, { signal: new AbortController().signal, watch: fw.watch }),
     ).rejects.toBe(boom);
     expect(fw.watches.length).toBeGreaterThan(0);
     expect(fw.watches.every((w) => w.closed)).toBe(true);
-  });
-
-  test('the engine is stopped even when closing the neighbor watch fails', async () => {
-    const { s, fw, whenStarted } = await setup();
-    const real = NeighborWatch.prototype.close;
-    vi.spyOn(NeighborWatch.prototype, 'close').mockImplementation(async function (
-      this: NeighborWatch,
-    ) {
-      await real.call(this);
-      throw new Error('close failed');
-    });
-    const ac = new AbortController();
-    const done = runLoop(s.engine, { signal: ac.signal, watch: fw.watch });
-    const rejected = expect(done).rejects.toThrow('close failed');
-    await whenStarted;
-    await vi.advanceTimersByTimeAsync(0);
-    ac.abort();
-    await rejected;
-    expect(s.stops).toBe(1);
   });
 });

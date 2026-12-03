@@ -20,6 +20,7 @@ import {
   isAncestor,
   listCommits,
   objectInfo,
+  prefetchTreeChanges,
   type RawChange,
   readBlobs,
   removedHandles,
@@ -39,6 +40,7 @@ import { loadSnapshot, readableComments, type StoredEntity } from '../store/snap
 import { requireRoot } from './read.ts';
 import { m } from './verify.messages.ts';
 import {
+  builtSignature,
   loadStates,
   parseJsoncAs,
   REGULAR_FILE,
@@ -172,6 +174,29 @@ export async function treeChangesWithContent(
   const text = (blobs: Map<string, Buffer | null>, path: string) =>
     blobs.get(path)?.toString('utf8') ?? null;
   return raw.map((c) => ({ ...c, before: text(was, c.path), after: text(now, c.path) }));
+}
+
+/** So viele Commits holt `prefetchChanges` auf einmal; begrenzt Ausgabe und Cache je Aufruf. */
+const PREFETCH_COMMITS = 200;
+
+/**
+ * Was `changesOf` für `commits` liest — Diffs und Inhalte davor/danach —, vorab mit je einem
+ * Aufruf statt je Commit. Was der Cache dann doch nicht hält, liest `changesOf` selbst nach.
+ */
+async function prefetchChanges(wc: string, commits: readonly CommitInfo[]): Promise<void> {
+  const pairs = commits
+    .filter((c) => c.parents.length === 1)
+    .map((c) => ({ parent: c.parents[0] as string, sha: c.sha }));
+  await prefetchTreeChanges(wc, pairs);
+  const specs: string[] = [];
+  for (const { parent, sha } of pairs) {
+    for (const c of await treeChanges(wc, parent, sha)) {
+      if (!policyRelevant(c.path)) continue;
+      if (REGULAR_FILE.test(c.oldMode)) specs.push(`${parent}:${c.path}`);
+      if (REGULAR_FILE.test(c.newMode)) specs.push(`${sha}:${c.path}`);
+    }
+  }
+  await readBlobs(wc, specs);
 }
 
 async function changesOf(wc: string, parent: string, sha: string): Promise<TreeChange[]> {
@@ -377,9 +402,10 @@ type Walk = {
  * dahin ungültigen Commits deckt, taut ihn wieder auf. Solange er eingefroren ist, gilt zusätzlich
  * `taintReasons`. Maßgeblich ist die Quarantäne des letzten gültigen Commits im Bereich, der sie
  * ändert, sonst keine. Die Datei bei `since` kann keinen Commit danach nennen: Er stammt von
- * `since` ab, sein Hash hinge an ihrem Inhalt.
+ * `since` ab, sein Hash hinge an ihrem Inhalt. Mit `built` hat dieser Prozess alle Commits des
+ * Bereichs eben selbst signiert; ihre Signaturen beurteilt dann `builtSignature` statt git.
  */
-async function walk(wc: string, opts: VerifyOptions, descent = true): Promise<Walk> {
+async function walk(wc: string, opts: VerifyOptions, descent = true, built = false): Promise<Walk> {
   const { anchor, to, since } = await resolveRange(wc, opts, descent);
   const commits = await listCommits(wc, { from: since, to });
   const parents = commits.flatMap((c) => c.parents.slice(0, 1));
@@ -388,16 +414,18 @@ async function walk(wc: string, opts: VerifyOptions, descent = true): Promise<Wa
   const ownBasis = (c: CommitInfo) => (c.sha === anchor ? c.sha : (c.parents[0] as string));
   const own = (c: CommitInfo) => stateOf(ownBasis(c));
   const sigs = signatureCache(wc);
-  await sigs.prefetch(commits.map((commit) => ({ commit, state: own(commit) })));
+  if (!built) await sigs.prefetch(commits.map((commit) => ({ commit, state: own(commit) })));
 
   let governing: Walk['governing'] = { sha: undefined, entries: [] };
   let frozenAt: string | undefined;
   let open: string[] = [];
   const checked: Checked[] = [];
-  for (const commit of commits) {
+  for (const [i, commit] of commits.entries()) {
+    if (i % PREFETCH_COMMITS === 0)
+      await prefetchChanges(wc, commits.slice(i, i + PREFETCH_COMMITS));
     const basis = frozenAt ?? ownBasis(commit);
     const before = stateOf(basis);
-    const sig = await sigs.of(commit, before);
+    const sig = built ? builtSignature(commit.gpgsig, before) : await sigs.of(commit, before);
     const states = { before, after: stateOf(commit.sha), basis };
     const c = await checkCommit(wc, commit, anchor, states, sig);
     if (frozenAt !== undefined && commit.parents.length === 1) {
@@ -465,12 +493,14 @@ export async function nextCommitBasis(wc: string): Promise<{
  * Liegt HEAD nach einem lokalen Reset unter `verified`, wird trotzdem geschrieben; nur ein
  * fehlender Anker bleibt ein Fehler.
  *
- * Ist `clean` ein Vorfahre von HEAD, beginnt der Gang dort, sonst beim Anker. `clean` schreiben nur
- * `initBacklog` (der Init-Commit) und `verifyRange` beim Aufzeichnen ohne ungültigen Commit, nach
- * einem Gang vom Anker oder von `clean` aus. Ohne ungedeckten ungültigen Commit hat die
- * maßgebliche Quarantäne alle offenen gedeckt und den Stand aufgetaut — eingefroren ist er bei
- * `clean` also nie, und ein Gang ab dort findet dieselben offenen Commits wie der volle. `verified`
- * taugt dafür nicht: Ein Clone belegt es ungeprüft mit seiner Abstammungsbasis vor, und im Modus
+ * Der Gang beginnt beim jüngeren von `clean` und `written`, der ein Vorfahre von HEAD ist, sonst
+ * beim Anker (`fromClean`). `clean` schreiben nur `initBacklog` (der Init-Commit), `verifyRange`
+ * beim Aufzeichnen und die Eingangsprüfung des Sync ohne ungültigen Commit, nach einem Gang vom
+ * Anker, von `clean` oder (nur der Sync) von `written` aus. Ohne ungedeckten ungültigen Commit hat
+ * die maßgebliche Quarantäne alle offenen gedeckt und den Stand aufgetaut — eingefroren ist er bei
+ * `clean` also nie, und ein Gang ab dort findet dieselben offenen Commits wie der volle. Dasselbe
+ * gilt für `written` (`recordWritten`). `verified` taugt
+ * dafür nicht: Ein Clone belegt es ungeprüft mit seiner Abstammungsbasis vor, und im Modus
  * `warn`/`off` bleibt diese stehen, auch wenn der Stand dort eingefroren ist.
  */
 export async function writeCommitBasis(
@@ -481,20 +511,69 @@ export async function writeCommitBasis(
   return { state: w.next, ...frozenOf(w) };
 }
 
-/** Bereich bis `to`, ab `clean`, wenn das ein Vorfahre von `to` ist, sonst ab dem Anker. */
-async function fromClean(wc: string, to: string): Promise<VerifyOptions> {
-  const clean = await readLocalState(wc, 'clean');
-  const since =
-    clean !== undefined && (await isAncestor(wc, clean, to).catch(() => false)) ? clean : undefined;
+/**
+ * Bereich bis `to` ab dem jüngeren von `clean` und `written`, der ein Vorfahre von `to` ist, sonst
+ * ab dem Anker. Beide sind nie eingefroren, ebenso jeder Commit der Kette von `written`
+ * (`readWritten`): Liegt `to` selbst auf ihr, ist der Bereich leer. `written` liegt meist auf
+ * ungepushten oder eben gepushten eigenen Commits, `clean` auf dem zuletzt geprüften Remote-Stand.
+ * Unter den Commits danach findet ein Gang ab dort dieselben ungültigen wie einer ab dem Anker.
+ */
+export async function fromClean(wc: string, to: string): Promise<VerifyOptions> {
+  const has = (a: string, b: string) => isAncestor(wc, a, b).catch(() => false);
+  const written = await readWritten(wc);
+  if (written !== undefined && (await has(written.from, to)) && (await has(to, written.head))) {
+    return { since: to, to };
+  }
+  let since: string | undefined;
+  for (const sha of [await readLocalState(wc, 'clean'), written?.head]) {
+    if (sha === undefined || !(await has(sha, to))) continue;
+    if (since === undefined || (await has(since, sha))) since = sha;
+  }
   return since === undefined ? { to } : { since, to };
+}
+
+/**
+ * Nach einem Write: `base` ist der Commit, auf den er geschrieben hat, und dort ist der Stand nicht
+ * eingefroren (`writeCommitBasis` fand keinen offenen ungültigen Commit); `head` ist sein letzter
+ * Commit. Nimmt `verify` alle Commits nach `base` bis `head` an, ist der Stand auch bei `head`
+ * nicht eingefroren, und `head` wird `written`, wo der nächste Write seinen Gang beginnt. Geprüft
+ * wird mit demselben Gang wie bei `verify`, nur die Signaturen dieser Commits ohne git: backe hat
+ * sie eben selbst erzeugt (`builtSignature`). Aufrufer halten den Write-Lock.
+ *
+ * Neben `head` steht `from`, wo die Kette der Writes begann: Schrieb der vorige aufgezeichnete
+ * Write genau `base`, setzt dieser seine Kette fort, sonst beginnt sie bei `base`. Alle Commits
+ * nach `from` bis `head` hat so ein Write gebaut und `verify` ohne Grund angenommen (`readWritten`).
+ */
+export async function recordWritten(
+  wc: string,
+  range: { base: string; head: string },
+): Promise<void> {
+  const { checked } = await walk(wc, { since: range.base, to: range.head }, false, true);
+  if (checked.every((c) => c.reasons.length === 0)) {
+    const prev = await readWritten(wc);
+    const from = prev?.head === range.base ? prev.from : range.base;
+    await writeLocalState(wc, 'written', `${range.head} ${from}`);
+  }
+}
+
+/**
+ * `written` als letzter Commit der Kette (`head`) und ihr Beginn (`from`): Jeder Commit nach `from`
+ * bis `head` ist ein Write-Commit, den `verify` ohne Grund annimmt, die Signatur eingeschlossen.
+ * Ein Eintrag ohne `from` belegt keinen Commit.
+ */
+export async function readWritten(wc: string): Promise<{ head: string; from: string } | undefined> {
+  const value = await readLocalState(wc, 'written');
+  if (value === undefined) return undefined;
+  const [head = '', from = head] = value.split(' ');
+  return { head, from };
 }
 
 /**
  * Die Gründe, aus denen `verify` die Commits `base..head` ablehnen würde — Commits, die Replay oder
  * `commit --resign` eben erst gebaut haben und die noch nicht auf HEAD stehen. Der Gang beginnt
- * wie beim Schreibpfad bei `clean` (sonst beim Anker), damit ein eingefrorener Stand, der vor
- * `base` begann, mitzählt: Signier-Key und Policy gegen ihn, dazu verseuchte Pfade. Abstammung
- * prüft der Aufrufer; aufgezeichnet wird nichts.
+ * wie beim Schreibpfad bei `clean` oder `written` (`fromClean`, sonst beim Anker), damit ein
+ * eingefrorener Stand, der vor `base` begann, mitzählt: Signier-Key und Policy gegen ihn, dazu
+ * verseuchte Pfade. Abstammung prüft der Aufrufer; aufgezeichnet wird nichts.
  */
 export async function builtCommitReasons(
   wc: string,

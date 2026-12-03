@@ -1,9 +1,9 @@
 /**
  * Die Engine gegen echtes `backe` mit Fake-Runtime (`backstube.md §2.9`): Sprint-Auftrag, Claim,
  * Session, Abschluss, Absturz, Eskalation, Neustart und Verlust der `state.db`, Tick für Tick und
- * ohne Zeit. Der Fake-Worker liest sein Issue nach einem Sync seiner Arbeitskopie (wie `backe mcp`
- * vor einem Read) und schreibt den Abschluss-Batch aus `backstube.md §2.8` Punkt 4 als sein Slot;
- * gepusht wird der erst vom Sync des Slots, den die Backstube anstößt.
+ * ohne Zeit. Der Fake-Worker liest sein Issue nach einem Sync (wie `backe mcp` vor einem Read) und
+ * schreibt den Abschluss-Batch aus `backstube.md §2.8` Punkt 4 als sein Slot in die Arbeitskopie,
+ * die alle Rollen des Hosts teilen; der nächste Tick sieht ihn ohne eigenen Sync.
  */
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -28,8 +28,10 @@ import { editIssue, moveIssue } from '../../src/services/issues.ts';
 import { openSnapshot } from '../../src/services/read.ts';
 import { createSprint } from '../../src/services/sprints.ts';
 import { syncNow } from '../../src/services/sync.ts';
+import { verifyRange } from '../../src/services/verify.ts';
 import { cli } from '../e2e/cli.ts';
 import { tempDir } from '../helpers/backlog.ts';
+import { logTrailers } from '../helpers/git.ts';
 import { addCodeRepo, type LoopFixture, loopFixture } from '../helpers/loop.ts';
 import type { FakeStep } from '../helpers/loop-runtime.ts';
 
@@ -62,13 +64,26 @@ afterEach(async () => {
   expect(f.runtime.errors).toEqual([]);
 });
 
+/**
+ * Zählt ab jetzt die git- und ssh-keygen-Prozesse des Tests samt seiner CLI-Aufrufe
+ * (`BACKE_TRACE_SPAWN`, backe.md §2.26); der Rückgabewert liefert die Zahl bis dahin.
+ */
+async function traceSpawns(): Promise<() => Promise<number>> {
+  const file = join(await tempDir(), 'spawns.tsv');
+  process.env.BACKE_TRACE_SPAWN = file;
+  onTestFinished(() => {
+    delete process.env.BACKE_TRACE_SPAWN;
+  });
+  return async () => (await readFile(file, 'utf8')).split('\n').filter((l) => l !== '').length;
+}
+
 // --- Fake-Worker ------------------------------------------------------------------------------
 
 /**
  * Abschluss einer Phase als ein Batch (`backstube.md §2.8` Punkt 4): Ergebnis-Kommentar,
  * `backstube.status: done` und, weil `task` nur die Phase `run` mit `state_after: done` hat, der
  * State-Move nach `done`; eine nächste Phase gibt es nicht. Die Vorbedingungen stammen aus der
- * frisch gesyncten Arbeitskopie des Slots.
+ * frisch gesyncten Arbeitskopie.
  */
 async function complete(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> {
   await syncNow(ctx, noSpawn);
@@ -219,6 +234,11 @@ async function commitsBy(actor: string, id: string, since: string): Promise<stri
     .filter((raw) => parseCommitMessage(raw).trailers.get(TRAILER_ACTOR)?.[0] === actor);
 }
 
+async function revParseHead(): Promise<string> {
+  const { stdout } = await git(['rev-parse', 'HEAD'], { cwd: f.b.root });
+  return stdout.trim();
+}
+
 async function remoteHead(): Promise<string> {
   const { stdout } = await git(['rev-parse', 'main'], { cwd: f.b.remote as string });
   return stdout.trim();
@@ -231,6 +251,11 @@ describe('a task issue in a sprint order', () => {
     await fixture(steps('finish'));
     const [id] = (await sprintOrder()) as [string];
     const engine = await start();
+    // Alle Rollen schreiben in die eine Arbeitskopie des Hosts, jede mit eigener Identität.
+    for (const role of ['backstube', 'bs-w1', 'bs-review', 'bs-ask']) {
+      const ctx = await f.as(role);
+      expect([ctx.backlog.workingCopy, ctx.user.value]).toEqual([f.b.root, role]);
+    }
 
     const t1 = await tick(engine);
     expect(labels(t1)).toEqual(['3.2 claim']);
@@ -243,7 +268,10 @@ describe('a task issue in a sprint order', () => {
     );
 
     const rest = await runThrough(engine, id);
-    expect(rest.map(label)).toEqual(['2.3 sync_slot', '2.2 close_run', '3.2 claim']);
+    expect(rest.map(label)).toEqual(['2.2 close_run', '3.2 claim']);
+    const actors = (await logTrailers(f.b.root)).map((c) => c.actor);
+    expect(new Set(actors)).toEqual(new Set(['spw', 'backstube', 'bs-w1']));
+    expect((await verifyRange(f.b.root)).invalid).toEqual([]);
     const issue = await seen('backstube', id);
     expect(issue).toMatchObject({ state: 'done', assignee: 'bs-w1' });
     expect(backstubeView(issue)).toMatchObject({ status: 'done', attempts: 0 });
@@ -331,12 +359,7 @@ describe('crashes and escalation', () => {
     expect(await view(id)).toMatchObject({ status: 'failed', attempts: 1 });
 
     const rest = await runThrough(engine, id);
-    expect(rest.map(label)).toEqual([
-      '3.1 start_phase',
-      '2.3 sync_slot',
-      '2.2 close_run',
-      '3.2 claim',
-    ]);
+    expect(rest.map(label)).toEqual(['3.1 start_phase', '2.2 close_run', '3.2 claim']);
     expect(rest[0]).toMatchObject({ resetAttempts: false });
     expect(await view(id)).toMatchObject({ status: 'done', attempts: 1 });
     expect(listRuns(engine.deps.db).map((r) => r.status)).toEqual(['failed', 'done']);
@@ -405,7 +428,6 @@ describe('crashes and escalation', () => {
     expect(rest.map(label)).toEqual([
       '2.12 forget_questions',
       '3.1 start_phase',
-      '2.3 sync_slot',
       '2.2 close_run',
       '3.2 claim',
     ]);
@@ -435,7 +457,8 @@ describe('restart of the Backstube', () => {
     const t = await tick(second);
     expect(t.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: hung?.id }]);
     expect(listRuns(second.deps.db).find((r) => r.id === hung?.id)?.status).toBe('killed');
-    expect(await view(id)).toMatchObject({ status: 'running', attempts: 1 });
+    // Die neue Session schreibt ihren Abschluss in dieselbe Arbeitskopie, noch im selben Tick.
+    expect(await view(id)).toMatchObject({ status: 'done', attempts: 1 });
 
     await runThrough(second, id);
     expect(await view(id)).toMatchObject({ status: 'done', attempts: 1 });
@@ -562,11 +585,14 @@ describe('restart of the Backstube', () => {
     expect(await readFile(f.paths.stateDb)).toEqual(before);
     expect(f.runtime.spawned).toEqual([]);
   });
+});
 
-  test('a failing push of the start props spawns nothing and books nothing; then the phase runs through', async () => {
+describe('a push that keeps failing', () => {
+  test('a failing push of the Backstube stops no phase; its commits follow with the next push', async () => {
     await fixture(steps('finish'));
     const id = await heldIssue();
     const engine = await start();
+    const before = await remoteHead();
     let offline = true;
     engine.deps.sync = {
       ...noSpawn,
@@ -577,87 +603,20 @@ describe('restart of the Backstube', () => {
       },
     };
 
-    const t1 = await tick(engine);
-    expect(labels(t1)).toEqual(['3.1 start_phase']);
-    expect(f.runtime.spawned).toEqual([]);
-    const failed = journal(engine).filter((e) => e.action === 'start_phase');
-    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
-    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
-      error: { message: 'offline' },
-    });
-    expect(await view(id)).toMatchObject({ attempts: 0 });
-
-    offline = false;
-    const t2 = await tick(engine);
-    expect(t2.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id }]);
     await runThrough(engine, id);
+    expect(f.runtime.spawned).toHaveLength(1);
     expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
     expect(journal(engine).map((e) => e.action)).not.toContain('book_crash');
-    expect(f.runtime.spawned).toHaveLength(1);
-  });
-});
 
-describe('a push that keeps failing', () => {
-  test('never-spawned starts book attempts after limits.attempts in a row and end in an escalation', async () => {
-    await fixture(steps('finish'));
-    const id = await heldIssue();
-    const engine = await start();
-    engine.deps.sync = {
-      ...noSpawn,
-      hooks: {
-        beforePush: async () => {
-          throw new BackeError('unexpected', 'offline');
-        },
-      },
-    };
-
-    const all: string[] = [];
-    for (let i = 0; i < 6; i++) all.push(...labels(await tick(engine)));
-
-    expect(all).toEqual([
-      '3.1 start_phase',
-      '2.8 restart',
-      '2.8 book_crash',
-      '3.1 start_phase',
-      '2.8 restart',
-      '2.8 book_crash',
-      '2.4 escalate',
-    ]);
-    expect(f.runtime.spawned).toEqual([]);
-    const issue = await seen('backstube', id);
-    expect(issue).toMatchObject({ state: 'blocked', assignee: 'bs-w1' });
-    expect(backstubeView(issue)).toMatchObject({ status: 'failed', attempts: 2 });
-    expect(
-      journal(engine)
-        .filter((e) => e.action === 'escalate')
-        .map((e) => e.status),
-    ).toEqual(['started', 'succeeded']);
+    offline = false;
+    await tick(engine);
+    expect(await commitsBy('bs-w1', id, before)).toHaveLength(1);
+    expect(await commitsBy('backstube', id, before)).not.toEqual([]);
+    expect(await remoteHead()).toBe(await revParseHead());
   });
 });
 
 describe('the backlog wins', () => {
-  test('a completion only in the working copy of bs-w1 is synced, not booked as a crash', async () => {
-    await fixture(steps('finish'));
-    const [id] = (await sprintOrder()) as [string];
-    const engine = await start();
-    await tick(engine);
-
-    expect(backstubeView(await seen('bs-w1', id)).status).toBe('done');
-    expect(await view(id)).toMatchObject({ status: 'running' });
-    expect(await f.runtime.list()).toEqual([]);
-
-    const t2 = await tick(engine);
-    expect(t2.actions).toMatchObject([
-      { rule: '2.3', kind: 'sync_slot', issue: id, slot: 'bs-w1' },
-    ]);
-    expect(t2.again).toBe(true);
-    const t3 = await tick(engine);
-    expect(t3.actions[0]).toMatchObject({ rule: '2.2', kind: 'close_run', runStatus: 'done' });
-    expect(t3.actions[0]).not.toHaveProperty('attempts');
-    expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
-    expect(journal(engine).map((e) => e.action)).not.toContain('book_crash');
-  });
-
   test('on_hold by the human ends the session, the Backstube writes nothing after it; resumed, the phase restarts', async () => {
     await fixture(steps('hang'));
     const [id] = (await sprintOrder()) as [string];
@@ -693,7 +652,7 @@ describe('the backlog wins', () => {
     await byHuman((human) => moveIssue(human, id, { to: 'in_progress' }));
     const back = await tick(engine);
     expect(back.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: run?.id }]);
-    expect(await view(id)).toMatchObject({ status: 'running', attempts: 0 });
+    expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
     await runThrough(engine, id);
     expect(f.runtime.spawned.map((s) => s.phase)).toEqual(['run', 'run']);
     expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
@@ -729,7 +688,7 @@ describe('the human changes the issue by hand', () => {
     await byHuman((human) => editIssue(human, id, { assignee: 'bs-w1' }));
     const back = await tick(engine);
     expect(back.actions).toMatchObject([{ rule: '2.8', kind: 'restart', issue: id, run: run?.id }]);
-    expect(await view(id)).toMatchObject({ status: 'running', attempts: 0 });
+    expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
     await runThrough(engine, id);
     expect(f.runtime.spawned).toHaveLength(2);
     expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
@@ -1024,7 +983,8 @@ describe('questions through the backlog', () => {
     for (let i = 0; i < 10 && (await seen('backstube', a)).state !== 'blocked'; i++) {
       await round(first);
     }
-    await round(first);
+    // Erst `close_run`, im Tick danach die Meldung.
+    for (let i = 0; i < 3 && notices(first).length === 0; i++) await round(first);
     expect(notices(first)).toHaveLength(1);
     await stop(first);
 
@@ -1399,6 +1359,7 @@ describe('workflow superpowers', () => {
   });
 
   test('a proposal issue closes through a close session and a docs job', async () => {
+    const spawns = await traceSpawns();
     planMode = 'set';
     const id = await superFixture([`backstube.proposal=${PROPOSAL}`], {
       files: { [PROPOSAL]: proposalText('spezifiziert') },
@@ -1433,6 +1394,8 @@ describe('workflow superpowers', () => {
     expect(closed).not.toHaveProperty(['backstube.status']);
     await expectCloseComment(id, parts);
     expect(journal(engine).map((e) => e.action)).not.toContain('close_issue');
+    // Prozessbudget nach backe.md §2.26; es darf nur fallen.
+    expect(await spawns()).toBeLessThanOrEqual(537);
   });
 
   test('a draft proposal holds the issue on its first start', async () => {

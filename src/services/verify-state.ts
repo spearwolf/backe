@@ -6,7 +6,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { z } from 'zod';
 import { BackeError } from '../core/errors.ts';
-import { sshFingerprint } from '../core/fingerprint.ts';
+import { signatureFingerprint, sshFingerprint } from '../core/fingerprint.ts';
 import {
   type BacklogConfig,
   BacklogConfigSchema,
@@ -15,9 +15,11 @@ import {
 } from '../core/schemas.ts';
 import {
   type CommitInfo,
+  cached,
   listTree,
   objectInfo,
   readBlobs,
+  remember,
   type Signature,
   signatures,
 } from '../git/history.ts';
@@ -50,14 +52,17 @@ export function parseJsoncAs<T>(schema: z.ZodType<T>, text: string, file: string
   }
 }
 
-async function readUsers(wc: string, tree: string): Promise<Map<string, User>> {
-  const files = (await listTree(wc, tree)).filter(
+/** Die regulären User-Dateien eines Users-Baums. */
+async function userFiles(wc: string, tree: string) {
+  return (await listTree(wc, tree)).filter(
     (e) => REGULAR_FILE.test(e.mode) && classifyPath(`users/${e.name}`).kind === 'user',
   );
-  const blobs = await readBlobs(
-    wc,
-    files.map((e) => e.oid),
-  );
+}
+
+function parseUsers(
+  files: readonly { name: string; oid: string }[],
+  blobs: Map<string, Buffer | null>,
+): Map<string, User> {
   const users = new Map<string, User>();
   for (const { name, oid } of files) {
     const path = `users/${name}`;
@@ -72,32 +77,45 @@ async function readUsers(wc: string, tree: string): Promise<Map<string, User>> {
   return users;
 }
 
-/** Stände je Commit; Users-Bäume und Config-Blobs werden je Objekt-ID nur einmal gelesen. */
+/**
+ * Stände je Commit; Users-Bäume und Config-Blobs werden je Objekt-ID nur einmal gelesen, alle
+ * User-Dateien und Configs zusammen mit einem `cat-file`.
+ */
 export async function loadStates(wc: string, shas: readonly string[]): Promise<Map<string, State>> {
   const info = await objectInfo(
     wc,
     shas.flatMap((s) => [`${s}:users`, `${s}:${BACKLOG_CONFIG}`]),
   );
+  const usersTreeOf = (sha: string) => {
+    const users = info.get(`${sha}:users`);
+    return users?.type === 'tree' ? users.oid : 'none';
+  };
+  const configBlobOf = (sha: string) => {
+    const config = info.get(`${sha}:${BACKLOG_CONFIG}`);
+    return config?.type === 'blob' ? config.oid : 'none';
+  };
+  const trees = [...new Set(shas.map(usersTreeOf))].filter((t) => t !== 'none');
+  const configBlobs = [...new Set(shas.map(configBlobOf))].filter((b) => b !== 'none');
+  const files = new Map<string, Awaited<ReturnType<typeof userFiles>>>();
+  for (const tree of trees) files.set(tree, await userFiles(wc, tree));
+  const blobs = await readBlobs(wc, [
+    ...[...files.values()].flatMap((list) => list.map((e) => e.oid)),
+    ...configBlobs,
+  ]);
   const usersByTree = new Map<string, Map<string, User>>([['none', new Map()]]);
+  for (const [tree, list] of files) usersByTree.set(tree, parseUsers(list, blobs));
   const configs = new Map<string, BacklogConfig | string>([['none', m.configMissing]]);
+  for (const blob of configBlobs) {
+    const text = (blobs.get(blob) as Buffer).toString('utf8');
+    configs.set(blob, parseJsoncAs(BacklogConfigSchema, text, BACKLOG_CONFIG));
+  }
   const states = new Map<string, State>();
   for (const sha of shas) {
-    const users = info.get(`${sha}:users`);
-    const usersTree = users?.type === 'tree' ? users.oid : 'none';
-    if (!usersByTree.has(usersTree)) usersByTree.set(usersTree, await readUsers(wc, usersTree));
-    const config = info.get(`${sha}:${BACKLOG_CONFIG}`);
-    const configBlob = config?.type === 'blob' ? config.oid : 'none';
-    if (!configs.has(configBlob)) {
-      const text = (await readBlobs(wc, [configBlob])).get(configBlob) as Buffer;
-      configs.set(
-        configBlob,
-        parseJsoncAs(BacklogConfigSchema, text.toString('utf8'), BACKLOG_CONFIG),
-      );
-    }
+    const usersTree = usersTreeOf(sha);
     states.set(sha, {
       usersTree,
       users: usersByTree.get(usersTree) as Map<string, User>,
-      config: configs.get(configBlob) as BacklogConfig | string,
+      config: configs.get(configBlobOf(sha)) as BacklogConfig | string,
     });
   }
   return states;
@@ -148,19 +166,25 @@ function isSshSignature(gpgsig: string | undefined): boolean {
 const checkable = (commit: CommitInfo) =>
   commit.parents.length <= 1 && isSshSignature(commit.gpgsig);
 
+const sigKey = (state: State, sha: string) => `signature\0${state.usersTree}\0${sha}`;
+
 /**
  * Signaturstatus je Commit und Users-Stand. `prefetch` prüft viele Commits mit gleichem Users-Baum
  * in einem git-Aufruf; `of` holt nur nach, was noch fehlt (etwa gegen einen eingefrorenen Stand).
+ * Der Status folgt allein aus Commit und Users-Baum, aus dem `allowed_signers` entsteht; darum
+ * gilt er prozessweit wie der Objekt-Cache. Nur `E` (Prüfung nicht möglich, etwa ohne
+ * `ssh-keygen`) kann beim nächsten Mal anders ausgehen und wird nicht gemerkt.
  */
 export function signatureCache(wc: string) {
-  const byTree = new Map<string, Map<string, Signature>>();
+  const fresh = new Map<string, Signature>();
+  const known = (state: State, sha: string) =>
+    fresh.get(sigKey(state, sha)) ?? cached<Signature>(sigKey(state, sha));
   async function check(state: State, shas: readonly string[]): Promise<void> {
-    const known = byTree.get(state.usersTree) ?? new Map<string, Signature>();
-    byTree.set(state.usersTree, known);
-    const missing = shas.filter((sha) => !known.has(sha));
+    const missing = shas.filter((sha) => known(state, sha) === undefined);
     if (missing.length === 0) return;
     for (const [sha, sig] of await signatures(wc, missing, await allowedSigners(wc, state))) {
-      known.set(sha, sig);
+      fresh.set(sigKey(state, sha), sig);
+      if (sig.status !== 'E') remember(sigKey(state, sha), sig);
     }
   }
   return {
@@ -177,9 +201,26 @@ export function signatureCache(wc: string) {
     async of(commit: CommitInfo, state: State): Promise<Signature | undefined> {
       if (!checkable(commit)) return undefined;
       await check(state, [commit.sha]);
-      return byTree.get(state.usersTree)?.get(commit.sha);
+      return known(state, commit.sha);
     },
   };
+}
+
+/**
+ * Was git zu einem Commit meldete, den backe eben selbst signiert hat, ohne git zu fragen: Gültig
+ * ist die Signatur, `ssh-keygen -Y sign` hat sie gerade über genau diesen Commit erzeugt, und ihr
+ * Key steht in ihr. Als Prinzipal nennt git den User, unter dem `allowed_signers` des Stands den
+ * Key führt — eindeutig nur, wenn er aktiver Key genau eines Users ist. Sonst `undefined`, als
+ * fehlte die Signatur.
+ */
+export function builtSignature(gpgsig: string | undefined, state: State): Signature | undefined {
+  const fingerprint = gpgsig === undefined ? undefined : signatureFingerprint(gpgsig);
+  if (fingerprint === undefined) return undefined;
+  const holders = [...state.users].filter(([, u]) => activeFingerprints(u).has(fingerprint));
+  const [only] = holders;
+  return holders.length === 1 && only !== undefined
+    ? { status: 'G', fingerprint, principal: only[0] }
+    : undefined;
 }
 
 /** Fingerprints der nicht widerrufenen Keys eines Users. */

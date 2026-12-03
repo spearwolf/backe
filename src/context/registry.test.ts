@@ -6,7 +6,6 @@ import {
   listBacklogs,
   registerBacklog,
   registerBacklogTracked,
-  revertBinding,
   setIdentity,
   unregisterBacklog,
   useBacklog,
@@ -28,16 +27,11 @@ test('first registration becomes current, list is sorted', async () => {
   ]);
 });
 
-test('list exposes remote and paths', async () => {
+test('list exposes remote and the bound path', async () => {
   const h = await homes();
-  const cfg = await registerBacklog(h, {
-    name: 'acme',
-    remote: 'gh:acme/backlog',
-    handle: 'spw',
-    path: '/x',
-  });
+  const cfg = await registerBacklog(h, { name: 'acme', remote: 'gh:acme/backlog', path: '/x' });
   expect(listBacklogs(cfg)).toEqual([
-    { name: 'acme', remote: 'gh:acme/backlog', current: true, paths: { spw: '/x' } },
+    { name: 'acme', remote: 'gh:acme/backlog', current: true, path: '/x' },
   ]);
   expect(listBacklogs({})).toEqual([]);
 });
@@ -62,7 +56,6 @@ test('remote lookup rejects an unparsable url', async () => {
 test.each([
   [{ name: 'acme', remote: 'gh:acme/other' }, 'conflict'],
   [{ name: 'beta', remote: 'https://github.com/acme/backlog' }, 'conflict'],
-  [{ name: 'acme', path: '/x' }, 'usage'],
 ])('register %o fails with %s', async (entry, code) => {
   const h = await homes();
   await registerBacklog(h, { name: 'acme', remote: 'gh:acme/backlog' });
@@ -73,31 +66,43 @@ test('register adds to an existing entry and keeps current', async () => {
   const h = await homes();
   await registerBacklog(h, { name: 'acme' });
   await registerBacklog(h, { name: 'beta' });
-  const cfg = await registerBacklog(h, {
-    name: 'beta',
-    remote: 'gh:acme/beta',
-    handle: 'spw',
-    path: '~/b',
-  });
+  const cfg = await registerBacklog(h, { name: 'beta', remote: 'gh:acme/beta', path: '~/b' });
   expect(cfg.current).toBe('acme');
-  expect(cfg.backlogs?.beta).toEqual({ remote: 'gh:acme/beta', paths: { spw: '~/b' } });
+  expect(cfg.backlogs?.beta).toEqual({ remote: 'gh:acme/beta', path: '~/b' });
   const same = await registerBacklog(h, { name: 'beta', remote: 'https://github.com/acme/beta' });
   expect(same.backlogs?.beta?.remote).toBe('gh:acme/beta');
 });
 
-test('working copy: bound path or managed clone', async () => {
+test('working copy: the bound path, otherwise the managed clone of the host', async () => {
   const h = await homes();
-  const cfg = await registerBacklog(h, { name: 'acme', handle: 'spw', path: '~/code/acme' });
-  expect(workingCopyPath(cfg, h, 'acme', 'spw')).toBe(join(h.home, 'code/acme'));
-  expect(workingCopyPath(cfg, h, 'acme', 'claude-1')).toBe(
-    join(h.backeHome, 'backlogs/acme/claude-1'),
-  );
+  const cfg = await registerBacklog(h, { name: 'acme', path: '~/code/acme' });
+  expect(workingCopyPath(cfg, h, 'acme')).toBe(join(h.home, 'code/acme'));
+  expect(workingCopyPath(cfg, h, 'beta')).toBe(join(h.backeHome, 'backlogs/beta/clone'));
 });
 
 test('relative bound path resolves against backeHome', async () => {
   const h = await homes();
-  const cfg = await registerBacklog(h, { name: 'acme', handle: 'spw', path: 'wc/acme' });
-  expect(workingCopyPath(cfg, h, 'acme', 'spw')).toBe(join(h.backeHome, 'wc/acme'));
+  const cfg = await registerBacklog(h, { name: 'acme', path: 'wc/acme' });
+  expect(workingCopyPath(cfg, h, 'acme')).toBe(join(h.backeHome, 'wc/acme'));
+});
+
+test('a second, different path for the same backlog is a conflict; the same one is accepted', async () => {
+  const h = await homes();
+  await registerBacklog(h, { name: 'acme', path: '/x' });
+  expect((await registerBacklog(h, { name: 'acme', path: '/x' })).backlogs?.acme?.path).toBe('/x');
+  const err = await catchErrAsync(() => registerBacklog(h, { name: 'acme', path: '/y' }));
+  expect(err.code).toBe('conflict');
+});
+
+test('the older form paths counts while all entries name the same path', async () => {
+  const h = await homes();
+  const one = { backlogs: { acme: { paths: { spw: '/x', 'claude-1': '/x' } } } };
+  expect(workingCopyPath(one, h, 'acme')).toBe('/x');
+  expect(listBacklogs(one)[0]?.path).toBe('/x');
+  const two = { backlogs: { acme: { paths: { spw: '/x', 'claude-1': '/y' } } } };
+  expect(() => workingCopyPath(two, h, 'acme')).toThrow(
+    expect.objectContaining({ code: 'conflict' }),
+  );
 });
 
 test('use switches current', async () => {
@@ -134,45 +139,6 @@ test('use and unregister of an unknown backlog', async () => {
   expect(err.code).toBe('not_found');
   expect(err.hint).toBe('backe backlog list');
   expect((await catchErrAsync(() => unregisterBacklog(h, 'nope'))).code).toBe('not_found');
-});
-
-test('revertBinding drops the binding and the remote but keeps the entry', async () => {
-  const h = await homes();
-  await registerBacklog(h, { name: 'acme' });
-  await registerBacklog(h, {
-    name: 'acme',
-    remote: 'gh:acme/backlog',
-    handle: 'spw',
-    path: '/p/a',
-  });
-  await registerBacklog(h, { name: 'acme', handle: 'bot', path: '/p/b' });
-  const cfg = await revertBinding(h, 'acme', { handle: 'spw', remote: true });
-  expect(cfg.backlogs?.acme?.remote).toBeUndefined();
-  expect(cfg.backlogs?.acme?.paths).toEqual({ bot: '/p/b' });
-});
-
-test('revertBinding keeps the remote unless asked and ignores unknown entries', async () => {
-  const h = await homes();
-  await registerBacklog(h, { name: 'acme', remote: 'gh:acme/backlog' });
-  const cfg = await revertBinding(h, 'acme', { handle: 'spw' });
-  expect(cfg.backlogs?.acme?.remote).toBe('gh:acme/backlog');
-  await revertBinding(h, 'nope', { handle: 'spw', remote: true });
-});
-
-test('revertBinding resets a current it set', async () => {
-  const h = await homes();
-  await registerBacklog(h, { name: 'acme', handle: 'spw', path: '/p/a' });
-  const cfg = await revertBinding(h, 'acme', { handle: 'spw', current: true });
-  expect(cfg.current).toBeUndefined();
-  expect(cfg.backlogs?.acme?.paths?.spw).toBeUndefined();
-});
-
-test('revertBinding leaves a current that points elsewhere', async () => {
-  const h = await homes();
-  await registerBacklog(h, { name: 'other' });
-  await registerBacklog(h, { name: 'acme', handle: 'spw', path: '/p/a' });
-  const cfg = await revertBinding(h, 'acme', { handle: 'spw', current: true });
-  expect(cfg.current).toBe('other');
 });
 
 test('registerBacklogTracked reports the state it found under the lock', async () => {

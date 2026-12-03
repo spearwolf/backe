@@ -1,8 +1,8 @@
 /**
  * Semantisches Replay (backe.md §2.16.4): Die lokalen Commits werden zu Einheiten und auf einen
- * Remote-Stand neu angewendet — Operationen mit voller Prüfung, `manual`-Commits per
- * Dreiwege-Merge je Pfad. Jede Einheit mit Wirkung wird ein neuer, mit der eigenen Identität
- * signierter Commit, gebaut rein aus Git-Objekten: Arbeitsbaum, Index und Refs bleiben, wie sie
+ * Remote-Stand neu angewendet — Operationen mit voller Prüfung, `manual`-Commits per Dreiwege-Merge
+ * je Pfad. Jede Einheit mit Wirkung wird ein neuer Commit, signiert mit dem Key ihres Akteurs
+ * (backe.md §2.16.2), gebaut rein aus Git-Objekten: Arbeitsbaum, Index und Refs bleiben, wie sie
  * sind, und in die Konfliktablage schreibt erst der Aufrufer.
  */
 import { BackeError } from '../core/errors.ts';
@@ -43,12 +43,15 @@ import { isoNow } from './env.ts';
 import { type ManualResolver, manualChanges } from './manual-merge.ts';
 import { m } from './replay.messages.ts';
 import type { ConflictEntry, ConflictUnit } from './sync-state.ts';
-import { loadStates, signatureCache, signatureReasons } from './verify-state.ts';
+import { readWritten } from './verify.ts';
+import { builtSignature, loadStates, signatureCache, signatureReasons } from './verify-state.ts';
 import { manualMessage, opMessage, touches } from './write.ts';
 
 export type ReplayUnit = {
   sha: string;
   subject: string;
+  /** `Backe-Actor` des Ursprungs-Commits; mit seinem Key wird die Einheit neu signiert. */
+  actor: string;
   kind: 'op' | 'batch' | 'manual';
   ops: Operation[];
 };
@@ -72,12 +75,14 @@ export type ReplayResult = {
   notices: Notice[];
 };
 
+/** Signier-Key und Commit-Autor eines Akteurs. */
+export type Signing = { key: string; author: { name: string; email: string } };
+
 export type ReplayInput = {
   onto: string;
   units: readonly ReplayUnit[];
-  actor: string;
-  key: string;
-  author: { name: string; email: string };
+  /** Key und Autor je Akteur der Einheiten. */
+  signer: (actor: string) => Signing;
   env: GitEnv;
   now: () => Date;
   randomBytes?: (n: number) => Uint8Array;
@@ -96,15 +101,15 @@ function foreign(sha: string): BackeError {
   });
 }
 
-/** Die Einheit aus der Message; `undefined`, wenn Akteur oder Operation nicht lesbar passen. */
-function unitOf(commit: CommitInfo, handle: string): ReplayUnit | undefined {
+/** Die Einheit aus der Message; `undefined`, wenn Akteur oder Operation nicht lesbar sind. */
+function unitOf(commit: CommitInfo): ReplayUnit | undefined {
   const { subject, body, trailers } = parseCommitMessage(commit.message);
   const actor = trailers.get(TRAILER_ACTOR) ?? [];
   const op = trailers.get(TRAILER_OP) ?? [];
-  if (actor.length !== 1 || actor[0] !== handle || op.length !== 1) return undefined;
+  if (actor.length !== 1 || op.length !== 1) return undefined;
   try {
     const trailer = parseOpTrailer(op[0] as string);
-    const base = { sha: commit.sha, subject };
+    const base = { sha: commit.sha, subject, actor: actor[0] as string };
     switch (trailer.kind) {
       case 'op':
         return { ...base, kind: 'op', ops: [trailer.op] };
@@ -128,19 +133,21 @@ function isInitRoot(commit: CommitInfo): boolean {
   return parseCommitMessage(commit.message).trailers.get(TRAILER_OP)?.[0] === 'init';
 }
 
-/** Ein lokaler Commit und seine Einheit; ohne gültigen backe-Commit von `handle` keine. */
+/** Ein lokaler Commit und seine Einheit; ohne gültigen backe-Commit keine. */
 export type LocalCommit = { commit: CommitInfo; unit: ReplayUnit | undefined };
 
 /**
  * Die Commits `base..head`, älteste zuerst (ohne `base`: ab der Wurzel; der `init`-Commit an der
- * Wurzel zählt nie), je mit ihrer Einheit, wenn der Commit ein backe-Commit von `handle` ist:
- * gültig signiert mit einem aktiven Key von `handle` im Users-Stand seines Parents, `Backe-Actor`
- * ist `handle`, `Backe-Op` lesbar. Ein Merge-Commit ist `verify`.
+ * Wurzel zählt nie), je mit ihrer Einheit, wenn der Commit ein backe-Commit ist: genau ein
+ * `Backe-Actor`, gültig signiert mit einem aktiven Key genau dieses Users im Users-Stand seines
+ * Parents, `Backe-Op` lesbar. Die Arbeitskopie gehört dem Host, nicht einer Identität (backe.md
+ * §2.16.1): Lokale Commits verschiedener Akteure sind gleichermaßen eigene. Ein Merge-Commit ist
+ * `verify`. Die Signatur der Commits einer Kette von Writes (`readWritten`), die auf diesem
+ * Abschnitt liegen, liest `builtSignature` wie beim Aufzeichnen; nur die übrigen prüft git.
  */
 export async function localCommits(
   wc: string,
   range: { base: string | undefined; head: string },
-  handle: string,
 ): Promise<LocalCommit[]> {
   const commits = (await listCommits(wc, { from: range.base, to: range.head })).filter(
     (c) => !isInitRoot(c),
@@ -149,6 +156,12 @@ export async function localCommits(
   if (merge !== undefined) {
     throw new BackeError('verify', m.mergeCommit(short(merge.sha)));
   }
+  // Der Abschnitt ist linear: Die Kette sind die Commits nach `from` bis `head`; liegt `from`
+  // nicht auf ihm, ist es ein Vorfahre der Basis, und die Kette reicht bis zum ersten Commit.
+  const written = await readWritten(wc);
+  const end = commits.findIndex((c) => c.sha === written?.head);
+  const start = end < 0 ? -1 : commits.findIndex((c) => c.sha === written?.from);
+  const built = new Set(commits.slice(start + 1, end + 1));
   const parents = [...new Set(commits.flatMap((c) => c.parents))];
   const states = await loadStates(wc, parents);
   const stateOf = (c: CommitInfo) =>
@@ -157,36 +170,37 @@ export async function localCommits(
   await sigs.prefetch(
     commits.flatMap((commit) => {
       const state = stateOf(commit);
-      return state === undefined ? [] : [{ commit, state }];
+      return state === undefined || built.has(commit) ? [] : [{ commit, state }];
     }),
   );
   const out: LocalCommit[] = [];
   for (const commit of commits) {
     const state = stateOf(commit);
-    const unit = unitOf(commit, handle);
+    const unit = unitOf(commit);
     if (state === undefined || unit === undefined) {
       out.push({ commit, unit: undefined });
       continue;
     }
-    const sig = await sigs.of(commit, state);
+    const sig = built.has(commit)
+      ? builtSignature(commit.gpgsig, state)
+      : await sigs.of(commit, state);
     const reasons = signatureReasons(sig, commit.gpgsig, state.users);
-    const valid = reasons.length === 0 && sig?.principal === handle;
+    const valid = reasons.length === 0 && sig?.principal === unit.actor;
     out.push({ commit, unit: valid ? unit : undefined });
   }
   return out;
 }
 
 /**
- * Die Commits `base..head` als Einheiten (`localCommits`). Jeder Commit muss ein backe-Commit von
- * `handle` sein, sonst `verify` mit dem Hinweis auf `backe commit --resign`.
+ * Die Commits `base..head` als Einheiten (`localCommits`). Jeder Commit muss ein backe-Commit
+ * sein, sonst `verify` mit dem Hinweis auf `backe commit --resign`.
  */
 export async function readUnits(
   wc: string,
   range: { base: string | undefined; head: string },
-  handle: string,
 ): Promise<ReplayUnit[]> {
   const units: ReplayUnit[] = [];
-  for (const { commit, unit } of await localCommits(wc, range, handle)) {
+  for (const { commit, unit } of await localCommits(wc, range)) {
     if (unit === undefined) throw foreign(commit.sha);
     units.push(unit);
   }
@@ -343,9 +357,9 @@ export async function replayOnto(wc: string, input: ReplayInput): Promise<Replay
   let claimLost: ReplayResult['claimLost'];
   let claimSha: string | undefined;
 
-  const commit = async (changes: readonly FileChange[], message: string) => {
-    const { key, author, env } = input;
-    head = await commitChanges(wc, { parent: head, changes, message, key, author, env });
+  const commit = async (actor: string, changes: readonly FileChange[], message: string) => {
+    const { key, author } = input.signer(actor);
+    head = await commitChanges(wc, { parent: head, changes, message, key, author, env: input.env });
     replayed++;
   };
   const taint = (entry: ConflictEntry, ops: readonly Operation[]) => {
@@ -365,7 +379,7 @@ export async function replayOnto(wc: string, input: ReplayInput): Promise<Replay
       const parent = await parentOf(wc, unit.sha);
       const changes = await manualChanges(wc, { ...unit, parent }, head, input.resolveManual);
       if (changes.length === 0) continue;
-      await commit(changes, manualMessage(unit.subject, input.actor));
+      await commit(unit.actor, changes, manualMessage(unit.subject, unit.actor));
       base = await gitTreeSource(wc, head);
       pending = [];
       snapshot = await loadSnapshotFrom(base, `Commit ${short(head)}`);
@@ -390,7 +404,7 @@ export async function replayOnto(wc: string, input: ReplayInput): Promise<Replay
     });
     const { ops } = rewrite;
     const ctx: ApplyContext = {
-      actor: input.actor,
+      actor: unit.actor,
       now,
       randomBytes: random,
       comments: await commentsFor(() => overlaySource(base, pending), ops),
@@ -442,7 +456,7 @@ export async function replayOnto(wc: string, input: ReplayInput): Promise<Replay
     if (applied.changes.length === 0) continue;
     const extra = await renormalized(wc, unit, head, snapshot, applied.changes);
     const changes = [...applied.changes, ...extra];
-    await commit(changes, opMessage(unit.kind, applied.recorded, input.actor));
+    await commit(unit.actor, changes, opMessage(unit.kind, applied.recorded, unit.actor));
     if (isClaim) claimSha = head;
     pending = [...pending, ...changes];
     snapshot = applied.snapshot;

@@ -2,16 +2,28 @@ import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { isMissing, writeFileAtomic } from '../store/files.ts';
 import { git } from './exec.ts';
+import { openRepo } from './store/profile.ts';
 
 /**
  * `upstream` ist der zuletzt verifizierte Stand des Remotes; anders als `verified` zeigt er nie auf
  * einen ungepushten lokalen Commit. `clean` ist der letzte Stand, den `verify` selbst ohne
  * ungültigen Commit aufgezeichnet hat (oder der Init-Commit); anders als `verified`, das ein Clone
- * mit seiner Abstammungsbasis vorbelegt, ist der Stand dort nie eingefroren. `warned` nennt,
- * durch Leerzeichen getrennt, die ungültigen eingehenden Commits, deren Warnung der Sync im Modus
- * `warn` schon gemeldet hat — nur die, die der letzte Bericht noch als ungültig trug.
+ * mit seiner Abstammungsbasis vorbelegt, ist der Stand dort nie eingefroren. `written` ist der
+ * letzte Commit eines Writes, der auf nicht eingefrorenem Stand schrieb und dessen Commits `verify`
+ * annimmt; auch dort ist der Stand nie eingefroren. Dahinter steht, durch ein Leerzeichen getrennt,
+ * der Beginn der Kette solcher Writes (`readWritten` in `verify.ts`). `warned` nennt, durch
+ * Leerzeichen getrennt, die ungültigen eingehenden Commits, deren Warnung der Sync im Modus `warn`
+ * schon gemeldet hat — nur die, die der letzte Bericht noch als ungültig trug. `roots` hält
+ * Checkpoints der Wurzelsuche (`rootCommits` in `history.ts`) als JSON.
  */
-export type LocalStateName = 'anchor' | 'verified' | 'clean' | 'identity' | 'upstream' | 'warned';
+export type LocalStateName =
+  | 'anchor'
+  | 'verified'
+  | 'clean'
+  | 'written'
+  | 'upstream'
+  | 'warned'
+  | 'roots';
 
 /**
  * Kennung von `<wc>/.git`, an der ein Cache-Eintrag hängt: dasselbe Verzeichnis liefert immer
@@ -42,10 +54,15 @@ async function resolveStateDir(wc: string): Promise<string> {
   const id = await dotGitId(key);
   const cached = stateDirs.get(key);
   if (id !== undefined && cached?.id === id) return cached.dir;
-  const { stdout } = await git(['rev-parse', '--path-format=absolute', '--git-path', 'backe'], {
-    cwd: wc,
-  });
-  const dir = stdout.replace(/\n$/, '');
+  // `backe` gehört nicht zu den gemeinsamen Pfaden von `--git-path`, liegt also im Git-Dir des
+  // Worktrees (backe.md §2.26).
+  const profile = openRepo(key);
+  const dir =
+    profile === undefined
+      ? (
+          await git(['rev-parse', '--path-format=absolute', '--git-path', 'backe'], { cwd: wc })
+        ).stdout.replace(/\n$/, '')
+      : join(profile.gitDir, 'backe');
   if (id === undefined) stateDirs.delete(key);
   else stateDirs.set(key, { id, dir });
   return dir;

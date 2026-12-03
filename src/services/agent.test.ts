@@ -69,11 +69,9 @@ test('a failure after the agent commit landed keeps the key and registers the id
   );
 });
 
-test('the new agent writes in its own working copy after the operator pushed', async () => {
+test('the new agent writes into the working copy of the host with its own key', async () => {
   b = await testBacklog({ remote: true });
   const r = await createAgent(await b.context(), { handle: 'claude-1' });
-  await git(['push', '-q', 'origin', 'main'], { cwd: b.root });
-  const before = await revParse(b.root, 'HEAD');
   const agent = await b.context({ as: 'claude-1', backlog: 'acme' });
   const res = await executeWrite(agent, {
     kind: 'op',
@@ -84,13 +82,13 @@ test('the new agent writes in its own working copy after the operator pushed', a
     priv: r.keyPath,
     pub: `${r.keyPath}.pub`,
   };
-  const wc = agent.backlog.workingCopy as string;
-  expect(wc).not.toBe(b.root);
+  const wc = agent.backlog.workingCopy;
+  expect(wc).toBe(b.root);
   expect(await sigOf(wc, res.commit as string, { 'claude-1': agentKey })).toEqual([
     'G',
     'claude-1',
   ]);
-  expect(await revParse(b.root, 'HEAD')).toBe(before);
+  expect(await revParse(b.root, 'HEAD')).toBe(res.commit);
   expect(await statusShort(b.root)).toEqual([]);
   expect((await verifyRange(wc)).invalid).toEqual([]);
 });

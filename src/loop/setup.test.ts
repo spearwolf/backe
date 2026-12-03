@@ -1,4 +1,4 @@
-import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -13,8 +13,6 @@ import {
 import { setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { readUserConfig, updateUserConfig, userConfigPath } from '../context/user-config.ts';
-import { BackeError } from '../core/errors.ts';
-import { git } from '../git/exec.ts';
 import { setLocale } from '../i18n/locale.ts';
 import { declareProps } from '../services/props-declare.ts';
 import { addRepo } from '../services/repos.ts';
@@ -139,8 +137,6 @@ test('a fresh backlog gets roles, properties, repos, harness and notify in one c
     ['notify', 'done'],
     ...ROLES.map(() => ['identities', 'done']),
     ['props', 'done'],
-    // Ohne Remote bleibt der Push der Einrichtung aus.
-    ['push', 'skipped'],
     ['config', 'done'],
   ]);
   expect(reported).toEqual(steps);
@@ -408,7 +404,6 @@ test('a user who is not an admin gets a warning; made admin, init declares the p
 
   expect(again.steps.map((x) => [x.step, x.status])).toEqual([
     ['props', 'done'],
-    ['push', 'skipped'],
     ['config', 'skipped'],
   ]);
   expect((await loadSnapshot(b.root)).config.props).toEqual(BACKSTUBE_PROPS);
@@ -510,187 +505,6 @@ test('step details are available in English', async () => {
   } finally {
     setLocale('de');
   }
-});
-
-describe('push of the setup', () => {
-  const noSpawn = { sleep: async () => {}, spawn: () => {} };
-  /** Der Stand von `main` auf dem Remote. */
-  const remoteHead = async (remote: string) =>
-    (await git(['rev-parse', 'refs/heads/main'], { cwd: remote })).stdout.trim();
-
-  test('identities and properties reach the remote before the config, also in sync mode manual', async () => {
-    b = await testBacklog({ remote: true });
-    await updateUserConfig(b.homes.backeHome, () => [
-      { path: ['backlogs', 'acme', 'sync', 'mode'], value: 'manual' },
-    ]);
-    ctx = await b.context();
-
-    const { steps } = await runSetup({
-      ctx,
-      homes: b.homes,
-      repos: [],
-      ask: fakeAsk(),
-      sync: noSpawn,
-    });
-
-    expect(await remoteHead(b.remote as string)).toBe(await revParse(b.root, 'HEAD'));
-    expect(steps.slice(-2).map((x) => [x.step, x.status, x.detail])).toEqual([
-      ['push', 'done', m.setupPushed],
-      ['config', 'done', expect.any(String)],
-    ]);
-  });
-
-  test('with a config in place, unpushed commits are pushed although nothing is written', async () => {
-    b = await testBacklog({ remote: true });
-    await updateUserConfig(b.homes.backeHome, () => [
-      { path: ['backlogs', 'acme', 'sync', 'mode'], value: 'manual' },
-    ]);
-    ctx = await b.context();
-    await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn });
-    await executeWrite(ctx, { kind: 'op', op: { op: 'issue.create', title: 'A' } });
-    const head = await revParse(b.root, 'HEAD');
-    expect(await remoteHead(b.remote as string)).not.toBe(head);
-
-    const { steps } = await runSetup({
-      ctx,
-      homes: b.homes,
-      repos: [],
-      ask: fakeAsk(),
-      sync: noSpawn,
-    });
-
-    expect(await remoteHead(b.remote as string)).toBe(head);
-    expect(steps.map((x) => [x.step, x.status])).toEqual([
-      ['props', 'skipped'],
-      ['push', 'done'],
-      ['config', 'skipped'],
-    ]);
-  });
-
-  test('a failing push aborts the setup before the config', async () => {
-    b = await testBacklog({ remote: true });
-    ctx = await b.context();
-    await rm(b.remote as string, { recursive: true, force: true });
-
-    const err = await catchErrAsync(() =>
-      runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn }),
-    );
-
-    expect(err).toBeInstanceOf(BackeError);
-    expect(await readLoopConfig(configFile())).toBeUndefined();
-  });
-
-  test('a run aborted after the identities pushes them on the next run without new commits', async () => {
-    b = await testBacklog({ remote: true });
-    ctx = await b.context();
-    const remote = b.remote as string;
-    await rename(remote, `${remote}.away`);
-    await expect(
-      runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn }),
-    ).rejects.toBeInstanceOf(BackeError);
-    expect((await loadSnapshot(b.root)).users.has('backstube')).toBe(true);
-    expect(await readLoopConfig(configFile())).toBeUndefined();
-    await rename(`${remote}.away`, remote);
-    const head = await revParse(b.root, 'HEAD');
-
-    const { steps } = await runSetup({
-      ctx,
-      homes: b.homes,
-      repos: [],
-      ask: fakeAsk(),
-      sync: noSpawn,
-    });
-
-    expect(await revParse(b.root, 'HEAD')).toBe(head);
-    expect(await remoteHead(remote)).toBe(head);
-    expect(byStep(steps, 'identities').map((x) => x.status)).toEqual(ROLES.map(() => 'skipped'));
-    expect(steps.slice(-2).map((x) => [x.step, x.status])).toEqual([
-      ['push', 'done'],
-      ['config', 'done'],
-    ]);
-  });
-
-  test('a push whose round shelves a setup commit as a conflict aborts before the config', async () => {
-    b = await testBacklog({ remote: true });
-    ctx = await b.context();
-    const remote = b.remote as string;
-    // Ein anderer Host hat `backstube` schon angelegt und gepusht; dieser Host weiß davon nichts.
-    const before = await revParse(b.root, 'HEAD');
-    await executeWrite(ctx, {
-      kind: 'op',
-      op: {
-        op: 'user.add',
-        handle: 'backstube',
-        name: 'backstube',
-        kind: 'agent',
-        operator: 'spw',
-        keys: [(await testKey('other-host')).line],
-      },
-    });
-    await git(['push', '-q', remote, 'HEAD:refs/heads/main'], { cwd: b.root });
-    await git(['reset', '-q', '--hard', before], { cwd: b.root });
-    ctx = await b.context();
-
-    const err = await catchErrAsync(() =>
-      runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn }),
-    );
-
-    expect(err.code).toBe('sync');
-    expect(err.message).toBe(m.setupNotPushed(1));
-    expect(err.hint).toContain('backe sync status');
-    expect(await readLoopConfig(configFile())).toBeUndefined();
-  });
-
-  test('commits the remote already has are no failure: the round pushes nothing and the setup goes on', async () => {
-    b = await testBacklog({ remote: true });
-    ctx = await b.context();
-    const remote = b.remote as string;
-    await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn });
-    await rm(configFile());
-    // Per URL gepusht: Der Remote-Tracking-Ref und `upstream` bleiben zurück, gezählt wird 1.
-    await executeWrite(ctx, { kind: 'op', op: { op: 'issue.create', title: 'A' } });
-    await git(['push', '-q', remote, 'HEAD:refs/heads/main'], { cwd: b.root });
-
-    const { steps } = await runSetup({
-      ctx,
-      homes: b.homes,
-      repos: [],
-      ask: fakeAsk(),
-      sync: noSpawn,
-    });
-
-    expect(steps.slice(-2).map((x) => [x.step, x.status, x.detail])).toEqual([
-      ['push', 'skipped', m.setupOnRemote],
-      ['config', 'done', expect.any(String)],
-    ]);
-  });
-
-  test('without a remote the commits stay local and the step says so', async () => {
-    const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
-    expect(byStep(steps, 'push').map((x) => [x.status, x.detail])).toEqual([
-      ['skipped', m.setupNoRemote],
-    ]);
-  });
-
-  test('a setup that writes nothing to the backlog does not sync', async () => {
-    b = await testBacklog({ remote: true });
-    ctx = await b.context();
-    await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk(), sync: noSpawn });
-    await rm(configFile());
-    // Ohne Remote scheiterte jede Runde: Ein zweiter Lauf, der nichts schreibt, versucht keine.
-    await rm(b.remote as string, { recursive: true, force: true });
-
-    const { steps } = await runSetup({
-      ctx,
-      homes: b.homes,
-      repos: [],
-      ask: fakeAsk(),
-      sync: noSpawn,
-    });
-
-    expect(byStep(steps, 'push')).toEqual([]);
-    expect(await readLoopConfig(configFile())).toBeDefined();
-  });
 });
 
 describe('findHarness', () => {

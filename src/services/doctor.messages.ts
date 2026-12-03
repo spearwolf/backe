@@ -34,8 +34,6 @@ export const m = catalog({
     noSigningKey: (handle: string) => `no signing key is configured for '${handle}'`,
     noSigningKeyHint: 'backe user create-agent or identities in the user config',
     keyNotActive: (handle: string) => `The key is not an active key of '${handle}' in the snapshot`,
-    workingCopyOfOther: (local: string, handle: string) =>
-      `The working copy belongs to '${local}', not '${handle}'`,
     lfsOff: 'attachments.lfs is off',
     lfsRuleMissing: 'LFS rule is missing in .gitattributes',
     lfsRuleMissingHint: 'comes with the next attach add',
@@ -43,12 +41,9 @@ export const m = catalog({
     lfsFilterMissing: 'filter.lfs.process is missing in the local git config',
     lfsFilterMissingHint: 'is set up with the next write',
     bindingsSkipped: 'skipped, the user config is invalid',
-    bindingMissing: (backlog: string, handle: string, path: string) =>
-      `${backlog}/${handle}: ${path} does not exist`,
+    bindingMissing: (backlog: string, path: string) => `${backlog}: ${path} does not exist`,
     bindingMissingHint: (backlog: string) => `backe backlog remove ${backlog} or backe backlog add`,
     bindingsOk: 'all bound paths exist',
-    alternateMissing: (clone: string, target: string) => `${clone}: ${target} does not exist`,
-    alternatesOk: 'all references exist',
     noTempLeftovers: 'no temp leftovers',
     tempLeftovers: (count: number) => `${count} temp leftovers`,
     removedCount: (removed: number) => `${removed} removed`,
@@ -94,8 +89,6 @@ export const m = catalog({
     noSigningKey: (handle: string) => `für »${handle}« ist kein Signing-Key eingetragen`,
     noSigningKeyHint: 'backe user create-agent oder identities in der User-Config',
     keyNotActive: (handle: string) => `Der Key ist kein aktiver Key von »${handle}« im Snapshot`,
-    workingCopyOfOther: (local: string, handle: string) =>
-      `Die Arbeitskopie gehört »${local}«, nicht »${handle}«`,
     lfsOff: 'attachments.lfs ist aus',
     lfsRuleMissing: 'LFS-Regel fehlt in .gitattributes',
     lfsRuleMissingHint: 'kommt mit dem nächsten attach add',
@@ -103,13 +96,10 @@ export const m = catalog({
     lfsFilterMissing: 'filter.lfs.process fehlt in der lokalen Git-Config',
     lfsFilterMissingHint: 'wird beim nächsten Write eingerichtet',
     bindingsSkipped: 'übersprungen, die User-Config ist ungültig',
-    bindingMissing: (backlog: string, handle: string, path: string) =>
-      `${backlog}/${handle}: ${path} existiert nicht`,
+    bindingMissing: (backlog: string, path: string) => `${backlog}: ${path} existiert nicht`,
     bindingMissingHint: (backlog: string) =>
       `backe backlog remove ${backlog} oder backe backlog add`,
     bindingsOk: 'alle gebundenen Pfade existieren',
-    alternateMissing: (clone: string, target: string) => `${clone}: ${target} existiert nicht`,
-    alternatesOk: 'alle Referenzen existieren',
     noTempLeftovers: 'keine Temp-Reste',
     tempLeftovers: (count: number) => `${count} Temp-Reste`,
     removedCount: (removed: number) => `${removed} entfernt`,

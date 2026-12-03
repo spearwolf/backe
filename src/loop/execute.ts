@@ -19,7 +19,6 @@ import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
-import { syncNow } from '../services/sync.ts';
 import type { Action, Expect } from './actions.ts';
 import { backlogLineOf } from './backlog-line.ts';
 import {
@@ -242,9 +241,6 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
           getRun(deps.db, a.run)?.phase ?? '',
         ),
       }));
-      return undefined;
-    case 'sync_slot':
-      await syncNow(await deps.as(a.slot), deps.sync);
       return undefined;
     case 'escalate':
       return escalate(a, deps);
@@ -754,31 +750,6 @@ type Start = Target & {
   prepared?: Prepared;
 };
 
-/**
- * Pusht die Start-Props, bevor die Session startet: Sie liest ihr Issue aus der Arbeitskopie ihrer
- * Identität, und ein Abschluss gegen einen Stand ohne `backstube.status: running` scheiterte beim
- * Replay an der Vorbedingung. Scheitert der Push, startet keine Session: Der Fehler steht als
- * `failed` der Aktion im Journal, der Run bleibt ohne Handle auf `running`, und Regel 2.8 startet
- * die Phase in einem späteren Tick neu, ohne einen Fehlversuch zu buchen. Dasselbe gilt, wenn der
- * Sync den Start-Commit beim Replay in die Konfliktablage legt, statt zu werfen: Steht danach in
- * der Arbeitskopie nicht dieser Run als `backstube.session`, gilt der Start als nicht veröffentlicht.
- * Danach holt die Arbeitskopie der Identität `slot` den Stand: Gepusht heißt nicht gelesen, und
- * `backe mcp` der Session holt unter `sync.mode: manual` nie, sonst nur im Hintergrund,
- * frühestens nach `pull_interval`.
- * Scheitert dieser Sync, gilt dasselbe wie für den Push.
- */
-async function publishStart(
-  deps: EngineDeps,
-  issue: string,
-  run: string,
-  slot: string,
-): Promise<void> {
-  await syncNow(await deps.as('backstube'), deps.sync);
-  const session = backstubeView(await readIssue(deps, issue)).session;
-  if (session !== run) throw new BackeError('conflict', m.startNotPublished(issue, run));
-  await syncNow(await deps.as(slot), deps.sync);
-}
-
 /** `kv`-Schlüssel der unerwarteten Fehler beim Sync einer `integrate`-Runde in Folge, je Zeile. */
 const integrateErrorsKey = (failure: number): string => `integrate_errors:${failure}`;
 
@@ -935,16 +906,14 @@ async function proposalOf(deps: EngineDeps, issue: Issue): Promise<HoldReason | 
 
 /**
  * Startet eine Phase: Arbeitsverzeichnis (ein `Hold` hält das Issue an), Run-Zeile ohne Handle,
- * Props als `backstube`, gepusht und in die Arbeitskopie von `s.slot` geholt (`publishStart`),
- * Env, MCP-Server und Allowlist (`session.ts`), `spawn`, Handle.
- * `s.slot` ist die Identität der Session; das Modell der Phase geht nicht mit.
- * Den Harness hält `runs.harness` fest, nicht `backstube.harness`: Die setzt nur der Mensch, und
- * `resolveStart` liest sie zuerst, sie hielte sonst jede spätere Phase fest (`backstube.md §2.4`).
- * Scheitert der Backlog-Write, schließt der Run als `failed`; scheitert der Push oder danach der
- * Sync des Slots, bleibt er ohne Handle für Regel 2.8; scheitert `spawn`, schließt er als
- * `failed`, und der Fehlversuch wird gebucht. Ein ersetzter Run schließt erst nach dem neuen
- * `insertRun`: Bräche es dazwischen ab, sähe Regel 2.3 `running` ohne laufenden Run und buchte
- * einen Fehlversuch, den es nicht gab.
+ * Props als `backstube` in der Arbeitskopie des Hosts, aus der auch die Session liest, Env,
+ * MCP-Server und Allowlist (`session.ts`), `spawn`, Handle. `s.slot` ist die Identität der Session;
+ * das Modell der Phase geht nicht mit. Den Harness hält `runs.harness` fest, nicht
+ * `backstube.harness`: Die setzt nur der Mensch, und `resolveStart` liest sie zuerst, sie hielte
+ * sonst jede spätere Phase fest (`backstube.md §2.4`). Scheitert der Backlog-Write, schließt der
+ * Run als `failed`; scheitert `spawn`, schließt er als `failed`, und der Fehlversuch wird gebucht.
+ * Ein ersetzter Run schließt erst nach dem neuen `insertRun`: Bräche es dazwischen ab, sähe Regel
+ * 2.3 `running` ohne laufenden Run und buchte einen Fehlversuch, den es nicht gab.
  */
 async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartResult> {
   const issue = await readIssue(deps, s.issue);
@@ -1000,7 +969,6 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
     closeRun(deps, run.id, 'failed');
     throw error;
   }
-  await publishStart(deps, s.issue, run.id, s.slot);
   deps.hooks?.crashPoint?.(a, 'props_written');
   let handle: string;
   try {
@@ -1199,8 +1167,7 @@ type ClaimHit = { issue: Issue; fresh: boolean };
 
 /**
  * Regel 3.2: je aktivem Auftrag in Reihenfolge ein Claim als Slot; ohne Kandidat der nächste
- * Auftrag, ohne Kandidat in allen ein `skipped`. Nach dem Claim holt `backstube` den Stand, damit
- * die Folge nicht gegen eine veraltete Arbeitskopie schreibt. Den Start plant der Claim gleich mit
+ * Auftrag, ohne Kandidat in allen ein `skipped`. Den Start plant der Claim gleich mit
  * (`next`), nur für ein neu übernommenes Issue mit einer Phase des Slots; alles andere (das eigene
  * Issue, Reviewer- und Merge-Phasen) entscheidet Regel 3.1 im nächsten Tick mit ihren Prüfungen.
  */
@@ -1216,7 +1183,6 @@ async function claim(
     const hit = await claimIn(ctx, order, a, deps);
     if (hit === undefined) continue;
     deps.hooks?.crashPoint?.(a, 'claimed');
-    await syncNow(await deps.as('backstube'), deps.sync);
     const next = hit.fresh ? await startAfterClaim(hit.issue, order, a.slot, deps) : undefined;
     return { order: id, issue: hit.issue.id, ...(next === undefined ? {} : { next }) };
   }
@@ -1249,7 +1215,7 @@ async function claimIn(
   deps: EngineDeps,
 ): Promise<ClaimHit | undefined> {
   if (order.kind === 'issue') {
-    for (const candidate of await issueCandidates(ctx, order, a, deps)) {
+    for (const candidate of await issueCandidates(ctx, order, a)) {
       try {
         const outcome = await claimIssue(ctx, candidate, deps.sync, BLOCKING);
         const { snapshot } = await openSnapshot(ctx);
@@ -1293,7 +1259,6 @@ async function claimPart(
   a: Extract<Action, { kind: 'claim' }>,
   deps: EngineDeps,
 ): Promise<ClaimHit | undefined> {
-  await syncNow(ctx, deps.sync);
   const { snapshot } = await openSnapshot(ctx);
   const all = new Map<string, Issue>();
   for (const [id, stored] of snapshot.issues) all.set(id, stored.data);
@@ -1324,20 +1289,18 @@ async function claimPart(
 
 /**
  * Kandidaten eines Issue-Auftrags. Mit `level: top` ist die Einheit die Wurzel samt Teilbaum, also
- * die Wurzel selbst (`backe.md §2.23`). Sonst, in der frisch gesyncten Arbeitskopie des Slots, die
- * bereiten Issues des Teilbaums (`parent` in-memory), das Issue selbst zuerst, dann in
- * Rang-Reihenfolge; ohne `exclude` und ohne Issues, die schon jemand anderem gehören. Einen
- * belegten Vorfahren meldet erst der Claim (`occupied`); der Kandidat wird dann übergangen.
+ * die Wurzel selbst (`backe.md §2.23`). Sonst die bereiten Issues des Teilbaums (`parent`
+ * in-memory), das Issue selbst zuerst, dann in Rang-Reihenfolge; ohne `exclude` und ohne Issues,
+ * die schon jemand anderem gehören. Einen belegten Vorfahren meldet erst der Claim (`occupied`);
+ * der Kandidat wird dann übergangen.
  */
 async function issueCandidates(
   ctx: ResolvedContext,
   order: OrderRow,
   a: Extract<Action, { kind: 'claim' }>,
-  deps: EngineDeps,
 ): Promise<string[]> {
   const root = order.ref;
   if (order.level === 'top') return a.exclude.includes(root) ? [] : [root];
-  await syncNow(ctx, deps.sync);
   const { snapshot } = await openSnapshot(ctx);
   const children = new Map<string, string[]>();
   for (const [id, stored] of snapshot.issues) {
@@ -1498,8 +1461,8 @@ async function closeIssue(
 }
 
 /**
- * Regel 2.6 mit Proposal-Bezug: erst `closeReady`, dann claimt der Slot das Issue (blockierend, wie Regel 3.2), `backstube`
- * holt den Stand, dann startet die Phase `close` auf demselben Weg wie jeder Start (`startPhase`).
+ * Regel 2.6 mit Proposal-Bezug: erst `closeReady`, dann claimt der Slot das Issue (blockierend,
+ * wie Regel 3.2), dann startet die Phase `close` auf demselben Weg wie jeder Start (`startPhase`).
  * Scheitert der Start, hält der Slot das Issue, und Regel 3.1 setzt es im nächsten Tick fort.
  */
 async function claimClose(
@@ -1510,7 +1473,6 @@ async function claimClose(
   if (ready !== undefined) return ready;
   const lost = await claimAs(deps, a.slot, a.issue);
   if (lost !== undefined) return lost;
-  await syncNow(await deps.as('backstube'), deps.sync);
   const issue = await readIssue(deps, a.issue);
   const runs = listRuns(deps.db, { issues: [a.issue] });
   // Ohne `expect`: Der Claim hat den Stand verändert, gegen den geplant wurde.

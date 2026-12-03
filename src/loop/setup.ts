@@ -12,11 +12,9 @@ import { BackeError } from '../core/errors.ts';
 import { sameValue } from '../core/same-value.ts';
 import type { PropDeclaration } from '../core/schemas.ts';
 import { createAgent } from '../services/agent.ts';
-import { syncStatus } from '../services/background.ts';
 import { declareProps, mayDeclareProps } from '../services/props-declare.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
-import { type SyncDeps, syncNow } from '../services/sync.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import { type ConfigSet, updateLoopConfig } from './config-write.ts';
 import { loopPaths } from './paths.ts';
@@ -33,7 +31,7 @@ export type SetupAsk = {
 };
 
 export type SetupStep = {
-  step: 'identities' | 'props' | 'repos' | 'harness' | 'skills' | 'notify' | 'push' | 'config';
+  step: 'identities' | 'props' | 'repos' | 'harness' | 'skills' | 'notify' | 'config';
   status: 'done' | 'skipped' | 'warn';
   detail: string;
 };
@@ -44,8 +42,6 @@ export type SetupInput = {
   repos: readonly string[];
   ask: SetupAsk;
   report?: (s: SetupStep) => void;
-  /** Abhängigkeiten der Sync-Runde nach den Writes (Tests: ohne Hintergrundprozess). */
-  sync?: SyncDeps;
 };
 
 /**
@@ -299,42 +295,6 @@ async function setupSkills(
   else emit('skills', 'warn', m.skillsDeclined(names));
 }
 
-/** Ungepushte Commits der Arbeitskopie und ihr Remote, wie `backe sync status` sie zählt. */
-const pending = (ctx: ResolvedContext, sync: SyncDeps | undefined) =>
-  syncStatus(ctx, sync?.lock === undefined ? {} : { lock: sync.lock });
-
-/**
- * Blockierende Sync-Runde nach den Writes der Einrichtung, auch im Modus `manual`: Die
- * Arbeitskopien der Rollen klonen vom Hub (`backstube.md §2.2`, `§2.9.3`), die Engine startet
- * also erst mit gepushten Identitäten. Sie läuft, solange die Arbeitskopie dem Remote Commits
- * voraus hat, auch wenn sie ein abgebrochener Lauf geschrieben hat. Ohne Remote meldet sie das
- * nur, wenn dieser Lauf geschrieben hat (`wrote`). Ein Fehler der Runde bricht die Einrichtung ab,
- * bevor die Config entsteht, ebenso eine Runde, die Commits in die Konfliktablage legt oder nichts
- * pusht, solange danach noch etwas ungepusht ist; ohne Push und ohne Rest trug das Remote den
- * Stand schon.
- */
-async function pushSetup(
-  ctx: ResolvedContext,
-  sync: SyncDeps | undefined,
-  wrote: boolean,
-  emit: Emit,
-): Promise<void> {
-  const { remote, unpushed } = await pending(ctx, sync);
-  if (remote === undefined) {
-    if (wrote) emit('push', 'skipped', m.setupNoRemote);
-    return;
-  }
-  if (unpushed === 0) return;
-  const round = await syncNow(ctx, sync);
-  const pushed = round.pushed !== undefined;
-  if (round.conflicts.length > 0 || (!pushed && (await pending(ctx, sync)).unpushed > 0)) {
-    throw new BackeError('sync', m.setupNotPushed(round.conflicts.length), {
-      hint: 'backe sync status',
-    });
-  }
-  emit('push', pushed ? 'done' : 'skipped', pushed ? m.setupPushed : m.setupOnRemote);
-}
-
 async function setupNotify(ask: SetupAsk, emit: Emit): Promise<ConfigSet | undefined> {
   const command = await ask.notifyCommand();
   if (command === undefined || command.length === 0) {
@@ -389,16 +349,14 @@ export async function runSetup(
     const notify = await setupNotify(ask, emit);
     if (notify) sets.push(notify);
     ctx = await setupIdentities(ctx, roles, missing, emit);
-    const declared = await setupProps(ctx, human, emit);
-    await pushSetup(ctx, input.sync, missing.length > 0 || declared, emit);
+    await setupProps(ctx, human, emit);
   } else {
     for (const name of missingRepos(existing, input.repos)) {
       const set = await setupRepo(ctx, name, ask, emit);
       if (set) sets.push(set);
     }
     // Wer erst nach der Einrichtung Admin wurde, deklariert die Properties mit einem neuen `init`.
-    const declared = await setupProps(ctx, requireWriter(ctx).handle, emit);
-    await pushSetup(ctx, input.sync, declared, emit);
+    await setupProps(ctx, requireWriter(ctx).handle, emit);
     if (sets.length === 0) {
       emit('config', 'skipped', m.configUnchanged(file));
       return { config: existing, steps };

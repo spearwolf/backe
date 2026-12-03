@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { viaCli } from '../../test/helpers/git.ts';
 import { git, PATH_CHUNK } from './exec.ts';
 import { assertOnBranch, dirtyPaths, headState, rollbackPaths } from './repo.ts';
 
@@ -24,6 +25,14 @@ async function commit(wc: string, message = 'c'): Promise<string> {
   return (await git(['rev-parse', 'HEAD'], { cwd: wc })).stdout.trim();
 }
 
+const OPERATIONS = [
+  ['rebase-merge', 'rebase'],
+  ['rebase-apply', 'rebase'],
+  ['MERGE_HEAD', 'merge'],
+  ['CHERRY_PICK_HEAD', 'cherry-pick'],
+  ['REVERT_HEAD', 'revert'],
+] as const;
+
 describe('headState', () => {
   test('head state of a fresh, a committed and a detached repo', async () => {
     const wc = await repo();
@@ -36,13 +45,7 @@ describe('headState', () => {
     expect(await headState(wc)).toEqual({ branch: undefined, head: sha, operation: undefined });
   });
 
-  test.each([
-    ['rebase-merge', 'rebase'],
-    ['rebase-apply', 'rebase'],
-    ['MERGE_HEAD', 'merge'],
-    ['CHERRY_PICK_HEAD', 'cherry-pick'],
-    ['REVERT_HEAD', 'revert'],
-  ] as const)('%s is a running operation', async (marker, operation) => {
+  test.each(OPERATIONS)('%s is a running operation', async (marker, operation) => {
     const wc = await repo();
     await commit(wc);
     const path = join(wc, '.git', marker);
@@ -54,6 +57,45 @@ describe('headState', () => {
     expect(err.message).toBe(`In ${wc} läuft ein ${operation}`);
     expect(err.hint).toBe(`git -C ${wc} ${operation} --abort`);
     await rm(path, { recursive: true });
+  });
+});
+
+describe('headState over the store and the CLI', () => {
+  /** Zustand über den Store ohne einen git-Aufruf, und derselbe über die CLI. */
+  async function both(wc: string): Promise<Awaited<ReturnType<typeof headState>>> {
+    vi.mocked(git).mockClear();
+    const store = await headState(wc);
+    expect(vi.mocked(git)).not.toHaveBeenCalled();
+    expect(await viaCli(wc, () => headState(wc))).toEqual(store);
+    return store;
+  }
+
+  test('fresh, committed with packed refs, and detached', async () => {
+    const wc = await repo();
+    expect(await both(wc)).toEqual({ branch: 'main', head: undefined, operation: undefined });
+    const sha = await commit(wc);
+    await git(['pack-refs', '--all'], { cwd: wc });
+    expect(await both(wc)).toEqual({ branch: 'main', head: sha, operation: undefined });
+    await git(['checkout', '-q', '--detach'], { cwd: wc });
+    expect(await both(wc)).toEqual({ branch: undefined, head: sha, operation: undefined });
+  });
+
+  test('a running operation in a linked worktree is its own, the main worktree has none', async () => {
+    const wc = await repo();
+    const sha = await commit(wc);
+    const linked = join(await realpath(await tempDir()), 'wt');
+    await git(['worktree', 'add', '-q', '-b', 'side', linked], { cwd: wc });
+    const gitDir = (
+      await git(['rev-parse', '--path-format=absolute', '--git-dir'], { cwd: linked })
+    ).stdout.trim();
+    for (const [marker, operation] of OPERATIONS) {
+      const path = join(gitDir, marker);
+      if (marker.startsWith('rebase')) await mkdir(path);
+      else await writeFile(path, 'x\n');
+      expect(await both(linked)).toEqual({ branch: 'side', head: sha, operation });
+      expect((await both(wc)).operation).toBeUndefined();
+      await rm(path, { recursive: true });
+    }
   });
 });
 

@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fixture, tempDir } from '../../test/helpers/backlog.ts';
@@ -201,6 +201,27 @@ describe('git', () => {
     expect((await git(show('LC_ALL'), { cwd, env: { LC_ALL: 'de_DE.UTF-8' } })).stdout).toBe('C');
     expect((await git(show('GIT_TERMINAL_PROMPT'), { cwd })).stdout).toBe('0');
     expect((await git(show('HOME'), { cwd, env: { HOME: undefined } })).stdout).toBe('unset');
+  });
+});
+
+describe('BACKE_TRACE_SPAWN', () => {
+  afterEach(() => {
+    delete process.env.BACKE_TRACE_SPAWN;
+  });
+
+  test('every started git and ssh-keygen appends binary, subcommand and cwd to the file', async () => {
+    const dir = await tempDir();
+    const file = join(dir, 'spawns.tsv');
+    await git(['init', '-q'], { cwd: dir });
+    process.env.BACKE_TRACE_SPAWN = file;
+    await git(['-c', 'core.quotePath=false', 'rev-parse', '--git-dir'], { cwd: dir });
+    await git(['--version'], { cwd: dir });
+    await catchErrAsync(() => sshKeygen(['-lf', '/nonexistent'], { cwd: dir }));
+    delete process.env.BACKE_TRACE_SPAWN;
+    await git(['status'], { cwd: dir });
+    expect(await readFile(file, 'utf8')).toBe(
+      `git\trev-parse\t${dir}\ngit\t\t${dir}\nssh-keygen\t-lf\t${dir}\n`,
+    );
   });
 });
 

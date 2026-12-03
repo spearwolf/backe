@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import {
   logTrailers,
+  rawCommit,
   revParse,
   type TestBacklog,
   testBacklog,
@@ -192,11 +193,21 @@ describe('editIssue', () => {
     await setup();
     const id = (await createIssue(ctx, { title: 'T' })).id as string;
     const { path } = await issueOf(id);
-    const { writeFile } = await import('node:fs/promises');
-    const { join } = await import('node:path');
-    await writeFile(join(b.root, path), '---\nkaputt: [\n---\n');
+    await rawCommit(b.root, { files: { [path]: '---\nkaputt: [\n---\n' } });
     const err = await catchErrAsync(() => editIssue(ctx, id, { title: 'X' }));
     expect(err.code).toBe('validation');
+    expect(err.message).toContain(path);
+  });
+
+  test('editing an issue broken only in the working copy is a conflict naming the file', async () => {
+    await setup();
+    const id = (await createIssue(ctx, { title: 'T' })).id as string;
+    const { path } = await issueOf(id);
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(join(b.root, path), '---\nkaputt: [\n---\n');
+    // Der Write rechnet gegen HEAD; der ungesicherte Hand-Edit bleibt liegen (backe.md §2.16.1).
+    const err = await catchErrAsync(() => editIssue(ctx, id, { title: 'X' }));
+    expect(err.code).toBe('conflict');
     expect(err.message).toContain(path);
   });
 

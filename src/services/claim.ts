@@ -1,20 +1,9 @@
-/**
- * Der synchrone Claim (backe.md §2.16.5): `issue claim` und `next --claim` sind die einzigen
- * Writes, die aufs Netz warten. Erst eine blockierende Sync-Runde, dann der Claim als gewöhnlicher
- * Write gegen den frischen Stand, dann eine Runde, die ihn als letzten Commit pusht. Geht er dabei
- * an einen Schnelleren verloren, fällt nur er weg; die übrigen lokalen Commits bleiben. Alles drei
- * läuft unter einem `sync.lock`, damit kein Hintergrund-Sync den Claim dazwischen ohne
- * Claim-Kennung replayt.
- */
-import { join } from 'node:path';
 import { withFileLock } from '../context/lock.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { readLocalState } from '../git/local-state.ts';
 import { gitTreeSource } from '../git/tree-source.ts';
 import type { Notice } from '../ops/notice.ts';
-import { exists } from '../store/files.ts';
-import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { type BacklogSnapshot, loadSnapshot, loadSnapshotFrom } from '../store/snapshot.ts';
 import { m } from './claim.messages.ts';
 import { type NextOutcome, type NextQuery, nextActor, pickNext } from './next.ts';
@@ -23,7 +12,7 @@ import { resolveIssueRef } from './read.ts';
 import { scheduleDeferred } from './schedule.ts';
 import { effectiveMode, foregroundLock, type SyncDeps, syncHeld, syncRemote } from './sync.ts';
 import { syncFile } from './sync-state.ts';
-import { ensureWorkingCopy, hubNotices } from './working-copy.ts';
+import { ensureWorkingCopy } from './working-copy.ts';
 import { requireHeadConfig, type WriteDeps } from './write.ts';
 
 export type ClaimOutcome = WriteOutcome & { local?: 'no_remote' | 'manual'; pushed?: string };
@@ -54,22 +43,17 @@ type Setup = {
   local?: 'no_remote' | 'manual';
   /** Warnungen eines frischen Klons (Gründe ungültiger Commits im Modus `warn`). */
   warnings: string[];
-  /** Hinweis auf einen dabei neu angelegten Hub. */
-  notices: Notice[];
 };
 
 /**
  * Arbeitskopie (bei Bedarf geklont) und ob der Claim nur lokal geht: ohne Git-Remote
- * `sync.remote` oder im wirksamen Modus `manual`, außer mit `sync: 'always'`. Warnungen und
- * Hinweise eines frischen Klons kommen mit.
+ * `sync.remote` oder im wirksamen Modus `manual`, außer mit `sync: 'always'`. Warnungen eines
+ * frischen Klons kommen mit.
  */
 async function claimSetup(ctx: ResolvedContext, opts: ClaimOptions): Promise<Setup> {
-  const { handle, workingCopy } = requireWriter(ctx);
-  const cloned = (await exists(join(workingCopy, BACKLOG_CONFIG)))
-    ? undefined
-    : await ensureWorkingCopy(ctx, handle);
-  const wc = cloned?.root ?? workingCopy;
-  const base = { wc, handle, warnings: cloned?.notices ?? [], notices: hubNotices(cloned?.hub) };
+  const { handle } = requireWriter(ctx);
+  const { root: wc, notices } = await ensureWorkingCopy(ctx);
+  const base = { wc, handle, warnings: notices };
   const config = await requireHeadConfig(wc);
   if ((await syncRemote(wc, config.sync.remote)) === undefined) {
     return { ...base, local: 'no_remote' };
@@ -138,7 +122,7 @@ async function claimWith(
       ids: [written.id as string],
     };
     const warnings = [...setup.warnings, ...written.warnings];
-    const notices = [...setup.notices, ...written.notices, notice];
+    const notices = [...written.notices, notice];
     return { ...written, warnings, local: setup.local, notices };
   }
   // Reihenfolge der Locks wie beim Hintergrund-Sync: `sync.lock`, darin kurz der Write-Lock.
@@ -165,7 +149,7 @@ async function claimHeld(
       const written = await writeOp(ctx, claim, deps);
       const out: ClaimOutcome = {
         ...written,
-        notices: [...setup.notices, ...written.notices],
+        notices: written.notices,
         warnings: [...warnings, ...written.warnings],
       };
       // Schon `in_progress` mit mir: unverändert, und es gibt nichts zu pushen.

@@ -76,7 +76,6 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       failWaiting?: true;
     }
   | { kind: 'book_crash'; issue: string; run?: string; attempts: number }
-  | { kind: 'sync_slot'; issue: string; slot: string }
   | {
       kind: 'escalate';
       issue: string;

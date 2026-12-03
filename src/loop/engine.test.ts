@@ -769,7 +769,6 @@ describe('merge jobs in the background (backstube.md §2.9.3 Punkt 3.3)', () => 
     await engine.tick();
     await hold.at;
     await moveIssue(await mf.b.context(), mf.id, { to: 'on_hold' });
-    await mf.refresh();
 
     const aborting = await engine.tick();
     hold.release();
@@ -781,7 +780,6 @@ describe('merge jobs in the background (backstube.md §2.9.3 Punkt 3.3)', () => 
 
     // Fortgesetzt startet die Queue den Job wieder.
     await resumeIssue(await mf.b.context(), mf.id);
-    await mf.refresh();
     expect(queueKinds(await engine.tick())).toEqual([['3.3', 'start_job']]);
     await engine.jobs();
     expect(mf.job()).toMatchObject({ status: 'merged' });
@@ -889,7 +887,7 @@ describe('tick', () => {
     advance(1_000);
     const t = await engine.tick();
     expect(t.again).toBe(true);
-    expect(t.actions.map((a) => a.kind)).toEqual(expect.arrayContaining(['sync_slot']));
+    expect(t.actions.map((a) => a.kind)).toEqual(expect.arrayContaining(['close_run']));
   });
 
   test('again is set when the tick booked a crash: the restart by 3.1 follows next tick', async () => {

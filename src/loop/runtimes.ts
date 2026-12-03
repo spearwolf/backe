@@ -21,7 +21,7 @@ export type LoopRuntimesInput = {
   report: (e: RuntimeEvent) => void;
 };
 
-/** Die Abhängigkeiten der `acp`-Runtime aus Host-Config und Arbeitskopien der Rollen. */
+/** Die Abhängigkeiten der `acp`-Runtime aus Host-Config und den Kontexten der Rollen. */
 export function acpDeps(input: LoopRuntimesInput): AcpDeps {
   const as = roleContexts(input.homes, input.env, input.backlog);
   return {

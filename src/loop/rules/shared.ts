@@ -110,38 +110,15 @@ export function startFlags(
   };
 }
 
-/** Rollen der Backstube, deren Arbeitskopien der Snapshot liest. */
+/** Identitäten der Sessions: Slots, Reviewer und, falls gesetzt, Triage. */
 export function roles(cfg: LoopConfig): Set<string> {
   return new Set([...cfg.slots, cfg.reviewer, ...(cfg.triage === null ? [] : [cfg.triage])]);
 }
 
 /**
- * Die Identität, deren Arbeitskopie einen Abschluss zuerst sieht: die des jüngsten Runs (bei
- * Review-Phasen der Reviewer), sonst der Assignee. Dieselbe Wahl trifft `buildSnapshot` für
- * `slotViews`.
- */
-export function viewIdentity(
-  runs: readonly RunRow[],
-  issue: Issue,
-  cfg: LoopConfig,
-): string | undefined {
-  const ran = latestRun(runs, issue.id as string)?.slot;
-  return ran !== undefined && roles(cfg).has(ran) ? ran : issue.assignee;
-}
-
-const SETTLED = ['done', 'failed', 'waiting'];
-
-/** Zeigt die Arbeitskopie der Identität schon einen Abschluss, den `backstube` noch nicht hat? */
-export function settledInView(s: LoopSnapshot, issueId: string): boolean {
-  const seen = s.slotViews.get(issueId);
-  const status = seen === undefined ? undefined : backstubeView(seen).status;
-  return status !== undefined && SETTLED.includes(status);
-}
-
-/**
  * Der jüngste Run, wenn er auf `running` steht und seine Session nicht mehr leben kann (Regel 2.8):
  * Er stammt von einer früheren Instanz, oder er hat keinen Handle und ist nie gespawnt, weil der
- * Start vorher abbrach (etwa am Push der Start-Props). Beides ist kein Fehlversuch der Phase.
+ * Start vor dem Spawn abbrach. Beides ist kein Fehlversuch der Phase.
  */
 export function staleRun(s: LoopSnapshot, issueId: string): RunRow | undefined {
   const last = lastRun(s, issueId);

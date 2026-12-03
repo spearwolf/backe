@@ -429,6 +429,9 @@ test('attachmentLimits come from HEAD of the working copy', async () => {
   expect(await attachmentLimits(ctx)).toEqual({ maxBytes: 10485760, lfs: false });
   await setLfs(true);
   expect(await attachmentLimits(ctx)).toEqual({ maxBytes: 1024, lfs: true });
-  const gone = { ...ctx, backlog: { ...ctx.backlog, root: undefined, workingCopy: undefined } };
+  const gone = {
+    ...ctx,
+    backlog: { ...ctx.backlog, root: undefined, workingCopy: '/nonexistent/backe-working-copy' },
+  };
   expect(await attachmentLimits(gone)).toEqual({ maxBytes: null, lfs: false });
 });

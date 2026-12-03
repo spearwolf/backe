@@ -22,8 +22,6 @@ export const m = catalog({
       "--backlog <name>, BACKE_BACKLOG, 'backe backlog use <name>' or 'backlog' in a .backlog.jsonc",
     noUserResolved: 'No user resolved; writing needs an identity',
     noUserHint: (file: string) => `--as <handle>, BACKE_USER or 'user' in ${file}`,
-    workingCopyOwnedByOther: (workingCopy: string, owner: string, handle: string, own: string) =>
-      `The working copy ${workingCopy} belongs to '${owner}'; the working copy of '${handle}' is ${own}`,
     noSigningKey: (handle: string) => `No signing key registered for '${handle}'`,
     noSigningKeyHint: (backlog: string, handle: string, file: string) =>
       `Add identities.${backlog}.${handle} to ${file} or run backe user create-agent`,
@@ -50,8 +48,6 @@ export const m = catalog({
       '--backlog <name>, BACKE_BACKLOG, »backe backlog use <name>« oder »backlog« in einer .backlog.jsonc',
     noUserResolved: 'Kein User aufgelöst, Schreiben braucht eine Identität',
     noUserHint: (file: string) => `--as <handle>, BACKE_USER oder »user« in ${file}`,
-    workingCopyOwnedByOther: (workingCopy: string, owner: string, handle: string, own: string) =>
-      `Die Arbeitskopie ${workingCopy} gehört »${owner}«; die Arbeitskopie von »${handle}« ist ${own}`,
     noSigningKey: (handle: string) => `Für »${handle}« ist kein Signing-Key eingetragen`,
     noSigningKeyHint: (backlog: string, handle: string, file: string) =>
       `identities.${backlog}.${handle} in ${file} eintragen oder backe user create-agent`,

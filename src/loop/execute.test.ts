@@ -345,105 +345,6 @@ describe('start_phase', () => {
     });
   });
 
-  test('a failing publish spawns nothing and books nothing; once sync works, 2.8 starts the phase', async () => {
-    const id = await heldIssue();
-    const d = deps();
-    const actions = await plan(d);
-    const offline = deps({
-      sync: {
-        ...noSpawn,
-        hooks: {
-          beforePush: async () => {
-            throw new BackeError('unexpected', 'offline');
-          },
-        },
-      },
-    });
-
-    await runAll(actions, offline);
-
-    expect(f.runtime.spawned).toEqual([]);
-    const failed = journal().filter((e) => e.action === 'start_phase');
-    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
-    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
-      error: { code: 'unexpected', message: 'offline' },
-    });
-    const [orphan] = listRuns(f.db);
-    expect(orphan).toMatchObject({ status: 'running', handle: null });
-    expect(backstubeView(await seen('backstube', id))).toMatchObject({
-      status: 'running',
-      attempts: 0,
-    });
-
-    // Dieselbe Instanz, der Sync geht wieder: Neustart ohne Fehlversuch, kein Absturz.
-    const later = deps({ now: () => new Date(T2), tick: 2 });
-    const next = await plan(later);
-    expect(forIssue(next, id)).toMatchObject([{ rule: '2.8', kind: 'restart', run: orphan?.id }]);
-    await runAll(next, later);
-
-    expect(f.runtime.spawned.map((s) => s.issue)).toEqual([id]);
-    expect(runOf(orphan?.id as string)?.status).toBe('killed');
-    expect(backstubeView(await seen('backstube', id))).toMatchObject({
-      status: 'running',
-      attempts: 0,
-      session: listRuns(f.db).at(-1)?.id,
-    });
-  });
-
-  test('a failing sync of the slot after a successful push spawns nothing; the run waits for 2.8', async () => {
-    const id = await heldIssue();
-    const d = deps();
-    const actions = await plan(d);
-    // Nur die Arbeitskopie des Slots ist nicht erreichbar; `publishStart` fragt sie als Letztes an.
-    const slotDown = deps({
-      as: async (role) => {
-        if (role === 'bs-w1') throw new BackeError('unexpected', 'slot offline');
-        return f.as(role);
-      },
-    });
-
-    await runAll(actions, slotDown);
-
-    expect(f.runtime.spawned).toEqual([]);
-    const failed = journal().filter((e) => e.action === 'start_phase');
-    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
-    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
-      error: { code: 'unexpected', message: 'slot offline' },
-    });
-    const [orphan] = listRuns(f.db);
-    expect(orphan).toMatchObject({ status: 'running', handle: null });
-    // Der Push davor ging durch: `backstube` sieht den Start, ohne Fehlversuch.
-    expect(backstubeView(await seen('backstube', id))).toMatchObject({
-      status: 'running',
-      attempts: 0,
-      session: orphan?.id,
-    });
-  });
-
-  test('start props dropped by a replay conflict spawn nothing; the run waits for 2.8', async () => {
-    const id = await heldIssue();
-    const d = deps();
-    const actions = await plan(d);
-    // Der Mensch schreibt dieselbe Property, bevor der Start-Commit gepusht ist: Der Replay legt
-    // den Start-Commit in die Konfliktablage, `syncNow` wirft nicht.
-    const human = await f.b.context();
-    await syncNow(human, noSpawn);
-    await editIssue(human, id, { props: ['backstube.session=by-hand'] });
-    await syncNow(human, noSpawn);
-
-    await runAll(actions, d);
-
-    expect(f.runtime.spawned).toEqual([]);
-    const failed = journal().filter((e) => e.action === 'start_phase');
-    expect(failed.map((e) => e.status)).toEqual(['started', 'failed']);
-    expect(JSON.parse(failed[1]?.payload_json ?? '')).toMatchObject({
-      error: { code: 'conflict' },
-    });
-    const [orphan] = listRuns(f.db);
-    expect(orphan).toMatchObject({ status: 'running', handle: null });
-    expect(backstubeView(await seen('backstube', id)).session).toBe('by-hand');
-  });
-
   test('bumpRound raises backstube.round, resetAttempts false keeps attempts', async () => {
     const id = await heldIssue(['backstube.attempts:=1', 'backstube.round:=1']);
     const d = deps();
@@ -1657,7 +1558,6 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
       fingerprint: 'sha256:aaa',
       merge_job_id: mf.jobId,
     });
-    await mf.refresh();
     const d = mf.deps();
     const actions = forIssue(await plan(d), mf.id);
     expect(actions).toMatchObject([{ rule: '3.1', kind: 'start_integrate', failure: row.id }]);
@@ -1737,7 +1637,6 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
       fingerprint: 'sha256:new',
       merge_job_id: mf.jobId,
     });
-    await mf.refresh();
     const d = mf.deps();
     const [action] = forIssue(await plan(d), mf.id);
     expect(action).toMatchObject({ kind: 'start_integrate' });
@@ -1773,16 +1672,13 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
       fingerprint: 'sha256:aaa',
       merge_job_id: mf.jobId,
     });
-    await mf.refresh();
     const d = mf.deps();
     const [action] = forIssue(await plan(d), mf.id);
     await executeAction(action as Action, d);
     // Der Abbruch: `feedback` fehlt noch, die Session lief nie.
     mf.db.prepare('UPDATE failures SET feedback = NULL WHERE id = ?').run(row.id);
     for (const r of listRuns(mf.db)) updateRun(mf.db, r.id, { status: 'done', ended_at: T1 });
-    await mf.refresh();
     await editIssue(await mf.b.context(), mf.id, { props: ['backstube.status=done'] });
-    await mf.refresh();
     const head = kvGet(mf.db, `integrate_head:${mf.id}`);
 
     const [again] = forIssue(await plan(d), mf.id);
@@ -1808,7 +1704,6 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
       fingerprint: 'sha256:aaa',
       merge_job_id: mf.jobId,
     });
-    await mf.refresh();
     const [action] = forIssue(await plan(mf.deps()), mf.id);
     expect(action).toMatchObject({ kind: 'start_integrate', failure: row.id });
     return { row: row.id, action: action as Action };
@@ -1882,7 +1777,6 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
       merge_job_id: mf.jobId,
       feedback: 'integrate-1.json',
     });
-    await mf.refresh();
 
     await executeAction(
       {
@@ -1923,7 +1817,6 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
       fingerprint: 'sha256:aaa',
       merge_job_id: mf.jobId,
     });
-    await mf.refresh();
     const d = mf.deps({
       workdirs: {
         prepare: async () => ({ hold: { code: 'target_missing', detail: { repo: 'webapp' } } }),
@@ -1954,7 +1847,6 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
     });
     kvSet(mf.db, `integrate_head:${mf.id}`, 'abc1234def567890');
     runRow(mf.id, { phase: 'integrate', status: 'done', handle: 'h-old' });
-    await mf.refresh();
     const d = mf.deps();
     const [action] = forIssue(await plan(d), mf.id);
     expect(action).toMatchObject({ kind: 'start_phase', slot: 'bs-review' });
@@ -2002,7 +1894,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
   /** Konflikt beim frischen Stand: `feature.txt` auf beiden Seiten, gebucht von `start_phase`. */
   async function conflicted(d: EngineDeps): Promise<number> {
     await mf.humanCommit('feature.txt', 'human\n');
-    await mf.refresh();
     expect(await executeAction(await startOf(d), d)).toBe(true);
     const [row] = listFailures(mf.db, mf.id);
     return (row as { id: number }).id;
@@ -2012,7 +1903,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     await building();
     runRow(mf.id, { phase: 'plan', status: 'done', handle: 'h-plan' });
     await mf.humanCommit('other.txt');
-    await mf.refresh();
     let mergedAtRun: boolean | undefined;
     const d = mf.deps({
       hooks: {
@@ -2037,7 +1927,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     const earlier = runRow(mf.id, { phase: 'build', status: 'failed', handle: 'h-build' });
     updateRun(mf.db, earlier.id, { ended_at: T1 });
     await mf.humanCommit('other.txt');
-    await mf.refresh();
     const d = mf.deps();
 
     expect(await executeAction(await startOf(d), d)).toBe(true);
@@ -2051,7 +1940,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     await building();
     const d = mf.deps();
     await mf.humanCommit('feature.txt', 'human\n');
-    await mf.refresh();
     const before = await mf.git(mf.worktree, 'rev-parse', 'HEAD');
 
     expect(await executeAction(await startOf(d), d)).toBe(true);
@@ -2113,12 +2001,10 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     await writeFile(join(mf.worktree, 'feature.txt'), 'resolved\n');
     await mf.git(mf.worktree, 'commit', '-q', '-am', 'resolve');
     for (const r of listRuns(mf.db)) updateRun(mf.db, r.id, { status: 'done', ended_at: T1 });
-    await mf.refresh();
     await editIssue(await mf.b.context(), mf.id, {
       props: ['backstube.phase=build', 'backstube.status=done'],
     });
     await mf.humanCommit('later.txt');
-    await mf.refresh();
 
     expect(await executeAction(await startOf(d), d)).toBe(true);
 
@@ -2146,7 +2032,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     const earlier = runRow(mf.id, { phase: 'integrate', status: 'failed', handle: 'h-old' });
     updateRun(mf.db, earlier.id, { ended_at: T1 });
     kvSet(mf.db, `integrate_return:${mf.id}`, 'build');
-    await mf.refresh();
     const d = mf.deps();
 
     expect(await executeAction(await startOf(d, 'integrate'), d)).toBe(true);
@@ -2163,12 +2048,10 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     const d = mf.deps();
     const row = await conflicted(d);
     // Der Abbruch zwischen der Zeile und dem Batch: Das Issue steht noch auf `build`.
-    await mf.refresh();
     await editIssue(await mf.b.context(), mf.id, {
       props: ['backstube.phase=build', 'backstube.status=done'],
     });
     kvDelete(mf.db, `integrate_return:${mf.id}`);
-    await mf.refresh();
 
     expect(await executeAction(await startOf(d), d)).toBe(true);
 
@@ -2184,7 +2067,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     await writeFile(join(mf.clone, 'local.txt'), 'local\n');
     await mf.git(mf.clone, 'add', 'local.txt');
     await mf.git(mf.clone, 'commit', '-q', '-m', 'local only');
-    await mf.refresh();
     const remote = mf.remote as string;
     await rename(remote, `${remote}.off`);
     const d = mf.deps();
@@ -2214,7 +2096,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     const hook = join(mf.clone, '.git', 'hooks', 'pre-merge-commit');
     await mkdir(join(mf.clone, '.git', 'hooks'), { recursive: true });
     await writeFile(hook, '#!/bin/sh\necho "hook says no" >&2\nexit 1\n', { mode: 0o755 });
-    await mf.refresh();
     const d = mf.deps();
     const action = await startOf(d);
     const before = await mf.git(mf.worktree, 'rev-parse', 'HEAD');
@@ -2250,7 +2131,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     const hook = join(mf.clone, '.git', 'hooks', 'pre-merge-commit');
     await mkdir(join(mf.clone, '.git', 'hooks'), { recursive: true });
     await writeFile(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    await mf.refresh();
     const d = mf.deps();
     const action = await startOf(d);
     expect(await executeAction(action, d)).toBe(false);
@@ -2267,7 +2147,6 @@ describe('fresh base before build (backstube.md §2.6.1)', () => {
     await building();
     await mf.humanCommit('new.txt', 'main\n');
     await writeFile(join(mf.worktree, 'new.txt'), 'plan leftover\n');
-    await mf.refresh();
     const before = await mf.git(mf.worktree, 'rev-parse', 'HEAD');
     const d = mf.deps();
 
@@ -3231,18 +3110,6 @@ describe('merge and slots', () => {
 
     expect(listMergeJobs(f.db)[0]).toMatchObject({ status: 'pending', step: null });
   });
-
-  test('sync_slot pushes what the slot wrote', async () => {
-    const id = await heldIssue();
-    const slot = await f.as('bs-w1');
-    await syncNow(slot, noSpawn);
-    await editIssue(slot, id, { props: ['backstube.status=done'] });
-
-    await executeAction({ rule: '2.3', kind: 'sync_slot', issue: id, slot: 'bs-w1' }, deps());
-
-    await syncNow(await f.as('backstube'), noSpawn);
-    expect(backstubeView(await seen('backstube', id)).status).toBe('done');
-  });
 });
 
 describe('merge queue actions (backstube.md §2.6.5)', () => {
@@ -3271,11 +3138,9 @@ describe('merge queue actions (backstube.md §2.6.5)', () => {
 
   /** Der Mensch beantwortet die Frage »Mergen?« mit `chosen`. */
   async function answer(decision: string, chosen: 'merge' | 'hold'): Promise<void> {
-    await mf.refresh();
     const owner = await mf.b.context();
     await editIssue(owner, decision, { props: [`decision.chosen=${chosen}`] });
     await moveIssue(owner, decision, { to: 'done' });
-    await mf.refresh();
   }
 
   test('gate_job asks without paths: decision, issue blocked on it, job gated, merge_gate set', async () => {
@@ -3315,7 +3180,6 @@ describe('merge queue actions (backstube.md §2.6.5)', () => {
     kvDelete(mf.db, gateKey());
     updateMergeJob(mf.db, mf.jobId, { status: 'pending' });
     await resumeIssue(await mf.b.context(), mf.id);
-    await mf.refresh();
 
     await executeAction(gate(), mf.deps());
 
@@ -3362,7 +3226,6 @@ describe('merge queue actions (backstube.md §2.6.5)', () => {
     const decision = kvGet(mf.db, gateKey()) as string;
     await answer(decision, 'hold');
     await moveIssue(await mf.b.context(), mf.id, { to: 'on_hold' });
-    await mf.refresh();
     const before = await listIssueComments(await mf.as('backstube'), mf.id);
 
     await executeAction(
@@ -3467,7 +3330,6 @@ describe('split (backstube.md §2.5.5)', () => {
           ? { kind: 'file', fileName: 'split.json', content: manifest }
           : { kind: 'json', text: JSON.stringify(manifest) },
     });
-    await mf.refresh();
   }
 
   const splitAction = (): Action => ({
@@ -3490,7 +3352,6 @@ describe('split (backstube.md §2.5.5)', () => {
   /** Der Mensch beantwortet die Freigabe; `resume` steht für Regel 2.5. */
   async function answer(chosen: 'approve' | 'revise' | 'cancel' | 'cancelled'): Promise<void> {
     const decision = kvGet(mf.db, gateKey()) as string;
-    await mf.refresh();
     const owner = await mf.b.context();
     if (chosen === 'cancelled') await moveIssue(owner, decision, { to: 'cancelled' });
     else {
@@ -3498,7 +3359,6 @@ describe('split (backstube.md §2.5.5)', () => {
       await moveIssue(owner, decision, { to: 'done' });
     }
     await resumeIssue(owner, mf.id);
-    await mf.refresh();
   }
 
   test('an invalid manifest fails the plan phase with a comment and removes split.json', async () => {
@@ -3591,7 +3451,6 @@ describe('split (backstube.md §2.5.5)', () => {
     expect(await lastComment()).toContain(first as string);
 
     // Die neue `plan`-Session schreibt ein neues Manifest und schließt mit `done` ab.
-    await mf.refresh();
     await editIssue(await mf.b.context(), mf.id, {
       props: ['backstube.phase=build', 'backstube.status=done'],
     });
@@ -3705,7 +3564,6 @@ describe('split (backstube.md §2.5.5)', () => {
 
   /** Ein Tick ohne Ausführung gegen die Fixture des Splits. */
   async function planOf(d: EngineDeps): Promise<Action[]> {
-    await mf.refresh();
     const s = await buildSnapshot(d, d.tick);
     return planTick(s, { now: d.now(), cfg: d.cfg, workflows: d.workflows });
   }
@@ -3831,11 +3689,9 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
 
   const runJob = async () => {
     await runMergeJob(mf.job(), mf.jobDeps() as Parameters<typeof runMergeJob>[1]);
-    await mf.refresh();
   };
 
   async function planOf(d: EngineDeps): Promise<Action[]> {
-    await mf.refresh();
     const s = await buildSnapshot(d, d.tick);
     return planTick(s, { now: d.now(), cfg: d.cfg, workflows: d.workflows });
   }
@@ -3885,7 +3741,6 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     const actions = forIssue(await planOf(d), mf.id);
     expect(actions).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
     await runAll(actions, d);
-    await mf.refresh();
     expect((await mf.read(mf.id)).state).toBe('done');
   });
 
@@ -3903,7 +3758,6 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     await runAll(actions, d);
 
     expect(f.runtime.spawned.map((x) => x.issue)).toEqual([mf.id]);
-    await mf.refresh();
     const started = await mf.read(mf.id);
     expect(started).toMatchObject({ state: 'in_progress', assignee: 'bs-w1' });
     // `backstube.status: done` aus dem Wartezustand stört nicht: Der Start-Batch überschreibt es,
@@ -3963,7 +3817,6 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
 
     expect(mf.job().status).toBe('merged');
     expect(f.runtime.spawned.map((x) => x.issue)).toEqual([mf.id]);
-    await mf.refresh();
     const started = await mf.read(mf.id);
     expect(started).toMatchObject({ state: 'in_progress', assignee: 'bs-w1' });
     expect(backstubeView(started)).toMatchObject({ phase: 'plan', status: 'running' });
@@ -3976,7 +3829,6 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     const owner = await mf.b.context();
     const stopped = await mf.issue({ title: 'Stopped', parent: mf.id });
     await moveIssue(owner, stopped, { to: 'cancelled' });
-    await mf.refresh();
     const reason = closePartStoppedText(stopped, 'cancelled');
 
     await runJob();
@@ -3990,7 +3842,6 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     const again = forIssue(await planOf(d), mf.id);
     expect(again).toMatchObject([{ rule: '2.6', kind: 'hold', reason }]);
     await runAll(again, d);
-    await mf.refresh();
     expectHeldWaiting(await mf.read(mf.id));
 
     // Der Ausweg aus dem Hinweis: den Teil wieder öffnen und das Issue fortsetzen.
@@ -4004,7 +3855,6 @@ describe('resume after a hold in the split flow (backstube.md §2.5.5)', () => {
     const close = forIssue(await planOf(d2), mf.id);
     expect(close).toMatchObject([{ rule: '2.6', kind: 'close_issue' }]);
     await runAll(close, d2);
-    await mf.refresh();
     expect((await mf.read(mf.id)).state).toBe('done');
   });
 

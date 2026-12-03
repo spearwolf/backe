@@ -2,8 +2,23 @@ import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { viaCli } from '../../test/helpers/git.ts';
+import { hasLfsFilter } from '../services/lfs.ts';
 import { git } from './exec.ts';
-import { branchesWithUnpushed, gitRemotes, gitToplevel } from './query.ts';
+import { branchesWithUnpushed, gitRemotes, gitToplevel, remoteUrl } from './query.ts';
+
+/** Setzt für `fn` eine globale Git-Config mit `text` (sonst `/dev/null`, vitest.config.ts). */
+async function withGlobalConfig<T>(text: string, fn: () => Promise<T>): Promise<T> {
+  const file = join(await tempDir(), 'gitconfig');
+  await writeFile(file, text);
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = file;
+  try {
+    return await fn();
+  } finally {
+    process.env.GIT_CONFIG_GLOBAL = saved;
+  }
+}
 
 describe('gitToplevel', () => {
   test('toplevel of a nested dir, undefined outside a repo', async () => {
@@ -53,6 +68,50 @@ describe('gitRemotes', () => {
   });
 });
 
+describe('remoteUrl', () => {
+  test('a URL in the repo config wins over the global one, store and CLI alike', async () => {
+    const dir = await tempDir();
+    await git(['init', '-q'], { cwd: dir });
+    await git(['remote', 'add', 'origin', 'gh:o/o'], { cwd: dir });
+    await git(['config', '--add', 'remote.origin.url', 'gh:last/one'], { cwd: dir });
+    await withGlobalConfig('[remote "origin"]\n\turl = gh:global\n', async () => {
+      expect(await remoteUrl(dir, 'origin')).toBe('gh:last/one');
+      expect(await viaCli(dir, () => remoteUrl(dir, 'origin'))).toBe('gh:last/one');
+      expect(await remoteUrl(dir, 'Origin')).toBeUndefined();
+    });
+  });
+
+  test('without a URL in the repo config git answers from the global config', async () => {
+    const dir = await tempDir();
+    await git(['init', '-q'], { cwd: dir });
+    expect(await remoteUrl(dir, 'origin')).toBeUndefined();
+    await withGlobalConfig('[remote "origin"]\n\turl = gh:global\n', async () => {
+      expect(await remoteUrl(dir, 'origin')).toBe('gh:global');
+    });
+  });
+
+  test('a worktree config can override the repo config, so git answers', async () => {
+    const dir = await tempDir();
+    await git(['init', '-q'], { cwd: dir });
+    await git(['remote', 'add', 'origin', 'gh:o/o'], { cwd: dir });
+    await git(['config', 'extensions.worktreeConfig', 'true'], { cwd: dir });
+    await git(['config', '--worktree', 'remote.origin.url', 'gh:worktree'], { cwd: dir });
+    expect(await remoteUrl(dir, 'origin')).toBe('gh:worktree');
+  });
+});
+
+test('hasLfsFilter reads only the repo config, store and CLI alike', async () => {
+  const dir = await tempDir();
+  await git(['init', '-q'], { cwd: dir });
+  await withGlobalConfig('[filter "lfs"]\n\tprocess = git-lfs filter-process\n', async () => {
+    expect(await hasLfsFilter(dir)).toBe(false);
+    expect(await viaCli(dir, () => hasLfsFilter(dir))).toBe(false);
+  });
+  await git(['config', 'filter.lfs.process', 'git-lfs filter-process'], { cwd: dir });
+  expect(await hasLfsFilter(dir)).toBe(true);
+  expect(await viaCli(dir, () => hasLfsFilter(dir))).toBe(true);
+});
+
 test('a git error other than "not a git repository" is thrown', async () => {
   const dir = await tempDir();
   await git(['init', '-q'], { cwd: dir });
@@ -87,6 +146,18 @@ describe('branchesWithUnpushed', () => {
     await git(['branch', 'side'], { cwd: dir });
     await commit(dir, 'b');
     expect(await branchesWithUnpushed(dir)).toEqual(['main']);
+  });
+
+  test('an unservable repo lists the same branches through git', async () => {
+    const dir = await clone();
+    await commit(dir, 'a');
+    await git(['branch', 'side'], { cwd: dir });
+    await git(['push', '-q', 'origin', 'side'], { cwd: dir });
+    await commit(dir, 'b');
+    await git(['pack-refs', '--all'], { cwd: dir });
+    await git(['branch', 'loose'], { cwd: dir });
+    expect(await branchesWithUnpushed(dir)).toEqual(['loose', 'main']);
+    expect(await viaCli(dir, () => branchesWithUnpushed(dir))).toEqual(['loose', 'main']);
   });
 
   test('a tag with the name of a branch does not change the branch name', async () => {

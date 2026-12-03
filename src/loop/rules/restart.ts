@@ -12,7 +12,6 @@ import {
   orderOf,
   repoModeBusy,
   restartableRun,
-  settledInView,
 } from './shared.ts';
 
 /**
@@ -45,13 +44,12 @@ function unspawnedStreak(s: LoopSnapshot, issueId: string): number {
  * Session mit ihr geendet; hat er keinen Handle, ist sie nie gestartet. In beiden Fällen startet
  * die aktuelle Phase neu, `attempts` bleibt. Ebenso nach einem Run, den Regel 2.1 beendet hat,
  * sobald das Issue wieder bei einem Slot ist (`overruledRun`). Scheitert der Start dieser Instanz
- * so oft in Folge, wie `limits.attempts` erlaubt (etwa weil der Push der Start-Props dauerhaft
- * scheitert), bucht die Regel statt des Neustarts einen Fehlversuch; Regel 2.4 und 3.1 übernehmen,
- * und am Ende erfährt es der Mensch. Ein `hold` schließt den alten Run. Ist die Identität belegt
- * oder im Modus `repo` das Repo (`repoModeBusy`), wartet der Neustart auf einen späteren Tick;
- * einen Absturz bucht Regel 2.3 dafür nie. Eine Merge-Phase hat keine Session, dort heißt Neustart: den
- * Job wieder einstellen. Zeigt die Arbeitskopie der Identität schon einen Abschluss, fehlt nur
- * dessen Sync: Das erledigt 2.3. Ein Neustart ist neue Arbeit: Hält die Notbremse den Dispatch für
+ * so oft in Folge, wie `limits.attempts` erlaubt (etwa weil der Spawn dauerhaft scheitert), bucht
+ * die Regel statt des Neustarts einen Fehlversuch; Regel 2.4 und 3.1 übernehmen, und am Ende
+ * erfährt es der Mensch. Ein `hold` schließt den alten Run. Ist die Identität belegt oder im Modus
+ * `repo` das Repo (`repoModeBusy`), wartet der Neustart auf einen späteren Tick; einen Absturz bucht
+ * Regel 2.3 dafür nie. Eine Merge-Phase hat keine Session, dort heißt Neustart: den Job wieder
+ * einstellen. Ein Neustart ist neue Arbeit: Hält die Notbremse den Dispatch für
  * das Issue an (`backstube.md §2.6.5`), wartet er wie bei belegter Identität, ohne Absturz.
  */
 export const restart: Rule = (s, p) => {
@@ -59,7 +57,6 @@ export const restart: Rule = (s, p) => {
   const busy = busyIdentities(s, p.planned);
   for (const [id, issue] of heldCandidates(s, p)) {
     if (backstubeView(issue).status !== 'running' || hasSession(s, id)) continue;
-    if (settledInView(s, id)) continue;
     const stale = restartableRun(s, id);
     if (stale === undefined) continue;
     if (unspawnedStreak(s, id) >= p.cfg.limits.attempts) {
