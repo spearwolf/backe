@@ -218,6 +218,50 @@ test('holder, phase start and marks come from the read model and the issue state
   expect(c?.marks).toEqual([{ kind: 'on_hold' }, { kind: 'queued', position: 2, repo: 'webapp' }]);
 });
 
+test('a running merge job works on its node: tone, a mark with its step, its start, active only', () => {
+  const s = snapshot(testIssue(1), testIssue(2), testIssue(3));
+  const job = {
+    issue: T(1),
+    kind: 'issue' as const,
+    step: 'verify',
+    base_sha: 'abc1234',
+    started_at: '2026-11-28T09:30:00Z',
+  };
+  const l = loop({
+    scope: [T(1), T(2), T(3)],
+    queues: [
+      {
+        repo: 'webapp',
+        target: 'main',
+        paused: false,
+        running: job,
+        pending: [{ id: 2, issue: T(2), kind: 'issue' }],
+      },
+    ],
+  });
+  const node = loopNode(s, l, T(1));
+  expect(node.tone).toBe('working');
+  expect(node.marks).toEqual([{ kind: 'merging', step: '3/5 verify', repo: 'webapp' }]);
+  expect(node.phaseStartedAt).toBe('2026-11-28T09:30:00Z');
+  // Ein Job ohne bekannten Schritt und ohne Start arbeitet trotzdem.
+  const early = loop({
+    scope: [T(1)],
+    queues: [
+      {
+        repo: 'webapp',
+        target: 'main',
+        paused: false,
+        running: { ...job, step: null, started_at: null },
+        pending: [],
+      },
+    ],
+  });
+  expect(loopNode(s, early, T(1)).tone).toBe('working');
+  expect(loopNode(s, early, T(1)).marks).toEqual([{ kind: 'merging', repo: 'webapp' }]);
+  // »Nur aktiv«: Der Merge ist eine laufende Phase (ui.md §2.18).
+  expect(ids(loopGraph(s, l, { activeOnly: true }))).toEqual([T(1)]);
+});
+
 test('the tone tells working, waiting on the human, the human to act, failed and idle apart', () => {
   const s = snapshot(
     testIssue(1),

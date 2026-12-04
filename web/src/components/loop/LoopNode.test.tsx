@@ -142,6 +142,28 @@ test('a stalled node says so without an accent colour, the Backstube handles it 
   expect(node(T2).className).not.toMatch(/attention|brand|destructive/);
 });
 
+test('a node in a running merge job says »working« and names the step', async () => {
+  const running = {
+    issue: T2,
+    kind: 'issue' as const,
+    step: 'verify',
+    base_sha: 'abc1234',
+    started_at: '2026-11-28T09:58:12Z',
+  };
+  view({
+    issues: scopeIssues(),
+    state: scopeState({
+      queues: [{ repo: 'webapp', target: 'main', paused: false, running, pending: [] }],
+    }),
+  });
+  await settle();
+  expect(node(T2).getAttribute('data-tone')).toBe('working');
+  const marks = within(node(T2)).getByRole('list', { name: m.colMarks });
+  expect(within(marks).getByText(m.markMerging('webapp', '3/5 verify'))).toBeTruthy();
+  expect(within(marks).getByRole('listitem').querySelector('svg')).toBeTruthy();
+  expect(within(node(T2)).getByText(m.runtime('2 min'))).toBeTruthy();
+});
+
 test('a split issue shows the progress of its parts', async () => {
   view({
     issues: [

@@ -12,6 +12,7 @@ import {
   CirclePause,
   CircleX,
   Clock,
+  GitMerge,
   Hourglass,
   ListOrdered,
   LoaderCircle,
@@ -139,6 +140,8 @@ function markBadge(mark: LoopMark): { icon: LucideIcon; text: string } {
       return { icon: Ban, text: m.markBlocked };
     case 'queued':
       return { icon: ListOrdered, text: m.markQueued(mark.position, mark.repo) };
+    case 'merging':
+      return { icon: GitMerge, text: m.markMerging(mark.repo, mark.step) };
     default: {
       const { icon, label } = ATTENTION_KINDS[mark.kind];
       return { icon, text: label() };
@@ -146,8 +149,10 @@ function markBadge(mark: LoopMark): { icon: LucideIcon; text: string } {
   }
 }
 
-const markKey = (mark: LoopMark) =>
-  mark.kind === 'queued' ? `queued:${mark.repo}:${mark.position}` : mark.kind;
+function markKey(mark: LoopMark): string {
+  if (mark.kind === 'queued') return `queued:${mark.repo}:${mark.position}`;
+  return mark.kind === 'merging' ? `merging:${mark.repo}` : mark.kind;
+}
 
 /** Die Marken eines Issues als Liste; ohne Marken nichts. */
 export function MarkList({ marks, className }: { marks: readonly LoopMark[]; className?: string }) {

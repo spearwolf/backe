@@ -104,6 +104,8 @@ export const m = catalog({
     progress: (done: number, total: number) => `${done} of ${total} parts done`,
     markBlocked: 'blocked',
     markQueued: (position: number, repo: string) => `merge queue #${position} (${repo})`,
+    markMerging: (repo: string, step?: string) =>
+      step === undefined ? `merging (${repo})` : `merging ${step} (${repo})`,
     // Schnellansicht
     closeQuickView: 'Close quick view',
     openIssue: 'Open in issue tab',
@@ -238,6 +240,8 @@ export const m = catalog({
     progress: (done: number, total: number) => `${done} von ${total} Teilen erledigt`,
     markBlocked: 'blocked',
     markQueued: (position: number, repo: string) => `Merge-Queue #${position} (${repo})`,
+    markMerging: (repo: string, step?: string) =>
+      step === undefined ? `im Merge (${repo})` : `im Merge ${step} (${repo})`,
     closeQuickView: 'Schnellansicht schließen',
     openIssue: 'Im Issue-Tab öffnen',
     qvState: 'State',

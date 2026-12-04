@@ -26,7 +26,9 @@ export type LoopMark =
   | {
       kind: 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'blocked' | 'allowlist';
     }
-  | { kind: 'queued'; position: number; repo: string };
+  | { kind: 'queued'; position: number; repo: string }
+  /** Der laufende Job einer Merge-Queue; `step` wie `mergeStepLabel`, ohne bekannten Schritt keiner. */
+  | { kind: 'merging'; repo: string; step?: string };
 
 export type StepperPhase = {
   phase: string;
@@ -111,7 +113,11 @@ function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): stri
   const ids = [...open, ...faded];
   if (!opts.activeOnly) return ids;
 
-  const active = new Set(loop.runs.filter((r) => r.status === 'running').map((r) => r.issue));
+  // Laufend ist eine Phase mit Session wie ein Merge-Job (backstube.md §2.6.3).
+  const active = new Set([
+    ...loop.runs.filter((r) => r.status === 'running').map((r) => r.issue),
+    ...loop.queues.flatMap((q) => (q.running === undefined ? [] : [q.running.issue])),
+  ]);
   const keep = new Set<string>();
   for (const id of ids) {
     if (!active.has(id)) continue;
@@ -168,9 +174,12 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
   const slot = loop.slots.find((x) => x.issue === id);
   if (slot !== undefined) node.holder = { handle: slot.handle, role: slot.role };
 
-  const started = loop.runs
-    .filter((r) => r.issue === id && r.status === 'running')
-    .map((r) => r.started_at)
+  // Die Phase `merge` läuft ohne Session als Job ihrer Queue (backstube.md §2.6.3).
+  const merging = loop.queues.filter((q) => q.running?.issue === id);
+  const started = [
+    ...loop.runs.filter((r) => r.issue === id && r.status === 'running').map((r) => r.started_at),
+    ...merging.flatMap((q) => q.running?.started_at ?? []),
+  ]
     .sort()
     .at(-1);
   if (started !== undefined) node.phaseStartedAt = started;
@@ -184,6 +193,14 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
   const kinds = new Set(loop.attention.filter((a) => a.issue === id).map((a) => a.kind));
   for (const kind of ATTENTION_MARKS) if (kinds.has(kind)) node.marks.push({ kind });
   if (issue?.state === 'blocked') node.marks.push({ kind: 'blocked' });
+  for (const q of merging) {
+    const step = mergeStepLabel(q.running?.step ?? null);
+    node.marks.push(
+      step === undefined
+        ? { kind: 'merging', repo: q.repo }
+        : { kind: 'merging', repo: q.repo, step },
+    );
+  }
   for (const q of loop.queues) {
     const at = q.pending.findIndex((p) => p.issue === id);
     if (at >= 0) node.marks.push({ kind: 'queued', position: at + 1, repo: q.repo });
@@ -196,7 +213,7 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
   else if (decision) node.tone = 'answer';
   else if (kinds.has('on_hold') || kinds.has('allowlist')) node.tone = 'needs_you';
   else if (kinds.has('stalled')) node.tone = 'stalled';
-  else if (started !== undefined) node.tone = 'working';
+  else if (started !== undefined || merging.length > 0) node.tone = 'working';
   else if (waitsOn.length > 0) {
     node.tone = 'waiting';
     node.waitsOn = waitsOn;
