@@ -420,7 +420,14 @@
         "events": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "question",
+              "escalated",
+              "stalled",
+              "stuck",
+              "done"
+            ]
           }
         }
       },
