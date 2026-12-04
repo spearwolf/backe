@@ -193,6 +193,8 @@ export type SnapInput = {
   unblockable?: string[];
   /** Pause-Zustand aus `kv` (`backstube.md §2.6.5`); ohne Angabe ist nichts pausiert. */
   paused?: { all?: boolean; repos?: readonly string[] };
+  /** Erste Frage → Fehlversuche ihres Bündels aus `kv` `triage_attempts:<id>` (`backstube.md §2.10.3`). */
+  triageAttempts?: Record<string, number>;
 };
 
 function partsOf(issues: readonly Issue[], outside: readonly Issue[]): Map<string, Issue[]> {
@@ -230,6 +232,7 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     askSeen: new Map(Object.entries(i.askSeen ?? {})),
     stuckSeen: new Map(Object.entries(i.stuckSeen ?? {}).map(([k, v]) => [Number(k), v])),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
+    triageAttempts: new Map(Object.entries(i.triageAttempts ?? {})),
     denials: new Map(
       Object.entries(i.denials ?? {}).map(([run, commands]) => [
         run,

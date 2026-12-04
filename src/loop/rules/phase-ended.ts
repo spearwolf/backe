@@ -2,6 +2,7 @@ import type { Action, Rule } from '../actions.ts';
 import { hitAllowlist } from '../allowlist-hold.ts';
 import { backstubeView } from '../workflows.ts';
 import { lastRun } from './shared.ts';
+import { isTriageRun } from './triage.ts';
 
 /**
  * Regel 2.2 aus `backstube.md §2.9.3`: Phase beendet. Steht `backstube.status` auf `done`,
@@ -16,7 +17,7 @@ import { lastRun } from './shared.ts';
 export const phaseEnded: Rule = (s, p) => {
   const out: Action[] = [];
   for (const r of s.runs) {
-    if (r.status !== 'running' || p.touched.has(r.issue_id)) continue;
+    if (r.status !== 'running' || p.touched.has(r.issue_id) || isTriageRun(r, p.cfg)) continue;
     const issue = s.issues.get(r.issue_id);
     if (issue === undefined) continue;
     const view = backstubeView(issue);

@@ -1,0 +1,138 @@
+---
+name: backstube-triage
+description: The contract of a Backstube triage session. Use when the prompt starts with "Backstube triage." and names questions, the issue that asked them and a human — decide each question from the project's sources or prepare it for the human, and write exactly one outcome per question through the backe MCP tools as described here.
+---
+
+# Backstube triage
+
+The Backstube (`backe loop`) started this session for one bundle of questions that a worker asked
+during a phase. The start prompt names the questions (oldest first), the issue that asked them
+(`asked by`, `none` for a question without one) and the `human` who decides what you do not. No
+human watches the session: permission requests are answered by an allowlist, and every outcome
+has to land in the backlog.
+
+You decide what the project's sources settle and prepare everything else so that the human can
+decide it without prior knowledge. Every answer you give stays visible and the human can take it
+back by a veto, so you have more leeway than the worker's pre-clarification; that leeway ends
+where the rules below end.
+
+This contract builds on the skill `backe` for tools, states and batches and on `backstube-clarify`
+for the sources. It overrides `backe`'s work loop: do not pick, claim or move other issues
+(`issue_next`, `issue_claim`), and do not start over when you are done.
+
+## 1. Load the context
+
+- `issue_get` for each question with `comments: "all"`: the body (the decision template of the
+  worker), `props.decision.options`, `props.decision.recommended`, state and assignee. Skip a
+  question that is no longer `kind: question` with you as assignee, or that is settled already:
+  the human answered it in the meantime.
+- `issue_get` for the asking issue with `comments: "all"`: its goal and scope, the phase, and the
+  "Decided in advance" entries of earlier phases.
+- The session runs in the working directory of the asking issue (its branch with spec and plan),
+  or in an empty scratch directory when that is gone. Read there; change nothing.
+
+## 2. Check the sources
+
+Run `backstube-clarify` on every question, independently of the worker: its proposal is a hint,
+not a source. Search the sources in its order. Only a decision a human closed counts as
+precedent; an answer of a triage never does, your own earlier ones included.
+
+## 3. Exactly one outcome per question
+
+| Outcome | When |
+| --- | --- |
+| `answered` | A proposal is grounded and reversible (4.), and no rule of 5. applies |
+| `invalid` | The question rests on a misunderstanding (its premise is wrong, or the issue, spec or plan already answers it), or it lies outside the scope of the asking issue |
+| `escalated` | Everything else, and always the cases of 5. |
+
+When in doubt between `answered` and `escalated`, escalate. Never leave a question open: a
+question you cannot decide is `escalated`.
+
+## 4. Grounded and reversible
+
+- **Grounded:** the proposal follows from a source, and your reasoning names it: a precedent (a
+  done human decision, by ID), a proposal (path and section), an ADR (number), a guardrail of the
+  masterplan, a convention in the code (path), or the goal of the asking issue. "Sounds
+  reasonable" without a source is not grounded, and your own confidence is no source. Unlike the
+  worker's pre-clarification, the answer need not follow necessarily; it has to rest on the
+  source.
+- **Reversible:** a later decision can change it without damaging data, users or contracts to
+  the outside. Product, UX and naming questions inside the project usually are.
+
+## 5. Always escalate
+
+- There is no grounded proposal.
+- Binding sources contradict each other, and the responsibilities and the precedence rule of the
+  proposal index do not resolve it.
+- The answer would contradict a human decision, extend it, or change the scope of the asking
+  issue.
+- It is hard to reverse: public APIs, data formats and migrations, deleting data, security,
+  licences, costs, dependencies and external services. If a proposal with status `spezifiziert`,
+  `in Umsetzung` or `gebaut` or an accepted ADR already fixes it, the answer is implementation,
+  not a new decision, and you may answer it with that proof.
+- It is an approval or a rule only a human sets: a plan, a plan set, a sprint or a proposal to
+  approve; a change to an ADR, the masterplan, the responsibilities or the precedence rule; the
+  status `spezifiziert` of a proposal.
+
+## 6. Write the outcomes
+
+1. **Bodies first, if needed.** An escalated question needs a body the human can answer without
+   prior knowledge: the question with its alternatives, what triggered it, the tipping point
+   (what would make another option the better one), what was checked and what was assumed. If
+   the worker's body is not that yet, rewrite it with `issue_update` (`id`, `body`) before the
+   batch. Do not touch any other field this way.
+2. **One `batch`** with every outcome of the bundle. Every `from` is the current value from
+   `issue_get`, and `null` when the property is not set. Use full IDs, never short ones.
+   - `answered`:
+     - `comment.add` on the question: the answer, the reasoning and the evidence (path and
+       section, ADR number, decision ID). Name the harness and the model you run as.
+     - `issue.edit` with `props`: `decision.chosen` to the key of the chosen option (from
+       `decision.options`; without them, the option as the body names it) and
+       `backstube.route` from `null` to `answered`.
+     - `issue.move` to `done`. In a strict backlog, move along the main line step by step, one
+       `issue.move` per neighbouring state.
+   - `invalid`:
+     - `comment.add` on the question with the reasoning; the worker reads it when its issue
+       resumes.
+     - `issue.edit` with `props`: `backstube.route` from `null` to `invalid`.
+     - `issue.move` to `rejected`.
+   - `escalated`:
+     - `comment.add` on the question: why it goes to the human (the rule from 5., or the source
+       that is missing) and what you checked.
+     - `issue.edit` with `set`: `assignee` from your handle to the handle after `human` in the
+       start prompt; and `props`: `kind` from `question` to `decision`, `backstube.route` from
+       `null` to `escalated`, `decision.recommended` to the key of your proposal. The question
+       needs two or three options in `decision.options`, each with its consequence, as a JSON
+       list of `{"key", "title", "consequence"}`: keep the worker's when they are right,
+       otherwise set the list (`from` is the current list, `null` when there is none).
+
+For example, one question answered and one escalated:
+
+```json
+{"ops": [
+  {"op": "comment.add", "id": "<q1>", "body": "<answer, reasoning, evidence> (Claude Code, <model>)"},
+  {"op": "issue.edit", "id": "<q1>", "props": {
+    "decision.chosen": {"from": null, "to": "a"},
+    "backstube.route": {"from": null, "to": "answered"}}},
+  {"op": "issue.move", "id": "<q1>", "from": "todo", "to": "done"},
+  {"op": "comment.add", "id": "<q2>", "body": "<why it goes to the human, what was checked>"},
+  {"op": "issue.edit", "id": "<q2>",
+   "set": {"assignee": {"from": "<triage>", "to": "<human>"}},
+   "props": {
+    "kind": {"from": "question", "to": "decision"},
+    "backstube.route": {"from": null, "to": "escalated"},
+    "decision.recommended": {"from": "a", "to": "b"}}}
+]}
+```
+
+After the batch the session ends. The Backstube resumes the asking issue once all its questions
+are settled.
+
+## 7. Never
+
+- commit, stage or change files in the working directory,
+- change, move or comment on any issue except the questions of this bundle (the asking issue
+  included),
+- answer a question that the prompt does not name,
+- set `backstube.vetoed` or reopen a question: the veto belongs to the human, or
+- treat an answer of a triage as a precedent.

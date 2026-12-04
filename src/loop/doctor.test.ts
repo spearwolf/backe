@@ -212,11 +212,12 @@ describe('loop.identities', () => {
     expect(c.detail).toContain('gone.key');
   });
 
-  test('triage counts as role only when set', async () => {
-    await writeConfig({ triage: 'bs-triage' });
+  test('triage counts as role unless null', async () => {
+    expect(ROLES).toContain('bs-triage');
+    await writeConfig({ triage: 'bs-sort' });
     const c = await one('loop.identities');
     expect(c.status).toBe('fail');
-    expect(c.detail).toContain('bs-triage');
+    expect(c.detail).toContain('bs-sort');
   });
 });
 
@@ -638,7 +639,7 @@ describe('loop.skills', () => {
     expect(c.detail).toContain(skill);
   });
 
-  test.each(['backstube-clarify', 'backstube-intake'])(
+  test.each(['backstube-clarify', 'backstube-intake', 'backstube-triage'])(
     'doctor reports a missing %s skill',
     async (name) => {
       await rm(join(skillsDir(), name), { recursive: true });

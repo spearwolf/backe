@@ -328,6 +328,45 @@ describe('buildSnapshot', () => {
   });
 });
 
+describe('buildSnapshot and the triage (backstube.md §2.10.3)', () => {
+  test('triageAttempts reads triage_attempts keys; a broken value counts as none', async () => {
+    kvSet(f.db, 'triage_attempts:bck-0000a', '2');
+    kvSet(f.db, 'triage_attempts:bck-0000b', 'zwei');
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...snap.triageAttempts]).toEqual([
+      ['bck-0000a', 2],
+      ['bck-0000b', 0],
+    ]);
+  });
+
+  test('the question of a running triage run stays observed after it went to the human', async () => {
+    const escalated = await f.issue({ title: 'escalated', assignee: 'spw' });
+    const answered = await f.issue({ title: 'answered', assignee: 'spw' });
+    await syncAll('backstube');
+    const triage = (issue: string, status: 'running' | 'done') =>
+      insertRun(f.db, {
+        issue_id: issue,
+        phase: 'triage',
+        slot: 'bs-triage',
+        harness: 'fake',
+        cwd: '/x',
+        handle: 'h',
+        status,
+        started_at: '2026-01-01T00:00:00.000Z',
+        heartbeat_at: '2026-01-01T00:00:00.000Z',
+      });
+    triage(escalated, 'running');
+    triage(answered, 'done');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...snap.issues.keys()]).toEqual([escalated]);
+  });
+});
+
 describe('stuck_seen of an older version', () => {
   test('a hash instead of a list counts as nothing seen', async () => {
     const order = f.order('sprint', 's1');

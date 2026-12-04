@@ -8,10 +8,11 @@ description: The contract of a Backstube worker session. Use when the prompt sta
 The Backstube (`backe loop`) started this session for one phase of one issue. The start prompt
 names the issue, the workflow, the mode of the working directory (`worktree`, `repo` or
 `scratch`), the phase, where the issue goes when the phase is done (next phase, state after,
-and for a review the way back on changes), the skills for this phase, the `human` who gets
-your questions and, depending on the phase, the split limits, an active gate and the process
-choices of the workflow. No human watches the session: permission requests are answered by an
-allowlist, and the result has to land in the backlog.
+and for a review the way back on changes), the skills for this phase, the `human` who decides
+and, when it is active, the `triage` that gets your questions first, and, depending on the
+phase, the split limits, an active gate and the process choices of the workflow. No human
+watches the session: permission requests are answered by an allowlist, and the result has to
+land in the backlog.
 
 This contract builds on the skill `backe` for tools, states and batches, and it overrides
 `backe`'s work loop: do not pick, claim or move other issues (`issue_next`, `issue_claim`), and
@@ -29,8 +30,9 @@ skills, and so does this contract.
   failed, in which files, and which issues landed on the target branch in the meantime.
 - When the issue resumes after a question, read the answers: `issue_list` with
   `prop: ["backstube.asked_by=<full id of this issue>"]` and `state: ["all"]` finds the
-  decisions you asked (`blocked_by` is gone after the resume). Read each with `issue_get`:
-  comments, `props.decision.chosen`, state.
+  questions you asked (`blocked_by` is gone after the resume). Read each with `issue_get`:
+  comments, `props.decision.chosen`, state. A question on `rejected` was invalid: its comment
+  says why, and you continue without it.
 
 ## 2. Exactly one phase
 
@@ -118,20 +120,24 @@ A missing human decision is not a failure: it is a question (6.).
 ## 6. Questions
 
 This section overrides every place where a skill would ask the human in a dialog
-(`brainstorming` and the like). Nobody answers in this session: the human answers in the
-backlog, and the Backstube restarts the phase afterwards. Never wait for an answer and never
-ask in the session's output.
+(`brainstorming` and the like). Nobody answers in this session: the triage or the human
+answers in the backlog, and the Backstube restarts the phase afterwards. Never wait for an
+answer and never ask in the session's output.
 
 1. **Pre-clarify first.** Load the skill `backstube-clarify` and run it on every open question.
    What it decides in advance you answer yourself: put it in the result comment under "Decided in
    advance" (question, answer, proof) as that skill describes. What it leaves open continues
    here.
 2. **Collect.** Gather all questions that block the phase before you ask any; do not ask one at a
-   time. Write each as a decision template as in the skill `backe` ("Decisions and questions"):
-   the question with its alternatives, what triggered it, two or three options with their
-   consequences, your marked proposal, the tipping point (what would make another option the
-   better one), and what you checked and what you assumed. If your proposal rests on a proposal
-   with status `Pre-Proposal` or `Entwurf`, say so there.
+   time. Write each as a decision template as in the skill `backe` ("Decisions and questions"),
+   so that someone without your context can decide it:
+   - the body: the question with its alternatives, what triggered it, the tipping point (what
+     would make another option the better one), and what you checked and what you assumed. If
+     your proposal rests on a proposal with status `Pre-Proposal` or `Entwurf`, say so there.
+   - `decision.options`: two or three options as a JSON list of
+     `{"key": "<key>", "title": "<one line>", "consequence": "<one to three sentences>"}`; a key
+     has letters, digits, `-` and `_`, at most 24 characters.
+   - `decision.recommended`: the key of your proposal.
 3. **Save the intermediate state.** In mode `worktree`, commit the draft you have (spec, plan,
    partial work) to the branch. In modes `repo` and `scratch` there is nothing to commit; leave
    the files. In phase `integrate` never commit an unfinished merge (conflict markers): leave the
@@ -140,9 +146,13 @@ ask in the session's output.
    - `comment.add` on this issue: a short summary of the state of the work, and the block
      "Decided in advance" if you decided anything in advance;
    - per question an `issue.create`: `ref` (`$q1`, `$q2`, …), `title`, `body` (the decision
-     template), `assignee` the handle after `human` in the start prompt, `props` with
-     `kind: "decision"` and `backstube.asked_by` the full ID of this issue (never a short ID),
-     and `projects` and `sprints` as this issue has them (`issue_get`);
+     template), `props` with `decision.options`, `decision.recommended` and
+     `backstube.asked_by` the full ID of this issue (never a short ID), and `projects` and
+     `sprints` as this issue has them (`issue_get`). When the start prompt names a `triage`,
+     the question goes to it: `assignee` the handle after `triage`, `kind: "question"`. Without
+     `triage` it goes to the human: `assignee` the handle after `human`, `kind: "decision"`.
+     The triage decides what the project's sources settle and hands the rest to the human;
+     either way, you get the answer the same way (1.);
    - `issue.move` of this issue from its current state to `blocked` with `blocked_by` the
      placeholders (`["$q1", "$q2"]`);
    - `issue.edit` with `props`: `backstube.status` from `running` to `waiting`; when you decided
@@ -153,8 +163,8 @@ ask in the session's output.
    batch from 4.: this batch replaces it.
 
 When the issue resumes, section 1 has you read the answers: the comment, `props.decision.chosen`
-and state `done` on each decision. Continue from the intermediate state; do not ask the same
-question again, and ask a new one only if the answers raise it.
+and state `done` on each question, or `rejected` with the reason. Continue from the intermediate
+state; do not ask the same question again, and ask a new one only if the answers raise it.
 
 **A later decision contradicts an earlier answer.** The human objects to an answer decided in
 advance by creating a decision in the project, possibly after work was built on that answer.
@@ -265,7 +275,8 @@ A single plan needs no manifest: a manifest with one part is no split.
 When the start prompt of phase `plan` carries `, gate plan`, the plan gate is active. At the end
 of a single plan, ask "Approve the plan?" as a question (6., items 2 to 5) with the options
 `approve`, `revise` (the human adds a hint what to change) and `cancel`, the plan committed. It
-is an ordinary decision to the human; nothing decides it in advance.
+is an approval of the human, also with a triage: `kind: "decision"`, `assignee` the handle after
+`human`; nothing decides it in advance.
 
 When the phase runs again after the answer, read `props.decision.chosen` (1.):
 

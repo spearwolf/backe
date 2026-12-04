@@ -107,7 +107,7 @@ export const LoopConfigSchema = z.strictObject({
   repos: z.record(z.string(), RepoSchema).default({}),
   slots: z.array(z.string()).min(1).default(['bs-w1', 'bs-w2']),
   reviewer: z.string().default('bs-review'),
-  triage: z.string().nullable().default(null),
+  triage: z.string().nullable().default('bs-triage'),
   triage_targets: z
     .strictObject({
       relief_min: z.number().default(0.3),

@@ -185,7 +185,7 @@ export async function editIssue(
       if (Object.keys(changes).length > 0) op.props = changes;
 
       if (input.body !== undefined && canonicalBody(input.body) !== current.body) {
-        op.body = { from_hash: bodyHash(current.body), to: input.body };
+        op.body = bodyEdit(current.body, input.body);
       }
 
       // Ohne wirksame Änderung bleibt `op` die bloße `{op, id}`: `executeWrite` schreibt nichts, und
@@ -194,6 +194,11 @@ export async function editIssue(
     },
     deps,
   );
+}
+
+/** Neuer Body für `issue.edit`; Vorbedingung ist der Hash des Bodys, von dem die Änderung ausgeht. */
+export function bodyEdit(current: string, to: string): NonNullable<OpOf<'issue.edit'>['body']> {
+  return { from_hash: bodyHash(current), to };
 }
 
 /** Die Issue-Datei so, wie sie in der Arbeitskopie liegt: Ausgangstext für `issue edit` per Editor. */

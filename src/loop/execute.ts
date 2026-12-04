@@ -89,7 +89,7 @@ import {
 import { errorLine, type JobPoint, runMergeJob } from './merge/runner.ts';
 import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
-import { buildOrderReport, type OrderReport } from './order-end.ts';
+import { buildOrderReport, isAsked, type OrderReport } from './order-end.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import { checkProposal } from './proposal.ts';
@@ -107,6 +107,7 @@ import {
   STUCK_SEEN_PREFIX,
 } from './snapshot.ts';
 import { awaitPartsOps, hasManifest, inDocsLoop, isPaused, runSplit, SPLIT_FILE } from './split.ts';
+import { bookVeto, escalateTriage, setTriageAttempts, startTriage } from './triage.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -296,6 +297,20 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return orderStuck(a, deps);
     case 'order_active':
       return orderActive(a, deps);
+    case 'start_triage':
+      return startTriage(a, deps, runtimeFor(deps, deps.cfg.harness));
+    case 'end_triage':
+      if (a.handle !== undefined) await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
+      closeRun(deps, a.run, a.runStatus);
+      setTriageAttempts(deps.db, a.issue, a.attempts);
+      return undefined;
+    case 'escalate_triage':
+      return escalateTriage(a, deps);
+    case 'forget_triage':
+      setTriageAttempts(deps.db, a.issue, 0);
+      return undefined;
+    case 'veto':
+      return bookVeto(a, deps);
     default: {
       const unreachable: never = a;
       return unreachable;
@@ -464,7 +479,7 @@ async function finishOrder(
   const report = buildOrderReport({
     order,
     scope: all.filter((x) => scope.has(x.id as string)),
-    questions: all.filter((x) => x.props?.kind === 'decision'),
+    questions: all.filter(isAsked),
     jobs: listMergeJobs(deps.db).filter((j) => scope.has(j.issue_id)),
     sprintClosed: snapshot.sprints.get(order.ref)?.data.closed === true && order.kind === 'sprint',
     now,
@@ -1129,6 +1144,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
         phase,
         skills: s.plan.skills,
         human: deps.cfg.human,
+        ...(deps.cfg.triage === null ? {} : { triage: deps.cfg.triage }),
         ...phaseTransitions(
           workflow,
           phase,

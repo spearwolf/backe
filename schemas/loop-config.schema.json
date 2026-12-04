@@ -361,7 +361,7 @@
       "type": "string"
     },
     "triage": {
-      "default": null,
+      "default": "bs-triage",
       "type": [
         "string",
         "null"

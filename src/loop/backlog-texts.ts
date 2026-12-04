@@ -485,3 +485,19 @@ export function orderReportComment(r: OrderReport): string {
   if (r.sprint_closed) lines.push('The sprint is closed.');
   return lines.join('\n');
 }
+
+/**
+ * Kommentar an einer Frage, die die Backstube nach `attempts` Fehlversuchen der Triage unverändert
+ * an den Menschen gibt (`backstube.md §2.10.3`, §2.9.3 Punkt 2.13).
+ */
+export function triageFallbackComment(attempts: number): string {
+  return `The triage did not settle this question in ${attempts} attempts, so it goes to the human unchanged. Answer it as a decision.`;
+}
+
+/**
+ * Absatz im Body einer Entscheidung nach einem Veto, deren Arbeits-Issue schon erledigt ist
+ * (`backstube.md §2.10.3`, »Nacharbeit nach Veto«).
+ */
+export function vetoFollowUpText(issue: string): string {
+  return `Follow-up after veto: ${issue} is already settled. The answer to this decision also says which follow-up work it needs.`;
+}

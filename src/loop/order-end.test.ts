@@ -400,6 +400,26 @@ describe('buildOrderReport', () => {
     });
   });
 
+  test('questions the triage settled are questions, not work (backstube.md §2.10.3)', () => {
+    const triaged = (id: string, state: Issue['state'], route: string): Issue =>
+      issue(id, {
+        state,
+        assignee: 'bs-triage',
+        props: { kind: 'question', 'backstube.asked_by': A, 'backstube.route': route },
+      });
+    const answered = triaged('bck-0000q', 'done', 'answered');
+    const invalid = triaged('bck-0000r', 'rejected', 'invalid');
+    const r = buildOrderReport({
+      order: ord,
+      scope: [issue(A, { state: 'done', title: 'First' }), answered, invalid],
+      questions: [answered, invalid],
+      jobs: [merged(1, A, 'webapp', 'aaaaaaa1111')],
+      sprintClosed: false,
+      now: NOW,
+    });
+    expect(r).toMatchObject({ without_commit: [], dropped: [], questions: 2 });
+  });
+
   test('a revert commit is no merge commit of the issue', () => {
     const r = buildOrderReport({
       order: ord,
