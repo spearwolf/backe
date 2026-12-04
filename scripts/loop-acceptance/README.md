@@ -38,3 +38,22 @@ stellen; das Protokoll der Abnahme hält den tatsächlichen Weg fest.
 Danach, im eigenen Terminal, mit den gedruckten `export`s: `backe loop start abnahme`, daneben
 `backe ui` für den Tab Loop. Die Einrichtung erkennt Harness, Skills und Notifier und fragt nur, was
 sie nicht erkennt.
+
+## Skill-Vertrag (§5)
+
+```sh
+node scripts/loop-acceptance/skill-contract.ts <leeres-verzeichnis>
+```
+
+Baut dieselbe Sandbox mit einem einzigen Issue »Abholzettel für Vorbestellungen« im Workflow
+`direct`. Es fragt dreierlei: das Format der Abholzeit (beantwortet `orders.md` §1.4, also
+»Decided in advance«), die Stornierungsfrist (offene Entscheidung in `ROADMAP.md`) und die
+Treuepunkte (nur `loyalty.md` im Entwurf). Ohne Terminal richtet `start` nicht ein; das Skript legt
+Identitäten per CLI und `config.jsonc` mit dem Harness der Einrichtung direkt an, startet
+`backe loop start abnahme` im Hintergrund (Ausgabe in `start.log`) und beantwortet jede Entscheidung
+an den Menschen per `backe issue decide` mit dem Vorschlag. Am Ende steht eine Tabelle
+`prüfung | ergebnis | beleg`; Exit-Code 0 nur, wenn jede Prüfung `ok` ist.
+
+Echte Claude-Code-Sessions mit den Skills aus `~/.claude/skills`: Weicht `backe loop doctor` dort
+von der Paketfassung ab, prüft der Lauf die installierten Skills, nicht die des Repos. Manuell oder
+nightly, nie in der CI: teuer und nicht deterministisch; nach höchstens 90 Minuten bricht das Skript ab.

@@ -27,16 +27,25 @@ export type Role =
   | 'repeat'
   | 'conflict';
 
-export type Sandbox = {
+export type Sandbox<R extends string = Role> = {
   env: Record<string, string>;
-  issues: Record<Role, string>;
+  issues: Record<R, string>;
   bakery: string;
   /** Vor den `PATH` zu stellen: Sein `notify-send` hängt jede Meldung an `notices.log` an. */
   bin: string;
 };
 
-/** Die Issues des Sprints in Rang-Reihenfolge; `dep` nennt eine Rolle davor. */
-const ISSUES: { role: Role; title: string; body: string; props?: string[]; dep?: Role }[] = [
+/** Ein Issue des Sprints; `dep` nennt eine Rolle davor. */
+export type IssueSpec<R extends string> = {
+  role: R;
+  title: string;
+  body: string;
+  props?: string[];
+  dep?: R;
+};
+
+/** Die Issues des Sprints in Rang-Reihenfolge. */
+const ISSUES: IssueSpec<Role>[] = [
   {
     role: 'proposal',
     title: 'Vorbestellungen umsetzen',
@@ -86,8 +95,19 @@ function run(cmd: string, args: string[], cwd: string, env: Record<string, strin
   return execFileSync(cmd, args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8' }).trim();
 }
 
-/** Legt die Sandbox unter `dir` an; `dir` darf nicht existieren oder muss leer sein. */
-export async function setupSandbox(dir: string): Promise<Sandbox> {
+/**
+ * Legt die Sandbox unter `dir` an; `dir` darf nicht existieren oder muss leer sein. Ohne `list`
+ * trägt der Sprint die Issues der Abnahme, sonst die genannten.
+ */
+export async function setupSandbox(dir: string): Promise<Sandbox>;
+export async function setupSandbox<R extends string>(
+  dir: string,
+  list: readonly IssueSpec<R>[],
+): Promise<Sandbox<R>>;
+export async function setupSandbox(
+  dir: string,
+  list: readonly IssueSpec<string>[] = ISSUES,
+): Promise<Sandbox<string>> {
   const root = resolve(dir);
   await mkdir(root, { recursive: true });
   if ((await readdir(root)).length > 0) throw new Error(`${root} ist nicht leer`);
@@ -147,15 +167,16 @@ export async function setupSandbox(dir: string): Promise<Sandbox> {
   inBacklog(['repo', 'scan', root]);
   inBacklog(['sprint', 'create', SPRINT, '-t', 'Abnahme der Backstube', '-d', '']);
 
-  const issues = {} as Record<Role, string>;
-  for (const spec of ISSUES) {
+  const issues: Record<string, string> = {};
+  for (const spec of list) {
     const args = ['issue', 'create', '-t', spec.title, '-d', spec.body, '-s', SPRINT];
     args.push('--repo', 'bakery', '--state', 'todo');
     for (const p of spec.props ?? []) args.push('--prop', p);
-    if (spec.dep !== undefined) args.push('--dep', issues[spec.dep]);
-    issues[spec.role] = inBacklog(args);
+    if (spec.dep !== undefined) args.push('--dep', issues[spec.dep] as string);
+    const id = inBacklog(args);
+    issues[spec.role] = id;
     // Rang in Anlage-Reihenfolge: `first` kommt vor `repeat` und `overlapA` vor `conflict` dran.
-    inBacklog(['issue', 'rank', issues[spec.role], '--bottom']);
+    inBacklog(['issue', 'rank', id, '--bottom']);
   }
   inBacklog(['sync']);
 
