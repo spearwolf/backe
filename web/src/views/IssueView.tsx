@@ -34,6 +34,7 @@ import { fetchAttachments, fetchIssue } from '../data/issue-api.ts';
 import { useStore } from '../data/store-context.tsx';
 import { useSignal } from '../data/use-signal.ts';
 import { useWrites, WriteContext } from '../data/write-context.tsx';
+import { useMediaQuery } from '../lib/use-media-query.ts';
 import { useOwned } from '../lib/use-owned.ts';
 import { cn } from '../lib/utils.ts';
 import { m } from './issue.messages.ts';
@@ -59,19 +60,35 @@ type Props = { backlog: string; id: string; onClose: (id: string) => void };
 
 const hasFiles = (e: DragEvent): boolean => e.dataTransfer.types.includes('Files');
 
-/** Ein Teil des Tabs; ohne Inhalt fällt er samt Abstand weg. */
+/** Ab dieser Breite zwei Spalten (ui.md §2.9 »Aufbau«), Tailwinds `lg`. */
+export const WIDE_LAYOUT = '(min-width: 64rem)';
+
+type Column = 'side' | 'main';
+
+/**
+ * Ein Teil des Tabs; ohne Inhalt fällt er samt Abstand weg. Breit steht er in seiner Spalte: Die
+ * Seitenspalte (24 rem) floatet rechts, die Hauptspalte hält 1,5 rem Abstand zu ihr; `first` ist
+ * der oberste Teil seiner Spalte.
+ */
 function Part(props: {
   name: string;
-  order: number;
+  column: Column;
+  wide: boolean;
+  first: boolean;
   children: ReactNode;
   ref?: Ref<HTMLDivElement>;
 }) {
+  const { wide, column, first } = props;
   return (
     <div
       ref={props.ref}
       data-part={props.name}
-      style={{ order: props.order }}
-      className="min-w-0 empty:hidden"
+      data-column={column}
+      className={cn(
+        'min-w-0 empty:hidden',
+        wide && (column === 'side' ? 'float-right clear-right w-96' : 'mr-[25.5rem]'),
+        wide && !first && 'mt-6',
+      )}
     >
       {props.children}
     </div>
@@ -131,6 +148,7 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
   const rescue = useFocusRescue<HTMLDivElement>(
     () => tab.current?.querySelector<HTMLElement>('[data-focus-return]:not([disabled])') ?? null,
   );
+  const wide = useMediaQuery(WIDE_LAYOUT);
   useEffect(() => {
     if (!deleted) return;
     const active = document.activeElement;
@@ -168,6 +186,101 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
         },
       }
     : {};
+
+  // In der Reihenfolge des schmalen Bildes (ui.md §2.9 »Aufbau«).
+  const parts: { name: string; column: Column; node: ReactNode; ref?: Ref<HTMLDivElement> }[] = [
+    {
+      name: 'fields',
+      column: 'side',
+      node: issue !== undefined && (
+        <IssueFields
+          issue={issue}
+          backlog={backlog}
+          parents={relations?.parents ?? []}
+          // `last_reason` kommt vom Server und kann nach einem Wechsel im Store schon überholt sein.
+          reason={detail?.last_reason?.to === issue.state ? detail.last_reason.body : undefined}
+          markdownIssue={markdownIssue}
+        />
+      ),
+    },
+    {
+      name: 'decision',
+      column: 'side',
+      ref: rescue,
+      node: issue !== undefined && (
+        <>
+          <DecisionAnswer issue={issue} body={body} />
+          {issue.blocked_by?.map((d) => (
+            <DecisionFor key={d} id={d} backlog={backlog} />
+          ))}
+        </>
+      ),
+    },
+    {
+      name: 'description',
+      column: 'main',
+      node: (
+        <DescriptionEditor
+          id={id}
+          template={isOpenDecision(issue) ? { yours: isYourDecision(issue, access.me) } : undefined}
+          body={body}
+          backlog={backlog}
+          issue={markdownIssue}
+          uploads={uploads}
+        />
+      ),
+    },
+    {
+      name: 'relations',
+      column: 'side',
+      node: issue !== undefined && relations !== undefined && (
+        <IssueRelations issue={issue} relations={relations} backlog={backlog} />
+      ),
+    },
+    {
+      name: 'props',
+      column: 'side',
+      node: issue !== undefined && (
+        <IssueProps issue={issue} backlog={backlog} declared={config?.props} />
+      ),
+    },
+    {
+      name: 'attachments',
+      column: 'main',
+      node: (
+        <Attachments
+          attachments={ready?.attachments ?? []}
+          backlog={backlog}
+          id={id}
+          root={workingCopy(context)}
+          issue={markdownIssue}
+          {...(fieldAccess.canWrite ? { uploads } : {})}
+        />
+      ),
+    },
+    {
+      name: 'dependencies',
+      column: 'main',
+      // Ein gelöschtes Issue hat keine Kanten mehr, die der Abschnitt live zeigen könnte.
+      // `key`: Aufgeklapptes und Sichtbarkeit gehören zu einem Issue, nicht zum Tab.
+      node: !deleted && <DependencySection key={id} id={id} backlog={backlog} />,
+    },
+    {
+      name: 'timeline',
+      column: 'main',
+      node: detail !== undefined && (
+        <Timeline
+          id={id}
+          comments={detail.comments ?? []}
+          backlog={backlog}
+          issue={markdownIssue}
+          uploads={uploads}
+        />
+      ),
+    },
+  ];
+  const side = parts.filter((p) => p.column === 'side');
+  const main = parts.filter((p) => p.column === 'main');
 
   return (
     <section
@@ -212,91 +325,23 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
               </>
             )}
           </header>
-          {/* Schmal untereinander in der Reihenfolge von `order`, ab 1024 px zwei Spalten
-              (ui.md §2.9 »Aufbau«); `contents` hebt die Spalten schmal auf. */}
-          <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start">
-            <div
-              data-column="side"
-              className="contents lg:col-start-2 lg:row-start-1 lg:flex lg:flex-col lg:gap-6"
-            >
-              <Part name="fields" order={1}>
-                {issue !== undefined && (
-                  <IssueFields
-                    issue={issue}
-                    backlog={backlog}
-                    parents={relations?.parents ?? []}
-                    // `last_reason` kommt vom Server und kann nach einem Wechsel im Store schon überholt sein.
-                    reason={
-                      detail?.last_reason?.to === issue.state ? detail.last_reason.body : undefined
-                    }
-                    markdownIssue={markdownIssue}
-                  />
-                )}
+          {/* Schmal untereinander, im DOM in der Reihenfolge des Bildes, damit Fokus und
+              Screenreader ihm folgen; breit erst die Seitenspalte, dann die Hauptspalte
+              (ui.md §2.9 »Aufbau«). Dieselben Schlüssel in einem Container: Ein Wechsel der Breite
+              ordnet um, ohne Entwürfe neu zu mounten. */}
+          <div className={wide ? 'flow-root' : 'flex flex-col gap-6'}>
+            {(wide ? [...side, ...main] : parts).map((p) => (
+              <Part
+                key={p.name}
+                name={p.name}
+                column={p.column}
+                wide={wide}
+                first={p === side[0] || p === main[0]}
+                ref={p.ref}
+              >
+                {p.node}
               </Part>
-              <Part name="decision" order={2} ref={rescue}>
-                {issue !== undefined && (
-                  <>
-                    <DecisionAnswer issue={issue} body={body} />
-                    {issue.blocked_by?.map((d) => (
-                      <DecisionFor key={d} id={d} backlog={backlog} />
-                    ))}
-                  </>
-                )}
-              </Part>
-              <Part name="relations" order={4}>
-                {issue !== undefined && relations !== undefined && (
-                  <IssueRelations issue={issue} relations={relations} backlog={backlog} />
-                )}
-              </Part>
-              <Part name="props" order={5}>
-                {issue !== undefined && (
-                  <IssueProps issue={issue} backlog={backlog} declared={config?.props} />
-                )}
-              </Part>
-            </div>
-            <div
-              data-column="main"
-              className="contents lg:col-start-1 lg:row-start-1 lg:flex lg:min-w-0 lg:flex-col lg:gap-6"
-            >
-              <Part name="description" order={3}>
-                <DescriptionEditor
-                  id={id}
-                  template={
-                    isOpenDecision(issue) ? { yours: isYourDecision(issue, access.me) } : undefined
-                  }
-                  body={body}
-                  backlog={backlog}
-                  issue={markdownIssue}
-                  uploads={uploads}
-                />
-              </Part>
-              <Part name="attachments" order={6}>
-                <Attachments
-                  attachments={ready?.attachments ?? []}
-                  backlog={backlog}
-                  id={id}
-                  root={workingCopy(context)}
-                  issue={markdownIssue}
-                  {...(fieldAccess.canWrite ? { uploads } : {})}
-                />
-              </Part>
-              <Part name="dependencies" order={7}>
-                {/* Ein gelöschtes Issue hat keine Kanten mehr, die der Abschnitt live zeigen könnte.
-                    `key`: Aufgeklapptes und Sichtbarkeit gehören zu einem Issue, nicht zum Tab. */}
-                {!deleted && <DependencySection key={id} id={id} backlog={backlog} />}
-              </Part>
-              <Part name="timeline" order={8}>
-                {detail !== undefined && (
-                  <Timeline
-                    id={id}
-                    comments={detail.comments ?? []}
-                    backlog={backlog}
-                    issue={markdownIssue}
-                    uploads={uploads}
-                  />
-                )}
-              </Part>
-            </div>
+            ))}
           </div>
         </div>
       </WriteContext.Provider>

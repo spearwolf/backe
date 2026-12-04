@@ -243,7 +243,7 @@ Nach `board.png`:
 
 Nach `issue-details.png`. Ein Issue-Tab zeigt Felder und Beziehungen aus dem Client-Store (§2.5, §3.5), Beschreibung und Zeitleiste aus `GET …/issues/<id>`, Anhänge aus `GET …/issues/<id>/attachments`. Beide lädt er neu, wenn ein Patch das Issue in `upsert` oder `touched` nennt, und nach jedem Neuladen von `/state`.
 
-**Aufbau:** Oben über die ganze Breite ID, Titel und Aktionen. Darunter ab 1024 px Breite zwei Spalten: links Beschreibung, Anhänge, Abhängigkeiten (§2.9.5) und die Zeitleiste mit dem Composer; rechts eine Spalte von 24 rem mit Feldern, Entscheidung (§2.9.6), Beziehungen und Properties. Schmaler steht alles untereinander: Felder, Entscheidung, Beschreibung, Beziehungen, Properties, Anhänge, Abhängigkeiten, Zeitleiste.
+**Aufbau:** Oben über die ganze Breite ID, Titel und Aktionen. Darunter ab 1024 px Breite zwei Spalten: links Beschreibung, Anhänge, Abhängigkeiten (§2.9.5) und die Zeitleiste mit dem Composer; rechts eine Spalte von 24 rem mit Feldern, Entscheidung (§2.9.6), Beziehungen und Properties. Schmaler steht alles untereinander: Felder, Entscheidung, Beschreibung, Beziehungen, Properties, Anhänge, Abhängigkeiten, Zeitleiste. Das DOM hat dieselbe Reihenfolge wie das Bild, damit Tab-Taste und Screenreader ihm folgen: schmal die eben genannte, breit erst die rechte Spalte, dann die linke, je von oben nach unten. Ein Wechsel der Breite ordnet die Teile nur um; offene Entwürfe bleiben.
 
 #### 2.9.1 Kopf und Felder
 
