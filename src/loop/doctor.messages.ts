@@ -96,6 +96,9 @@ export const m = catalog({
     verifyOk: (n: number) => `${n} commands`,
     verifyEmpty: 'no verify; required for auto-merge',
     verifyEmptyHint: (name: string) => `Add repos.${name}.verify to the config`,
+    verifyFixedPorts: (cmds: string[]) =>
+      `fixed ports collide between parallel worktrees: ${cmds.join('; ')}`,
+    verifyFixedPortsHint: 'Derive ports from BACKE_LOOP_PORT_BASE (backstube.md §2.12)',
     contextOk: 'context files present or not required',
     contextMissing: (harness: string, files: string) =>
       `${harness}: none of ${files} in the repo; sessions would run without project conventions`,
@@ -207,6 +210,9 @@ export const m = catalog({
     verifyOk: (n: number) => `${n} Kommandos`,
     verifyEmpty: 'kein verify; Pflicht für Auto-Merge',
     verifyEmptyHint: (name: string) => `repos.${name}.verify in der Config ergänzen`,
+    verifyFixedPorts: (cmds: string[]) =>
+      `feste Ports kollidieren zwischen parallelen Worktrees: ${cmds.join('; ')}`,
+    verifyFixedPortsHint: 'Ports aus BACKE_LOOP_PORT_BASE ableiten (backstube.md §2.12)',
     contextOk: 'Kontextdateien vorhanden oder nicht verlangt',
     contextMissing: (harness: string, files: string) =>
       `${harness}: keine von ${files} im Repo; Sessions liefen ohne Projektkonventionen`,

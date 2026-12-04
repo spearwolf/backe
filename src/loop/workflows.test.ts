@@ -213,6 +213,21 @@ describe('harness resolution', () => {
     expect(plan(start(i, undefined, cfg)).harness).toBe('other');
   });
 
+  test('the phase model goes with the phase harness; an issue harness of another kind drops it', () => {
+    const withModel: Record<string, WorkflowDef> = {
+      p: {
+        ...(phased.p as WorkflowDef),
+        phases: [{ ...(phased.p?.phases[0] as WorkflowDef['phases'][number]), model: 'opus' }],
+      },
+    };
+    const cfg = config({ workflows: withModel });
+    expect(plan(start(issue({ 'backstube.workflow': 'p' }), undefined, cfg)).model).toBe('opus');
+    const same = issue({ 'backstube.workflow': 'p', 'backstube.harness': 'phased' });
+    expect(plan(start(same, undefined, cfg)).model).toBe('opus');
+    const other = issue({ 'backstube.workflow': 'p', 'backstube.harness': 'other' });
+    expect('model' in plan(start(other, undefined, cfg))).toBe(false);
+  });
+
   test('a harness missing from cfg.harnesses holds', () => {
     const h = hold(start(issue({ 'backstube.harness': 'ghost' })));
     expect(h).toEqual({ code: 'unknown_harness', detail: { harness: 'ghost' } });

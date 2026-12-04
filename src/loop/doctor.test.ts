@@ -371,6 +371,32 @@ describe('loop.repo', () => {
     expect(c.detail).toContain('Auto-Merge');
   });
 
+  test('a verify command with a fixed port warns and points to BACKE_LOOP_PORT_BASE', async () => {
+    await writeConfig({
+      repos: {
+        webapp: {
+          local_files: ['.env'],
+          verify: ['npm test', 'PORT=3000 npm run e2e', 'curl -f http://localhost:8080/health'],
+        },
+      },
+    });
+    const c = await one('loop.repo.webapp.verify');
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('PORT=3000 npm run e2e');
+    expect(c.detail).toContain('localhost:8080');
+    expect(c.detail).not.toContain('npm test');
+    expect(c.hint).toContain('BACKE_LOOP_PORT_BASE');
+  });
+
+  test('a verify that reads the port from the env stays ok', async () => {
+    await writeConfig({
+      repos: {
+        webapp: { local_files: ['.env'], verify: ['PORT=$BACKE_LOOP_PORT_BASE npm run e2e'] },
+      },
+    });
+    expect((await one('loop.repo.webapp.verify')).status).toBe('ok');
+  });
+
   test('missing context files of a harness warn; any one of them is enough', async () => {
     await writeConfig({
       harnesses: {

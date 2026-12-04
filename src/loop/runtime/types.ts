@@ -12,6 +12,8 @@ export type SpawnSpec = {
   phase: string;
   slot: string;
   harness: string;
+  /** Modell der Phase (`backstube.md §2.5.1`); ohne es läuft das Default-Modell des Harness. */
+  model?: string;
   prompt: string;
   cwd: string;
   /** Im Modus `repo` arbeitet die Session im Clone des Menschen; die Allowlist sperrt dort mehr. */

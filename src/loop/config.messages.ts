@@ -16,6 +16,9 @@ export const m = catalog({
       `${file}: questions.via "remote-control" is not available yet (backstube.md §4.2)`,
     remoteControlQuestionsHint: 'Set questions.via to "backlog" (default) or remove it',
     rebaseStrategyHint: 'Set merge.strategy to "squash" (default) or "merge"',
+    autoMode: (file: string, harness: string) =>
+      `${file}: harnesses.${harness}.mode "auto" needs the blocklist hook, which is not available yet (backstube.md §3.32)`,
+    autoModeHint: 'Remove mode or set it to "default"',
   },
   de: {
     syntax: (file: string, line: number, code: string) => `${file}:${line}: ${code}`,
@@ -33,5 +36,8 @@ export const m = catalog({
       `${file}: questions.via "remote-control" gibt es noch nicht (backstube.md §4.2)`,
     remoteControlQuestionsHint: 'questions.via auf "backlog" (Default) setzen oder weglassen',
     rebaseStrategyHint: 'merge.strategy auf "squash" (Default) oder "merge" setzen',
+    autoMode: (file: string, harness: string) =>
+      `${file}: harnesses.${harness}.mode "auto" braucht die Sperrliste als Hook, die es noch nicht gibt (backstube.md §3.32)`,
+    autoModeHint: 'mode entfernen oder auf "default" setzen',
   },
 });

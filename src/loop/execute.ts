@@ -1187,6 +1187,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       phase,
       slot: s.slot,
       harness: s.plan.harness,
+      ...(s.plan.model === undefined ? {} : { model: s.plan.model }),
       prompt: startPrompt({
         issue: s.issue,
         workflow: s.plan.workflow,

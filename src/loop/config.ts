@@ -173,6 +173,12 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   if (result.data.merge.strategy === 'rebase') {
     throw new BackeError('validation', m.rebaseStrategy(path), { hint: m.rebaseStrategyHint });
   }
+  // Im Modus `auto` stellt der Harness keine Permission-Anfrage, die Allowlist greift nicht; ohne
+  // die Sperrliste als Hook (`backstube.md §3.32`, noch nicht gebaut) liefe der Worker ungeschützt.
+  const auto = Object.entries(result.data.harnesses).find(([, h]) => h.mode === 'auto');
+  if (auto !== undefined) {
+    throw new BackeError('validation', m.autoMode(path, auto[0]), { hint: m.autoModeHint });
+  }
   // Rückfrage-Sessions über Remote Control sind späterer Ausbau (`backstube.md §4.2`); bis dahin
   // gehen Rückfragen nur über das Backlog (`backstube.md §3.31`) und das Laden weist den Wert ab.
   if (result.data.questions.via === 'remote-control') {

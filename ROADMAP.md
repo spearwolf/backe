@@ -39,7 +39,8 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 | Serverseitiges Paging und Filtern in der UI                 | Ziel für `GET /state` aus UI §2.17 gerissen                                                             | UI §3.4, §4.3 |
 | `SharedWorker` für eine Event-Verbindung aller Browser-Tabs | Grenze von sechs Verbindungen je Origin stört im Betrieb                                                | UI §3.1, §4.3 |
 | Frontend als eigenes Paket `@spearwolf/backe-ui`            | `dist/ui/` vergrößert den Tarball um mehr als 3 MiB (Pack-Smoke-Test bricht ab)                         | UI §3.9, §4.3 |
-| Lease in `backe`                                            | ein zweiter Host im Betrieb                                                                             | BS §4.2       |
+| Mehrere Hosts: Lease in `backe`, Slots und Queues je Host   | ein zweiter Host im Betrieb                                                                             | BS §4.2       |
+| Aufträge ins Backlog                                        | ein zweiter Host im Betrieb                                                                             | BS §4.2, §3.9 |
 | Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert                                      | BS §4.2       |
 | Integrations-Branch je aufgeteiltem Issue                   | ein Plansatz hinterlässt einen Zwischenstand, der `verify` besteht, aber nicht in den Hauptzweig gehört | BS §4.2       |
 | Gemeinsamer Lock für schwere Tests (`backe loop lock`)      | Worker-Tests und Merge-Verify verdrängen sich, obwohl die Zahl der Slots schon gesenkt ist              | BS §4.2       |
@@ -65,5 +66,5 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 - `revert` im Tab Loop (UI §4.3)
 - `next` mit `--prop`-Filter (BS §4.2)
 - Weitere Harnesses über ACP, Kosten je Issue (BS §4.2)
-- CI als Verify, Container je Worktree, Aufträge ins Backlog (BS §4.2)
+- CI als Verify, Container je Worktree (BS §4.2)
 - Rückfrage-Sessions über Remote Control (BS §4.2)

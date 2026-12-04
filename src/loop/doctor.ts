@@ -535,6 +535,21 @@ async function checkMerge(
   return out;
 }
 
+/**
+ * Erkennbar feste Ports in `verify` (`backstube.md §2.12`): eine Portnummer nach `--port`, `PORT=`
+ * oder einem lokalen Host. Was ein Skript des Repos intern bindet, sieht der Doctor nicht.
+ */
+const FIXED_PORT = /(?:--port[= ]|\bPORT=|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):)\d{2,5}\b/;
+
+function checkVerify(name: string, verify: string[]): DoctorCheck {
+  const id = `loop.repo.${name}.verify`;
+  if (verify.length === 0) return check(id, 'warn', m.verifyEmpty, m.verifyEmptyHint(name));
+  const fixed = verify.filter((cmd) => FIXED_PORT.test(cmd));
+  return fixed.length === 0
+    ? check(id, 'ok', m.verifyOk(verify.length))
+    : check(id, 'warn', m.verifyFixedPorts(fixed), m.verifyFixedPortsHint);
+}
+
 async function checkRepo(
   ctx: ResolvedContext,
   cfg: LoopConfig,
@@ -565,11 +580,7 @@ async function checkRepo(
         : check(id('local_files'), 'warn', lost.join('; '), m.localFileHint(name)),
     );
   }
-  out.push(
-    repo.verify.length === 0
-      ? check(id('verify'), 'warn', m.verifyEmpty, m.verifyEmptyHint(name))
-      : check(id('verify'), 'ok', m.verifyOk(repo.verify.length)),
-  );
+  out.push(checkVerify(name, repo.verify));
   if (path !== undefined) {
     const lacking = await missingContext(cfg, path);
     out.push(

@@ -62,7 +62,7 @@ import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { buildSnapshot } from './snapshot.ts';
-import { backstubeView, resolveStart } from './workflows.ts';
+import { BUILTIN_WORKFLOWS, backstubeView, resolveStart } from './workflows.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 
@@ -277,6 +277,20 @@ describe('start_phase', () => {
     clock.now += 599_999;
     await runAll(await plan(d), d);
     expect((await seen('backstube', id)).state).toBe('in_progress');
+  });
+
+  test('the model of the phase reaches the spawn', async () => {
+    const id = await heldIssue();
+    const base = deps();
+    const task = BUILTIN_WORKFLOWS.task;
+    const d = deps({
+      cfg: {
+        ...base.cfg,
+        workflows: { task: { ...task, phases: task.phases.map((p) => ({ ...p, model: 'opus' })) } },
+      },
+    });
+    await runAll(await plan(d), d);
+    expect(f.runtime.spawned).toMatchObject([{ issue: id, model: 'opus' }]);
   });
 
   test('creates the run, writes the props and spawns in scratch as the slot', async () => {
