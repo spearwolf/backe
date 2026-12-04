@@ -10,7 +10,7 @@ export const m = catalog({
     initDescription: 'Set up the Backstube without placing an order',
     doctorDescription: 'Check the setup of the Backstube',
     doctorFixOption:
-      'Re-create missing or broken merge worktrees, install missing or outdated skills after confirmation (needs a terminal)',
+      'Re-create missing or broken merge worktrees, install missing skills, replace outdated ones after confirmation (needs a terminal)',
     targetArg: 'Sprint or issue; without it the sprint of the context',
     projectFlags: '-p, --project <path>',
     projectOption: 'Order the issues of this project',
@@ -111,7 +111,7 @@ export const m = catalog({
     initDescription: 'Die Backstube ohne Auftrag einrichten',
     doctorDescription: 'Die Einrichtung der Backstube prüfen',
     doctorFixOption:
-      'Fehlende oder kaputte Merge-Worktrees neu anlegen, fehlende oder veraltete Skills nach Bestätigung installieren (braucht ein Terminal)',
+      'Fehlende oder kaputte Merge-Worktrees neu anlegen, fehlende Skills installieren, veraltete nach Bestätigung ersetzen (braucht ein Terminal)',
     targetArg: 'Sprint oder Issue; ohne Angabe der Sprint des Kontexts',
     projectFlags: '-p, --project <pfad>',
     projectOption: 'Die Issues dieses Projekts beauftragen',

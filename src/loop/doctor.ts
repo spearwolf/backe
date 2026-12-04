@@ -1,7 +1,7 @@
 /**
  * `backe loop doctor` (backstube.md §2.13): prüft die Einrichtung aus `backstube.md §2.3.2`
- * jederzeit nach. `--fix` installiert fehlende oder veraltete Skills nach Bestätigung und legt fehlende
- * oder kaputte Merge-Worktrees neu an (wegwerfbar, `backstube.md §2.6.2`); dafür öffnet es eine
+ * jederzeit nach. `--fix` installiert fehlende Skills, ersetzt veraltete nach Bestätigung und legt
+ * fehlende oder kaputte Merge-Worktrees neu an (wegwerfbar, `backstube.md §2.6.2`); dafür öffnet es eine
  * vorhandene `state.db` schreibend und vergisst den `prepare`-Hash des Repos.
  */
 
@@ -280,8 +280,9 @@ async function checkSessionMeta(
 
 /**
  * `loop.skills.<harness>` je Harness (`backstube.md §2.14`): ob jeder Skill aus `LOOP_SKILLS` in
- * `skills_dir` byte-gleich mit der Paketfassung liegt. Mit `confirm` (`--fix`) fragt der Check je
- * Harness einmal und kopiert bei Ja die fehlenden und veralteten Skills; das Ergebnis ist dann `ok`.
+ * `skills_dir` byte-gleich mit der Paketfassung liegt. Mit `confirm` (`--fix`) kopiert der Check
+ * fehlende Skills ohne Frage; gibt es veraltete, fragt er je Harness einmal und kopiert bei Ja alle.
+ * Das Ergebnis ist dann `ok`.
  */
 async function checkSkills(
   homes: Homes,
