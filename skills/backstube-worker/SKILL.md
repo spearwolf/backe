@@ -199,10 +199,15 @@ yourself by its entry; it is no question to the human:
 
 - `<q> = <v> (issue)`: the value on the issue applies.
 - `<q> = <v> (fixed)`: always `<v>`.
-- `<q> recommended, default <d>`: follow the option the skill marks as its recommendation;
-  without one, take `<d>`.
-- `<q> ask`: ask it like any other question (6.).
+- `<q> recommended, values <values>, default <d>`: follow the option the skill marks as its
+  recommendation; without one, take `<d>`.
+- `<q> ask, values <values>`: ask it like any other question (6.), with these values as options.
 - `, note: <note>` after an entry belongs to the value that applies, or to the default: follow it.
+
+`<values>` reads `<v> (<skills>) / <v> (<skills>)`: each value with the skills it loads. Write
+only a listed value. A skill words its options its own way; take the value whose skills are the
+ones the chosen option leads to (an option that says "use executing-plans" is the value with
+`executing-plans`), never the skill's label.
 
 Record each choice of this phase that is not on the issue yet: in the finish batch an
 `issue.edit` with `props` `backstube.choices` `from` the current value (`null` when unset) `to`

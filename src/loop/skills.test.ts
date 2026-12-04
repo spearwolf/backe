@@ -123,7 +123,15 @@ describe('the packaged skills', () => {
       next: 'build',
       stateAfter: undefined,
       choices: [
-        { name: 'execution', source: 'recommended', default: 'subagent' },
+        {
+          name: 'execution',
+          source: 'recommended',
+          default: 'subagent',
+          values: [
+            { key: 'subagent', skills: ['subagent-driven-development'] },
+            { key: 'inline', skills: ['executing-plans'] },
+          ],
+        },
         { name: 'worktree', source: 'fixed', default: 'existing', value: 'existing' },
       ],
       split: { planTasks: 12, parts: 5 },
@@ -136,14 +144,15 @@ describe('the packaged skills', () => {
     expect(prompt).toContain(', gate plan.');
     expect(text).toContain('`, gate plan`');
     expect(prompt).toContain(
-      'Process choices: execution recommended, default subagent | worktree = existing (fixed).',
+      'Process choices: execution recommended, values subagent (subagent-driven-development) / inline (executing-plans), default subagent | worktree = existing (fixed).',
     );
     expect(text).toContain('`Process choices: <entry> | <entry> | …`');
     for (const entry of [
       '`<q> = <v> (issue)`',
       '`<q> = <v> (fixed)`',
-      '`<q> recommended, default <d>`',
-      '`<q> ask`',
+      '`<q> recommended, values <values>, default <d>`',
+      '`<q> ask, values <values>`',
+      '`<v> (<skills>) / <v> (<skills>)`',
       '`, note: <note>`',
     ]) {
       expect(text).toContain(entry);

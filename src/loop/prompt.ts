@@ -53,12 +53,15 @@ const code = (s: string) => `\`${s}\``;
 
 /** Eine Prozessfrage im Prompt (`backstube.md §2.8`): Wert am Issue, fest, empfohlen oder offen. */
 function choiceEntry(c: ChoiceState): string {
+  const values = (c.values ?? [])
+    .map((v) => (v.skills.length === 0 ? v.key : `${v.key} (${v.skills.join(', ')})`))
+    .join(' / ');
   const head =
     c.source === 'issue' || c.source === 'fixed'
       ? `${c.name} = ${c.value ?? c.default} (${c.source})`
       : c.source === 'recommended'
-        ? `${c.name} recommended, default ${c.default}`
-        : `${c.name} ask`;
+        ? `${c.name} recommended, values ${values}, default ${c.default}`
+        : `${c.name} ask, values ${values}`;
   return c.note === undefined ? head : `${head}, note: ${c.note}`;
 }
 

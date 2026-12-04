@@ -37,7 +37,15 @@ describe('resolveChoices', () => {
 
   test('recommended without a value reports the default', () => {
     const c = byName(states(wf), 'execution');
-    expect(c).toEqual({ name: 'execution', source: 'recommended', default: 'subagent' });
+    expect(c).toEqual({
+      name: 'execution',
+      source: 'recommended',
+      default: 'subagent',
+      values: [
+        { key: 'subagent', skills: ['subagent-driven-development'] },
+        { key: 'inline', skills: ['executing-plans'] },
+      ],
+    });
   });
 
   test('ask without a value carries the note of the default', () => {
@@ -52,7 +60,9 @@ describe('resolveChoices', () => {
         },
       },
     };
-    expect(states(ask)).toEqual([{ name: 'q', source: 'ask', default: 'a', note: 'n' }]);
+    expect(states(ask)).toEqual([
+      { name: 'q', source: 'ask', default: 'a', note: 'n', values: [{ key: 'a', skills: [] }] },
+    ]);
   });
 
   test('an unknown value on the issue holds with unknown_choice', () => {

@@ -185,17 +185,17 @@ describe('process choices, split limits and gate (backstube.md §2.8)', () => {
     );
   });
 
-  test('a recommended choice names its default, an ask choice just asks', () => {
+  test('a recommended or ask choice names its values with their skills, so a skill that words its options differently maps onto them', () => {
     const text = startPrompt({
-      ...base('build'),
+      ...base('plan'),
       skills: [],
       choices: [
-        { name: 'execution', source: 'recommended', default: 'subagent', note: 'n' },
-        { name: 'x', source: 'ask', default: 'a' },
+        ...choicesFor({}).filter((c) => c.name === 'execution'),
+        { name: 'x', source: 'ask', default: 'a', values: [{ key: 'a', skills: [] }] },
       ],
     });
     expect(text).toContain(
-      'Process choices: execution recommended, default subagent, note: n | x ask. Load',
+      'Process choices: execution recommended, values subagent (subagent-driven-development) / inline (executing-plans), default subagent | x ask, values a. Load',
     );
   });
 
