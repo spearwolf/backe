@@ -5,7 +5,11 @@ import { IssueDetailModel } from '../app/issue-detail.ts';
 import { ErrorAlert } from '../components/ErrorPage.tsx';
 import { Attachments } from '../components/issue/Attachments.tsx';
 import { DependencySection } from '../components/issue/DependencySection.tsx';
-import { DecisionAnswer } from '../components/issue/edit/DecisionAnswer.tsx';
+import {
+  DecisionAnswer,
+  DecisionFor,
+  isOpenDecision,
+} from '../components/issue/edit/DecisionAnswer.tsx';
 import { DescriptionEditor } from '../components/issue/edit/DescriptionEditor.tsx';
 import { IssueActions } from '../components/issue/edit/IssueActions.tsx';
 import { TitleEditor } from '../components/issue/edit/TitleEditor.tsx';
@@ -170,6 +174,9 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
                 issue={issue}
                 body={detail === undefined ? undefined : (detail.body ?? '')}
               />
+              {issue.blocked_by?.map((d) => (
+                <DecisionFor key={d} id={d} backlog={backlog} />
+              ))}
             </>
           )}
           {issue !== undefined && (
@@ -192,6 +199,7 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
           )}
           <DescriptionEditor
             id={id}
+            template={isOpenDecision(issue)}
             body={detail === undefined ? undefined : (detail.body ?? '')}
             backlog={backlog}
             issue={markdownIssue}

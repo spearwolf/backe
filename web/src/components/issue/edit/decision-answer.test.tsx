@@ -1,4 +1,5 @@
-import { screen } from '@testing-library/react';
+import { setLocale } from '@backe/i18n/locale.ts';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   call,
@@ -9,21 +10,31 @@ import {
   served,
   view,
 } from '../../../test/issue-view.tsx';
-import { testIssue } from '../../../test/state.ts';
+import { testIssue, tid } from '../../../test/state.ts';
 import { m } from '../../../views/issue.messages.ts';
 
 registerIssueViewHarness();
+afterEach(() => setLocale('de'));
 
 const question = '**Frage:** Welches Mehl?\n\n1. **Roggen** (Vorschlag)\n2. **Weizen.** Heller.';
+const block = () => screen.getByRole('region', { name: m.answerTitle });
+const cards = (scope: HTMLElement = block()) =>
+  within(scope)
+    .getAllByRole('group')
+    .map((g) => g.getAttribute('aria-label'));
+
+const options = JSON.stringify([
+  { key: 'rye', title: 'Rye', consequence: 'Darker bread, longer proofing.' },
+  { key: 'wheat', title: 'Wheat', consequence: 'Lighter bread.' },
+  { key: 'spelt', title: 'Spelt', consequence: 'Costs more.' },
+]);
 
 test('an open decision answers with one click: comment, decision.chosen and done in a batch', async () => {
   served.body = question;
   view([testIssue(1, { state: 'backlog', assignee: 'spw', props: { kind: 'decision' } })]);
   await flush();
-  const answers = screen.getByRole('region', { name: m.answerTitle });
-  expect(answers).toBeTruthy();
-  await userEvent.type(screen.getByLabelText(m.answerNote), 'passt zum Brot');
-  await userEvent.click(screen.getByRole('button', { name: '1 · Roggen' }));
+  await userEvent.type(within(block()).getByLabelText(m.answerNote), 'passt zum Brot');
+  await userEvent.click(screen.getByRole('button', { name: m.choose('1 · Roggen') }));
   expectOneCall('batch', {
     ops: [
       { op: 'comment.add', id: ID, body: `${m.answerComment('1 · Roggen')}\n\npasst zum Brot` },
@@ -31,10 +42,53 @@ test('an open decision answers with one click: comment, decision.chosen and done
       { op: 'issue.move', id: ID, from: 'backlog', to: 'done' },
     ],
   });
-  served.body = undefined;
 });
 
-test('an escalation of the Backstube offers continue and no free answer', async () => {
+test('each option is a card with key, title, consequence and a choose button; the recommendation leads', async () => {
+  view([
+    testIssue(1, {
+      state: 'todo',
+      assignee: 'spw',
+      props: { kind: 'decision', 'decision.options': options, 'decision.recommended': 'wheat' },
+    }),
+  ]);
+  await flush();
+  expect(cards()).toEqual(['wheat · Wheat', 'rye · Rye', 'spelt · Spelt']);
+  const first = within(block()).getAllByRole('group')[0] as HTMLElement;
+  expect(within(first).getByText(m.recommended)).toBeTruthy();
+  expect(within(first).getByText('Lighter bread.')).toBeTruthy();
+  expect(within(first).getByText('wheat')).toBeTruthy();
+  const second = within(block()).getAllByRole('group')[1] as HTMLElement;
+  expect(within(second).queryByText(m.recommended)).toBeNull();
+  expect(within(second).getByText('Darker bread, longer proofing.')).toBeTruthy();
+  await userEvent.click(within(second).getByRole('button', { name: m.choose('rye · Rye') }));
+  expectOneCall('batch', {
+    ops: [
+      { op: 'comment.add', id: ID, body: m.answerComment('rye · Rye') },
+      { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'rye' } } },
+      { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
+    ],
+  });
+});
+
+test('the block is titled »your decision« in amber, the brief carries the same mark', async () => {
+  served.body = question;
+  view([testIssue(1, { state: 'todo', assignee: 'spw', props: { kind: 'decision' } })]);
+  await flush();
+  expect(within(block()).getByRole('heading', { name: m.answerTitle }).className).toContain(
+    'text-attention',
+  );
+  expect(block().className).toContain('border-attention');
+  const brief = screen.getByRole('region', { name: m.description });
+  expect(brief.className).toContain('border-attention');
+  expect(within(brief).getByText(m.template)).toBeTruthy();
+  // »Vorlage lesen« führt zur Beschreibung im selben Tab.
+  const read = within(block()).getByRole('link', { name: m.readTemplate });
+  expect(read.getAttribute('href')).toBe('#issue-description');
+  expect(document.getElementById('issue-description')).toBeTruthy();
+});
+
+test('an escalation of the Backstube without options offers continue and no free answer', async () => {
   served.body = 'The Backstube stopped working on bk-2.';
   view([
     testIssue(1, {
@@ -46,15 +100,36 @@ test('an escalation of the Backstube offers continue and no free answer', async 
   ]);
   await flush();
   expect(screen.queryByLabelText(m.answerOwn)).toBeNull();
-  await userEvent.click(screen.getByRole('button', { name: m.answerContinue }));
+  expect(within(block()).getByLabelText(m.answerNote)).toBeTruthy();
+  await userEvent.click(
+    screen.getByRole('button', { name: m.choose(`continue · ${m.answerContinue}`) }),
+  );
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment(m.answerContinue) },
+      { op: 'comment.add', id: ID, body: m.answerComment(`continue · ${m.answerContinue}`) },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'continue' } } },
       { op: 'issue.move', id: ID, from: 'in_progress', to: 'done' },
     ],
   });
-  served.body = undefined;
+});
+
+test('an escalation with continue and hold in decision.options shows exactly those', async () => {
+  view([
+    testIssue(1, {
+      state: 'todo',
+      creator: 'backstube',
+      assignee: 'spw',
+      props: {
+        kind: 'decision',
+        'decision.options': [
+          { key: 'continue', title: 'Continue', consequence: 'The phase starts again.' },
+          { key: 'hold', title: 'Hold', consequence: 'The issue stays on hold.' },
+        ],
+      },
+    }),
+  ]);
+  await flush();
+  expect(cards()).toEqual(['continue · Continue', 'hold · Hold']);
 });
 
 test('a question of a worker also takes an own answer', async () => {
@@ -77,17 +152,28 @@ test('a question of a worker also takes an own answer', async () => {
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
   });
-  served.body = undefined;
 });
 
-test('no answer block on a settled decision, on other issues or without write access', async () => {
-  view([testIssue(1, { state: 'done', props: { kind: 'decision' } })]);
+test('no block on a settled or rejected decision or on other issues', async () => {
+  view([
+    testIssue(1, { state: 'rejected', props: { kind: 'decision' } }),
+    testIssue(2, { state: 'done', props: { kind: 'decision' } }),
+  ]);
   await flush();
   expect(screen.queryByRole('region', { name: m.answerTitle })).toBeNull();
   expect(call).not.toHaveBeenCalled();
 });
 
-test('a split approval offers approve, revise and cancel as buttons and no free answer', async () => {
+test('without write access the block shows the options without buttons and fields', async () => {
+  served.body = question;
+  view([testIssue(1, { state: 'todo', creator: 'bs-w1', props: { kind: 'decision' } })], {}, false);
+  await flush();
+  expect(cards()).toEqual(['1 · Roggen', '2 · Weizen']);
+  expect(within(block()).queryByRole('button')).toBeNull();
+  expect(within(block()).queryByRole('textbox')).toBeNull();
+});
+
+test('a split approval offers approve, revise and cancel as cards and no free answer', async () => {
   served.body =
     'Question: Split?\n\nOptions:\n- approve: create the sub-issues.\n- revise: send it back.\n- cancel: split nothing.';
   view([
@@ -100,10 +186,14 @@ test('a split approval offers approve, revise and cancel as buttons and no free 
   ]);
   await flush();
   expect(screen.queryByLabelText(m.answerOwn)).toBeNull();
-  expect(screen.queryByRole('button', { name: m.answerContinue })).toBeNull();
-  expect(screen.getByRole('button', { name: 'revise · send it back' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'cancel · split nothing' })).toBeTruthy();
-  await userEvent.click(screen.getByRole('button', { name: 'approve · create the sub-issues' }));
+  expect(cards()).toEqual([
+    'approve · create the sub-issues',
+    'revise · send it back',
+    'cancel · split nothing',
+  ]);
+  await userEvent.click(
+    screen.getByRole('button', { name: m.choose('approve · create the sub-issues') }),
+  );
   expectOneCall('batch', {
     ops: [
       { op: 'comment.add', id: ID, body: m.answerComment('approve · create the sub-issues') },
@@ -111,15 +201,50 @@ test('a split approval offers approve, revise and cancel as buttons and no free 
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
   });
-  served.body = undefined;
 });
 
-test('the answer block stands above the fields, not below the properties', async () => {
+test('an issue waiting for open decisions shows their blocks with id and title and answers there', async () => {
   served.body = question;
-  view([testIssue(1, { state: 'todo', assignee: 'spw', props: { kind: 'decision' } })]);
+  view([
+    testIssue(1, { state: 'blocked', paused_from: 'todo', blocked_by: [tid(2), tid(3), tid(4)] }),
+    testIssue(2, { title: 'Welches Mehl?', assignee: 'spw', props: { kind: 'decision' } }),
+    testIssue(3, { title: 'Schon entschieden', state: 'done', props: { kind: 'decision' } }),
+    testIssue(4, { title: 'Nur ein Blocker' }),
+  ]);
   await flush();
-  const answers = screen.getByRole('region', { name: m.answerTitle });
-  const fields = screen.getByText(m.fieldProps);
-  expect(answers.compareDocumentPosition(fields) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  served.body = undefined;
+  const blocks = screen.getAllByRole('region', { name: new RegExp(`^${m.answerTitle}`) });
+  expect(blocks).toHaveLength(1);
+  const only = blocks[0] as HTMLElement;
+  expect(only.getAttribute('aria-label')).toBe(m.answerTitleFor(tid(2)));
+  expect(within(only).getByText('Welches Mehl?')).toBeTruthy();
+  expect(within(only).getByRole('link', { name: m.readTemplate }).getAttribute('href')).toBe(
+    `/b/acme/issue/${tid(2)}`,
+  );
+  await userEvent.click(within(only).getByRole('button', { name: m.choose('1 · Roggen') }));
+  expectOneCall('batch', {
+    ops: [
+      { op: 'comment.add', id: tid(2), body: m.answerComment('1 · Roggen') },
+      { op: 'issue.edit', id: tid(2), props: { 'decision.chosen': { from: null, to: '1' } } },
+      { op: 'issue.move', id: tid(2), from: 'todo', to: 'done' },
+    ],
+  });
+});
+
+test('the block texts exist in English and German', () => {
+  setLocale('en');
+  expect([m.answerTitle, m.choose('a'), m.recommended, m.template, m.readTemplate]).toEqual([
+    'Your decision',
+    'Choose: a',
+    'Recommended',
+    'Decision brief',
+    'Read the brief',
+  ]);
+  setLocale('de');
+  expect([m.answerTitle, m.choose('a'), m.recommended, m.template, m.readTemplate]).toEqual([
+    'Deine Entscheidung',
+    'Wählen: a',
+    'Vorschlag',
+    'Entscheidungsvorlage',
+    'Vorlage lesen',
+  ]);
 });
