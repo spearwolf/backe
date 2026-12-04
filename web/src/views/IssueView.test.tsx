@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { flush, ID, registerReadIssueViewHarness, served, view } from '../test/read-issue-view.tsx';
 import { testConfig, testIssue, testPatch, tid } from '../test/state.ts';
@@ -38,17 +38,116 @@ test('shows fields from the store', async () => {
     },
   );
   await flush();
-  expect(screen.getByRole('heading', { level: 1, name: 'Hauptsache' })).toBeTruthy();
-  const fields = screen.getByText(m.fieldId).closest('dl') as HTMLElement;
-  expect(within(fields).getByText(ID)).toBeTruthy();
+  // Kopf: ID zum Kopieren und Titel.
+  const title = screen.getByRole('heading', { level: 1, name: 'Hauptsache' });
+  const head = title.closest('header') as HTMLElement;
+  expect(within(head).getByText(ID)).toBeTruthy();
+  expect(within(head).getByRole('button', { name: m.copyId })).toBeTruthy();
+  const fields = screen.getByText(m.fieldState).closest('dl') as HTMLElement;
   expect(within(fields).getByText('in_progress')).toBeTruthy();
   expect(within(fields).getByText('ada').getAttribute('title')).toBe('Ada Lovelace');
   expect(within(fields).getByText('web')).toBeTruthy();
   expect(within(fields).getByText('core')).toBeTruthy();
   expect(within(fields).getByText('main')).toBeTruthy();
-  expect(within(fields).getByText('prio')).toBeTruthy();
-  expect(within(fields).getByText('Wie dringend')).toBeTruthy();
-  expect(within(fields).getByText('{"a":1}')).toBeTruthy();
+  const props = screen.getByRole('region', { name: m.fieldProps });
+  expect(within(props).getByText('prio')).toBeTruthy();
+  expect(within(props).getByText('Wie dringend')).toBeTruthy();
+  expect(within(props).getByText('{\n  "a": 1\n}', { normalizer: (t) => t })).toBeTruthy();
+});
+
+test('the side column holds fields, decision, relations and properties, the main column the rest', async () => {
+  served.body = '1. **Roggen**\n2. **Weizen**';
+  served.comments = [
+    { file: 'a.md', author: 'spw', created: '2026-11-18T10:00:00Z', body: 'ein Kommentar' },
+  ];
+  view([
+    testIssue(1, {
+      parent: tid(2),
+      props: { kind: 'decision', note: 'x' },
+      depends_on: [tid(2)],
+    }),
+    testIssue(2),
+  ]);
+  await flush();
+  const side = document.querySelector('[data-column="side"]') as HTMLElement;
+  const main = document.querySelector('[data-column="main"]') as HTMLElement;
+  const parts = [
+    within(side).getByText(m.fieldState),
+    within(side).getByRole('region', { name: m.answerTitle }),
+    within(side).getByRole('region', { name: 'depends_on' }),
+    within(side).getByRole('region', { name: m.fieldProps }),
+  ];
+  for (let i = 1; i < parts.length; i++) {
+    const before = parts[i - 1] as HTMLElement;
+    expect(before.compareDocumentPosition(parts[i] as HTMLElement)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  }
+  expect(within(main).getByRole('region', { name: m.description })).toBeTruthy();
+  expect(within(main).getByRole('region', { name: m.timeline })).toBeTruthy();
+  expect(main.contains(screen.getByRole('heading', { level: 1 }))).toBe(false);
+  // Schmal stehen die Teile in der Reihenfolge des Specs untereinander (ui.md §2.9 »Aufbau«).
+  const order = [...document.querySelectorAll<HTMLElement>('[data-part]')]
+    .sort((a, b) => Number(a.style.order) - Number(b.style.order))
+    .map((el) => el.dataset.part);
+  expect(order).toEqual([
+    'fields',
+    'decision',
+    'description',
+    'relations',
+    'props',
+    'attachments',
+    'dependencies',
+    'timeline',
+  ]);
+});
+
+test('properties group by namespace, never cut, JSON formatted and foldable from three lines', async () => {
+  const user = userEvent.setup();
+  const options = [
+    { key: 'a', title: 'A', consequence: 'Eins.' },
+    { key: 'b', title: 'B', consequence: 'Zwei.' },
+  ];
+  const issues = [
+    testIssue(1, {
+      props: {
+        prio: 'high',
+        tags: [],
+        'backstube.phase': 'build',
+        'backstube.session': 'eine-sehr-lange-session-ohne-ende-und-ohne-leerzeichen',
+        'decision.options': options,
+      },
+    }),
+  ];
+  view(issues);
+  await flush();
+  const props = screen.getByRole('region', { name: m.fieldProps });
+  expect(props.querySelector('.truncate')).toBeNull();
+  const groups = [...props.querySelectorAll('details[data-group]')] as HTMLDetailsElement[];
+  expect(groups.map((g) => g.dataset.group)).toEqual(['backstube', 'decision']);
+  // Ohne Punkt vorn und ohne Gruppe; in der Gruppe steht der Name ohne Namespace.
+  expect(props.textContent?.indexOf('prio')).toBeLessThan(
+    props.textContent?.indexOf('backstube') ?? 0,
+  );
+  const backstube = groups[0] as HTMLDetailsElement;
+  expect(backstube.open).toBe(true);
+  expect(within(backstube).getByText('phase')).toBeTruthy();
+  expect(within(backstube).queryByText('backstube.phase')).toBeNull();
+  expect(within(props).getByText('[]')).toBeTruthy();
+  const text = JSON.stringify(options, null, 2);
+  const folded = within(groups[1] as HTMLElement)
+    .getByText(m.jsonLines(text.split('\n').length))
+    .closest('details') as HTMLDetailsElement;
+  expect(folded.open).toBe(false);
+
+  // Eingeklappt bleibt eingeklappt, je Backlog.
+  await user.click(within(backstube).getByText('backstube'));
+  expect(backstube.open).toBe(false);
+  cleanup();
+  view(issues);
+  await flush();
+  const again = document.querySelector('details[data-group="backstube"]') as HTMLDetailsElement;
+  expect(again.open).toBe(false);
 });
 
 test('shows the reason of the last transition and the body', async () => {

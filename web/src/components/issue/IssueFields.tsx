@@ -1,5 +1,5 @@
 import type { IssueJson } from '@backe/ui/api.ts';
-import type { ReactNode } from 'react';
+import { type ReactNode, useId } from 'react';
 import type { IssueRelations } from '../../app/issue-relations.ts';
 import { useWrites } from '../../data/write-context.tsx';
 import { Markdown } from '../../markdown/index.tsx';
@@ -15,7 +15,8 @@ import type { DeclaredProps } from './edit/PropInput.tsx';
 import { PropsEditor } from './edit/PropsEditor.tsx';
 import { StateControl } from './edit/StateControl.tsx';
 import { IssueRef } from './IssueRef.tsx';
-import { Author, CopyValue, Time } from './parts.tsx';
+import { PropGroups, PropValue } from './PropGroups.tsx';
+import { Author, Time } from './parts.tsx';
 import { RepoPath } from './RepoPath.tsx';
 
 function Field(props: { label: string; children: ReactNode }) {
@@ -26,9 +27,6 @@ function Field(props: { label: string; children: ReactNode }) {
     </div>
   );
 }
-
-const propText = (value: unknown): string =>
-  typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
 
 function list(items: readonly string[] | undefined): ReactNode | undefined {
   return items === undefined || items.length === 0 ? undefined : (
@@ -42,39 +40,18 @@ function list(items: readonly string[] | undefined): ReactNode | undefined {
   );
 }
 
-function PropsView({ issue, declared }: { issue: IssueJson; declared: DeclaredProps }) {
-  return (
-    <dl className="space-y-1">
-      {Object.entries(issue.props ?? {}).map(([key, value]) => (
-        <div key={key}>
-          <dt className="font-mono text-xs">{key}</dt>
-          <dd>
-            {propText(value)}
-            {declared?.[key] !== undefined && (
-              <span className="block text-xs text-muted-foreground">
-                {declared[key].description}
-              </span>
-            )}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 /**
- * Die linke Spalte (ui.md §2.9.1): Felder des Issues aus dem Store, Leeres fehlt. Mit Schreibrecht
- * stehen die bearbeitbaren Felder immer da, jedes mit seinem Editor.
+ * Die Felder oben in der rechten Spalte (ui.md §2.9.1) aus dem Store, Leeres fehlt. Mit
+ * Schreibrecht stehen die bearbeitbaren Felder immer da, jedes mit seinem Editor.
  */
 export function IssueFields(props: {
   issue: IssueJson;
   backlog: string;
   parents: IssueRelations['parents'];
-  declared: DeclaredProps;
   reason: string | undefined;
   markdownIssue: React.ComponentProps<typeof Markdown>['issue'];
 }) {
-  const { issue, backlog, parents, declared, reason, markdownIssue } = props;
+  const { issue, backlog, parents, reason, markdownIssue } = props;
   const { canWrite } = useWrites();
   const projects = list(issue.projects);
   const sprints = list(issue.sprints);
@@ -105,12 +82,8 @@ export function IssueFields(props: {
       </ol>
     </nav>
   );
-  const hasProps = Object.keys(issue.props ?? {}).length > 0;
   return (
     <dl className="space-y-2">
-      <Field label={m.fieldId}>
-        <CopyValue value={issue.id} label={m.copyId} />
-      </Field>
       <Field label={m.fieldState}>
         {canWrite ? (
           <StateControl issue={issue} />
@@ -170,17 +143,44 @@ export function IssueFields(props: {
       ) : (
         path !== false && <Field label={m.fieldParents}>{path}</Field>
       )}
-      {canWrite ? (
-        <Field label={m.fieldProps}>
-          <PropsEditor issue={issue} declared={declared} />
-        </Field>
-      ) : (
-        hasProps && (
-          <Field label={m.fieldProps}>
-            <PropsView issue={issue} declared={declared} />
-          </Field>
-        )
-      )}
     </dl>
+  );
+}
+
+/**
+ * Die Properties zuletzt in der rechten Spalte (ui.md §2.9.1), nach Namespace gruppiert; mit
+ * Schreibrecht jede mit ihrem Editor, sonst zum Lesen samt `description` der Deklaration.
+ */
+export function IssueProps(props: { issue: IssueJson; backlog: string; declared: DeclaredProps }) {
+  const { issue, backlog, declared } = props;
+  const { canWrite } = useWrites();
+  const headingId = useId();
+  const values: Record<string, unknown> = issue.props ?? {};
+  if (!canWrite && Object.keys(values).length === 0) return null;
+  return (
+    <section aria-labelledby={headingId} className="space-y-2">
+      <h2 id={headingId} className="text-sm font-semibold">
+        {m.fieldProps}
+      </h2>
+      {canWrite ? (
+        <PropsEditor issue={issue} declared={declared} backlog={backlog} />
+      ) : (
+        <PropGroups
+          keys={Object.keys(values)}
+          backlog={backlog}
+          row={(key, label) => (
+            <div key={key} className="text-sm">
+              <div className="font-mono text-xs break-all">{label}</div>
+              <PropValue value={values[key]} />
+              {declared !== undefined && Object.hasOwn(declared, key) && (
+                <span className="block text-xs text-muted-foreground">
+                  {declared[key]?.description}
+                </span>
+              )}
+            </div>
+          )}
+        />
+      )}
+    </section>
   );
 }

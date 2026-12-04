@@ -1,5 +1,13 @@
 import type { Attachment } from '@backe/core/schemas.ts';
-import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type DragEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { m as app } from '../app/app.messages.ts';
 import { IssueDetailModel } from '../app/issue-detail.ts';
 import { ErrorAlert } from '../components/ErrorPage.tsx';
@@ -14,8 +22,9 @@ import { DescriptionEditor } from '../components/issue/edit/DescriptionEditor.ts
 import { IssueActions } from '../components/issue/edit/IssueActions.tsx';
 import { TitleEditor } from '../components/issue/edit/TitleEditor.tsx';
 import { useAttachmentUpload, useUploader } from '../components/issue/edit/upload.ts';
-import { IssueFields } from '../components/issue/IssueFields.tsx';
+import { IssueFields, IssueProps } from '../components/issue/IssueFields.tsx';
 import { IssueRelations } from '../components/issue/IssueRelations.tsx';
+import { CopyValue } from '../components/issue/parts.tsx';
 import { Timeline } from '../components/issue/Timeline.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { fetchAttachments, fetchIssue } from '../data/issue-api.ts';
@@ -46,6 +55,15 @@ function workingCopy(context: Record<string, unknown>): string | undefined {
 type Props = { backlog: string; id: string; onClose: (id: string) => void };
 
 const hasFiles = (e: DragEvent): boolean => e.dataTransfer.types.includes('Files');
+
+/** Ein Teil des Tabs; ohne Inhalt fällt er samt Abstand weg. */
+function Part(props: { name: string; order: number; children: ReactNode }) {
+  return (
+    <div data-part={props.name} style={{ order: props.order }} className="min-w-0 empty:hidden">
+      {props.children}
+    </div>
+  );
+}
 
 /**
  * Der Tab Issue (ui.md §2.9): Felder, Beziehungen, Beschreibung, Zeitleiste. Mit Schreibrecht
@@ -110,6 +128,7 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
     );
   }
   const detail = ready?.detail;
+  const body = detail === undefined ? undefined : (detail.body ?? '');
 
   // Ohne `preventDefault` beim Darüberziehen löst der Browser kein `drop` aus.
   const dragHandlers = droppable
@@ -162,69 +181,103 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
       {state.status === 'loading' && <p role="status">{app.loading}</p>}
       <WriteContext.Provider value={fieldAccess}>
         <div className={cn('space-y-4', deleted && 'opacity-60')}>
-          {issue === undefined ? (
-            <h1 className="text-xl font-semibold">
-              <span className="font-mono">{id}</span>
-            </h1>
-          ) : (
-            <>
-              <TitleEditor issue={issue} />
-              <IssueActions issue={issue} />
-              <DecisionAnswer
-                issue={issue}
-                body={detail === undefined ? undefined : (detail.body ?? '')}
-              />
-              {issue.blocked_by?.map((d) => (
-                <DecisionFor key={d} id={d} backlog={backlog} />
-              ))}
-            </>
-          )}
-          {issue !== undefined && (
-            <div className="grid gap-6 md:grid-cols-2">
-              <IssueFields
-                issue={issue}
-                backlog={backlog}
-                parents={relations?.parents ?? []}
-                declared={config?.props}
-                // `last_reason` kommt vom Server und kann nach einem Wechsel im Store schon überholt sein.
-                reason={
-                  detail?.last_reason?.to === issue.state ? detail.last_reason.body : undefined
-                }
-                markdownIssue={markdownIssue}
-              />
-              {relations !== undefined && (
-                <IssueRelations issue={issue} relations={relations} backlog={backlog} />
-              )}
+          <header className="space-y-2">
+            <CopyValue value={id} label={m.copyId} />
+            {issue === undefined ? (
+              <h1 className="text-xl font-semibold">
+                <span className="font-mono">{id}</span>
+              </h1>
+            ) : (
+              <>
+                <TitleEditor issue={issue} />
+                <IssueActions issue={issue} />
+              </>
+            )}
+          </header>
+          {/* Schmal untereinander in der Reihenfolge von `order`, ab 1024 px zwei Spalten
+              (ui.md §2.9 »Aufbau«); `contents` hebt die Spalten schmal auf. */}
+          <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start">
+            <div
+              data-column="side"
+              className="contents lg:col-start-2 lg:row-start-1 lg:flex lg:flex-col lg:gap-6"
+            >
+              <Part name="fields" order={1}>
+                {issue !== undefined && (
+                  <IssueFields
+                    issue={issue}
+                    backlog={backlog}
+                    parents={relations?.parents ?? []}
+                    // `last_reason` kommt vom Server und kann nach einem Wechsel im Store schon überholt sein.
+                    reason={
+                      detail?.last_reason?.to === issue.state ? detail.last_reason.body : undefined
+                    }
+                    markdownIssue={markdownIssue}
+                  />
+                )}
+              </Part>
+              <Part name="decision" order={2}>
+                {issue !== undefined && (
+                  <>
+                    <DecisionAnswer issue={issue} body={body} />
+                    {issue.blocked_by?.map((d) => (
+                      <DecisionFor key={d} id={d} backlog={backlog} />
+                    ))}
+                  </>
+                )}
+              </Part>
+              <Part name="relations" order={4}>
+                {issue !== undefined && relations !== undefined && (
+                  <IssueRelations issue={issue} relations={relations} backlog={backlog} />
+                )}
+              </Part>
+              <Part name="props" order={5}>
+                {issue !== undefined && (
+                  <IssueProps issue={issue} backlog={backlog} declared={config?.props} />
+                )}
+              </Part>
             </div>
-          )}
-          <DescriptionEditor
-            id={id}
-            template={isOpenDecision(issue)}
-            body={detail === undefined ? undefined : (detail.body ?? '')}
-            backlog={backlog}
-            issue={markdownIssue}
-            uploads={uploads}
-          />
-          <Attachments
-            attachments={ready?.attachments ?? []}
-            backlog={backlog}
-            id={id}
-            root={workingCopy(context)}
-            issue={markdownIssue}
-            {...(fieldAccess.canWrite ? { uploads } : {})}
-          />
-          {/* Ein gelöschtes Issue hat keine Kanten mehr, die der Abschnitt live zeigen könnte.
-              `key`: Aufgeklapptes und Sichtbarkeit gehören zu einem Issue, nicht zum Tab. */}
-          {!deleted && <DependencySection key={id} id={id} backlog={backlog} />}
-          {detail !== undefined && (
-            <Timeline
-              id={id}
-              comments={detail.comments ?? []}
-              backlog={backlog}
-              issue={markdownIssue}
-              uploads={uploads}
-            />
-          )}
+            <div
+              data-column="main"
+              className="contents lg:col-start-1 lg:row-start-1 lg:flex lg:min-w-0 lg:flex-col lg:gap-6"
+            >
+              <Part name="description" order={3}>
+                <DescriptionEditor
+                  id={id}
+                  template={isOpenDecision(issue)}
+                  body={body}
+                  backlog={backlog}
+                  issue={markdownIssue}
+                  uploads={uploads}
+                />
+              </Part>
+              <Part name="attachments" order={6}>
+                <Attachments
+                  attachments={ready?.attachments ?? []}
+                  backlog={backlog}
+                  id={id}
+                  root={workingCopy(context)}
+                  issue={markdownIssue}
+                  {...(fieldAccess.canWrite ? { uploads } : {})}
+                />
+              </Part>
+              <Part name="dependencies" order={7}>
+                {/* Ein gelöschtes Issue hat keine Kanten mehr, die der Abschnitt live zeigen könnte.
+                    `key`: Aufgeklapptes und Sichtbarkeit gehören zu einem Issue, nicht zum Tab. */}
+                {!deleted && <DependencySection key={id} id={id} backlog={backlog} />}
+              </Part>
+              <Part name="timeline" order={8}>
+                {detail !== undefined && (
+                  <Timeline
+                    id={id}
+                    comments={detail.comments ?? []}
+                    backlog={backlog}
+                    issue={markdownIssue}
+                    uploads={uploads}
+                  />
+                )}
+              </Part>
+            </div>
+          </div>
         </div>
       </WriteContext.Provider>
     </section>

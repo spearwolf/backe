@@ -11,6 +11,7 @@ import { m } from '../../../views/issue.messages.ts';
 import { Button } from '../../ui/button.tsx';
 import { Input } from '../../ui/input.tsx';
 import { ErrorBox } from '../../write/ActionError.tsx';
+import { FoldJson, jsonLines, PropGroups } from '../PropGroups.tsx';
 import { type DeclaredProps, type PropDeclaration, PropInput, sameValue } from './PropInput.tsx';
 import { useFocusRescue } from './use-focus-return.ts';
 import { useIssueUpdate } from './use-issue-update.ts';
@@ -18,10 +19,12 @@ import { useIssueUpdate } from './use-issue-update.ts';
 function PropRow(props: {
   issue: IssueJson;
   name: string;
+  /** Der Key, wie die Zeile ihn zeigt: in einer Gruppe ohne Namespace. */
+  label: string;
   decl: PropDeclaration | undefined;
   current: unknown;
 }) {
-  const { issue, name, decl, current } = props;
+  const { issue, name, label, decl, current } = props;
   const [draft, setDraft] = useState<unknown>(current);
   // Ein neuer Wert vom Server (oder das Ende der Überlagerung) ersetzt den Entwurf.
   const [seen, setSeen] = useState(current);
@@ -41,16 +44,8 @@ function PropRow(props: {
         if (changed) void update({ props: { [name]: draft } });
       }}
     >
-      <div className="flex items-center gap-2">
-        <span className="w-24 shrink-0 truncate font-mono text-xs">{name}</span>
-        <PropInput
-          name={name}
-          decl={decl}
-          value={draft}
-          disabled={busy}
-          onChange={setDraft}
-          {...(decl === undefined ? {} : { describedBy: helpId })}
-        />
+      <div className="flex items-start gap-1">
+        <span className="min-w-0 flex-1 pt-1 font-mono text-xs break-all">{label}</span>
         <Button
           type="submit"
           variant="ghost"
@@ -75,6 +70,17 @@ function PropRow(props: {
           </Button>
         )}
       </div>
+      <FoldJson lines={decl === undefined || decl.type === 'json' ? jsonLines(current) : 0}>
+        <PropInput
+          name={name}
+          decl={decl}
+          value={draft}
+          disabled={busy}
+          onChange={setDraft}
+          multiline
+          {...(decl === undefined ? {} : { describedBy: helpId })}
+        />
+      </FoldJson>
       {decl !== undefined && (
         <p id={helpId} className="text-xs text-muted-foreground">
           {decl.description}
@@ -109,7 +115,7 @@ function AddProp({ issue }: { issue: IssueJson }) {
         });
       }}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Input
           aria-label={m.propKey}
           placeholder={m.propKey}
@@ -140,10 +146,12 @@ function AddProp({ issue }: { issue: IssueJson }) {
 }
 
 /**
- * Deklarierte Properties mit Wert zuerst (mit Hilfetext), dann vorhandene undeklarierte, dann
- * »hinzufügen«; deklarierte ohne Wert stehen eingeklappt unter »weitere Properties« (ui.md §2.9.1).
+ * Properties mit Wert nach Namespace gruppiert, darin deklarierte zuerst (mit Hilfetext), dann
+ * undeklarierte; deklarierte ohne Wert stehen eingeklappt unter »weitere Properties«, danach
+ * »hinzufügen« (ui.md §2.9.1).
  */
-export function PropsEditor({ issue, declared }: { issue: IssueJson; declared: DeclaredProps }) {
+export function PropsEditor(props: { issue: IssueJson; declared: DeclaredProps; backlog: string }) {
+  const { issue, declared, backlog } = props;
   // Eine entfernte undeklarierte Property verschwindet samt ihrer Zeile; der Fokus bleibt im Feld.
   const rescue = useFocusRescue<HTMLDivElement>();
   const values: Record<string, unknown> = issue.props ?? {};
@@ -156,19 +164,34 @@ export function PropsEditor({ issue, declared }: { issue: IssueJson; declared: D
   const undeclared = Object.keys(values).filter((k) => !isDeclared(k));
   return (
     <div ref={rescue} className="space-y-2">
-      {set.map((k) => (
-        <PropRow key={k} issue={issue} name={k} decl={declared?.[k]} current={ownValue(k)} />
-      ))}
-      {undeclared.map((k) => (
-        <PropRow key={k} issue={issue} name={k} decl={undefined} current={ownValue(k)} />
-      ))}
+      <PropGroups
+        keys={[...set, ...undeclared]}
+        backlog={backlog}
+        row={(k, label) => (
+          <PropRow
+            key={k}
+            issue={issue}
+            name={k}
+            label={label}
+            decl={isDeclared(k) ? declared?.[k] : undefined}
+            current={ownValue(k)}
+          />
+        )}
+      />
       {unset.length > 0 && (
         <details className="space-y-2">
           <summary className="cursor-pointer text-sm text-muted-foreground">
             {m.moreProps(unset.length)}
           </summary>
           {unset.map((k) => (
-            <PropRow key={k} issue={issue} name={k} decl={declared?.[k]} current={undefined} />
+            <PropRow
+              key={k}
+              issue={issue}
+              name={k}
+              label={k}
+              decl={declared?.[k]}
+              current={undefined}
+            />
           ))}
         </details>
       )}
