@@ -8,10 +8,10 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Env } from '../core/env.ts';
 import type { RuleId } from './actions.ts';
-import type { LoopConfig } from './config.ts';
+import type { LoopConfig, NOTIFY_EVENTS } from './config.ts';
 import { journalEvent } from './journal.ts';
 
-export type NotifyEvent = 'question' | 'escalated' | 'stalled' | 'stuck' | 'done';
+export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
 export type Notice = {
   event: NotifyEvent;

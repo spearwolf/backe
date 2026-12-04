@@ -44,6 +44,9 @@ export type PhaseDef = z.infer<typeof PhaseDefSchema>;
 export type ChoiceDef = z.infer<typeof ChoiceSchema>;
 export type WorkflowDef = z.infer<typeof WorkflowDefSchema>;
 
+/** Ereignisse, zu denen `notify.command` läuft (`backstube.md §2.3.4`). */
+export const NOTIFY_EVENTS = ['question', 'escalated', 'stalled', 'stuck', 'done'] as const;
+
 const HarnessSchema = z.strictObject({
   runtime: z.enum(['acp', 'remote-control']),
   command: z.array(z.string()).min(1),
@@ -123,7 +126,7 @@ export const LoopConfigSchema = z.strictObject({
   notify: z
     .strictObject({
       command: z.array(z.string()).min(1),
-      events: z.array(z.string()).optional(),
+      events: z.array(z.enum(NOTIFY_EVENTS)).optional(),
     })
     .optional(),
   human: z.string().min(1),

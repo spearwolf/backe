@@ -294,3 +294,15 @@ test('harness mode auto is a validation error until the blocklist hook exists (b
   const ok = await readLoopConfig(await write(text('default')));
   expect(ok?.harnesses['claude-acp']?.mode).toBe('default');
 });
+
+test('notify.events takes only known events; a typo is a validation error naming the path', async () => {
+  const text = (events: string) =>
+    `{ "human": "spw", "notify": { "command": ["notify-send"], "events": [${events}] } }`;
+  const e = await failure(text('"questions"'));
+  expect(e.code).toBe('validation');
+  expect(e.message).toContain('notify.events');
+  const ok = await readLoopConfig(
+    await write(text('"question", "escalated", "stalled", "stuck", "done"')),
+  );
+  expect(ok?.notify?.events).toHaveLength(5);
+});
