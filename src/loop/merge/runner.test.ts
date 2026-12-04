@@ -818,6 +818,19 @@ describe('runMergeJob', () => {
     expect(comments.at(-1)?.body).toContain('has no verify commands');
   });
 
+  test('a queued job whose issue got backstube.target sprint is held instead of merging into default_ref', async () => {
+    const f = await mergeFixture();
+    const before = await tipOf(f);
+    await editIssue(await f.b.context(), f.id, { props: ['backstube.target=sprint'] });
+
+    expect(await run(f)).toEqual({ status: 'held' });
+
+    expect(await tipOf(f)).toBe(before);
+    expect((await f.read(f.id)).state).toBe('on_hold');
+    const comments = await listIssueComments(await f.as('backstube'), f.id);
+    expect(comments.at(-1)?.body).toContain("backstube.target 'sprint'");
+  });
+
   test('a job held before its first step whose issue the human resumes on another phase ends without holding it again', async () => {
     const f = await mergeFixture();
     const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { webapp: { verify: [] } } });

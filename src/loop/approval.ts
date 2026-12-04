@@ -98,8 +98,11 @@ export async function approvalGate(
 
 /**
  * Nach der Freigabe `decision`: im Arbeitsverzeichnis `cwd` die Status-Zeile des Proposals auf
- * `spezifiziert` setzen und als `backstube` committen. Steht dort schon kein Entwurf mehr, etwa
- * nach einem abgebrochenen Start, bleibt alles, wie es ist.
+ * `spezifiziert` setzen und als `backstube` committen. Steht im letzten Commit schon kein Entwurf
+ * mehr, etwa nach einem abgebrochenen Start, bleibt alles, wie es ist. Entschieden wird nach dem
+ * Commit, nicht nach der Datei: Lehnt etwa ein Hook den Commit ab, stellt die Funktion die Datei
+ * wieder her und wirft, und der nächste Versuch committet erneut, statt eine geänderte Zeile
+ * liegen zu lassen.
  */
 export async function specifyInBranch(
   deps: WriteDeps,
@@ -107,22 +110,27 @@ export async function specifyInBranch(
   path: string,
   decision: string,
 ): Promise<void> {
-  const file = join(cwd, path);
-  const specified = specifyStatus(await readFile(file, 'utf8'));
+  const committed = await git(['show', `HEAD:./${path}`], { cwd });
+  const specified = specifyStatus(committed.stdout);
   if (specified === undefined) return;
-  await writeFile(file, specified);
+  await writeFile(join(cwd, path), specified);
   const { snapshot } = await openSnapshot(await deps.as('backstube'));
   const name = snapshot.users.get('backstube')?.data.name ?? 'backstube';
-  await git(
-    [
-      ...gitIdentity(authorOf('backstube', name)),
-      'commit',
-      '-q',
-      '-m',
-      approvalCommit(path, decision),
-      '--',
-      path,
-    ],
-    { cwd },
-  );
+  try {
+    await git(
+      [
+        ...gitIdentity(authorOf('backstube', name)),
+        'commit',
+        '-q',
+        '-m',
+        approvalCommit(path, decision),
+        '--',
+        path,
+      ],
+      { cwd },
+    );
+  } catch (error) {
+    await git(['checkout', '--', path], { cwd });
+    throw error;
+  }
 }

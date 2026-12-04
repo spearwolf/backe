@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   addCodeRepo,
@@ -521,6 +521,30 @@ describe('start_phase', () => {
         'backstube@backe.invalid',
         `${PROPOSAL}: spezifiziert (approved in ${approval.id})`,
       ]);
+    });
+
+    test('a commit hook rejecting the status commit starts nothing and leaves no changed line; at limits.attempts the issue holds', async () => {
+      const id = await proposalIssue('Entwurf');
+      const clone = join(f.b.homes.home, 'code', 'webapp');
+      const d = deps({ workdirs: await worktreeOf(clone) });
+      const cwd = join(f.b.homes.home, 'wt');
+      const hook = join(cwd, '.git', 'hooks', 'commit-msg');
+      await writeFile(hook, '#!/bin/sh\necho "subject is not conventional" >&2\nexit 1\n');
+      await chmod(hook, 0o755);
+      await runAll(await plan(d), d);
+      const approval = await approvalFor(id);
+
+      await answer(approval.id, 'done', d);
+      await runAll(await plan(d), d);
+
+      expect(f.runtime.spawned).toEqual([]);
+      expect(await readFile(join(cwd, PROPOSAL), 'utf8')).toContain('> **Status: Entwurf.**');
+      expect((await git(['status', '--porcelain'], { cwd })).stdout).toBe('');
+      expect((await seen('backstube', id)).state).toBe('on_hold');
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.map((c) => c.body)).toContainEqual(
+        expect.stringContaining(`Committing the approved status of ${PROPOSAL} failed 2 times`),
+      );
     });
 
     test('a declined approval holds the issue; resumed, it asks again', async () => {
@@ -3136,6 +3160,17 @@ describe('merge and slots', () => {
       },
     ]);
     expect((await seen('backstube', without)).state).toBe('on_hold');
+  });
+
+  test('enqueue_merge holds an issue with backstube.target sprint instead of merging into default_ref', async () => {
+    const id = await heldIssue(['backstube.repo=webapp', 'backstube.target=sprint']);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: id }, deps());
+
+    expect(listMergeJobs(f.db)).toEqual([]);
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('on_hold');
   });
 
   test('enqueue_merge queues a docs job for an issue with split.json or after a close session', async () => {

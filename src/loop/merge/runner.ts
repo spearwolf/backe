@@ -229,7 +229,10 @@ async function leftEarly(job: MergeJobRow, deps: JobDeps): Promise<JobOutcome | 
   return due(issue) ? undefined : left(ref, undefined, leftOf(issue));
 }
 
-/** Repo, Ziel, Merge-Worktree und Autor; fehlen `verify` oder `default_ref`, ein Hindernis. */
+/**
+ * Repo, Ziel, Merge-Worktree und Autor; fehlen `verify` oder `default_ref` oder verlangt das Issue
+ * das noch nicht gebaute Ziel `sprint` (`backstube.md §2.6.1`), ein Hindernis.
+ */
 async function setup(
   job: MergeJobRow,
   deps: JobDeps,
@@ -247,6 +250,10 @@ async function setup(
   }
   const { snapshot } = await openSnapshot(ctx);
   const issue = issueIn(snapshot, job.issue_id);
+  // Ein Revert macht einen Commit im `default_ref` rückgängig; jeder andere Job ginge sonst still dorthin.
+  if (job.kind !== 'revert' && issue?.props?.['backstube.target'] === 'sprint') {
+    return { hold: { code: 'target_sprint', detail: { issue: job.issue_id } } };
+  }
   const name = snapshot.users.get('backstube')?.data.name ?? 'backstube';
   return {
     job,

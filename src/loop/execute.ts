@@ -23,6 +23,7 @@ import type { Action, Expect } from './actions.ts';
 import { approvalGate, specifyInBranch } from './approval.ts';
 import { backlogLineOf } from './backlog-line.ts';
 import {
+  approvalCommitErrorText,
   closePartStoppedText,
   escalationBody,
   escalationComment,
@@ -707,6 +708,11 @@ async function enqueueMerge(
   const issue = await readIssue(deps, id);
   const ref = mainRepoRef(issue);
   if (ref === undefined) return hold(deps, a, mergeWithoutRepoText());
+  // Das Ziel `sprint` ist nicht gebaut (`backstube.md §2.6.1`); gesetzt nach dem Start der Session,
+  // bemerkt es erst dieser Schritt, und ohne ihn landete das Issue still im `default_ref`.
+  if (issue.props?.['backstube.target'] === 'sprint') {
+    return hold(deps, a, holdText({ code: 'target_sprint', detail: { issue: id } }));
+  }
   // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split (`split.json`) oder nach einer
   // `close`-Session. Sub-Issues allein machen keinen: Ein gewöhnliches Issue mit einem von Hand
   // angelegten Kind ist ein Issue-Job.
@@ -907,6 +913,9 @@ const integrateErrorsKey = (failure: number): string => `integrate_errors:${fail
 /** `kv`-Schlüssel der unerwarteten Fehler des frischen Stands in Folge, je Issue (§2.6.1). */
 const freshBaseErrorsKey = (issue: string): string => `fresh_base_errors:${issue}`;
 
+/** `kv`-Schlüssel der gescheiterten Commits der freigegebenen Status-Zeile in Folge (§2.5.7). */
+const approvalCommitErrorsKey = (issue: string): string => `approval_commit_errors:${issue}`;
+
 /**
  * Ein Merge des Ziel-Branches mit Zähler: der Sync einer `integrate`-Runde (`backstube.md §2.6.4`,
  * Punkt 1, `integrate_errors:<failure-id>`) und der frische Stand (§2.6.1,
@@ -948,6 +957,7 @@ const prepareFailuresKey = (issue: string, phase: string): string =>
 export function clearPrepareFailures(deps: Pick<EngineDeps, 'db'>, issue: string): void {
   kvDeletePrefix(deps.db, `prepare_failures:${issue}:`);
   kvDelete(deps.db, freshBaseErrorsKey(issue));
+  kvDelete(deps.db, approvalCommitErrorsKey(issue));
 }
 
 /** Wie viele Fehlschläge in Folge, seit wann und wann zuletzt (ISO). */
@@ -1106,7 +1116,21 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
     return fresh;
   }
   if (approved !== undefined && proposal !== undefined && workflow.cwd === 'worktree') {
-    await specifyInBranch(deps, prepared.cwd, proposal.path, approved);
+    const { path } = proposal;
+    const specified = await counted(
+      deps,
+      s,
+      approvalCommitErrorsKey(s.issue),
+      (count, line) => approvalCommitErrorText(path, count, line),
+      async () => {
+        await specifyInBranch(deps, prepared.cwd, path, approved);
+        return { specified: true };
+      },
+    );
+    if ('held' in specified) {
+      if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
+      return specified;
+    }
   }
   // Jede andere Phase als `integrate` beendet eine Rückkehr aus ihr (`backstube.md §2.6.1`).
   if (phase !== INTEGRATE_PHASE.name) kvDelete(deps.db, integrateReturnKey(s.issue));

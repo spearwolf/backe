@@ -328,6 +328,10 @@ export function noConflictPathsText(command: string): string {
  * Ziel-Branches vor einer Phase mit `fresh_base` (`backstube.md §2.6.1`); `line` ist die erste
  * Zeile des letzten Fehlers.
  */
+export function approvalCommitErrorText(path: string, count: number, line: string): string {
+  return `Committing the approved status of ${path} failed ${count} times in a row (limits.attempts): ${line}. Fix the cause (a commit hook, for example), then resume the issue.`;
+}
+
 export function freshBaseErrorText(phase: string, count: number, line: string): string {
   return `Merging the target branch before phase '${phase}' failed ${count} times in a row (limits.attempts): ${line}. Fix the cause, then resume the issue.`;
 }
