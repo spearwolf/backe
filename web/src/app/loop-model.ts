@@ -4,6 +4,7 @@
  * und Voraussetzungen kommen aus `dep-graph.ts`, damit Graph und Abschnitt Abhängigkeiten
  * (ui.md §2.9.5) dieselben Regeln teilen.
  */
+import { triagedQuestions } from '@backe/core/decision.ts';
 import type { Issue } from '@backe/core/schemas.ts';
 import { isSettled } from '@backe/core/state.ts';
 import { backstubeView, type PhaseStatus } from '@backe/loop/issue-view.ts';
@@ -320,25 +321,11 @@ export function sortLoopRows(
   });
 }
 
-/** Zeitraum und Länge der Leiste »Von der Triage entschieden« (ui.md §2.18). */
-const TRIAGE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const TRIAGE_LIMIT = 10;
-
 /**
- * »Von der Triage entschieden« (ui.md §2.18, backstube.md §2.10.3): Fragen mit Route `answered`
- * oder `invalid`, erledigt und ohne Veto, aus den letzten sieben Tagen, neueste oben, höchstens
- * zehn. Maß ist `created` der Frage: Transitionen kennt der Store nicht, und die Triage beantwortet
- * eine Frage, kurz nachdem sie entstand.
+ * »Von der Triage entschieden« (ui.md §2.18): dieselbe Liste wie `triaged` im Lesemodell
+ * (`triagedQuestions`, backstube.md §2.14), aus dem Store, damit ein Veto sofort sichtbar wird.
  */
 export function triageDecided(s: BacklogSnapshot, now: number): Issue[] {
-  const since = now - TRIAGE_WINDOW_MS;
-  const decided: Issue[] = [];
-  for (const { data: q } of s.issues.values()) {
-    const p = q.props ?? {};
-    const route = p['backstube.route'];
-    if (p.kind !== 'question' || (route !== 'answered' && route !== 'invalid')) continue;
-    if ((q.state !== 'done' && q.state !== 'rejected') || p['backstube.vetoed'] === true) continue;
-    if (Date.parse(q.created) >= since) decided.push(q);
-  }
-  return decided.sort((a, b) => b.created.localeCompare(a.created)).slice(0, TRIAGE_LIMIT);
+  const all = [...s.issues.values()].map((e) => e.data);
+  return triagedQuestions(all, now).flatMap((t) => s.issues.get(t.id)?.data ?? []);
 }
