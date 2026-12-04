@@ -2,6 +2,7 @@ import { catchErr } from '../../test/helpers/catch.ts';
 import {
   isSettled,
   MAIN_LINE,
+  moveSteps,
   normalizeStateInput,
   PAUSED,
   planTransition,
@@ -389,4 +390,20 @@ test('normalizeStateInput rejects unknown input with validation', () => {
   expect(catchErr(() => normalizeStateInput('wip')).code).toBe('validation');
   expect(catchErr(() => normalizeStateInput('')).code).toBe('validation');
   expect(catchErr(() => normalizeStateInput('wip')).message).toBe('Unbekannter State: »wip«');
+});
+
+test('moveSteps walks the main line step by step only in strict mode', () => {
+  expect(moveSteps('backlog', 'done', false)).toEqual([['backlog', 'done']]);
+  expect(moveSteps('backlog', 'done', true)).toEqual([
+    ['backlog', 'todo'],
+    ['todo', 'in_progress'],
+    ['in_progress', 'review'],
+    ['review', 'done'],
+  ]);
+  expect(moveSteps('review', 'todo', true)).toEqual([
+    ['review', 'in_progress'],
+    ['in_progress', 'todo'],
+  ]);
+  // Abseits der Hauptlinie entscheidet `planTransition` über den einen Move.
+  expect(moveSteps('blocked', 'done', true)).toEqual([['blocked', 'done']]);
 });

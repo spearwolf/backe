@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
-import { MAIN_LINE, type State } from '../core/state.ts';
+import { moveSteps, type State } from '../core/state.ts';
 import { git } from '../git/exec.ts';
 import type { Operation, OpOf } from '../ops/operation.ts';
 import { getAttachment } from '../services/attachments.ts';
@@ -239,20 +239,7 @@ export type SplitOpts = {
  * Nachbarn der Hauptlinie, etwa `review → in_progress → todo` (`backe.md §2.6`).
  */
 function movesTo(id: string, from: State, to: State, strict: boolean): Operation[] {
-  const a = MAIN_LINE.indexOf(from);
-  const b = MAIN_LINE.indexOf(to);
-  if (!strict || a < 0 || b < 0) return [{ op: 'issue.move', id, from, to }];
-  const step = a < b ? 1 : -1;
-  const ops: Operation[] = [];
-  for (let i = a; i !== b; i += step) {
-    ops.push({
-      op: 'issue.move',
-      id,
-      from: MAIN_LINE[i] as State,
-      to: MAIN_LINE[i + step] as State,
-    });
-  }
-  return ops;
+  return moveSteps(from, to, strict).map(([a, b]) => ({ op: 'issue.move', id, from: a, to: b }));
 }
 
 /** Steht das Issue auf `on_hold` oder `blocked`? Dann gewinnt dieser Stand gegen jeden Abschluss-Batch. */

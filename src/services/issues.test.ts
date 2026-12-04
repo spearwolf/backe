@@ -12,7 +12,7 @@ import {
 import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
 import { bodyHash, type Operation, summarizeOp } from '../ops/operation.ts';
-import { issueFile } from '../store/layout.ts';
+import { BACKLOG_CONFIG, issueFile } from '../store/layout.ts';
 import { listComments, loadSnapshot } from '../store/snapshot.ts';
 import {
   assignIssue,
@@ -691,6 +691,52 @@ describe('decideIssue (backe.md §2.25)', () => {
     const legacy = decision({ creator: 'backstube', props: { kind: 'decision' } });
     expect(decisionAnswerOps(legacy, 'Text', { choice: 'continue' }, answer)[2]).toMatchObject({
       to: 'done',
+    });
+  });
+
+  test('in a strict backlog the answer walks the main line to done', () => {
+    const ops = decisionAnswerOps(
+      decision({ state: 'backlog' }),
+      '',
+      { choice: 'A' },
+      answer,
+      true,
+    );
+    expect(ops.filter((o) => o.op === 'issue.move')).toEqual([
+      { op: 'issue.move', id: 'bk-d1', from: 'backlog', to: 'todo' },
+      { op: 'issue.move', id: 'bk-d1', from: 'todo', to: 'in_progress' },
+      { op: 'issue.move', id: 'bk-d1', from: 'in_progress', to: 'review' },
+      { op: 'issue.move', id: 'bk-d1', from: 'review', to: 'done' },
+    ]);
+  });
+
+  test('decideIssue answers a decision in a strict backlog', async () => {
+    await setup();
+    const config = await readFile(join(b.root, BACKLOG_CONFIG), 'utf8');
+    await executeWrite(ctx, {
+      kind: 'manual',
+      subject: 'strict',
+      changes: [
+        {
+          path: BACKLOG_CONFIG,
+          content: config.replace(/\n}\n$/, ',\n  "workflow": { "strict": true }\n}\n'),
+        },
+      ],
+    });
+    const refs = await fixtures([
+      {
+        op: 'issue.create',
+        ref: '$d',
+        title: 'Round?',
+        props: { kind: 'decision', 'decision.options': OPTIONS },
+      },
+    ]);
+    const id = refs.$d as string;
+    expect((await issueOf(id)).data.state).toBe('backlog');
+    await decideIssue(ctx, id, { choice: 'B' }, answer);
+    expect((await issueOf(id)).data).toMatchObject({
+      state: 'done',
+      props: { 'decision.chosen': 'B' },
     });
   });
 

@@ -49,6 +49,23 @@ export function normalizeStateInput(s: string): State {
 }
 
 const isMain = (s: State): boolean => MAIN_LINE.includes(s);
+
+/**
+ * Die Moves von `from` nach `to`: im strikten Modus (`workflow.strict`) Schritt für Schritt über die
+ * Nachbarn der Hauptlinie, etwa `backlog → todo → … → done` (`backe.md §2.6`), sonst einer. Abseits
+ * der Hauptlinie bleibt es einer, über den `planTransition` entscheidet.
+ */
+export function moveSteps(from: State, to: State, strict: boolean): [State, State][] {
+  const a = MAIN_LINE.indexOf(from);
+  const b = MAIN_LINE.indexOf(to);
+  if (!strict || a < 0 || b < 0) return [[from, to]];
+  const step = a < b ? 1 : -1;
+  const steps: [State, State][] = [];
+  for (let i = a; i !== b; i += step) {
+    steps.push([MAIN_LINE[i] as State, MAIN_LINE[i + step] as State]);
+  }
+  return steps;
+}
 const isPaused = (s: State): boolean => PAUSED.includes(s);
 
 function isNeighbour(a: State, b: State): boolean {

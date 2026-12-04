@@ -12,7 +12,7 @@ import { decisionView } from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
 import { isGitArg, isGitRef, parseRepoRef } from '../core/names.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
-import { normalizeStateInput } from '../core/state.ts';
+import { moveSteps, normalizeStateInput } from '../core/state.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { bodyHash, type Operation, type OpOf } from '../ops/operation.ts';
 import { parsePropAssignment } from '../ops/props.ts';
@@ -325,6 +325,7 @@ export function decisionAnswerOps(
   body: string,
   input: IssueDecideInput,
   answerText: (label: string) => string,
+  strict = false,
 ): Operation[] {
   assertOpenDecision(issue);
   if ((input.choice === undefined) === (input.own === undefined)) {
@@ -365,7 +366,12 @@ export function decisionAnswerOps(
       id: issue.id,
       props: { 'decision.chosen': { from: currentProp(issue, 'decision.chosen'), to: value } },
     },
-    { op: 'issue.move', id: issue.id, from: issue.state, to: 'done' },
+    ...moveSteps(issue.state, 'done', strict).map(([from, to]) => ({
+      op: 'issue.move' as const,
+      id: issue.id,
+      from,
+      to,
+    })),
   ];
 }
 
@@ -381,7 +387,13 @@ export async function decideIssue(
     ctx,
     (s) => {
       const stored = storedIssue(s, ref);
-      return decisionAnswerOps(stored.data, stored.body, input, answerText);
+      return decisionAnswerOps(
+        stored.data,
+        stored.body,
+        input,
+        answerText,
+        s.config.workflow.strict,
+      );
     },
     deps,
   );

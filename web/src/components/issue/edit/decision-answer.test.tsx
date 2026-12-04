@@ -10,7 +10,7 @@ import {
   served,
   view,
 } from '../../../test/issue-view.tsx';
-import { testIssue, tid } from '../../../test/state.ts';
+import { testConfig, testIssue, tid } from '../../../test/state.ts';
 import { m } from '../../../views/issue.messages.ts';
 
 registerIssueViewHarness();
@@ -42,6 +42,23 @@ test('an open decision answers with one click: comment, decision.chosen and done
       { op: 'issue.move', id: ID, from: 'backlog', to: 'done' },
     ],
   });
+});
+
+test('in a strict backlog the answer walks the main line to done', async () => {
+  served.body = question;
+  view([testIssue(1, { state: 'backlog', assignee: 'spw', props: { kind: 'decision' } })], {
+    config: testConfig({ workflow: { strict: true } }),
+  });
+  await flush();
+  await userEvent.click(screen.getByRole('button', { name: m.choose('1 · Roggen') }));
+  expect(call).toHaveBeenCalledTimes(1);
+  const [, args] = call.mock.calls[0] as [string, { ops: { op: string }[] }];
+  expect(args.ops.filter((o) => o.op === 'issue.move')).toEqual([
+    { op: 'issue.move', id: ID, from: 'backlog', to: 'todo' },
+    { op: 'issue.move', id: ID, from: 'todo', to: 'in_progress' },
+    { op: 'issue.move', id: ID, from: 'in_progress', to: 'review' },
+    { op: 'issue.move', id: ID, from: 'review', to: 'done' },
+  ]);
 });
 
 test('each option is a card with key, title, consequence and a choose button; the recommendation leads', async () => {

@@ -1,5 +1,5 @@
 import { decisionView } from '@backe/core/decision.ts';
-import { isSettled } from '@backe/core/state.ts';
+import { isSettled, moveSteps } from '@backe/core/state.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
 import { useEffect, useId, useState } from 'react';
 import { useLinkClick } from '../../../app/router.ts';
@@ -78,6 +78,7 @@ export function DecisionAnswer(props: {
   const { issue, body, foreign } = props;
   const { canWrite, writes } = useWrites();
   const { busy, error, run } = useAction();
+  const strict = useSignal(useStore().config)?.workflow.strict ?? false;
   const go = useLinkClick();
   const [own, setOwn] = useState('');
   const [note, setNote] = useState('');
@@ -102,7 +103,13 @@ export function DecisionAnswer(props: {
             id: issue.id,
             props: { 'decision.chosen': { from: chosen ?? null, to: value } },
           },
-          { op: 'issue.move', id: issue.id, from: issue.state, to: 'done' },
+          // Im strikten Backlog über die Nachbarn der Hauptlinie (backe.md §2.6).
+          ...moveSteps(issue.state, 'done', strict).map(([from, to]) => ({
+            op: 'issue.move',
+            id: issue.id,
+            from,
+            to,
+          })),
         ],
       }),
     );
