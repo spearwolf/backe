@@ -597,7 +597,7 @@ Konventionen wie `gh`: `backe <nomen> <verb>`, für die häufigsten Befehle Top-
 backe init | doctor | context | verify | commit | batch | mcp [--allow-delete]
 backe backlog  list | use | clone | add | remove | show
 backe issue    create | list | show | edit | move | resume | reopen
-              | assign | claim | rank | link | unlink | delete
+              | assign | claim | rank | link | unlink | delete | decide
 backe next     [--sprint s] [--project p] [--level leaf|top] [--claim]
 backe comment  add | list | edit | delete
 backe attach   add | list | get | rm
@@ -860,12 +860,17 @@ Die Skills `js-ts-project-audit` (erzeugt Findings) und `js-ts-audit-remediation
 | Audit anlegen, Folgelauf zusammenführen | `backe batch` (§2.16.6) — ein Commit je Schritt |
 | Runner-Rollen A, B, N | Agent-Identitäten (§2.12); jeder Write ist zurechenbar |
 
-**Entscheidungen sind eigene Issues.** Eine offene Entscheidung (im Audit `finding.decision`, im Lauf eine Rückfrage eines Runners) wird ein Issue mit `props.kind: decision`, zugewiesen einem Menschen. Body bzw. `props.decision` tragen die Form der Entscheidungsvorlage: Frage mit den Alternativen, Auslöser, zwei bis drei Optionen mit Folge, markierter Vorschlag, Kipp-Punkt, Geprüft/Angenommen. Wie das Betroffene daran hängt, richtet sich danach, wann die Frage entsteht:
+**Entscheidungen sind eigene Issues.** Eine offene Entscheidung (im Audit `finding.decision`, im Lauf eine Rückfrage eines Runners) wird ein Issue mit `props.kind: decision`, zugewiesen einem Menschen. Sie trägt die Form der Entscheidungsvorlage: im Body Frage mit den Alternativen, Auslöser, Kipp-Punkt und Geprüft/Angenommen; die Optionen maschinenlesbar in zwei Properties, damit CLI und UI sie zeigen und beantworten, ohne den Body zu deuten:
+
+- `decision.options`: JSON-Liste von zwei bis fünf Optionen `{"key", "title", "consequence"}`. `key` ist der Wert, den die Antwort nach `decision.chosen` schreibt (Buchstaben, Ziffern, `-` und `_`, höchstens 24 Zeichen, eindeutig), `title` eine Zeile, `consequence` die Folge der Wahl in ein bis drei Sätzen.
+- `decision.recommended`: der `key` des Vorschlags.
+
+Fehlen sie oder sind sie ungültig, liest `backe` die Optionen ersatzweise aus dem Body: Zeilen einer nummerierten oder Aufzählungsliste, die mit einem fetten Titel beginnen (`1. **Titel**`, `- **A — Titel:** Folge`), und Zeilen `- <wert>: <Text>` unter `Options:`; der Rest der Zeile ist dann die Folge, ein Vorschlag ist eine Option mit »Vorschlag« oder »recommended« im Titel. Wie das Betroffene daran hängt, richtet sich danach, wann die Frage entsteht:
 
 - **Vor Arbeitsbeginn** (`finding.decision` aus dem Audit, Klärungsrunde vor dem Plan): Das Finding oder Paket bekommt `depends_on: [<Entscheidung>]` und ist damit nicht bereit — `backe next` reicht es keinem Agent, solange die Entscheidung offen ist.
 - **Mitten in der Arbeit** (ein Runner stellt eine Rückfrage, Status `question`): Das ist ein akutes Hindernis. Das Paket geht auf `blocked` mit `blocked_by: [<Entscheidung>]` und wird nach der Antwort per `resume` fortgesetzt.
 
-Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Menschen zugewiesen ist. Die Antwort kommt als Kommentar des Menschen, die gewählte Option nach `props.decision.chosen`, danach `done`. Entscheidungen, die als Regel für spätere Läufe gelten, sind damit abfragbar: `backe issue list --prop kind=decision --state done -p <app>`.
+Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Menschen zugewiesen ist. Die Antwort kommt als Kommentar des Menschen, die gewählte Option nach `props.decision.chosen`, danach `done`. `backe issue decide <id>` zeigt Frage, Optionen mit Folge und Vorschlag; `backe issue decide <id> <key> [--reason <md>]` schreibt die Antwort als ein Commit, `--own <text>` eine eigene Antwort statt einer Option. Eine Entscheidung mit `creator: backstube` nimmt nur ihre Optionen an (`backstube.md` §2.10.1). `issue show` zeigt bei einer offenen Entscheidung die Optionen ebenso. Entscheidungen, die als Regel für spätere Läufe gelten, sind damit abfragbar: `backe issue list --prop kind=decision --state done -p <app>`.
 
 **Grenze zum Report.** `backe` hält die Findings und alles, was an ihnen hängt. Was einen Audit-Lauf als Ganzes beschreibt — gemessener Umfang, Scores, Portrait, Score-Verlauf, Fix-Bilanz —, bleibt in der `audit.html`; deren Build liest die offenen Findings aus `backe` (`issue list --json`).
 
