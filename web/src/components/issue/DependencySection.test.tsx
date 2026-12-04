@@ -55,11 +55,18 @@ async function graphShown() {
   await act(async () => flushFrames());
 }
 
-test('no section without dependency edges', async () => {
-  view([testIssue(1, { parent: tid(2) }), testIssue(2), testIssue(3, { parent: ID })]);
+test('no section without edges, parent or sub-issues', async () => {
+  view([testIssue(1), testIssue(2)]);
   await flush();
   expect(screen.getByRole('heading', { level: 1, name: 'Issue 1' })).toBeTruthy();
   expect(region()).toBeNull();
+});
+
+test('a parent alone is enough for the section (ui.md §2.9.5)', async () => {
+  view([testIssue(1, { parent: tid(2) }), testIssue(2)]);
+  await graphShown();
+  expect(region()).not.toBeNull();
+  expect(edge(`${ID}>${tid(2)}:parent`)).not.toBeNull();
 });
 
 test('the section opens with the graph by default', async () => {
@@ -84,7 +91,7 @@ test('the section opens with the graph by default', async () => {
     'false',
   );
   expect((screen.getByRole('checkbox', { name: m.showParents }) as HTMLInputElement).checked).toBe(
-    false,
+    true,
   );
 });
 
@@ -98,7 +105,7 @@ test('folding and the tree view are remembered per backlog', async () => {
   // Zugeklappt nur der Kopf: kein Umschalter, keine Checkbox.
   expect(screen.queryByRole('button', { name: m.viewTree })).toBeNull();
   expect(screen.queryByRole('checkbox', { name: m.showParents })).toBeNull();
-  expect(readDepPrefs('acme')).toEqual({ open: false, view: 'graph', parents: false });
+  expect(readDepPrefs('acme')).toEqual({ open: false, view: 'graph', parents: true });
 
   // Neu gemountet: Der Abschnitt bleibt zu.
   cleanup();
@@ -115,19 +122,24 @@ test('folding and the tree view are remembered per backlog', async () => {
   expect(screen.getByRole('button', { name: m.viewTree }).getAttribute('aria-pressed')).toBe(
     'true',
   );
-  expect(readDepPrefs('acme')).toEqual({ open: true, view: 'tree', parents: false });
-  expect(readDepPrefs('other')).toEqual({ open: true, view: 'graph', parents: false });
+  expect(readDepPrefs('acme')).toEqual({ open: true, view: 'tree', parents: true });
+  expect(readDepPrefs('other')).toEqual({ open: true, view: 'graph', parents: true });
 });
 
-test('parent links show sub-issues', async () => {
+test('parent links show sub-issues by default; switched off, that stays', async () => {
+  view([...chain(), testIssue(6, { parent: ID })]);
+  await graphShown();
+  expect(node(tid(6))).not.toBeNull();
+  expect(edge(`${tid(6)}>${ID}:parent`)).not.toBeNull();
+  await userEvent.click(screen.getByRole('checkbox', { name: m.showParents }));
+  await waitFor(() => expect(node(tid(6))).toBeNull());
+  expect(readDepPrefs('acme').parents).toBe(false);
+
+  // Ein gespeichertes »aus« gilt weiter, nur der Default ist neu.
+  cleanup();
   view([...chain(), testIssue(6, { parent: ID })]);
   await graphShown();
   expect(node(tid(6))).toBeNull();
-  await userEvent.click(screen.getByRole('checkbox', { name: m.showParents }));
-  await waitFor(() => expect(node(tid(6))).not.toBeNull());
-  await act(async () => flushFrames());
-  expect(edge(`${tid(6)}>${ID}:parent`)).not.toBeNull();
-  expect(readDepPrefs('acme').parents).toBe(true);
 });
 
 test('the section follows patches live', async () => {

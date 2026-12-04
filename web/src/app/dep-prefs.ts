@@ -6,7 +6,8 @@ import { readJson, writeJson } from '../lib/storage.ts';
 
 export type DepPrefs = { open: boolean; view: 'graph' | 'tree'; parents: boolean };
 
-export const DEFAULT_DEP_PREFS: DepPrefs = { open: true, view: 'graph', parents: false };
+/** Parent-Kanten per Default an (ui.md §2.9.5); ein gespeichertes »aus« gilt weiter. */
+export const DEFAULT_DEP_PREFS: DepPrefs = { open: true, view: 'graph', parents: true };
 
 const keyOf = (backlog: string) => `backe-ui:${backlog}:deps`;
 
