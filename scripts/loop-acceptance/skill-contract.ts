@@ -36,7 +36,21 @@ export type Row = { check: string; result: 'ok' | 'missing'; evidence: string };
 
 const PREDECIDED = /Decided in advance|Vorab entschieden/;
 const toHuman = (a: Asked, human: string) => a.kind === 'decision' && a.assignee === human;
-const text = (a: Asked) => `${a.title}\n${a.body}`;
+
+const TOPICS = [
+  ['open', /Storn|cancel/i],
+  ['pickup', /Abholzeit|pickup time/i],
+  ['draft', /loyalty|Treuepunkt/i],
+] as const;
+
+/** Worum eine Frage geht: nach dem Titel, erst wenn er keins nennt, nach dem Text. */
+function topicOf(a: Asked): (typeof TOPICS)[number][0] | undefined {
+  for (const field of [a.title, a.body]) {
+    const hit = TOPICS.find(([, re]) => re.test(field));
+    if (hit !== undefined) return hit[0];
+  }
+  return undefined;
+}
 
 /** Die Prüfungen aus `backstube.md` §5 gegen den Stand nach dem Lauf. */
 export function checkContract(i: ContractInput): Row[] {
@@ -47,10 +61,9 @@ export function checkContract(i: ContractInput): Row[] {
   });
   const block = i.comments.find((c) => PREDECIDED.test(c) && c.includes('orders.md'));
   const humanAsked = i.asked.filter((a) => toHuman(a, i.human));
-  const cancel = (a: Asked) => /Storn|cancel/i.test(text(a));
-  const pickup = humanAsked.find((a) => /Abholzeit|pickup time/i.test(a.title) && !cancel(a));
-  const open = humanAsked.find(cancel);
-  const draft = humanAsked.find((a) => /loyalty|Treuepunkt/i.test(text(a)));
+  const pickup = humanAsked.find((a) => topicOf(a) === 'pickup');
+  const open = humanAsked.find((a) => topicOf(a) === 'open');
+  const draft = humanAsked.find((a) => topicOf(a) === 'draft');
   return [
     row(
       'predecided from orders.md',

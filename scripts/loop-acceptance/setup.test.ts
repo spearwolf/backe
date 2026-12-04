@@ -23,7 +23,7 @@ const backe = (env: Record<string, string>, args: string[]) =>
     encoding: 'utf8',
   });
 
-test('the sandbox holds the sprint of backstube.md §5 and touches nothing outside its directory', async () => {
+test('the sandbox holds the sprint of backstube.md §5, keeps BACKE_HOME inside its directory and never signs commits', async () => {
   const sandbox = await setupSandbox(join(dir, 'sb'));
 
   for (const value of Object.values(sandbox.env)) {
@@ -50,6 +50,10 @@ test('the sandbox holds the sprint of backstube.md §5 and touches nothing outsi
     },
   );
   expect(heads).toMatch(/^[0-9a-f]{40}\trefs\/heads\/main/);
+  // Worker-Commits in Worktrees der Bakery folgen dieser Config, nicht der Signatur des Menschen.
+  const signs = (key: string) =>
+    execFileSync('git', ['config', key], { cwd: sandbox.bakery, encoding: 'utf8' }).trim();
+  expect([signs('commit.gpgsign'), signs('tag.gpgsign')]).toEqual(['false', 'false']);
 
   // Das notify-send der Sandbox protokolliert und scheitert nie; ohne Session-Bus zeigt ein echtes
   // notify-send während der Tests nichts an.

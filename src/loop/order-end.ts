@@ -15,7 +15,6 @@ import { backstubeView, resolveWorkflows } from './workflows.ts';
 
 export type HangKind = Exclude<AttentionKind, 'stalled'> | 'skip' | 'assigned' | 'waiting';
 
-/** Ein hängendes Issue; `reason` ist ein fester englischer Datentext wie bei `attention`. */
 /**
  * Ein hängendes Issue: `reason` ist ein fester englischer Datentext (`backstube.md §2.14`), `on`
  * nennt, worauf es wartet (Entscheidung, Assignee, Ziele), damit eine Meldung den Grund in ihrer
@@ -288,13 +287,13 @@ export function buildOrderReport(i: {
   };
 }
 
-/** `backstube.predecided` als ganze Zahl ≥ 0; fehlt es oder ist es keine, zählt es 0. */
 /** Eine Frage, die die Triage beantwortet oder verworfen hat, ohne Veto (`backstube.md §2.10.3`). */
 function settledByTriage(q: Issue): boolean {
   const route = q.props?.['backstube.route'];
   return (route === 'answered' || route === 'invalid') && q.props?.['backstube.vetoed'] !== true;
 }
 
+/** `backstube.predecided` als ganze Zahl ≥ 0; fehlt es oder ist es keine, zählt es 0. */
 function predecidedOf(issue: Issue): number {
   const v = issue.props?.['backstube.predecided'];
   return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0;

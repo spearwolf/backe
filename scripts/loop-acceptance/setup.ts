@@ -142,6 +142,9 @@ export async function setupSandbox(
   const repoGit = (args: string[]) =>
     run('git', ['-c', 'commit.gpgsign=false', ...args], bakery, gitEnv);
   repoGit(['init', '-q', '-b', 'main']);
+  // Dauerhaft im Repo: Auch Worker-Commits in seinen Worktrees signieren nicht mit dem Key des Menschen.
+  repoGit(['config', 'commit.gpgsign', 'false']);
+  repoGit(['config', 'tag.gpgsign', 'false']);
   repoGit(['add', '-A']);
   repoGit(['commit', '-q', '-m', 'bakery: Kasse und Projekt-Harness']);
   repoGit(['remote', 'add', 'origin', join(remotes, 'bakery.git')]);

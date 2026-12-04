@@ -54,6 +54,11 @@ export const m = catalog({
       'Lift the pause of the merge queues and the dispatch; with --repo only that of one repo',
     queueDescription:
       'Show the merge queues: running job with base and step, waiting jobs, last merge',
+    workflowsDescription:
+      'Show the built-in and configured workflows with phases, skills, process choices, harness and cwd',
+    workflowSource: (source: 'builtin' | 'config'): string =>
+      source === 'builtin' ? 'built-in' : 'config',
+    workflowChoice: 'choice',
     queueRepoOption: 'Only the queues of this repo',
     noQueues: 'No merge queues',
     queueStep: 'step',
@@ -161,6 +166,11 @@ export const m = catalog({
       'Die Pause der Merge-Queues und des Dispatch aufheben; mit --repo nur die eines Repos',
     queueDescription:
       'Die Merge-Queues zeigen: laufender Job mit Basis und Schritt, wartende Jobs, letzter Merge',
+    workflowsDescription:
+      'Die eingebauten und konfigurierten Workflows zeigen: Phasen, Skills, Prozessfragen, Harness und cwd',
+    workflowSource: (source: 'builtin' | 'config') =>
+      source === 'builtin' ? 'eingebaut' : 'Config',
+    workflowChoice: 'Prozessfrage',
     queueRepoOption: 'Nur die Queues dieses Repos',
     noQueues: 'Keine Merge-Queues',
     queueStep: 'Schritt',

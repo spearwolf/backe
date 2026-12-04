@@ -274,6 +274,15 @@ async function loop(
   });
 }
 
+/** Die gespeicherte Config des Backlogs oder, ohne Datei, die der Vorschau (`previewConfig`). */
+export async function loopConfigOrPreview(
+  ctx: ResolvedContext,
+  homes: Homes,
+  backlog: string,
+): Promise<LoopConfig> {
+  return (await readLoopConfig(loopPaths(homes, backlog).config)) ?? (await previewConfig(ctx));
+}
+
 /** Die Config ohne Datei: Defaults samt dem Harness, den `findHarness` auf dem `PATH` findet. */
 async function previewConfig(ctx: ResolvedContext): Promise<LoopConfig> {
   const base = LoopConfigSchema.parse({ human: requireUser(ctx) });

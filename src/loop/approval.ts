@@ -3,7 +3,7 @@
  * als Entscheidung an, und nach der Freigabe setzt sie die Status-Zeile im Branch des Issues. Git
  * braucht der Mensch dafür nicht.
  */
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Issue } from '../core/schemas.ts';

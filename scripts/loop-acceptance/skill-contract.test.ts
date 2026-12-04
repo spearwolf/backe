@@ -89,3 +89,18 @@ test('the draft question counts when its body names loyalty.md', () => {
   ] as ContractInput['asked'];
   expect(result({ ...ok, asked })['draft answer to the human']).toBe('ok');
 });
+
+test('a pickup format question whose body mentions cancelling counts as the format question, not the open decision', () => {
+  const asked = [
+    {
+      title: 'Abholzettel: Welches Format hat die Abholzeit?',
+      body: 'Der Zettel nennt auch die Stornierung; offen ist nur das Format.',
+      assignee: 'spw',
+      kind: 'decision',
+    },
+    ok.asked[1],
+  ] as ContractInput['asked'];
+  const r = result({ ...ok, asked });
+  expect(r['predecided, not asked']).toBe('missing');
+  expect(r['open decision to the human']).toBe('missing');
+});

@@ -1,5 +1,5 @@
 /**
- * `backe loop start|stop|run|init|doctor|plan|tick|status|queue|log|pause|resume|revert` (backstube.md
+ * `backe loop start|stop|run|init|doctor|plan|tick|status|queue|workflows|log|pause|resume|revert` (backstube.md
  * §2.13).
  * Die Engine lädt nur per `await import()` aus `src/loop/index.ts`, damit `node:sqlite` in einem
  * eigenen Chunk bleibt (backstube.md §2.14); Typen kommen per `import type`.
@@ -20,6 +20,7 @@ import type {
   StartOutcome,
   StartUi,
   TickResult,
+  WorkflowListing,
 } from '../../loop/index.ts';
 import { doctorFailure } from '../../services/doctor.ts';
 import { type CliIo, commandAborted } from '../io.ts';
@@ -450,6 +451,25 @@ function statusText(s: LoopState): string {
 const SHORT_SHA = 12;
 
 /** Eine Queue als Block: Kopf mit Repo, Ziel und Pause, dann laufender Job, wartende Jobs und letzter Merge. */
+/** Ein Workflow in `loop workflows`: Kopf, eine Zeile je Phase, eine je Prozessfrage. */
+function workflowLines(w: WorkflowListing): string[] {
+  const phase = (p: WorkflowListing['phases'][number]) => {
+    const skills = [...p.skills, ...(p.skills_from === undefined ? [] : [`<${p.skills_from}>`])];
+    return `  ${p.name}  ${p.role}  ${p.harness}${skills.length === 0 ? '' : `  ${skills.join(', ')}`}`;
+  };
+  const choice = (c: WorkflowListing['choices'][number]) => {
+    const values = c.values.map((v) =>
+      v.skills.length === 0 ? v.key : `${v.key} (${v.skills.join(', ')})`,
+    );
+    return `  ${m.workflowChoice} ${c.name}: ${c.policy}, default ${c.default}; ${values.join(' / ')}`;
+  };
+  return [
+    `${w.name} (${m.workflowSource(w.source)})  repo ${w.repo}  cwd ${w.cwd}`,
+    ...w.phases.map(phase),
+    ...w.choices.map(choice),
+  ];
+}
+
 function queueLines(q: LoopState['queues'][number]): string[] {
   const head = `${q.repo}:${q.target}${q.paused ? `  ${m.paused}` : ''}`;
   const running =
@@ -685,6 +705,19 @@ export function loopCommands(program: Command, rt: Runtime): void {
         { read: true, statusLine: () => false },
       ),
     );
+
+  subcommand(loop, 'workflows', m.workflowsDescription).action(
+    action(
+      rt,
+      async (env) => {
+        const { listWorkflows, loopConfigOrPreview } = await loadLoop();
+        const { ctx, input } = await engineInput(env);
+        const workflows = listWorkflows(await loopConfigOrPreview(ctx, input.homes, input.backlog));
+        emit(env, { workflows }, () => lines(workflows.flatMap(workflowLines)));
+      },
+      { read: true, statusLine: () => false },
+    ),
+  );
 
   for (const [name, pause, description] of [
     ['pause', true, m.pauseDescription],

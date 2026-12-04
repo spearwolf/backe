@@ -198,6 +198,26 @@ async function seedQueues(s: Setup): Promise<void> {
   db.close();
 }
 
+test('workflows lists built-in and configured workflows; without a config the defaults', async () => {
+  const s = await setup();
+  const none = await cli(['loop', 'workflows', '--format', 'json'], s);
+  expect(none.code).toBe(0);
+  const names = (out: string) =>
+    (JSON.parse(out).workflows as { name: string }[]).map((w) => w.name);
+  expect(names(none.stdout)).toEqual(['direct', 'superpowers', 'task']);
+
+  await writeConfig(s);
+  const json = JSON.parse((await cli(['loop', 'workflows', '--format', 'json'], s)).stdout);
+  const build = json.workflows
+    .find((w: { name: string }) => w.name === 'superpowers')
+    .phases.find((p: { name: string }) => p.name === 'build');
+  expect(build.harness).toBe('fake');
+  const text = await cli(['loop', 'workflows'], s);
+  expect(text.code).toBe(0);
+  expect(text.stdout).toContain('superpowers');
+  expect(text.stdout).toContain('execution');
+});
+
 test('queue lists running job with base and step, waiting jobs and the last merge', async () => {
   const s = await setup();
   await writeConfig(s);

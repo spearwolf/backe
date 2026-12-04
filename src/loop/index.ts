@@ -33,6 +33,7 @@ export { engineRuntimes } from './runtimes.ts';
 export { runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 export {
   type LoopHooks,
+  loopConfigOrPreview,
   runService,
   type ServiceInput,
   type StartInput,
@@ -42,3 +43,4 @@ export {
   stopOrder,
 } from './start.ts';
 export { previewHold } from './workflows.messages.ts';
+export { listWorkflows, type WorkflowListing } from './workflows.ts';

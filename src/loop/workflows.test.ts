@@ -9,6 +9,7 @@ import {
   CLOSE_PHASE,
   type Hold,
   INTEGRATE_PHASE,
+  listWorkflows,
   nextPhase,
   previousPhase,
   type Reset,
@@ -216,6 +217,54 @@ describe('harness resolution', () => {
     const h = hold(start(issue({ 'backstube.harness': 'ghost' })));
     expect(h).toEqual({ code: 'unknown_harness', detail: { harness: 'ghost' } });
     expect(holdText(h)).toContain("'ghost'");
+  });
+});
+
+describe('listWorkflows', () => {
+  test('lists every workflow with its source, phases with the resolved harness, skills and choices', () => {
+    const custom: WorkflowDef = {
+      repo: 'none',
+      cwd: 'scratch',
+      choices: {},
+      phases: [
+        {
+          name: 'a',
+          role: 'slot',
+          skills: ['x'],
+          harness: 'other',
+          proposal_skills: [],
+          fresh_base: false,
+        },
+      ],
+    };
+    const list = listWorkflows(config({ workflows: { mine: custom } }));
+    expect(list.map((w) => [w.name, w.source])).toEqual([
+      ['direct', 'builtin'],
+      ['mine', 'config'],
+      ['superpowers', 'builtin'],
+      ['task', 'builtin'],
+    ]);
+    const mine = list.find((w) => w.name === 'mine');
+    expect(mine).toMatchObject({ repo: 'none', cwd: 'scratch', choices: [] });
+    expect(mine?.phases).toEqual([
+      {
+        name: 'a',
+        role: 'slot',
+        harness: 'other',
+        skills: ['x'],
+        proposal_skills: [],
+        fresh_base: false,
+      },
+    ]);
+    const sp = list.find((w) => w.name === 'superpowers');
+    expect(sp?.phases.find((p) => p.name === 'build')?.harness).toBe(config().harness);
+    expect(sp?.choices.map((c) => c.name)).toEqual(
+      Object.keys(BUILTIN_WORKFLOWS.superpowers.choices),
+    );
+    const execution = sp?.choices.find((c) => c.name === 'execution');
+    expect(execution?.values.map((v) => v.key)).toEqual(
+      Object.keys(BUILTIN_WORKFLOWS.superpowers.choices.execution?.values ?? {}),
+    );
   });
 });
 
