@@ -155,6 +155,29 @@ describe('readLoopState', () => {
     ]);
   });
 
+  test('the proposal approval of the Backstube is a decision, not an escalation', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    await syncAll('backstube');
+    const { id: decision } = await createIssue(await f.as('backstube'), {
+      title: 'Approve proposal docs/proposals/x.md?',
+      state: 'todo',
+      props: ['kind=decision', 'backstube.proposal=docs/proposals/x.md'],
+    });
+    await syncAll('backstube');
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
+    await syncAll('backstube');
+
+    expect((await read())?.attention).toEqual([
+      {
+        issue: id,
+        kind: 'decision',
+        reason: `Waiting for proposal approval ${decision}`,
+        decision,
+        decision_title: 'Approve proposal docs/proposals/x.md?',
+      },
+    ]);
+  });
+
   test('the split approval of the Backstube is a decision, not an escalation', async () => {
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await syncAll('backstube');

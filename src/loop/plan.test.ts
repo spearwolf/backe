@@ -730,6 +730,18 @@ describe('2.12 question open (backstube.md §2.9.3, §2.10.1)', () => {
     ]);
   });
 
+  test('a proposal approval of the Backstube is a decision and notifies (backstube.md §2.5.7)', () => {
+    const approval = issue(D1, {
+      title: 'Approve proposal docs/proposals/x.md?',
+      assignee: 'spw',
+      creator: 'backstube',
+      state: 'backlog',
+      props: { kind: 'decision', 'backstube.proposal': 'docs/proposals/x.md' },
+    });
+    const s = snapshot({ issues: [blocked([D1])], blockers: [approval] });
+    expect(twelve(s)).toMatchObject([{ decisions: [D1], notify: true }]);
+  });
+
   test('a new escalation next to an announced question does not notify', () => {
     const s = snapshot({
       issues: [blocked([D1, D2])],

@@ -12,6 +12,19 @@ const SETTLED = ['done', 'cancelled', 'rejected'];
 const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
 
 /**
+ * Eine Eskalation der Backstube (§2.7.4): von ihr angelegt, ohne `backstube.asked_by` (Rückfragen
+ * und Split-Freigaben) und ohne `backstube.proposal` (Proposal-Freigaben, §2.5.7). Sie meldet
+ * sich als `escalated`; alle anderen Entscheidungen als `question` (Regel 2.12).
+ */
+export function isEscalation(decision: Issue): boolean {
+  return (
+    decision.creator === 'backstube' &&
+    decision.props?.['backstube.asked_by'] === undefined &&
+    decision.props?.['backstube.proposal'] === undefined
+  );
+}
+
+/**
  * Vetierte Entscheidungen, auf die ihr fragendes Issue nicht wartet (`backstube.md §2.10.3`): Es
  * ist erledigt oder angehalten, und ohne diesen Eintrag stünde die offene Entscheidung nirgends.
  * Sie stehen am fragenden Issue, auch außerhalb des Umfangs eines Auftrags.
@@ -57,11 +70,18 @@ export function attentionOf(
       });
       continue;
     }
-    // Eine Eskalation erkennt man am Fehlen von `backstube.asked_by` (§2.7.4).
-    const escalated =
-      blocker.creator === 'backstube' && blocker.props?.['backstube.asked_by'] === undefined;
+    if (blocker.props['backstube.proposal'] !== undefined) {
+      out.push({
+        issue: id,
+        kind: 'decision',
+        reason: `Waiting for proposal approval ${blockerId}`,
+        decision: blockerId,
+        decision_title: blocker.title,
+      });
+      continue;
+    }
     out.push(
-      escalated
+      isEscalation(blocker)
         ? {
             issue: id,
             kind: 'escalated',

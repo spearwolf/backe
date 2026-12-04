@@ -1,5 +1,6 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
+import { isEscalation } from '../attention.ts';
 import { backstubeView } from '../workflows.ts';
 import { orderOf } from './shared.ts';
 
@@ -30,7 +31,8 @@ export function openDecisions(issue: Issue, blockers: Map<string, Issue>, human:
  * Regel 2.12 aus `backstube.md §2.9.3`: Rückfrage offen. Ein Issue im Umfang eines Auftrags oder
  * bei einem Slot, das auf `blocked` auf offene Entscheidungen wartet, bekommt `announce_questions`,
  * sobald unter ihnen eine ID ist, die `ask_seen` nicht abdeckt; gemeldet wird nur, wenn eine der
- * neuen `backstube.asked_by` trägt (Eskalationen melden sich als `escalated`, §2.7.4). Ist das
+ * neuen keine Eskalation ist, also eine Rückfrage oder eine Freigabe (Eskalationen melden sich als
+ * `escalated`, §2.7.4). Ist das
  * Issue nicht mehr `blocked`, fällt `ask_seen` weg. Die Regel gehört zur Antwort, nicht zur
  * Arbeit: Die Notbremse hält sie nicht an (§2.6.5).
  */
@@ -54,7 +56,7 @@ export const questions: Rule = (s, p) => {
       kind: 'announce_questions',
       issue: id,
       decisions: open.map((d) => d.id as string).sort(),
-      notify: fresh.some((d) => d.props?.['backstube.asked_by'] !== undefined),
+      notify: fresh.some((d) => !isEscalation(d)),
       ...(order === undefined ? {} : { order }),
     });
   }
