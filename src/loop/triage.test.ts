@@ -3,7 +3,7 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { Issue } from '../core/schemas.ts';
 import { listIssueComments } from '../services/comments.ts';
-import { editIssue, moveIssue, reopenIssue } from '../services/issues.ts';
+import { editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action } from './actions.ts';
@@ -291,6 +291,27 @@ describe('veto', () => {
     await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
 
     expect((await seen(asker)).blocked_by?.sort()).toEqual([q1, q2].sort());
+  });
+
+  test('a working issue the human put on hold stays there; the veto books only the question', async () => {
+    const [asker, q1] = await bundle();
+    await pushed(moveIssue(await f.b.context(), asker, { to: 'on_hold' }));
+    await vetoed(q1);
+
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(await seen(q1)).toMatchObject({
+      assignee: f.cfg.human,
+      props: { kind: 'decision', 'backstube.vetoed': true, 'backstube.route': 'escalated' },
+    });
+    expect(await seen(asker)).toMatchObject({ state: 'on_hold', paused_from: 'in_progress' });
+
+    // Setzt der Mensch es fort, solange die Entscheidung offen ist, wartet es auf sie.
+    await pushed(resumeIssue(await f.b.context(), asker));
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(await seen(asker)).toMatchObject({ state: 'blocked', blocked_by: [q1] });
+    expect(await seen(q1)).toMatchObject({ props: { 'backstube.route': 'escalated' } });
   });
 
   test('a working issue already done is named in the body as follow-up after veto', async () => {

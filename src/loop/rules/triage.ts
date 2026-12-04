@@ -133,21 +133,42 @@ export const triageRuns: Rule = (s, p) => {
   return out;
 };
 
+/** Vom Menschen wieder geöffnet, nachdem die Triage sie mit `answered` oder `invalid` erledigt hat. */
+export function isReopened(q: Issue): boolean {
+  const route = q.props?.['backstube.route'];
+  return (
+    (route === 'answered' && q.state !== 'done') || (route === 'invalid' && q.state !== 'rejected')
+  );
+}
+
+/**
+ * Das fragende Issue muss noch auf die offene Veto-Entscheidung `id` warten: Es ist weder erledigt
+ * noch vom Menschen zurückgestellt (`on_hold` gewinnt, bis er es fortsetzt) und hat sie nicht in
+ * `blocked_by`.
+ */
+export function mustWaitOn(work: Issue, id: string): boolean {
+  if (isSettled(work.state) || work.state === 'on_hold') return false;
+  return !(work.state === 'blocked' && work.blocked_by?.includes(id));
+}
+
+/** Eine gebuchte Veto-Entscheidung, die der Mensch noch nicht beantwortet hat. */
+export const isOpenVeto = (q: Issue): boolean =>
+  q.props?.['backstube.vetoed'] === true && q.props?.kind === 'decision' && !isSettled(q.state);
+
 /**
  * Regel 2.10: Eine Frage mit Route `answered` steht nicht mehr auf `done`, eine mit `invalid`
  * nicht mehr auf `rejected` → Veto buchen. Eine solche Frage ist nie offen an der Triage und
- * bekommt darum keine Triage-Session.
+ * bekommt darum keine Triage-Session. Dieselbe Regel lässt das fragende Issue auf eine offene
+ * Veto-Entscheidung warten, sobald der Mensch es aus `on_hold` fortsetzt (`mustWaitOn`).
  */
 export const veto: Rule = (s, p) => {
   const out: Action[] = [];
   for (const [id, q] of s.issues) {
     if (p.touched.has(id)) continue;
-    const route = q.props?.['backstube.route'];
-    const reopened =
-      (route === 'answered' && q.state !== 'done') ||
-      (route === 'invalid' && q.state !== 'rejected');
-    if (!reopened) continue;
     const by = askedBy(q);
+    const work = by === undefined ? undefined : s.issues.get(by);
+    const due = isReopened(q) || (isOpenVeto(q) && work !== undefined && mustWaitOn(work, id));
+    if (!due) continue;
     out.push({
       rule: '2.10',
       kind: 'veto',

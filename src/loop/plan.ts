@@ -107,6 +107,8 @@ export function planTick(s: LoopSnapshot, p: Omit<PlanContext, 'planned' | 'touc
     for (const action of rule(s, { ...p, planned: [...planned], touched: new Set(touched) })) {
       planned.push(action);
       if ('issue' in action) touched.add(action.issue);
+      // Das Veto schreibt auch das fragende Issue; keine spätere Regel plant es im selben Tick.
+      if (action.kind === 'veto' && action.askedBy !== undefined) touched.add(action.askedBy);
     }
   }
   const expected = new Map<string, Expect>();

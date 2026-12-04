@@ -22,7 +22,14 @@ import { backstubeView } from './issue-view.ts';
 import { Skipped } from './journal.ts';
 import { triagePrompt } from './prompt.ts';
 import { latestRun } from './rules/shared.ts';
-import { askedBy, openAtTriage, TRIAGE_PHASE } from './rules/triage.ts';
+import {
+  askedBy,
+  isOpenVeto,
+  isReopened,
+  mustWaitOn,
+  openAtTriage,
+  TRIAGE_PHASE,
+} from './rules/triage.ts';
 import type { HarnessRuntime, SessionMode } from './runtime/types.ts';
 import { sessionParts } from './session.ts';
 import { TRIAGE_ATTEMPTS_PREFIX } from './snapshot.ts';
@@ -184,31 +191,34 @@ export async function bookVeto(
   await writeBackstube(deps, (s) => {
     const stored = s.issues.get(a.issue);
     const q = stored?.data;
-    const route = q?.props?.['backstube.route'];
-    const reopened =
-      (route === 'answered' && q?.state !== 'done') ||
-      (route === 'invalid' && q?.state !== 'rejected');
-    if (q === undefined || stored === undefined || !reopened) return [];
-    booked = true;
-    const ops = toHuman(q, deps.cfg.human, { 'backstube.vetoed': true, 'decision.chosen': null });
+    if (q === undefined || stored === undefined) return [];
+    const reopened = isReopened(q);
     const by = askedBy(q);
     const work = by === undefined ? undefined : s.issues.get(by)?.data;
-    if (work === undefined) return ops;
-    if (isSettled(work.state)) {
+    const ops: Operation[] = reopened
+      ? toHuman(q, deps.cfg.human, { 'backstube.vetoed': true, 'decision.chosen': null })
+      : [];
+    if (work !== undefined && reopened && isSettled(work.state)) {
       const to = `${stored.body.trimEnd()}\n\n${vetoFollowUpText(by as string)}\n`;
-      return [...ops, { op: 'issue.edit', id: a.issue, body: bodyEdit(stored.body, to) }];
+      ops.push({ op: 'issue.edit', id: a.issue, body: bodyEdit(stored.body, to) });
     }
-    if (work.state === 'blocked') {
-      if (work.blocked_by?.includes(a.issue)) return ops;
-      return [...ops, { op: 'issue.edit', id: work.id, add: { blocked_by: [a.issue] } }];
-    }
-    return [
-      ...ops,
-      ...(backstubeView(work).status === 'running'
-        ? editProps(work, { 'backstube.status': 'waiting' })
-        : []),
-      { op: 'issue.move', id: work.id, from: work.state, to: 'blocked', blocked_by: [a.issue] },
-    ];
+    // Wieder gebucht oder aus `on_hold` fortgesetzt: Das fragende Issue wartet auf die Entscheidung.
+    const open = reopened || isOpenVeto(q);
+    if (work !== undefined && open && mustWaitOn(work, a.issue)) ops.push(...waitOn(work, a.issue));
+    booked = ops.length > 0;
+    return ops;
   });
   return booked ? undefined : new Skipped('no_veto');
+}
+
+/** Das fragende Issue wartet auf die Entscheidung `id`; eine laufende Phase steht danach auf `waiting`. */
+function waitOn(work: Issue, id: string): Operation[] {
+  if (work.state === 'blocked')
+    return [{ op: 'issue.edit', id: work.id, add: { blocked_by: [id] } }];
+  return [
+    ...(backstubeView(work).status === 'running'
+      ? editProps(work, { 'backstube.status': 'waiting' })
+      : []),
+    { op: 'issue.move', id: work.id, from: work.state, to: 'blocked', blocked_by: [id] },
+  ];
 }

@@ -280,6 +280,34 @@ describe('2.10 veto', () => {
     expect(triageActions(plan(snapshot({ issues: [answered(state, route)] })))).toEqual([]);
   });
 
+  /** Eine schon gebuchte Veto-Entscheidung, offen beim Menschen. */
+  const vetoedDecision = () =>
+    question(Q1, W, 1, {
+      assignee: 'spw',
+      props: {
+        kind: 'decision',
+        'backstube.asked_by': W,
+        'backstube.route': 'escalated',
+        'backstube.vetoed': true,
+      },
+    });
+
+  test('an open vetoed decision whose asker runs again without waiting on it is booked again', () => {
+    const s = snapshot({ issues: [vetoedDecision(), held(W, { phase: 'build' })] });
+    expect(triageActions(plan(s))).toEqual([{ rule: '2.10', kind: 'veto', issue: Q1, askedBy: W }]);
+    // Im selben Tick plant keine Regel mehr etwas für das fragende Issue.
+    expect(plan(s).filter((a) => 'issue' in a && a.issue === W)).toEqual([]);
+  });
+
+  test.each<[string, Partial<Issue>]>([
+    ['on hold', { state: 'on_hold', paused_from: 'in_progress' }],
+    ['blocked on it', { state: 'blocked', blocked_by: [Q1] }],
+    ['done', { state: 'done' }],
+  ])('an open vetoed decision whose asker is %s plans nothing', (_, over) => {
+    const s = snapshot({ issues: [vetoedDecision(), held(W, { phase: 'build' }, over)] });
+    expect(triageActions(plan(s))).toEqual([]);
+  });
+
   test('an escalated decision reopened by the human is no veto', () => {
     const escalated = question(Q1, W, 1, {
       assignee: 'spw',
