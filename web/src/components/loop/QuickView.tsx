@@ -237,31 +237,33 @@ function OnHold({ backlog, id }: { backlog: string; id: string }) {
 
 /**
  * Was der Mensch an einem Issue tun kann, das ihn braucht, ohne dass eine Entscheidung offen ist
- * (ui.md §2.18): zurückgestellt fortsetzen, an der Allowlist erlauben, bei einer hängenden Phase
- * nichts, denn die Backstube startet sie neu oder eskaliert.
+ * (ui.md §2.18): zurückgestellt fortsetzen, an der Allowlist erlauben. Eine hängende Phase braucht
+ * ihn nicht, denn die Backstube startet sie neu oder eskaliert; das steht ohne Akzent da.
  */
 function NeedsYou({ backlog, id, loop }: { backlog: string; id: string; loop: LoopJson }) {
   const headingId = useId();
   const own = loop.attention.filter((a) => a.issue === id);
   const onHold = own.some((a) => a.kind === 'on_hold');
   const allowlist = own.find((a) => a.kind === 'allowlist');
-  const stalled = own.some((a) => a.kind === 'stalled');
-  if (!onHold && allowlist === undefined && !stalled) return null;
+  const stalled = own.some((a) => a.kind === 'stalled') && <p className="text-sm">{m.qvStalled}</p>;
+  if (!onHold && allowlist === undefined) return stalled;
   const harness = loop.runs.filter((r) => r.issue === id).at(-1)?.harness ?? '<harness>';
   return (
-    <section
-      aria-labelledby={headingId}
-      className="space-y-2 rounded-md border border-l-4 border-attention p-3 text-sm"
-    >
-      <h2 id={headingId} className="font-semibold text-attention">
-        {m.qvTodo}
-      </h2>
-      {onHold && <OnHold backlog={backlog} id={id} />}
-      {allowlist !== undefined && (
-        <p>{m.qvAllowlist((allowlist.commands ?? []).join(', '), harness)}</p>
-      )}
-      {stalled && <p>{m.qvStalled}</p>}
-    </section>
+    <>
+      <section
+        aria-labelledby={headingId}
+        className="space-y-2 rounded-md border border-l-4 border-attention p-3 text-sm"
+      >
+        <h2 id={headingId} className="font-semibold text-attention">
+          {m.qvTodo}
+        </h2>
+        {onHold && <OnHold backlog={backlog} id={id} />}
+        {allowlist !== undefined && (
+          <p>{m.qvAllowlist((allowlist.commands ?? []).join(', '), harness)}</p>
+        )}
+      </section>
+      {stalled}
+    </>
   );
 }
 

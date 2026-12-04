@@ -296,6 +296,29 @@ test('needs-you lists each decision to answer with its title and the issue waiti
   expect(box.textContent).not.toContain('Waiting for');
 });
 
+test('needs-you leaves out stalled phases, the Backstube restarts or escalates them itself', () => {
+  view({
+    issues: [testIssue(9, { title: 'Held back', state: 'on_hold' }), testIssue(14)],
+    state: loopState({
+      attention: [
+        { issue: tid(14), kind: 'stalled', reason: 'The phase stalled' },
+        { issue: tid(9), kind: 'on_hold', reason: 'On hold' },
+      ],
+    }),
+  });
+  const rows = within(region(m.attention)).getAllByRole('listitem');
+  expect(rows).toHaveLength(1);
+  expect(within(rows[0] as HTMLElement).getByText(m.attentionOnHold)).toBeTruthy();
+});
+
+test('with only a stalled phase nothing needs the human', () => {
+  view({
+    issues: [testIssue(14)],
+    state: loopState({ attention: [{ issue: tid(14), kind: 'stalled', reason: 'x' }] }),
+  });
+  expect(within(region(m.attention)).getByText(m.nothingNeeded)).toBeTruthy();
+});
+
 const triaged = (n: number, over: Partial<ReturnType<typeof testIssue>>) =>
   testIssue(n, {
     state: 'done',

@@ -264,7 +264,8 @@ test('the tone tells working, waiting on the human, the human to act, failed and
   expect(tone(5)).toBe('failed');
   expect(tone(6)).toBe('idle');
   expect(tone(7)).toBe('settled');
-  expect(tone(9)).toBe('needs_you');
+  // Eine hängende Phase startet die Backstube selbst neu oder eskaliert sie: nicht »braucht dich«.
+  expect(tone(9)).toBe('stalled');
   // Gescheitert und eskaliert: dran ist der Mensch, nicht mehr die Backstube.
   expect(tone(10)).toBe('waiting');
 });

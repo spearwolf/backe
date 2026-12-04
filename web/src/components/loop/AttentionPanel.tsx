@@ -12,9 +12,10 @@ type Entry = LoopState['attention'][number];
  * Was den Menschen braucht (ui.md §2.18). Wartet ein Issue auf eine Entscheidung, steht die
  * Entscheidung vorn, denn sie ist zu beantworten; das wartende Issue folgt nach »für«. Je
  * Entscheidung eine Zeile, auch wenn mehrere Issues auf sie warten. Icon, Text und Farbe.
+ * Eine hängende Phase fehlt: Die Backstube startet sie selbst neu oder eskaliert sie.
  */
 export function AttentionPanel({ backlog, loop }: { backlog: string; loop: LoopStore }) {
-  const items = useSignal(loop.attention);
+  const items = useSignal(loop.attention).filter((a) => a.kind !== 'stalled');
   const seen = new Set<string>();
   const rows = [
     ...items.filter((a) => a.decision !== undefined),

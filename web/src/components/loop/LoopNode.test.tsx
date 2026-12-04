@@ -126,6 +126,22 @@ test('a node waiting on the triage says so in lilac, with the questions', async 
   expect(node(T3).className).toContain('border-l-brand');
 });
 
+test('a stalled node says so without an accent colour, the Backstube handles it itself', async () => {
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { state: 'in_progress', props: { 'backstube.status': 'stalled' } });
+  view({
+    issues,
+    state: scopeState({ attention: [{ issue: T2, kind: 'stalled', reason: 'x' }] }),
+  });
+  await settle();
+  expect(node(T2).getAttribute('data-tone')).toBe('stalled');
+  const label = node(T2).querySelector('[data-tone-label]');
+  expect(label?.textContent).toBe(m.attentionStalled);
+  expect(label?.querySelector('svg')).toBeTruthy();
+  // Bernstein heißt »du bist dran«, Lila »arbeitet«, Rot »gescheitert« (ui.md §2.13).
+  expect(node(T2).className).not.toMatch(/attention|brand|destructive/);
+});
+
 test('a split issue shows the progress of its parts', async () => {
   view({
     issues: [
@@ -287,17 +303,19 @@ test('every text on a toned node keeps AA contrast in both themes', async () => 
         'backstube.status': 'failed',
       },
     }),
+    testIssue(8, { state: 'in_progress', props: { 'backstube.status': 'stalled' } }),
   ];
   issues[1] = testIssue(2, { props: { kind: 'decision' } });
   issues[2] = testIssue(3, { state: 'blocked', blocked_by: [T2] });
   view({
     issues,
     state: scopeState({
-      scope: [T1, T2, T3, tid(4), tid(5), tid(6), tid(7)],
+      scope: [T1, T2, T3, tid(4), tid(5), tid(6), tid(7), tid(8)],
       slots: [...scopeState().slots, { handle: 'bs-triage', role: 'triage' }],
       attention: [
         { issue: T3, kind: 'decision', reason: 'r', decision: T2 },
         { issue: tid(6), kind: 'on_hold', reason: 'r' },
+        { issue: tid(8), kind: 'stalled', reason: 'r' },
       ],
     }),
   });

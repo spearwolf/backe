@@ -367,10 +367,10 @@ test('an issue at the allowlist names the rejected commands and the harness to a
   expect(within(todo).getByText(m.qvAllowlist('npm test, curl', 'codex'))).toBeTruthy();
 });
 
-test('a stalled phase says what the Backstube does next', async () => {
+test('a stalled phase says what the Backstube does next, outside »What you can do«', async () => {
   const state = scopeState({ attention: [{ issue: T2, kind: 'stalled', reason: 'x' }] });
   const { dialog } = await open(T2, { state });
-  expect(
-    within(within(dialog).getByRole('region', { name: m.qvTodo })).getByText(m.qvStalled),
-  ).toBeTruthy();
+  // Zu tun hat der Mensch nichts: kein Block in der Akzentfarbe (ui.md §2.18).
+  expect(within(dialog).queryByRole('region', { name: m.qvTodo })).toBeNull();
+  expect(within(dialog).getByText(m.qvStalled)).toBeTruthy();
 });

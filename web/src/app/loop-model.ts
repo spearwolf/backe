@@ -38,13 +38,15 @@ export type StepperPhase = {
 /**
  * Was ein Knoten dem Menschen sagt (ui.md §2.18): `working` die Backstube arbeitet daran, `answer`
  * eine offene Entscheidung an ihn, `needs_you` ein Issue, das er selbst anfassen muss (`on_hold`,
- * hängt), `waiting` wartet auf seine Antwort in `waitsOn`, `triage` wartet auf die Triage, die die
+ * Allowlist), `stalled` die Phase hängt und die Backstube startet sie neu oder eskaliert,
+ * `waiting` wartet auf seine Antwort in `waitsOn`, `triage` wartet auf die Triage, die die
  * Fragen in `waitsOn` prüft, `failed` die Phase scheiterte, `settled` erledigt, sonst `idle`.
  */
 export type LoopTone =
   | 'working'
   | 'answer'
   | 'needs_you'
+  | 'stalled'
   | 'waiting'
   | 'triage'
   | 'failed'
@@ -192,9 +194,9 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
   const triage = triageQuestions(s, loop, issue);
   if (node.faded) node.tone = 'settled';
   else if (decision) node.tone = 'answer';
-  else if (kinds.has('on_hold') || kinds.has('stalled') || kinds.has('allowlist')) {
-    node.tone = 'needs_you';
-  } else if (started !== undefined) node.tone = 'working';
+  else if (kinds.has('on_hold') || kinds.has('allowlist')) node.tone = 'needs_you';
+  else if (kinds.has('stalled')) node.tone = 'stalled';
+  else if (started !== undefined) node.tone = 'working';
   else if (waitsOn.length > 0) {
     node.tone = 'waiting';
     node.waitsOn = waitsOn;

@@ -65,6 +65,12 @@ export const TONES: Partial<
     label: () => m.toneNeedsYou,
     color: 'border-l-attention [--tone:var(--attention)]',
   },
+  // Ohne Akzent: Die Backstube startet die Phase selbst neu oder eskaliert sie.
+  stalled: {
+    icon: Hourglass,
+    label: () => m.attentionStalled,
+    color: 'border-l-muted-foreground [--tone:var(--foreground)]',
+  },
   waiting: {
     icon: Hourglass,
     label: (ids) => m.toneWaiting(ids.join(', ')),
