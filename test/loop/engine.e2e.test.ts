@@ -15,6 +15,7 @@ import { git } from '../../src/git/exec.ts';
 import { parseCommitMessage, TRAILER_ACTOR } from '../../src/git/message.ts';
 import type { Action } from '../../src/loop/actions.ts';
 import { triageFallbackComment, vetoFollowUpText } from '../../src/loop/backlog-texts.ts';
+import { updateLoopConfig } from '../../src/loop/config-write.ts';
 import { SCHEMA_VERSION } from '../../src/loop/db/schema.ts';
 import {
   kvGet,
@@ -1253,11 +1254,18 @@ describe('questions through the backlog', () => {
     await syncNow(human, noSpawn);
     await reopenIssue(human, q1);
     await syncNow(human, noSpawn);
-    await roundsUntil(engine, async () => (await seen('backstube', a)).blocked_by?.length === 2);
+    let vetoed: TickResult | undefined;
+    for (let i = 0; i < 10 && vetoed === undefined; i++) {
+      const t = await tick(engine);
+      await engine.jobs();
+      if (t.done.some((x) => x.kind === 'veto')) vetoed = t;
+    }
 
     expect([...((await seen('backstube', a)).blocked_by ?? [])].sort()).toEqual([q1, q2].sort());
-    // Ein neues Bündel offener Entscheidungen: die zweite Meldung `question`.
-    await roundsUntil(engine, async () => notices(engine).length === 2);
+    // Ein neues Bündel offener Entscheidungen: Die zweite Meldung `question` folgt sofort.
+    expect(vetoed?.again).toBe(true);
+    expect((await tick(engine)).done.map((x) => x.kind)).toContain('announce_questions');
+    expect(notices(engine)).toHaveLength(2);
 
     await answer(q1);
     await answer(q2);
@@ -1265,12 +1273,47 @@ describe('questions through the backlog', () => {
     expect(triageSpawns()).toHaveLength(1);
   });
 
+  test('a triage switched off with open questions hands them to the human; the notice follows at once', async () => {
+    triageStep = () => ({ kind: 'hang' });
+    const [a] = (await directFixture(1, ['bs-w1'])) as [string];
+    const first = await start();
+    await roundsUntil(first, async () => triageSpawns().length === 1);
+    await stop(first);
+    await updateLoopConfig(f.paths.config, [{ path: ['triage'], value: null }]);
+
+    clock += 60_000;
+    const second = await start();
+    let orphaned: TickResult | undefined;
+    for (let i = 0; i < 10 && orphaned === undefined; i++) {
+      const t = await tick(second);
+      await second.jobs();
+      if (t.done.some((x) => x.kind === 'orphan_question')) orphaned = t;
+    }
+
+    expect(orphaned?.again).toBe(true);
+    expect((await tick(second)).done.map((x) => x.kind)).toContain('announce_questions');
+    for (const id of bundleOf()) {
+      expect(await seen('backstube', id)).toMatchObject({
+        assignee: f.cfg.human,
+        props: { 'backstube.asked_by': a },
+      });
+    }
+  });
+
   test('triage sessions that end without an outcome hand the questions to the human after limits.attempts', async () => {
     triageStep = () => ({ kind: 'crash' });
     const [a] = (await directFixture(1, ['bs-w1'])) as [string];
     const engine = await start();
 
-    await roundsUntil(engine, async () => notices(engine).length > 0);
+    let escalated: TickResult | undefined;
+    for (let i = 0; i < 30 && escalated === undefined; i++) {
+      const t = await tick(engine);
+      await engine.jobs();
+      if (t.done.some((x) => x.kind === 'escalate_triage')) escalated = t;
+    }
+    // Die Meldung an den Menschen folgt sofort.
+    expect(escalated?.again).toBe(true);
+    await roundsUntil(engine, async () => notices(engine).length > 0, 1);
 
     expect(triageSpawns()).toHaveLength(f.cfg.limits.attempts);
     for (const id of bundleOf()) {

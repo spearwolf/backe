@@ -1080,6 +1080,9 @@ describe('runMergeJob: docs jobs (backstube.md §2.5.5, §2.6.3)', () => {
     expect(all).toContain(mergedComment({ sha: tip, target: 'main', verify: 1 }));
     expect(all).toContain(docsWithoutPartsText(tip));
     expect(await childrenOf(f)).toEqual([]);
+    // Der Grund des Holds ist der Transition-Kommentar, wie ihn die Schnellansicht liest.
+    const comments = await listIssueComments(await f.as('backstube'), f.id);
+    expect(comments.find((c) => c.to === 'on_hold')?.body.trim()).toBe(docsWithoutPartsText(tip));
 
     // Ein Abbruch nach dem Batch: Der nächste Versuch findet den eigenen Hold und schreibt nichts.
     const count = all.length;

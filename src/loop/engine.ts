@@ -49,8 +49,9 @@ import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from 
 
 /**
  * Ergebnis eines Ticks. `again`: Der Tick hat eine Session beendet, einen Run geschlossen, einen
- * Fehlversuch gebucht (Absturz, Timeout) oder ein Issue fortgesetzt; die
- * Folgephase startet erst im nächsten Tick (Regel 3.1), der darum gleich folgen soll.
+ * Fehlversuch gebucht (Absturz, Timeout), ein Issue fortgesetzt oder eine Frage der Triage an den
+ * Menschen gegeben oder erledigt (Eskalation, Veto, verwaiste Frage); die Folgephase oder die
+ * Meldung startet erst im nächsten Tick (Regel 3.1, §2.3.4), der darum gleich folgen soll.
  */
 /**
  * `actions` sind die geplanten Aktionen eines Ticks, `done` die, die gewirkt haben: ohne
@@ -146,6 +147,9 @@ const AGAIN: readonly Action['kind'][] = [
   'stall',
   'resume',
   'end_triage',
+  'escalate_triage',
+  'orphan_question',
+  'veto',
 ];
 
 /**

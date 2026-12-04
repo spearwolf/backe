@@ -956,15 +956,19 @@ function docsOps(
  * sein Slot belegte den Teilbaum.
  */
 function holdWaitingOps(issue: Issue, strict: boolean, reason: string): Operation[] {
-  return [
+  const ops: Operation[] = [
     // Steht das Issue schon auf `on_hold` oder `blocked`, endet `awaitPartsOps` auf `on_hold`: Ein
     // `blocked` ohne Hinweis ließe das Issue nach dem Ende des Blockers ohne Teile liegen.
     ...awaitPartsOps(issue, strict, 'hold'),
     ...(isPaused(issue)
       ? []
       : [{ op: 'issue.move', id: issue.id, from: 'todo', to: 'on_hold' } as const]),
-    { op: 'comment.add', id: issue.id, body: reason },
   ];
+  // Der Grund steht am Move nach `on_hold` (`backstube.md §2.14`); ohne Weg aus dem Hold bleibt
+  // das Issue stehen, und der Grund wird ein Kommentar.
+  const last = ops.findLast((op) => op.op === 'issue.move' && op.to === 'on_hold');
+  if (last === undefined) return [...ops, { op: 'comment.add', id: issue.id, body: reason }];
+  return ops.map((op) => (op === last ? { ...op, reason } : op));
 }
 
 /**
@@ -1034,8 +1038,7 @@ function reopenOps(issue: Issue, comment: string): Operation[] {
   if (issue.state !== 'done') return [];
   return [
     { op: 'issue.reopen', id: issue.id, from: 'done' },
-    { op: 'issue.move', id: issue.id, from: 'backlog', to: 'on_hold' },
-    { op: 'comment.add', id: issue.id, body: comment },
+    { op: 'issue.move', id: issue.id, from: 'backlog', to: 'on_hold', reason: comment },
     ...editProps(issue, {
       'backstube.phase': null,
       'backstube.status': null,
