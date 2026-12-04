@@ -157,6 +157,11 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   }
   const result = LoopConfigSchema.safeParse(value);
   if (!result.success) throw schemaError(path, result.error);
+  // Das Ziel `sprint` (`backstube.md §2.6.1`) ist noch nicht gebaut; ohne Abweisung landete jedes
+  // Issue still im `default_ref` statt im Sprint-Branch.
+  if (result.data.target === 'sprint') {
+    throw new BackeError('validation', m.targetSprint(path), { hint: m.targetSprintHint });
+  }
   // `github-pr` ist Transportmittel für geschützte Branches (`backstube.md §2.6.5`) und noch nicht
   // gebaut; bis dahin weist das Laden es ab, statt still per `git` zu pushen.
   if (result.data.merge.via === 'github-pr') {

@@ -67,7 +67,8 @@ export type LocalRepo = { path: string; defaultRef?: string; canonical?: string 
  * Hindernis, das ein Workflow durch das Repo des Issues hat (`backstube.md §2.5.3`, Punkt 1): ein
  * verlangtes Repo fehlt am Issue, das Repo hat keinen lokalen Pfad, ein Workflow mit
  * `merge`-Phase trifft ein Repo ohne `verify`, oder ein Workflow im Modus `worktree` eines ohne
- * `default_ref` (§3.29). Die Vorschau und der Dispatch (`workdirs.ts`) rufen dieselbe Funktion,
+ * `default_ref` (§3.29), oder das Issue verlangt das noch nicht gebaute Ziel `sprint` (§2.6.1) und
+ * landete sonst still im `default_ref`. Die Vorschau und der Dispatch (`workdirs.ts`) rufen dieselbe Funktion,
  * damit beide übereinstimmen.
  */
 export function repoObstacle(
@@ -93,8 +94,12 @@ export function repoObstacle(
   }
   const found = local.get(repo);
   if (found === undefined) return { code: 'repo_not_local', detail: { repo } };
-  if (wf.phases.some((p) => p.name === 'merge') && (cfg.repos[repo]?.verify ?? []).length === 0) {
+  const merges = wf.phases.some((p) => p.name === 'merge');
+  if (merges && (cfg.repos[repo]?.verify ?? []).length === 0) {
     return { code: 'verify_missing', detail: { repo } };
+  }
+  if (merges && issue.props?.['backstube.target'] === 'sprint') {
+    return { code: 'target_sprint', detail: { issue: issue.id } };
   }
   if (wf.cwd === 'worktree' && found.defaultRef === undefined) {
     return { code: 'target_missing', detail: { repo } };

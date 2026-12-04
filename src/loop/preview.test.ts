@@ -363,6 +363,13 @@ describe('obstacles', () => {
     ],
     ['repo without verify', { id: I(1), repos: ['bare'] }, direct, local, 'verify_missing', 'bare'],
     [
+      'target sprint is not built: no silent merge into default_ref',
+      { id: I(1), repos: ['web'], props: { 'backstube.target': 'sprint' } },
+      direct,
+      local,
+      'target_sprint',
+    ],
+    [
       'custom merge workflow without verify',
       { id: I(1), repos: ['bare'] },
       config({ workflow: 'm', workflows: merging }),

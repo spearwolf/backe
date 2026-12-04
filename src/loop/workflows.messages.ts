@@ -20,6 +20,8 @@ function holdDe(r: HoldReason): string {
       return `Repository »${d.repo}« hat keine verify-Kommandos; die Merge-Phase braucht sie`;
     case 'target_missing':
       return `Repository »${d.repo}« hat keinen default_ref; ein Worktree zweigt vom Zielbranch ab`;
+    case 'target_sprint':
+      return 'backstube.target »sprint« gibt es noch nicht (backstube.md §2.6.1); entfernen oder auf »default« setzen';
     case 'worktree_failed':
       return `Der Worktree für Repository »${d.repo}« ließ sich nicht anlegen: ${d.message}`;
     case 'dir_outside':

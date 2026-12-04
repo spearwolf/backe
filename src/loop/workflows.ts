@@ -173,6 +173,7 @@ export type HoldReason = {
     | 'repo_not_local'
     | 'verify_missing'
     | 'target_missing'
+    | 'target_sprint'
     | 'worktree_failed'
     | 'dir_outside'
     | 'dir_missing'

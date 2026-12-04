@@ -162,6 +162,19 @@ test('a missing human is a validation error', async () => {
   expect(error.message).toContain('human');
 });
 
+test('target sprint is a validation error pointing to backstube.md §2.6.1, in both languages', async () => {
+  const text = '{ "human": "spw", "target": "sprint" }';
+  setLocale('en');
+  const en = await failure(text);
+  expect(en.code).toBe('validation');
+  expect(en.message).toContain('backstube.md §2.6.1');
+  setLocale('de');
+  const de = await failure(text);
+  expect(de.message).toContain('backstube.md §2.6.1');
+  expect(de.message).not.toBe(en.message);
+  setLocale('en');
+});
+
 test('merge.via github-pr is a validation error pointing to backstube.md §2.6.5, in both languages', async () => {
   const text = '{ "human": "spw", "merge": { "via": "github-pr" } }';
   setLocale('en');

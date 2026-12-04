@@ -21,6 +21,8 @@ export function holdText(r: HoldReason): string {
       return `Repository '${d.repo}' has no verify commands; the merge phase needs them`;
     case 'target_missing':
       return `Repository '${d.repo}' has no default_ref; a worktree branches from the target branch`;
+    case 'target_sprint':
+      return "backstube.target 'sprint' is not available yet (backstube.md §2.6.1); remove it or set 'default'";
     case 'worktree_failed':
       return `The worktree for repository '${d.repo}' could not be created: ${d.message}`;
     case 'dir_outside':

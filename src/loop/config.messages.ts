@@ -7,6 +7,9 @@ export const m = catalog({
     githubPr: (file: string) =>
       `${file}: merge.via "github-pr" is not available yet (backstube.md §2.6.5)`,
     githubPrHint: 'Set merge.via to "git" or remove it',
+    targetSprint: (file: string) =>
+      `${file}: target "sprint" is not available yet (backstube.md §2.6.1)`,
+    targetSprintHint: 'Set target to "default" or remove it',
     rebaseStrategy: (file: string) =>
       `${file}: merge.strategy "rebase" is not supported by the merge queue (backstube.md §4.2)`,
     remoteControlQuestions: (file: string) =>
@@ -21,6 +24,9 @@ export const m = catalog({
     githubPr: (file: string) =>
       `${file}: merge.via "github-pr" gibt es noch nicht (backstube.md §2.6.5)`,
     githubPrHint: 'merge.via auf "git" setzen oder weglassen',
+    targetSprint: (file: string) =>
+      `${file}: das Ziel "sprint" gibt es noch nicht (backstube.md §2.6.1)`,
+    targetSprintHint: 'target auf "default" setzen oder weglassen',
     rebaseStrategy: (file: string) =>
       `${file}: merge.strategy "rebase" kann die Merge-Queue nicht (backstube.md §4.2)`,
     remoteControlQuestions: (file: string) =>
