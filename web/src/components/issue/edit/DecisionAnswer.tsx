@@ -1,6 +1,6 @@
+import { decisionView } from '@backe/core/decision.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
 import { useId, useState } from 'react';
-import { decisionOptions } from '../../../app/decision.ts';
 import { useWrites } from '../../../data/write-context.tsx';
 import { m } from '../../../views/issue.messages.ts';
 import { Button } from '../../ui/button.tsx';
@@ -29,7 +29,10 @@ export function DecisionAnswer({ issue, body }: { issue: IssueJson; body: string
   const fixed = issue.creator === 'backstube';
   const escalation = fixed && props['backstube.asked_by'] === undefined;
   const choices = [
-    ...decisionOptions(body ?? '').map((o) => ({ value: o.key, label: `${o.key} · ${o.label}` })),
+    ...decisionView(props, body ?? '').options.map((o) => ({
+      value: o.key,
+      label: `${o.key} · ${(o.title === o.key ? o.consequence : o.title).replace(/\.$/, '')}`,
+    })),
     ...(escalation ? [{ value: 'continue', label: m.answerContinue }] : []),
   ];
   const chosen = props['decision.chosen'];

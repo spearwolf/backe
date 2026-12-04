@@ -16,6 +16,7 @@ const TYPES: Record<string, string> = {
   'backstube.predecided': 'integer',
   'backstube.skip': 'boolean',
   'backstube.vetoed': 'boolean',
+  'decision.options': 'json',
 };
 
 const KEYS = [
@@ -39,7 +40,9 @@ const KEYS = [
   'asked_by',
   'route',
   'vetoed',
-].map((k) => `backstube.${k}`);
+]
+  .map((k) => `backstube.${k}`)
+  .concat(['decision.options', 'decision.recommended', 'decision.chosen']);
 
 describe('BACKSTUBE_PROPS', () => {
   it('declares every property of backstube.md §2.4', () => {

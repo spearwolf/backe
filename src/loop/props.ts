@@ -78,4 +78,11 @@ export const BACKSTUBE_PROPS = frozen({
   'backstube.vetoed': bool(
     'A human rejected the answer of the triage; stays set whatever happens to the question afterwards',
   ),
+  'decision.options': {
+    type: 'json',
+    description:
+      'Options of a decision: a list of 2 to 5 {"key", "title", "consequence"}; the answer writes the key to decision.chosen',
+  },
+  'decision.recommended': str('Key of the recommended option of a decision'),
+  'decision.chosen': str('The answer to a decision: key of the chosen option, or an own answer'),
 });

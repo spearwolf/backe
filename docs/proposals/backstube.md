@@ -303,6 +303,9 @@ Deklariert in `backlog.jsonc` (BK §2.24), alle unter dem Präfix `backstube.`:
 | `backstube.asked_by` | string | Issue, dessen Arbeit die Frage gestellt hat | Worker; Backstube bei Freigaben (§2.5.5) |
 | `backstube.route` | enum `answered`, `escalated`, `invalid` | Ergebnis der Triage (§2.10.3) | Triage; Backstube beim Veto |
 | `backstube.vetoed` | boolean | Der Mensch hat die Antwort der Triage verworfen; bleibt gesetzt, was auch danach mit der Frage geschieht (§2.10.3) | Backstube |
+| `decision.options` | json | Optionen einer Entscheidung oder Frage mit Folge (BK §2.25) | Worker, Triage, Backstube |
+| `decision.recommended` | string | Schlüssel des Vorschlags (BK §2.25) | Worker, Triage, Backstube |
+| `decision.chosen` | string | Antwort: Schlüssel der gewählten Option oder eine eigene (BK §2.25) | Mensch, Triage |
 
 `backstube.workflow`, `backstube.phase` und `backstube.harness` sind bewusst `string` statt `enum`: Welche Workflows und Harnesses es gibt, steht in der Host-Config, nicht im Backlog (§3.10). Die Backstube prüft die Werte beim Dispatch: Ein unbekannter Workflow oder Harness führt zu `on_hold` mit Begründung, eine unbekannte Phase setzt sie ohne Fehlversuch auf die erste Phase des Workflows zurück und schreibt das als Kommentar (§2.5.1); `integrate` und `close` gelten als bekannt. Den Branch trägt das eingebaute Feld `repos` (`webapp@backstube/bk-7f3k2`), nach dem Merge den Merge-Commit (`webapp@3e1f9a2`, wie in BK §2.25). `kind` (`question`, `decision`) folgt der Konvention aus BK §2.25 und wird nicht als Enum deklariert, weil die Audit-Skills `kind` mit eigenen Werten belegen.
 
