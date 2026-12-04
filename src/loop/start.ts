@@ -51,7 +51,14 @@ import { loopPaths } from './paths.ts';
 import { buildPreview, type LocalRepo, type Preview } from './preview.ts';
 import { checkProposal } from './proposal.ts';
 import { runLoop } from './run-loop.ts';
-import { findHarness, missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
+import {
+  findHarness,
+  missingIdentities,
+  runSetup,
+  type SetupAsk,
+  type SetupStep,
+  setupPending,
+} from './setup.ts';
 import { readPaused } from './snapshot.ts';
 import { m } from './start.messages.ts';
 import { type HoldReason, resolveWorkflows } from './workflows.ts';
@@ -307,7 +314,15 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   const basis = live ?? draftOrder(target, args, now());
   const repos = orderRepos(buildPreview({ ctx, snapshot, cfg, order: basis, local: new Map() }));
   let setup: SetupStep[] | undefined;
-  const needsSetup = stored === undefined || missingRepos(stored, repos).length > 0;
+  const needsSetup =
+    stored === undefined || (await setupPending(ctx, input.homes, stored, repos, snapshot));
+  // Ohne Identität scheitert jeder Write unter einer Rolle; ohne Terminal richtet `start` nichts ein.
+  const unknown = stored === undefined ? [] : missingIdentities(ctx, stored);
+  if (unknown.length > 0 && !input.dryRun && !ui.tty) {
+    throw new BackeError('usage', m.identitiesMissing(unknown.join(', ')), {
+      hint: m.noConfigHint,
+    });
+  }
   if (needsSetup && !input.dryRun && ui.tty) {
     const report = (s: SetupStep) => ui.showSetup(s);
     ({ config: cfg, steps: setup } = await runSetup({

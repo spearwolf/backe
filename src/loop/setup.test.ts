@@ -20,7 +20,8 @@ import { addRepo } from '../services/repos.ts';
 import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
-import { LoopConfigSchema, readLoopConfig } from './config.ts';
+import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
+import { updateLoopConfig } from './config-write.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { m } from './setup.messages.ts';
@@ -33,6 +34,7 @@ import {
   runSetup,
   type SetupAsk,
   type SetupStep,
+  setupPending,
 } from './setup.ts';
 import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
 
@@ -453,6 +455,61 @@ test('with a config in place only the missing repos are detected and asked', asy
   ]);
   expect(config.repos.api?.verify).toEqual(['make test']);
   expect(config.repos.webapp?.verify).toEqual(['pnpm run lint', 'pnpm run test']);
+});
+
+test('a config that gained a role gets its identity and missing skills without a question', async () => {
+  const claude = HARNESS_CANDIDATES[0] as HarnessCandidate;
+  const skillsDir = join(b.homes.home, '.claude', 'skills');
+  const harnessCommand = vi.fn<SetupAsk['harnessCommand']>(async () => [...claude.command]);
+  await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk({ harnessCommand }) });
+  // Wie eine Config von vor der Triage: eine Rolle ohne Identität, ihr Skill fehlt.
+  await updateLoopConfig(configFile(), [{ path: ['triage'], value: 'bs-judge' }]);
+  await rm(join(skillsDir, 'backstube-triage'), { recursive: true });
+  ctx = await b.context();
+  const ask = fakeAsk();
+
+  const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask });
+
+  expect(ask.confirm).not.toHaveBeenCalled();
+  expect(steps.map((x) => [x.step, x.status])).toEqual([
+    ['identities', 'done'],
+    ['skills', 'done'],
+    ['props', 'skipped'],
+    ['config', 'skipped'],
+  ]);
+  const known = (await readUserConfig(b.homes.backeHome)).identities?.acme ?? {};
+  expect(known['bs-judge']).toBeDefined();
+  expect((await loadSnapshot(b.root)).users.has('bs-judge')).toBe(true);
+  expect(await skillStatus(skillsDir, 'backstube-triage')).toBe('ok');
+  // Danach fehlt nichts mehr, was `start` nachholen müsste.
+  ctx = await b.context();
+  const cfg = (await readLoopConfig(configFile())) as LoopConfig;
+  expect(await setupPending(ctx, b.homes, cfg, [], await loadSnapshot(b.root))).toBe(false);
+});
+
+test('setupPending names what start sets up with a config in place', async () => {
+  await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+  ctx = await b.context();
+  const cfg = (await readLoopConfig(configFile())) as LoopConfig;
+  const snap = () => loadSnapshot(b.root);
+  expect(await setupPending(ctx, b.homes, cfg, [], await snap())).toBe(false);
+  await localRepo('webapp');
+  expect(await setupPending(ctx, b.homes, cfg, ['webapp'], await snap())).toBe(true);
+  expect(await setupPending(ctx, b.homes, { ...cfg, triage: 'bs-judge' }, [], await snap())).toBe(
+    true,
+  );
+  // Eine fehlende Property zählt nur mit props_strict: sonst bleibt sie frei.
+  const unstrict = await snap();
+  const withoutOne = { ...unstrict.config, props: {} };
+  expect(await setupPending(ctx, b.homes, cfg, [], { ...unstrict, config: withoutOne })).toBe(
+    false,
+  );
+  expect(
+    await setupPending(ctx, b.homes, cfg, [], {
+      ...unstrict,
+      config: { ...withoutOne, props_strict: true },
+    }),
+  ).toBe(true);
 });
 
 test('with a config in place and nothing missing nothing is written', async () => {

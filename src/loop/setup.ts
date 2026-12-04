@@ -15,13 +15,14 @@ import { createAgent } from '../services/agent.ts';
 import { declareProps, mayDeclareProps } from '../services/props-declare.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import { type ConfigSet, updateLoopConfig } from './config-write.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { detectRepo, type RepoDetection } from './repo-detect.ts';
 import { m } from './setup.messages.ts';
-import { offerSkills, skillsDirPath } from './skills.ts';
+import { installSkill, offerSkills, skillsDirPath, staleSkills } from './skills.ts';
 
 export type SetupAsk = {
   verify(repo: string, detected: RepoDetection): Promise<string[]>;
@@ -89,6 +90,48 @@ export function loopRoles(cfg: LoopConfig): string[] {
   const roles = ['backstube', ...cfg.slots, cfg.reviewer, cfg.questions.as];
   if (cfg.triage !== null) roles.push(cfg.triage);
   return roles;
+}
+
+/** Rollen aus `cfg` ohne Identität hier; jeder Write unter ihnen scheitert, etwa die Fragen an die Triage. */
+export function missingIdentities(ctx: ResolvedContext, cfg: LoopConfig): string[] {
+  const known = ctx.userConfig.identities?.[ctx.backlog.value] ?? {};
+  return loopRoles(cfg).filter((role) => known[role] === undefined);
+}
+
+/** `skills_dir` des Harness aus `cfg` als Pfad; ohne Eintrag oder mit einem ungültigen keiner. */
+function configuredSkillsDir(cfg: LoopConfig, homes: Homes): string | undefined {
+  const raw = cfg.harnesses[cfg.harness]?.skills_dir;
+  if (raw === undefined) return undefined;
+  try {
+    return skillsDirPath(raw, homes.home);
+  } catch (error) {
+    if (error instanceof BackeError) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Ob `start` bei vorhandener Config die Einrichtung braucht (`backstube.md §2.3.2`): ein Repo, das
+ * sie nicht kennt; eine Rolle ohne Identität, etwa die Triage nach einem Update; ein Skill, der im
+ * Skill-Verzeichnis fehlt; eine fehlende Property in einem Backlog mit `props_strict`, in dem ein
+ * Write der Backstube sonst scheitert. Veraltete Skills und die übrigen Properties meldet
+ * `backe loop doctor`.
+ */
+export async function setupPending(
+  ctx: ResolvedContext,
+  homes: Homes,
+  cfg: LoopConfig,
+  repos: readonly string[],
+  snapshot: BacklogSnapshot,
+): Promise<boolean> {
+  if (missingRepos(cfg, repos).length > 0 || missingIdentities(ctx, cfg).length > 0) return true;
+  const dir = configuredSkillsDir(cfg, homes);
+  if (dir !== undefined && (await staleSkills(dir)).missing.length > 0) return true;
+  const declared = snapshot.config.props;
+  return (
+    snapshot.config.props_strict &&
+    Object.keys(BACKSTUBE_PROPS).some((key) => !Object.hasOwn(declared, key))
+  );
 }
 
 /** Repos aus `repos`, die `cfg` noch nicht kennt, ohne Doppelte und in ihrer Reihenfolge. */
@@ -294,6 +337,16 @@ async function setupSkills(
   else emit('skills', 'warn', m.skillsDeclined(names));
 }
 
+/** Mit Config: Skills, die im Skill-Verzeichnis ganz fehlen, ohne Frage; sie überschreiben nichts. */
+async function setupMissingSkills(homes: Homes, cfg: LoopConfig, emit: Emit): Promise<void> {
+  const dir = configuredSkillsDir(cfg, homes);
+  if (dir === undefined) return;
+  const { missing } = await staleSkills(dir);
+  if (missing.length === 0) return;
+  for (const name of missing) await installSkill(dir, name);
+  emit('skills', 'done', m.skillsInstalled(missing.join(', '), dir));
+}
+
 /**
  * Desktop-Notifier, die die Einrichtung auf dem `PATH` erkennt (`backstube.md §2.3.4`). Die
  * Backstube gibt den Text auf stdin; `notify-send` nimmt ihn als Argument, `terminal-notifier`
@@ -317,8 +370,9 @@ async function setupNotify(env: Env, emit: Emit): Promise<ConfigSet | undefined>
 
 /**
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
- * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), und die
- * Properties, die noch fehlen; veraltete Skills holt dann `backe loop doctor --fix` nach. Erst
+ * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), Identitäten für
+ * Rollen, die neu dazukamen, Skills, die ganz fehlen, und die Properties, die noch fehlen; veraltete
+ * Skills holt dann `backe loop doctor --fix` nach. Erst
  * prüft und fragt sie alles (Rollen, Repos, Harness samt Skills), dann schreibt sie
  * Identitäten und Properties: Ein Abbruch bei einer Frage hinterlässt nichts im Backlog. Jeder Schritt
  * überspringt, was schon da ist, sodass ein abgebrochener Lauf ohne doppelte Commits fortsetzt;
@@ -365,6 +419,18 @@ export async function runSetup(
       const set = await setupRepo(ctx, name, ask, emit);
       if (set) sets.push(set);
     }
+    // Eine Rolle, die nach einem Update dazukam (etwa die Triage), bekommt ihre Identität.
+    const roles = loopRoles(existing);
+    const missing = await checkRoles(ctx, roles, existing.human);
+    if (missing.length > 0) {
+      ctx = await setupIdentities(
+        ctx,
+        roles.filter((r) => missing.includes(r)),
+        missing,
+        emit,
+      );
+    }
+    await setupMissingSkills(homes, existing, emit);
     // Wer erst nach der Einrichtung Admin wurde, deklariert die Properties mit einem neuen `init`.
     await setupProps(ctx, requireWriter(ctx).handle, emit);
     if (sets.length === 0) {

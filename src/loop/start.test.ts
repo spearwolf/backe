@@ -16,6 +16,7 @@ import { addRepo } from '../services/repos.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { readLoopConfig } from './config.ts';
+import { updateLoopConfig } from './config-write.ts';
 import { openStateDb } from './db/open.ts';
 import {
   insertMergeJob,
@@ -275,6 +276,37 @@ describe('startOrder: setup', () => {
 
     expect(ui.steps).toEqual([]);
     expect(outcome.setup).toBeUndefined();
+  });
+
+  test('a known config with a role that has no identity here sets it up before the preview', async () => {
+    await updateLoopConfig(f.paths.config, [{ path: ['triage'], value: 'bs-judge' }]);
+    await issue();
+    runningInstance();
+    const ui = fakeUi();
+
+    await startOrder(await input({ ui }));
+
+    expect(ui.steps.map((s) => [s.step, s.status])).toContainEqual(['identities', 'done']);
+    expect(ui.log.indexOf('setup:identities')).toBeLessThan(ui.log.indexOf('preview'));
+    expect(ui.confirm).not.toHaveBeenCalled();
+  });
+
+  test('without a terminal a role without identity is usage with a hint on backe loop init; no order', async () => {
+    setLocale('en');
+    try {
+      await updateLoopConfig(f.paths.config, [{ path: ['triage'], value: 'bs-judge' }]);
+      await issue();
+      const ui = fakeUi({ tty: false });
+
+      const err = await catchErrAsync(async () => startOrder(await input({ ui })));
+
+      expect(err.code).toBe('usage');
+      expect(err.message).toContain('bs-judge');
+      expect(err.hint).toContain('backe loop init');
+      expect(orders()).toEqual([]);
+    } finally {
+      setLocale('de');
+    }
   });
 
   test('without a terminal a repo the config does not know is left to the preview', async () => {

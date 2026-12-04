@@ -5,6 +5,8 @@ export const m = catalog({
     noConfigNoTerminal: (path: string) =>
       `The Backstube is not set up for this backlog (${path} is missing); only a terminal with text output sets it up`,
     noConfigHint: 'Set it up in a terminal with `backe loop init`',
+    identitiesMissing: (roles: string) =>
+      `The Backstube has no identity here for ${roles}; only a terminal with text output sets it up`,
     notSetUp: (path: string) =>
       `The Backstube is not set up for this backlog (${path} is missing); \`backe loop run\` sets nothing up`,
     unknownWorkflow: (name: string, known: string) =>
@@ -17,6 +19,8 @@ export const m = catalog({
     noConfigNoTerminal: (path: string) =>
       `Die Backstube ist für diesen Backlog nicht eingerichtet (${path} fehlt); eingerichtet wird nur in einem Terminal mit Textausgabe`,
     noConfigHint: 'In einem Terminal mit `backe loop init` einrichten',
+    identitiesMissing: (roles: string) =>
+      `Der Backstube fehlt hier die Identität für ${roles}; eingerichtet wird nur in einem Terminal mit Textausgabe`,
     notSetUp: (path: string) =>
       `Die Backstube ist für diesen Backlog nicht eingerichtet (${path} fehlt); \`backe loop run\` richtet nichts ein`,
     unknownWorkflow: (name: string, known: string) =>
