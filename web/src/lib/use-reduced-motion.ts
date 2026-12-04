@@ -1,19 +1,9 @@
-import { useSyncExternalStore } from 'react';
+import { useMediaQuery } from './use-media-query.ts';
 
-const QUERY = '(prefers-reduced-motion: reduce)';
-
-/** `undefined` ohne `matchMedia` (jsdom, alte Browser); dann gilt Bewegung als erlaubt. */
-function media(): MediaQueryList | undefined {
-  return typeof window.matchMedia === 'function' ? window.matchMedia(QUERY) : undefined;
-}
-
-function subscribe(notify: () => void): () => void {
-  const list = media();
-  list?.addEventListener('change', notify);
-  return () => list?.removeEventListener('change', notify);
-}
-
-/** Wünscht das System reduzierte Bewegung? Folgt einer Änderung der Einstellung sofort. */
+/**
+ * Wünscht das System reduzierte Bewegung? Folgt einer Änderung der Einstellung sofort; ohne
+ * `matchMedia` (jsdom, alte Browser) gilt Bewegung als erlaubt.
+ */
 export function useReducedMotion(): boolean {
-  return useSyncExternalStore(subscribe, () => media()?.matches === true);
+  return useMediaQuery('(prefers-reduced-motion: reduce)');
 }

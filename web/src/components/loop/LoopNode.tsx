@@ -116,7 +116,7 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
           className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-(--tone)"
         >
           <tone.icon className="size-3.5 shrink-0" aria-hidden="true" />
-          {tone.label(node.waitsOn ?? [])}
+          {tone.label(node)}
         </span>
       )}
       <Stepper phases={node.stepper} />

@@ -102,7 +102,6 @@ export const m = catalog({
       'Answer a decision: without an option it shows question, options and proposal',
     ownOption: 'Own answer instead of an option (not for decisions of the Backstube)',
     reasonNeedsAnswer: '--reason needs an option or --own <text>',
-    decideAnswer: (label: string) => `Answer: ${label}`,
     toOption: 'Target state',
 
     // assign, claim, rank, link, unlink, delete
@@ -228,7 +227,6 @@ export const m = catalog({
       'Entscheidung beantworten: ohne Option zeigt es Frage, Optionen und Vorschlag',
     ownOption: 'eigene Antwort statt einer Option (nicht bei Entscheidungen der Backstube)',
     reasonNeedsAnswer: '--reason braucht eine Option oder --own <text>',
-    decideAnswer: (label: string) => `Antwort: ${label}`,
     toOption: 'Zielzustand',
 
     // assign, claim, rank, link, unlink, delete

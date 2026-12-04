@@ -52,6 +52,8 @@ export const m = catalog({
     attentionFor: 'for',
     toneWorking: 'working',
     toneAnswer: 'needs your answer',
+    toneDecision: (assignee?: string) =>
+      assignee === undefined ? 'decision, assigned to nobody' : `decision for ${assignee}`,
     toneNeedsYou: 'needs you',
     toneWaiting: (ids: string) => `waiting for your answer: ${ids}`,
     toneTriage: (ids: string) => `triage reviewing: ${ids}`,
@@ -104,6 +106,8 @@ export const m = catalog({
     progress: (done: number, total: number) => `${done} of ${total} parts done`,
     markBlocked: 'blocked',
     markQueued: (position: number, repo: string) => `merge queue #${position} (${repo})`,
+    markMerging: (repo: string, step?: string) =>
+      step === undefined ? `merging (${repo})` : `merging ${step} (${repo})`,
     // Schnellansicht
     closeQuickView: 'Close quick view',
     openIssue: 'Open in issue tab',
@@ -188,6 +192,10 @@ export const m = catalog({
     attentionFor: 'für',
     toneWorking: 'arbeitet',
     toneAnswer: 'braucht deine Antwort',
+    toneDecision: (assignee?: string) =>
+      assignee === undefined
+        ? 'Entscheidung, niemandem zugewiesen'
+        : `Entscheidung für ${assignee}`,
     toneNeedsYou: 'braucht dich',
     toneWaiting: (ids: string) => `wartet auf deine Antwort: ${ids}`,
     toneTriage: (ids: string) => `Triage prüft: ${ids}`,
@@ -238,6 +246,8 @@ export const m = catalog({
     progress: (done: number, total: number) => `${done} von ${total} Teilen erledigt`,
     markBlocked: 'blocked',
     markQueued: (position: number, repo: string) => `Merge-Queue #${position} (${repo})`,
+    markMerging: (repo: string, step?: string) =>
+      step === undefined ? `im Merge (${repo})` : `im Merge ${step} (${repo})`,
     closeQuickView: 'Schnellansicht schließen',
     openIssue: 'Im Issue-Tab öffnen',
     qvState: 'State',

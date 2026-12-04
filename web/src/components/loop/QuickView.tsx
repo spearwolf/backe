@@ -8,6 +8,7 @@ import { isSettled } from '@backe/core/state.ts';
 import type { FailureKind } from '@backe/loop/read-model-types.ts';
 import type { LoopJson } from '@backe/ui/api.ts';
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { prerequisitesOf } from '../../app/dep-graph.ts';
 import { loopNode } from '../../app/loop-model.ts';
 import { useLinkClick } from '../../app/router.ts';
 import { routeHref } from '../../app/routes.ts';
@@ -237,31 +238,33 @@ function OnHold({ backlog, id }: { backlog: string; id: string }) {
 
 /**
  * Was der Mensch an einem Issue tun kann, das ihn braucht, ohne dass eine Entscheidung offen ist
- * (ui.md §2.18): zurückgestellt fortsetzen, an der Allowlist erlauben, bei einer hängenden Phase
- * nichts, denn die Backstube startet sie neu oder eskaliert.
+ * (ui.md §2.18): zurückgestellt fortsetzen, an der Allowlist erlauben. Eine hängende Phase braucht
+ * ihn nicht, denn die Backstube startet sie neu oder eskaliert; das steht ohne Akzent da.
  */
 function NeedsYou({ backlog, id, loop }: { backlog: string; id: string; loop: LoopJson }) {
   const headingId = useId();
   const own = loop.attention.filter((a) => a.issue === id);
   const onHold = own.some((a) => a.kind === 'on_hold');
   const allowlist = own.find((a) => a.kind === 'allowlist');
-  const stalled = own.some((a) => a.kind === 'stalled');
-  if (!onHold && allowlist === undefined && !stalled) return null;
+  const stalled = own.some((a) => a.kind === 'stalled') && <p className="text-sm">{m.qvStalled}</p>;
+  if (!onHold && allowlist === undefined) return stalled;
   const harness = loop.runs.filter((r) => r.issue === id).at(-1)?.harness ?? '<harness>';
   return (
-    <section
-      aria-labelledby={headingId}
-      className="space-y-2 rounded-md border border-l-4 border-attention p-3 text-sm"
-    >
-      <h2 id={headingId} className="font-semibold text-attention">
-        {m.qvTodo}
-      </h2>
-      {onHold && <OnHold backlog={backlog} id={id} />}
-      {allowlist !== undefined && (
-        <p>{m.qvAllowlist((allowlist.commands ?? []).join(', '), harness)}</p>
-      )}
-      {stalled && <p>{m.qvStalled}</p>}
-    </section>
+    <>
+      <section
+        aria-labelledby={headingId}
+        className="space-y-2 rounded-md border border-l-4 border-attention p-3 text-sm"
+      >
+        <h2 id={headingId} className="font-semibold text-attention">
+          {m.qvTodo}
+        </h2>
+        {onHold && <OnHold backlog={backlog} id={id} />}
+        {allowlist !== undefined && (
+          <p>{m.qvAllowlist((allowlist.commands ?? []).join(', '), harness)}</p>
+        )}
+      </section>
+      {stalled}
+    </>
   );
 }
 
@@ -296,20 +299,28 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
   const issue = useSignal(store.issues.get(id));
   const snapshot = useSignal(store.toSnapshot);
   const state = useSignal(loop.toJson);
+  const { me } = useWrites();
   const node = useMemo(
     () =>
-      snapshot === undefined || state === undefined ? undefined : loopNode(snapshot, state, id),
-    [snapshot, state, id],
+      snapshot === undefined || state === undefined ? undefined : loopNode(snapshot, state, id, me),
+    [snapshot, state, id, me],
   );
   const go = useLinkClick();
   const href = routeHref({ kind: 'issue', backlog, id });
   const session = issue?.props?.['backstube.session'];
   const tone = node === undefined ? undefined : TONES[node.tone];
-  // Worauf es wartet: `blocked_by` ohne Erledigtes; ein unbekanntes Issue bleibt sichtbar.
-  const waits = (issue?.blocked_by ?? []).filter((b) => {
+  // Worauf es wartet (ui.md §3.12): offene Voraussetzungen aus `depends_on` und `blocked_by` und
+  // offene Sub-Issues; ein unbekanntes Issue bleibt sichtbar.
+  const open = (b: string) => {
     const blocker = snapshot?.issues.get(b)?.data;
     return blocker === undefined || !isSettled(blocker.state);
-  });
+  };
+  const waits =
+    snapshot === undefined
+      ? []
+      : [...new Set(prerequisitesOf(snapshot, id, true).map((p) => p.id))].filter(open);
+  // Zu beantworten sind die offenen Entscheidungen in `blocked_by` (ui.md §2.18).
+  const blockers = (issue?.blocked_by ?? []).filter(open);
   // Ohne `DialogTrigger` gibt Radix den Fokus nicht zurück; wie in `ConfirmDialog` merkt sich die
   // Schnellansicht den Auslöser und fokussiert ihn beim Schließen wieder.
   const opener = useRef<HTMLElement | null>(null);
@@ -341,7 +352,7 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
           )}
         >
           <tone.icon className="size-4 shrink-0 text-(--tone)" aria-hidden="true" />
-          {tone.label(node.waitsOn ?? [])}
+          {tone.label(node)}
         </p>
       )}
       <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
@@ -398,7 +409,7 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
       <a href={href} onClick={go(href)} className="text-sm underline underline-offset-2">
         {m.openIssue}
       </a>
-      {[id, ...waits].map((d) => (
+      {[id, ...blockers].map((d) => (
         <DecisionFor key={d} id={d} backlog={backlog} />
       ))}
       <details>

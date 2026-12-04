@@ -296,6 +296,29 @@ test('needs-you lists each decision to answer with its title and the issue waiti
   expect(box.textContent).not.toContain('Waiting for');
 });
 
+test('needs-you leaves out stalled phases, the Backstube restarts or escalates them itself', () => {
+  view({
+    issues: [testIssue(9, { title: 'Held back', state: 'on_hold' }), testIssue(14)],
+    state: loopState({
+      attention: [
+        { issue: tid(14), kind: 'stalled', reason: 'The phase stalled' },
+        { issue: tid(9), kind: 'on_hold', reason: 'On hold' },
+      ],
+    }),
+  });
+  const rows = within(region(m.attention)).getAllByRole('listitem');
+  expect(rows).toHaveLength(1);
+  expect(within(rows[0] as HTMLElement).getByText(m.attentionOnHold)).toBeTruthy();
+});
+
+test('with only a stalled phase nothing needs the human', () => {
+  view({
+    issues: [testIssue(14)],
+    state: loopState({ attention: [{ issue: tid(14), kind: 'stalled', reason: 'x' }] }),
+  });
+  expect(within(region(m.attention)).getByText(m.nothingNeeded)).toBeTruthy();
+});
+
 const triaged = (n: number, over: Partial<ReturnType<typeof testIssue>>) =>
   testIssue(n, {
     state: 'done',
@@ -374,6 +397,17 @@ test('a veto hands focus to the next veto, the last one to the empty notice', as
   await user.click(within(box).getByRole('button', { name: m.vetoOf(tid(21)) }));
   act(() => store.applyPatch(testPatch(3, { upsert: { issues: [reopened(21)] } })));
   expect(document.activeElement).toBe(within(box).getByText(m.nothingTriaged));
+});
+
+test('decided by the triage is finished work: no lilac of »working«, no amber of »your turn«', () => {
+  view({
+    issues: [triaged(20, { props: { 'backstube.route': 'answered' } })],
+    state: loopState(),
+  });
+  const row = within(region(m.triageDecided)).getByRole('listitem');
+  // Lila heißt »die Backstube arbeitet«, Bernstein »du bist dran« (ui.md §2.13).
+  expect(row.className).not.toMatch(/brand|attention/);
+  expect(row.className).toContain('border-l-muted-foreground');
 });
 
 test('decided by the triage has no veto without write access and says when it is empty', () => {

@@ -1,3 +1,4 @@
+import { m as decisionText } from '@backe/core/decision.messages.ts';
 import type { IssueDetailJson } from '@backe/ui/api.ts';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -73,6 +74,24 @@ test('a node opens the quick view: id, title, state, stepper, slot, assignee and
   expect(dialog.contains(document.activeElement)).toBe(true);
 });
 
+test('»waits on« names open prerequisites from depends_on and blocked_by and open sub-issues', async () => {
+  const issues = [
+    ...scopeIssues().slice(0, 2),
+    testIssue(3, { title: 'Bake', state: 'blocked', depends_on: [T1, tid(4)], blocked_by: [T2] }),
+    testIssue(4, { state: 'done' }),
+    testIssue(5, { parent: T3 }),
+    testIssue(6, { parent: T3, state: 'done' }),
+  ];
+  const { dialog } = await open(T3, { issues, state: scopeState() });
+  // Warum es nicht startet (ui.md §3.12): offene Voraussetzungen und offene Teile, Erledigtes nicht.
+  const waitsOn = [...dialog.querySelectorAll('dt')].find((dt) => dt.textContent === m.qvWaitsOn);
+  expect(
+    within(waitsOn?.nextElementSibling as HTMLElement)
+      .getAllByRole('link')
+      .map((l) => l.textContent),
+  ).toEqual([T1, T2, tid(5)]);
+});
+
 test('the quick view answers every open decision it is about and stays open with the new state', async () => {
   const issues = [
     ...scopeIssues().slice(0, 2),
@@ -109,7 +128,7 @@ test('the quick view answers every open decision it is about and stays open with
   );
   expect(call).toHaveBeenCalledWith('batch', {
     ops: [
-      { op: 'comment.add', id: tid(10), body: issueText.answerComment('rye · Rye') },
+      { op: 'comment.add', id: tid(10), body: decisionText.answerComment('rye · Rye') },
       { op: 'issue.edit', id: tid(10), props: { 'decision.chosen': { from: null, to: 'rye' } } },
       { op: 'issue.move', id: tid(10), from: 'todo', to: 'done' },
     ],
@@ -367,10 +386,10 @@ test('an issue at the allowlist names the rejected commands and the harness to a
   expect(within(todo).getByText(m.qvAllowlist('npm test, curl', 'codex'))).toBeTruthy();
 });
 
-test('a stalled phase says what the Backstube does next', async () => {
+test('a stalled phase says what the Backstube does next, outside »What you can do«', async () => {
   const state = scopeState({ attention: [{ issue: T2, kind: 'stalled', reason: 'x' }] });
   const { dialog } = await open(T2, { state });
-  expect(
-    within(within(dialog).getByRole('region', { name: m.qvTodo })).getByText(m.qvStalled),
-  ).toBeTruthy();
+  // Zu tun hat der Mensch nichts: kein Block in der Akzentfarbe (ui.md §2.18).
+  expect(within(dialog).queryByRole('region', { name: m.qvTodo })).toBeNull();
+  expect(within(dialog).getByText(m.qvStalled)).toBeTruthy();
 });

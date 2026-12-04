@@ -61,8 +61,9 @@ function Row({ backlog, question: q }: { backlog: string; question: IssueJson })
   const { busy, error, run } = useAction();
   const asker = q.props?.['backstube.asked_by'];
   const said = verdict(q);
+  // Neutraler Rand: Die Fragen sind erledigt; Lila gehört der laufenden Arbeit (ui.md §2.13).
   return (
-    <li className="border-b border-l-4 border-l-brand px-2 py-1.5 text-sm">
+    <li className="border-b border-l-4 border-l-muted-foreground px-2 py-1.5 text-sm">
       <div className="flex flex-wrap items-center gap-x-2">
         <IssueLink backlog={backlog} id={q.id} />
         {said !== undefined && <span className="font-medium">{said}</span>}

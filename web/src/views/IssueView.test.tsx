@@ -2,6 +2,7 @@ import { act, cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { flush, ID, registerReadIssueViewHarness, served, view } from '../test/read-issue-view.tsx';
 import { testConfig, testIssue, testPatch, tid } from '../test/state.ts';
+import { WIDE_LAYOUT } from './IssueView.tsx';
 import { m } from './issue.messages.ts';
 
 // Das Markdown-Chunk testet die Markdown-Komponente selbst; hier zählt, was die Ansicht übergibt.
@@ -55,51 +56,116 @@ test('shows fields from the store', async () => {
   expect(within(props).getByText('{\n  "a": 1\n}', { normalizer: (t) => t })).toBeTruthy();
 });
 
-test('the side column holds fields, decision, relations and properties, the main column the rest', async () => {
+const NARROW_ORDER = [
+  'fields',
+  'decision',
+  'description',
+  'relations',
+  'props',
+  'attachments',
+  'dependencies',
+  'timeline',
+];
+
+/** Ein Issue, das jeden Teil füllt: Felder, Entscheidung, Beziehungen, Properties, Zeitleiste. */
+async function fullIssue(opts: { canWrite?: boolean } = {}) {
   served.body = '1. **Roggen**\n2. **Weizen**';
   served.comments = [
     { file: 'a.md', author: 'spw', created: '2026-11-18T10:00:00Z', body: 'ein Kommentar' },
   ];
-  view([
-    testIssue(1, {
-      parent: tid(2),
-      props: { kind: 'decision', note: 'x' },
-      depends_on: [tid(2)],
-    }),
-    testIssue(2),
-  ]);
+  view(
+    [
+      testIssue(1, {
+        parent: tid(2),
+        assignee: 'spw',
+        props: { kind: 'decision', note: 'x' },
+        depends_on: [tid(2)],
+      }),
+      testIssue(2),
+    ],
+    {},
+    ID,
+    opts,
+  );
   await flush();
-  const side = document.querySelector('[data-column="side"]') as HTMLElement;
-  const main = document.querySelector('[data-column="main"]') as HTMLElement;
-  const parts = [
-    within(side).getByText(m.fieldState),
-    within(side).getByRole('region', { name: m.answerTitle }),
-    within(side).getByRole('region', { name: 'depends_on' }),
-    within(side).getByRole('region', { name: m.fieldProps }),
-  ];
-  for (let i = 1; i < parts.length; i++) {
-    const before = parts[i - 1] as HTMLElement;
-    expect(before.compareDocumentPosition(parts[i] as HTMLElement)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
+}
+
+const domParts = () =>
+  [...document.querySelectorAll<HTMLElement>('[data-part]')].map((el) => el.dataset.part);
+const part = (name: string) => document.querySelector(`[data-part="${name}"]`) as HTMLElement;
+
+/**
+ * `matchMedia` für die Breite der Ansicht: `wide` gilt für die Breite ab 1024 px; `resize` meldet
+ * einen Wechsel wie der Browser über `change`.
+ */
+function stubWidth(wide: boolean) {
+  let matches = wide;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    media: query,
+    get matches() {
+      return query === WIDE_LAYOUT && matches;
+    },
+    addEventListener: (_: string, f: () => void) => listeners.add(f),
+    removeEventListener: (_: string, f: () => void) => listeners.delete(f),
+  }));
+  return (next: boolean) =>
+    act(() => {
+      matches = next;
+      for (const f of listeners) f();
+    });
+}
+
+test('narrow, the DOM holds the parts in the order of the spec, so focus follows the picture', async () => {
+  await fullIssue();
+  // Schmal stehen die Teile untereinander (ui.md §2.9 »Aufbau«); Tab-Taste und Screenreader folgen
+  // dem DOM, darum steht es selbst in dieser Reihenfolge, nicht nur das Bild per CSS `order`.
+  expect(domParts()).toEqual(NARROW_ORDER);
+  for (const el of document.querySelectorAll<HTMLElement>('[data-part]')) {
+    expect(el.style.order).toBe('');
   }
-  expect(within(main).getByRole('region', { name: m.description })).toBeTruthy();
-  expect(within(main).getByRole('region', { name: m.timeline })).toBeTruthy();
-  expect(main.contains(screen.getByRole('heading', { level: 1 }))).toBe(false);
-  // Schmal stehen die Teile in der Reihenfolge des Specs untereinander (ui.md §2.9 »Aufbau«).
-  const order = [...document.querySelectorAll<HTMLElement>('[data-part]')]
-    .sort((a, b) => Number(a.style.order) - Number(b.style.order))
-    .map((el) => el.dataset.part);
-  expect(order).toEqual([
+  expect(within(part('fields')).getByText(m.fieldState)).toBeTruthy();
+  expect(within(part('decision')).getByRole('region', { name: m.answerTitle })).toBeTruthy();
+  expect(within(part('relations')).getByRole('region', { name: 'depends_on' })).toBeTruthy();
+  expect(within(part('props')).getByRole('region', { name: m.fieldProps })).toBeTruthy();
+  expect(within(part('description')).getByRole('region', { name: m.description })).toBeTruthy();
+  expect(within(part('timeline')).getByRole('region', { name: m.timeline })).toBeTruthy();
+});
+
+test('from 1024 px the side column holds fields, decision, relations and properties, the main column the rest', async () => {
+  stubWidth(true);
+  await fullIssue();
+  expect(domParts()).toEqual([
     'fields',
     'decision',
-    'description',
     'relations',
     'props',
+    'description',
     'attachments',
     'dependencies',
     'timeline',
   ]);
+  const column = (name: string) => part(name).dataset.column;
+  for (const name of ['fields', 'decision', 'relations', 'props'])
+    expect(column(name)).toBe('side');
+  for (const name of ['description', 'attachments', 'dependencies', 'timeline']) {
+    expect(column(name)).toBe('main');
+  }
+  expect(part('description').contains(screen.getByRole('heading', { level: 1 }))).toBe(false);
+});
+
+test('crossing 1024 px reorders the parts without remounting them: an open draft stays', async () => {
+  const resize = stubWidth(false);
+  await fullIssue({ canWrite: true });
+  await userEvent.click(screen.getByRole('button', { name: m.editNamed(m.description) }));
+  const draft = screen.getByRole('textbox', { name: m.description });
+  await userEvent.type(draft, ' Entwurf');
+  resize(true);
+  expect(domParts()).not.toEqual(NARROW_ORDER);
+  expect(screen.getByRole('textbox', { name: m.description })).toBe(draft);
+  resize(false);
+  expect(domParts()).toEqual(NARROW_ORDER);
+  expect((draft as HTMLTextAreaElement).value).toContain(' Entwurf');
 });
 
 test('properties group by namespace, never cut, JSON formatted and foldable from three lines', async () => {

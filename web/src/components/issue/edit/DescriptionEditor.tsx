@@ -18,8 +18,11 @@ type Props = {
   backlog: string;
   issue: MarkdownProps['issue'];
   uploads: AttachmentUpload;
-  /** Beschreibung einer offenen Entscheidung: Rand in Bernstein, Marke »Entscheidungsvorlage«. */
-  template?: boolean;
+  /**
+   * Beschreibung einer offenen Entscheidung: Rahmen und Marke »Entscheidungsvorlage«, Bernstein nur
+   * bei `yours`, einer Entscheidung an dich (ui.md §2.9.6).
+   */
+  template?: { yours: boolean } | undefined;
 };
 
 /** Entwurf samt dem Body, auf dem er beruht: Weicht der geladene davon ab, hat ihn jemand geändert. */
@@ -36,7 +39,7 @@ type Saved = { text: string; over: string };
  * Schreibrecht (etwa nach dem Löschen des Issues) verschwindet ein offener Editor.
  */
 export function DescriptionEditor(props: Props) {
-  const { id, body: loaded, backlog, issue, uploads, template = false } = props;
+  const { id, body: loaded, backlog, issue, uploads, template } = props;
   const { canWrite, writes } = useWrites();
   const [draft, setDraft] = useState<Draft>();
   const [saved, setSaved] = useState<Saved>();
@@ -74,14 +77,21 @@ export function DescriptionEditor(props: Props) {
   return (
     <section
       aria-labelledby="issue-description"
-      className={cn('space-y-2', template && 'rounded-md border border-l-4 border-attention p-3')}
+      className={cn(
+        'space-y-2',
+        template !== undefined && 'rounded-md border p-3',
+        template?.yours && 'border-l-4 border-attention',
+      )}
     >
       <div className="flex items-center gap-2">
         <h2 id="issue-description" className="text-sm font-semibold">
           {m.description}
         </h2>
-        {template && (
-          <Badge variant="outline" className="border-attention text-attention">
+        {template !== undefined && (
+          <Badge
+            variant="outline"
+            className={cn(template.yours && 'border-attention text-attention')}
+          >
             {m.template}
           </Badge>
         )}

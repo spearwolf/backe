@@ -1,3 +1,4 @@
+import { m as decisionText } from '@backe/core/decision.messages.ts';
 import { setLocale } from '@backe/i18n/locale.ts';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -37,7 +38,11 @@ test('an open decision answers with one click: comment, decision.chosen and done
   await userEvent.click(screen.getByRole('button', { name: m.choose('1 · Roggen') }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: `${m.answerComment('1 · Roggen')}\n\npasst zum Brot` },
+      {
+        op: 'comment.add',
+        id: ID,
+        body: `${decisionText.answerComment('1 · Roggen')}\n\npasst zum Brot`,
+      },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: '1' } } },
       { op: 'issue.move', id: ID, from: 'backlog', to: 'done' },
     ],
@@ -81,7 +86,7 @@ test('each option is a card with key, title, consequence and a choose button; th
   await userEvent.click(within(second).getByRole('button', { name: m.choose('rye · Rye') }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment('rye · Rye') },
+      { op: 'comment.add', id: ID, body: decisionText.answerComment('rye · Rye') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'rye' } } },
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
@@ -105,6 +110,46 @@ test('the block is titled »your decision« in amber, the brief carries the same
   expect(document.getElementById('issue-description')).toBeTruthy();
 });
 
+test('a decision assigned to someone else is neutral and names its assignee, not »your decision«', async () => {
+  served.body = question;
+  view([testIssue(1, { state: 'todo', assignee: 'alice', props: { kind: 'decision' } })]);
+  await flush();
+  expect(screen.queryByRole('region', { name: m.answerTitle })).toBeNull();
+  const other = screen.getByRole('region', { name: m.decisionTitle });
+  // Bernstein heißt »du bist dran« (ui.md §2.13, §2.9.6).
+  expect(other.className).not.toContain('attention');
+  expect(other.innerHTML).not.toContain('attention');
+  expect(within(other).getByText('alice')).toBeTruthy();
+  expect(within(other).getByText(m.fieldAssignee)).toBeTruthy();
+  const brief = screen.getByRole('region', { name: m.description });
+  expect(brief.className).not.toContain('attention');
+  expect(within(brief).getByText(m.template)).toBeTruthy();
+  // Beantworten kann sie trotzdem, wer schreiben darf.
+  await userEvent.click(within(other).getByRole('button', { name: m.choose('1 · Roggen') }));
+  expect(call).toHaveBeenCalledTimes(1);
+});
+
+test('an unassigned decision is nobody’s: neutral, assignee »nobody«', async () => {
+  served.body = question;
+  view([testIssue(1, { state: 'todo', props: { kind: 'decision' } })]);
+  await flush();
+  const other = screen.getByRole('region', { name: m.decisionTitle });
+  expect(other.className).not.toContain('attention');
+  expect(within(other).getByText(m.assigneeNone)).toBeTruthy();
+});
+
+test('the block of a waited-on decision of someone else carries its id, neutrally', async () => {
+  served.body = question;
+  view([
+    testIssue(1, { state: 'blocked', paused_from: 'todo', blocked_by: [tid(2)] }),
+    testIssue(2, { title: 'Welches Mehl?', assignee: 'alice', props: { kind: 'decision' } }),
+  ]);
+  await flush();
+  const other = screen.getByRole('region', { name: m.decisionTitleFor(tid(2)) });
+  expect(other.className).not.toContain('attention');
+  expect(within(other).getByText('alice')).toBeTruthy();
+});
+
 test('an escalation of the Backstube without options offers continue and no free answer', async () => {
   served.body = 'The Backstube stopped working on bk-2.';
   view([
@@ -123,7 +168,7 @@ test('an escalation of the Backstube without options offers continue and no free
   );
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment(`continue · ${m.answerContinue}`) },
+      { op: 'comment.add', id: ID, body: decisionText.answerComment('continue') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'continue' } } },
       { op: 'issue.move', id: ID, from: 'in_progress', to: 'done' },
     ],
@@ -164,7 +209,7 @@ test('a question of a worker also takes an own answer', async () => {
   await userEvent.click(screen.getByRole('button', { name: m.answerSubmit }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment('erst morgen') },
+      { op: 'comment.add', id: ID, body: decisionText.answerComment('erst morgen') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'erst morgen' } } },
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
@@ -183,7 +228,8 @@ test('no block on a settled or rejected decision or on other issues', async () =
 
 test('without write access the block shows the options without buttons and fields', async () => {
   served.body = question;
-  view([testIssue(1, { state: 'todo', creator: 'bs-w1', props: { kind: 'decision' } })], {}, false);
+  const issue = testIssue(1, { state: 'todo', creator: 'bs-w1', assignee: 'spw' });
+  view([{ ...issue, props: { kind: 'decision' } }], {}, false);
   await flush();
   expect(cards()).toEqual(['1 · Roggen', '2 · Weizen']);
   expect(within(block()).queryByRole('button')).toBeNull();
@@ -213,7 +259,7 @@ test('a split approval offers approve, revise and cancel as cards and no free an
   );
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment('approve · create the sub-issues') },
+      { op: 'comment.add', id: ID, body: decisionText.answerComment('approve') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'approve' } } },
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
@@ -240,7 +286,7 @@ test('an issue waiting for open decisions shows their blocks with id and title a
   await userEvent.click(within(only).getByRole('button', { name: m.choose('1 · Roggen') }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: tid(2), body: m.answerComment('1 · Roggen') },
+      { op: 'comment.add', id: tid(2), body: decisionText.answerComment('1 · Roggen') },
       { op: 'issue.edit', id: tid(2), props: { 'decision.chosen': { from: null, to: '1' } } },
       { op: 'issue.move', id: tid(2), from: 'todo', to: 'done' },
     ],

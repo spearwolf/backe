@@ -26,7 +26,9 @@ export type LoopMark =
   | {
       kind: 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'blocked' | 'allowlist';
     }
-  | { kind: 'queued'; position: number; repo: string };
+  | { kind: 'queued'; position: number; repo: string }
+  /** Der laufende Job einer Merge-Queue; `step` wie `mergeStepLabel`, ohne bekannten Schritt keiner. */
+  | { kind: 'merging'; repo: string; step?: string };
 
 export type StepperPhase = {
   phase: string;
@@ -37,14 +39,18 @@ export type StepperPhase = {
 
 /**
  * Was ein Knoten dem Menschen sagt (ui.md §2.18): `working` die Backstube arbeitet daran, `answer`
- * eine offene Entscheidung an ihn, `needs_you` ein Issue, das er selbst anfassen muss (`on_hold`,
- * hängt), `waiting` wartet auf seine Antwort in `waitsOn`, `triage` wartet auf die Triage, die die
+ * eine offene Entscheidung an ihn, `decision` eine offene Entscheidung an jemand anderen oder
+ * niemanden (backstube.md §2.10.1), `needs_you` ein Issue, das er selbst anfassen muss (`on_hold`,
+ * Allowlist), `stalled` die Phase hängt und die Backstube startet sie neu oder eskaliert,
+ * `waiting` wartet auf seine Antwort auf die Entscheidungen in `waitsOn`, `triage` wartet auf die Triage, die die
  * Fragen in `waitsOn` prüft, `failed` die Phase scheiterte, `settled` erledigt, sonst `idle`.
  */
 export type LoopTone =
   | 'working'
   | 'answer'
+  | 'decision'
   | 'needs_you'
+  | 'stalled'
   | 'waiting'
   | 'triage'
   | 'failed'
@@ -56,6 +62,8 @@ export type LoopNode = {
   tone: LoopTone;
   /** Bei `waiting` die offenen Entscheidungen, bei `triage` die offenen Fragen, auf die es wartet. */
   waitsOn?: string[];
+  /** Bei `decision` ihr Assignee; ohne ist sie niemandem zugewiesen. */
+  assignee?: string;
   /** `undefined`: das Issue fehlt im Store (Knoten nur mit ID). */
   title?: string;
   /** Erledigte direkte Voraussetzung eines offenen Knotens. */
@@ -80,6 +88,8 @@ export type LoopScopeOpts = {
   order?: number;
   /** Nur Issues mit laufendem Run und ihre direkten Nachbarn. */
   activeOnly: boolean;
+  /** Eigenes Handle: »deine« Entscheidungen sind die ihm zugewiesenen; `null` ohne Handle. */
+  me: string | null;
 };
 
 const ATTENTION_MARKS = ['escalated', 'stalled', 'decision', 'on_hold', 'allowlist'] as const;
@@ -109,7 +119,11 @@ function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): stri
   const ids = [...open, ...faded];
   if (!opts.activeOnly) return ids;
 
-  const active = new Set(loop.runs.filter((r) => r.status === 'running').map((r) => r.issue));
+  // Laufend ist eine Phase mit Session wie ein Merge-Job (backstube.md §2.6.3).
+  const active = new Set([
+    ...loop.runs.filter((r) => r.status === 'running').map((r) => r.issue),
+    ...loop.queues.flatMap((q) => (q.running === undefined ? [] : [q.running.issue])),
+  ]);
   const keep = new Set<string>();
   for (const id of ids) {
     if (!active.has(id)) continue;
@@ -135,7 +149,12 @@ function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | unde
 }
 
 /** Ein Knoten wie im Graphen, auch für die Schnellansicht (ui.md §2.18). */
-export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
+export function loopNode(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  id: string,
+  me: string | null,
+): LoopNode {
   const issue: Issue | undefined = s.issues.get(id)?.data;
   const view = issue === undefined ? undefined : backstubeView(issue);
   const node: LoopNode = {
@@ -166,9 +185,12 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
   const slot = loop.slots.find((x) => x.issue === id);
   if (slot !== undefined) node.holder = { handle: slot.handle, role: slot.role };
 
-  const started = loop.runs
-    .filter((r) => r.issue === id && r.status === 'running')
-    .map((r) => r.started_at)
+  // Die Phase `merge` läuft ohne Session als Job ihrer Queue (backstube.md §2.6.3).
+  const merging = loop.queues.filter((q) => q.running?.issue === id);
+  const started = [
+    ...loop.runs.filter((r) => r.issue === id && r.status === 'running').map((r) => r.started_at),
+    ...merging.flatMap((q) => q.running?.started_at ?? []),
+  ]
     .sort()
     .at(-1);
   if (started !== undefined) node.phaseStartedAt = started;
@@ -182,19 +204,36 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
   const kinds = new Set(loop.attention.filter((a) => a.issue === id).map((a) => a.kind));
   for (const kind of ATTENTION_MARKS) if (kinds.has(kind)) node.marks.push({ kind });
   if (issue?.state === 'blocked') node.marks.push({ kind: 'blocked' });
+  for (const q of merging) {
+    const step = mergeStepLabel(q.running?.step ?? null);
+    node.marks.push(
+      step === undefined
+        ? { kind: 'merging', repo: q.repo }
+        : { kind: 'merging', repo: q.repo, step },
+    );
+  }
   for (const q of loop.queues) {
     const at = q.pending.findIndex((p) => p.issue === id);
     if (at >= 0) node.marks.push({ kind: 'queued', position: at + 1, repo: q.repo });
   }
 
   const own = loop.attention.filter((a) => a.issue === id);
-  const waitsOn = [...new Set(own.flatMap((a) => (a.decision === undefined ? [] : [a.decision])))];
+  // Bernstein nur für Entscheidungen an dich (ui.md §2.9.6, backstube.md §2.10.1).
+  const yours = (d: string) => me !== null && s.issues.get(d)?.data.assignee === me;
+  const waitsOn = [
+    ...new Set(
+      own.flatMap((a) => (a.decision !== undefined && yours(a.decision) ? [a.decision] : [])),
+    ),
+  ];
   const triage = triageQuestions(s, loop, issue);
   if (node.faded) node.tone = 'settled';
-  else if (decision) node.tone = 'answer';
-  else if (kinds.has('on_hold') || kinds.has('stalled') || kinds.has('allowlist')) {
-    node.tone = 'needs_you';
-  } else if (started !== undefined) node.tone = 'working';
+  else if (decision && yours(id)) node.tone = 'answer';
+  else if (decision) {
+    node.tone = 'decision';
+    if (issue?.assignee !== undefined) node.assignee = issue.assignee;
+  } else if (kinds.has('on_hold') || kinds.has('allowlist')) node.tone = 'needs_you';
+  else if (kinds.has('stalled')) node.tone = 'stalled';
+  else if (started !== undefined || merging.length > 0) node.tone = 'working';
   else if (waitsOn.length > 0) {
     node.tone = 'waiting';
     node.waitsOn = waitsOn;
@@ -217,7 +256,8 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
 function pick(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts) {
   const ids = scopeIds(s, loop, opts);
   const kept = ids.slice(0, DEP_NODE_LIMIT);
-  return { nodes: kept.map((id) => loopNode(s, loop, id)), kept, more: ids.length - kept.length };
+  const nodes = kept.map((id) => loopNode(s, loop, id, opts.me));
+  return { nodes, kept, more: ids.length - kept.length };
 }
 
 export function loopGraph(

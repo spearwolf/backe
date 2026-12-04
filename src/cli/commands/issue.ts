@@ -6,13 +6,12 @@
 
 import { rm } from 'node:fs/promises';
 import type { Command } from 'commander';
-import { decisionView } from '../../core/decision.ts';
+import { assertOpenDecision, decisionView } from '../../core/decision.ts';
 import { BackeError } from '../../core/errors.ts';
 import { claimIssue } from '../../services/claim.ts';
 import { type IssueListQuery, listIssues, listSort } from '../../services/issue-list.ts';
 import { showIssue } from '../../services/issue-show.ts';
 import {
-  assertOpenDecision,
   assignIssue,
   createIssue,
   decideIssue,
@@ -463,16 +462,11 @@ function defineDecide(parent: Command, rt: Runtime): void {
             emitNotices(env, d.notices);
             return;
           }
-          const r = await decideIssue(
-            await env.context(),
-            ref,
-            {
-              ...(choice === undefined ? {} : { choice }),
-              ...(opts.own === undefined ? {} : { own: opts.own }),
-              ...(reason === undefined ? {} : { reason }),
-            },
-            m.decideAnswer,
-          );
+          const r = await decideIssue(await env.context(), ref, {
+            ...(choice === undefined ? {} : { choice }),
+            ...(opts.own === undefined ? {} : { own: opts.own }),
+            ...(reason === undefined ? {} : { reason }),
+          });
           if (env.format === 'json' || r.commit === undefined) {
             emitOutcome(env, r, 'other');
             return;
