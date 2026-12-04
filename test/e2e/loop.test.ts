@@ -682,9 +682,11 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
     // Scheitert `start` vor dem ersten Tick, kommt sein Fehler hier heraus statt als Timeout.
     await Promise.race([ticked(1), done]);
 
-    // Fünf Rollen: `backstube`, `bs-w1`, `bs-w2`, `bs-review`, `bs-ask` (`backstube.md §2.3.2`).
+    // Sechs Rollen: `backstube`, `bs-w1`, `bs-w2`, `bs-review`, `bs-ask` und die Triage
+    // `bs-triage` (`backstube.md §2.3.2`).
     expect(steps.filter((st) => st.status === 'done').map((st) => st.step)).toEqual([
       'harness',
+      'identities',
       'identities',
       'identities',
       'identities',
@@ -1021,10 +1023,10 @@ test('a direct issue runs with the acp fake through build and review until its m
     .map((r) => (r.params as { prompt: { text: string }[] }).prompt[0]?.text);
   expect(prompts).toEqual([
     expect.stringContaining(
-      'phase `build`, next phase `review`, state after `review`, human `spw`.',
+      'phase `build`, next phase `review`, state after `review`, human `spw`, triage `bs-triage`.',
     ),
     expect.stringContaining(
-      'phase `review`, next phase `merge`, state after unchanged, human `spw`, on changes: phase `build`',
+      'phase `review`, next phase `merge`, state after unchanged, human `spw`, triage `bs-triage`, on changes: phase `build`',
     ),
   ]);
   const calls = rec.filter((r) => r.method === 'mcp/call');

@@ -84,7 +84,7 @@ export const HARNESS_CANDIDATES: readonly HarnessCandidate[] = [
 
 type Emit = (step: SetupStep['step'], status: SetupStep['status'], detail: string) => void;
 
-/** Rollen der Backstube nach `backstube.md §2.2`: `triage` nur, wenn die Config sie setzt. */
+/** Rollen der Backstube nach `backstube.md §2.2`: `triage` außer bei `triage: null` (§2.10.3). */
 export function loopRoles(cfg: LoopConfig): string[] {
   const roles = ['backstube', ...cfg.slots, cfg.reviewer, cfg.questions.as];
   if (cfg.triage !== null) roles.push(cfg.triage);

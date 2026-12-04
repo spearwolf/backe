@@ -97,6 +97,16 @@ test('sessionEnv carries the identity, the loop variables and the port base', ()
   });
 });
 
+test('the triage has no port range: its env carries no port base (backstube.md §2.12)', () => {
+  expect(sessionEnv({ cfg, slot: 'bs-triage', issue: 'bk-2', phase: 'triage' })).toEqual({
+    BACKE_USER: 'bs-triage',
+    BACKE_LOOP: '1',
+    BACKE_LOOP_ISSUE: 'bk-2',
+    BACKE_LOOP_PHASE: 'triage',
+    BACKE_LOOP_SLOT: 'bs-triage',
+  });
+});
+
 describe('backeMcpServer', () => {
   const backeCommand = ['/usr/bin/node', '--experimental-strip-types', '/opt/backe/main.ts'];
 

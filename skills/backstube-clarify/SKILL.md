@@ -9,11 +9,13 @@ Many questions an agent would ask, the project answered long ago: in a human dec
 proposal, an ADR, a guardrail. This skill turns such a question into an answer with proof before
 anybody asks a human. Run it for every open question of the phase, in the worker itself (in
 phase `spec` before the brainstorming) and, with triage, a second time and independently in the
-triage session. Both use the rules below.
+triage session. Both search the sources below. The worker decides in advance only what sections
+2 and 3 allow; the triage has more leeway for what stays open here, and `backstube-triage` says
+how much.
 
-This skill builds on `backe` for tools and on `backstube-worker` for the contract of the session;
-it does not repeat them. It decides only whether a question is answered or stays open. Writing
-the question as an issue is the job of `backstube-worker` ("Questions").
+This skill builds on `backe` for tools and on `backstube-worker` or `backstube-triage` for the
+contract of the session; it does not repeat them. It decides only whether a question is answered
+or stays open. Writing the question as an issue is the job of `backstube-worker` ("Questions").
 
 ## 1. Sources, searched in this order
 

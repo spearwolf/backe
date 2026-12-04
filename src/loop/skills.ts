@@ -17,6 +17,7 @@ export const LOOP_SKILLS: readonly string[] = [
   'backstube-worker',
   'backstube-clarify',
   'backstube-intake',
+  'backstube-triage',
 ];
 
 export type SkillStatus = 'ok' | 'missing' | 'outdated';

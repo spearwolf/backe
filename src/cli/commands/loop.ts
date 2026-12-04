@@ -94,6 +94,28 @@ function actionRow(a: Action): ActionRow {
       return { ...base, detail: `order ${a.order}` };
     case 'order_stuck':
       return { ...base, detail: `order ${a.order}: ${a.hanging.map((h) => h.issue).join(',')}` };
+    case 'start_triage':
+      return { ...base, issue: a.issue, detail: `questions ${a.questions.join(',')}` };
+    case 'end_triage':
+      return {
+        ...base,
+        issue: a.issue,
+        detail: `run ${a.run} (${a.runStatus}), attempts ${a.attempts}`,
+      };
+    case 'escalate_triage':
+      return {
+        ...base,
+        issue: a.issue,
+        detail: `attempts ${a.attempts}: ${a.questions.join(',')}`,
+      };
+    case 'forget_triage':
+      return { ...base, issue: a.issue, detail: '' };
+    case 'veto':
+      return {
+        ...base,
+        issue: a.issue,
+        detail: a.askedBy === undefined ? '' : `asked by ${a.askedBy}`,
+      };
   }
 }
 

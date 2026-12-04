@@ -23,10 +23,12 @@ export type RuleId =
   | '2.10'
   | '2.11'
   | '2.12'
+  | '2.13'
   | '3.1'
   | '3.2'
   | '3.3'
   | '3.4'
+  | '3.5'
   | 'recovery'
   | 'reaper'
   | 'runtime';
@@ -179,6 +181,34 @@ export type Action = { rule: RuleId; expect?: Expect } & (
   | { kind: 'order_stuck'; order: number; hanging: Hanging[]; seen: string[]; notify: boolean }
   /** Regel 2.11: Ein Auftrag auf `stuck` hängt nicht mehr und geht auf `active` zurück. */
   | { kind: 'order_active'; order: number }
+  /**
+   * Regel 3.5 (`backstube.md §2.10.3`): Triage-Session für ein Bündel offener Fragen. `issue` ist
+   * die älteste, `questions` sind alle, älteste zuerst; `askedBy` fehlt bei einer Frage ohne
+   * `backstube.asked_by`.
+   */
+  | { kind: 'start_triage'; issue: string; questions: string[]; askedBy?: string }
+  /**
+   * Regeln 2.1, 2.7, 2.8 und 2.13: Triage-Run schließen, eine lebende Session (`handle`) vorher
+   * beenden. `issue` ist die erste Frage des Runs, `attempts` der neue Stand von
+   * `triage_attempts:<issue>`; 0 entfernt den Schlüssel.
+   */
+  | {
+      kind: 'end_triage';
+      issue: string;
+      run: string;
+      handle?: string;
+      runStatus: RunStatus;
+      attempts: number;
+    }
+  /**
+   * Regel 2.13: nach `attempts` Fehlversuchen gehen die offenen Fragen des Bündels unverändert an
+   * den Menschen (`kind: decision`, Assignee `human`, `backstube.route: escalated`, Kommentar).
+   */
+  | { kind: 'escalate_triage'; issue: string; questions: string[]; attempts: number }
+  /** Regel 2.13: Die Frage steht nicht mehr offen an der Triage; `triage_attempts:<issue>` fällt weg. */
+  | { kind: 'forget_triage'; issue: string }
+  /** Regel 2.10: Der Mensch hat eine Antwort der Triage wieder geöffnet (`backstube.md §2.10.3`). */
+  | { kind: 'veto'; issue: string; askedBy?: string }
 );
 
 export type PlanContext = {

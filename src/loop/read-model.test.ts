@@ -100,6 +100,7 @@ describe('readLoopState', () => {
     expect(state?.slots).toEqual([
       { handle: 'bs-w1', role: 'slot' },
       { handle: 'bs-review', role: 'reviewer' },
+      { handle: 'bs-triage', role: 'triage' },
     ]);
     expect(state?.scope).toHaveLength(1);
   });
@@ -459,9 +460,13 @@ describe('readLoopState', () => {
     expect((await read())?.instance.last_tick).toBe('T2');
   });
 
-  test('a configured triage identity gets a slot entry with role triage', async () => {
+  test('without triage (triage: null) the triage identity has no slot entry', async () => {
     const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
-    await writeFile(f.paths.config, JSON.stringify({ ...raw, triage: 'bs-triage' }));
+    await writeFile(f.paths.config, JSON.stringify({ ...raw, triage: null }));
+    expect((await read())?.slots.map((s) => s.role)).not.toContain('triage');
+  });
+
+  test('the default triage identity gets a slot entry with role triage', async () => {
     const id = await f.issue({ title: 't', state: 'todo' });
     await syncAll();
     insertRun(f.db, {

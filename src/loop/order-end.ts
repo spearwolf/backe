@@ -207,10 +207,16 @@ export type OrderReport = {
   sprint_closed: boolean;
 };
 
+/** Entscheidung oder Frage an die Triage (`backstube.md §2.10.3`): keine Arbeit, sondern Rückfrage. */
+export function isAsked(issue: Issue): boolean {
+  return issue.props?.kind === 'decision' || issue.props?.kind === 'question';
+}
+
 /**
  * Der Bericht aus dem Umfang: je Repo die erledigten Issues mit dem `new_sha` ihres jüngsten
- * gemergten Jobs, erledigte ohne Commit und abgebrochene gesondert. Entscheidungen erscheinen nicht
- * als Issues; `questions` zählt die Rückfragen (`backstube.asked_by` auf ein Issue im Umfang).
+ * gemergten Jobs, erledigte ohne Commit und abgebrochene gesondert. Entscheidungen und Fragen an
+ * die Triage erscheinen nicht als Issues; `questions` zählt die Rückfragen (`backstube.asked_by`
+ * auf ein Issue im Umfang).
  */
 export function buildOrderReport(i: {
   order: OrderRow;
@@ -221,7 +227,7 @@ export function buildOrderReport(i: {
   now: Date;
 }): OrderReport {
   const byId = (a: { issue: string }, b: { issue: string }) => a.issue.localeCompare(b.issue);
-  const work = i.scope.filter((x) => x.props?.kind !== 'decision');
+  const work = i.scope.filter((x) => !isAsked(x));
   const ids = new Set(i.scope.map((x) => x.id as string));
   const repos = new Map<string, { issue: string; title: string; commit: string }[]>();
   const without: OrderReport['without_commit'] = [];

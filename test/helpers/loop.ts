@@ -44,7 +44,7 @@ export type LoopFixture = {
   deps(over?: Partial<EngineDeps>): EngineDeps;
 };
 
-const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
+const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review', 'bs-triage'];
 
 /**
  * Backlog mit Remote (ohne `remote: false`), den Rollen der Backstube, geschriebener

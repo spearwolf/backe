@@ -3,6 +3,7 @@ import type { Action, Rule } from '../actions.ts';
 import type { LoopConfig } from '../config.ts';
 import type { RunRow } from '../db/tables.ts';
 import { backstubeView } from '../workflows.ts';
+import { isTriageRun } from './triage.ts';
 
 const STOPPED = ['on_hold', 'cancelled', 'rejected'];
 
@@ -59,7 +60,8 @@ export const humanFirst: Rule = (s, p) => {
     out.push({ rule: '2.1', kind: 'abort_job', job: j.id, issue: j.issue_id });
   }
   for (const r of s.runs) {
-    if (r.status !== 'running' || p.touched.has(r.issue_id)) continue;
+    // Triage-Runs beendet `triageRuns`: Ihre Frage gehört keinem Slot.
+    if (r.status !== 'running' || p.touched.has(r.issue_id) || isTriageRun(r, p.cfg)) continue;
     const issue = s.issues.get(r.issue_id);
     if (issue !== undefined && !overruled(issue, r, p.cfg)) continue;
     const base = { rule: '2.1', issue: r.issue_id, run: r.id, runStatus: 'killed' } as const;

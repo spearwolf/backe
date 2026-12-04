@@ -66,6 +66,8 @@ export type LoopSnapshot = {
   /** Auftrags-ID → IDs der zuletzt gesehenen hängenden Menge, aus `kv` `stuck_seen:<order>` (`backstube.md §2.3.3`). */
   stuckSeen: Map<number, string[]>;
   paused: { all: boolean; repos: string[] };
+  /** Erste Frage → Fehlversuche ihres Bündels, aus `kv` `triage_attempts:<id>` (`backstube.md §2.10.3`). */
+  triageAttempts: Map<string, number>;
 };
 
 export type SnapshotDeps = {
@@ -275,6 +277,13 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
   }
 
   const runs = listRuns(db);
+  // Die erste Frage eines laufenden Triage-Runs nennt sein Bündel, auch wenn die Triage sie schon
+  // an den Menschen gegeben hat (`backstube.md §2.10.3`).
+  for (const r of runs) {
+    const question = all.get(r.issue_id);
+    if (r.status === 'running' && r.slot === cfg.triage && question)
+      issues.set(r.issue_id, question);
+  }
 
   return {
     tick,
@@ -295,5 +304,19 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     stuckSeen: stuckSeen(db, orders),
     paused: readPaused(db),
     denials: listedDenials(db),
+    triageAttempts: triageAttempts(db),
   };
+}
+
+/** `kv`-Präfix der Fehlversuche eines Triage-Bündels, je erster Frage (`backstube.md §2.10.3`). */
+export const TRIAGE_ATTEMPTS_PREFIX = 'triage_attempts:';
+
+/** Ein Wert, der keine Zahl ist, zählt als kein Fehlversuch. */
+function triageAttempts(db: DatabaseSync): Map<string, number> {
+  return new Map(
+    kvKeys(db, TRIAGE_ATTEMPTS_PREFIX).map((k) => {
+      const n = Number(kvGet(db, k));
+      return [k.slice(TRIAGE_ATTEMPTS_PREFIX.length), Number.isInteger(n) && n > 0 ? n : 0];
+    }),
+  );
 }

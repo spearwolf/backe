@@ -36,7 +36,7 @@ import {
 } from './setup.ts';
 import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
 
-const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review', 'bs-ask'];
+const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review', 'bs-ask', 'bs-triage'];
 const ACP = ['claude-code-acp'];
 
 let b: TestBacklog;
@@ -333,6 +333,7 @@ test('a run aborted in the middle of the identities creates only the missing one
     ['done', m.identityCreated('bs-w2', 'spw')],
     ['done', m.identityCreated('bs-review', 'spw')],
     ['done', m.identityCreated('bs-ask', 'spw')],
+    ['done', m.identityCreated('bs-triage', 'spw')],
   ]);
   const s = await loadSnapshot(b.root);
   for (const role of ROLES) expect(s.users.has(role)).toBe(true);
@@ -557,17 +558,18 @@ describe('findHarness', () => {
 });
 
 describe('loopRoles and missingRepos', () => {
-  test('roles come from the config, triage only when set', () => {
+  test('roles come from the config, triage by default and not with triage null (backstube.md §2.10.3)', () => {
     const cfg = LoopConfigSchema.parse({ human: 'spw' });
     expect(loopRoles(cfg)).toEqual(ROLES);
     expect(
       loopRoles({
         ...cfg,
         slots: ['bs-w1'],
-        triage: 'bs-triage',
+        triage: 'bs-sort',
         questions: { via: 'backlog', as: 'q' },
       }),
-    ).toEqual(['backstube', 'bs-w1', 'bs-review', 'q', 'bs-triage']);
+    ).toEqual(['backstube', 'bs-w1', 'bs-review', 'q', 'bs-sort']);
+    expect(loopRoles({ ...cfg, triage: null })).not.toContain('bs-triage');
   });
 
   test('missing repos keep their order and appear once', () => {

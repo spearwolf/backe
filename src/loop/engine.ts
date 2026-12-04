@@ -139,7 +139,14 @@ const REAP_EVERY = 10;
 /** `started_at` eines nach Verlust der `state.db` rekonstruierten Runs: früher als jede Instanz. */
 const LOST_RUN_STARTED_AT = '1970-01-01T00:00:00.000Z';
 
-const AGAIN: readonly Action['kind'][] = ['kill', 'close_run', 'book_crash', 'stall', 'resume'];
+const AGAIN: readonly Action['kind'][] = [
+  'kill',
+  'close_run',
+  'book_crash',
+  'stall',
+  'resume',
+  'end_triage',
+];
 
 /**
  * Kontexte der Rollen, je Rolle einmal aufgelöst; alle lesen und schreiben in derselben

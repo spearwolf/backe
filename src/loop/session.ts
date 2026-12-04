@@ -44,7 +44,8 @@ export function mergePortBase(cfg: LoopConfig, repo: string): number {
 /**
  * Env einer Session nach §2.12 plus `BACKE_USER`; `slot` ist die Identität der Session. `backeHome`
  * ist das absolute `BACKE_HOME`, falls die Engine eines gesetzt bekam: Geerbte `BACKE_*` fallen
- * beim Start weg (`agentEnv` in `runtime/acp.ts`).
+ * beim Start weg (`agentEnv` in `runtime/acp.ts`). Die Triage startet keine Server und hat keinen
+ * Port-Bereich (§2.10.3), ihre Env darum keine Port-Basis.
  */
 export function sessionEnv(i: {
   cfg: LoopConfig;
@@ -60,7 +61,7 @@ export function sessionEnv(i: {
     BACKE_LOOP_ISSUE: i.issue,
     BACKE_LOOP_PHASE: i.phase,
     BACKE_LOOP_SLOT: i.slot,
-    BACKE_LOOP_PORT_BASE: String(portBase(i.cfg, i.slot)),
+    ...(i.slot === i.cfg.triage ? {} : { BACKE_LOOP_PORT_BASE: String(portBase(i.cfg, i.slot)) }),
   };
 }
 

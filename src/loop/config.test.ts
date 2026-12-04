@@ -36,7 +36,7 @@ test('a minimal file yields the defaults', async () => {
     repos: {},
     slots: ['bs-w1', 'bs-w2'],
     reviewer: 'bs-review',
-    triage: null,
+    triage: 'bs-triage',
     triage_targets: { relief_min: 0.3, veto_max: 0.1 },
     questions: { via: 'backlog', as: 'bs-ask' },
     human: 'spw',
