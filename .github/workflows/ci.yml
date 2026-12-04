@@ -10,9 +10,36 @@ permissions:
   contents: read
 
 jobs:
+  # Ein Release-Commit ändert nur Changelog und Version auf einem Parent, den die CI schon grün
+  # geprüft hat; dann laufen ubuntu und e2e nicht noch einmal (scripts/ci-gate.ts).
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      test: ${{ steps.gate.outputs.test }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/ci-gate.ts "$SHA" >> "$GITHUB_OUTPUT"
+
   # Die Coverage-Schwellen prüft nur Ubuntu; sie hängen nicht vom Betriebssystem ab. macOS läuft
   # erst nach einem grünen Lauf hier, höchstens einmal am Tag (macos.yml).
   ubuntu:
+    needs: gate
+    if: ${{ needs.gate.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml
     with:
       os: ubuntu-latest
@@ -23,6 +50,8 @@ jobs:
   # Browser-E2E gegen das gebaute backe ui (playwright.config.ts) in chromium, firefox und webkit.
   # Mit `CI` wiederholt Playwright einen gescheiterten Test einmal und bricht bei `test.only` ab.
   e2e:
+    needs: gate
+    if: ${{ needs.gate.outputs.test == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -43,3 +72,22 @@ jobs:
           name: playwright-test-results
           path: test-results/
           retention-days: 7
+
+  # Der einzige Pflicht-Check des Rulesets: grün, wenn ubuntu und e2e grün sind oder das Gate sie
+  # übersprungen hat. Neue Jobs oder Shards ändern so nichts am Ruleset.
+  ci-ok:
+    needs: [gate, ubuntu, e2e]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          GATE: ${{ needs.gate.result }}
+          TEST: ${{ needs.gate.outputs.test }}
+          UBUNTU: ${{ needs.ubuntu.result }}
+          E2E: ${{ needs.e2e.result }}
+        run: |
+          echo "gate=$GATE test=$TEST ubuntu=$UBUNTU e2e=$E2E"
+          [ "$GATE" = success ] || exit 1
+          if [ "$TEST" = true ]; then want=success; else want=skipped; fi
+          [ "$UBUNTU" = "$want" ] && [ "$E2E" = "$want" ]

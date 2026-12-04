@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Release in einem Schritt (backe.md §2.21): wartet, bis release-please den Release-PR auf den
-# gepushten Stand von main gezogen hat, und schaltet für ihn den automatischen Squash-Merge ein.
+# Release in einem Schritt (backe.md §2.21): wartet auf die CI des gepushten Stands von main und
+# darauf, dass release-please den Release-PR auf ihn gezogen hat, und schaltet für ihn den
+# automatischen Squash-Merge ein.
 # GitHub mergt, sobald die CI grün ist; danach veröffentlicht release.yml auf npm.
 set -euo pipefail
 
@@ -24,14 +25,23 @@ if [ "$local_head" != "$remote_head" ]; then
   fail "main weicht von origin/main ab: erst git pull --rebase origin main"
 fi
 
-# Der release-please-Job des letzten Pushs muss durch sein, sonst trägt der PR noch einen alten Stand.
-run=""
-for _ in $(seq 1 20); do
-  run=$(gh run list --workflow release.yml --commit "$remote_head" --event push --limit 1 \
-    --json databaseId --jq '.[0].databaseId // empty')
-  [ -n "$run" ] && break
-  sleep 3
-done
+# release.yml startet erst nach grüner CI des Pushs (backe.md §2.21); erst danach zieht
+# release-please den Release-PR auf diesen Stand.
+find_run() {
+  local workflow=$1 event=$2 id=""
+  for _ in $(seq 1 20); do
+    id=$(gh run list --workflow "$workflow" --commit "$remote_head" --event "$event" --limit 1 \
+      --json databaseId --jq '.[0].databaseId // empty')
+    [ -n "$id" ] && break
+    sleep 3
+  done
+  printf '%s' "$id"
+}
+ci=$(find_run ci.yml push)
+[ -n "$ci" ] || fail "kein CI-Lauf für ${remote_head:0:7} gefunden"
+say "warte auf CI für ${remote_head:0:7} …"
+gh run watch "$ci" --exit-status --interval 30 >/dev/null || fail "CI ist nicht grün: gh run view $ci"
+run=$(find_run release.yml workflow_run)
 [ -n "$run" ] || fail "kein Release-Lauf für ${remote_head:0:7} gefunden"
 say "warte auf release-please für ${remote_head:0:7} …"
 job=""

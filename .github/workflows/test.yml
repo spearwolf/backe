@@ -1,6 +1,6 @@
 name: Test
 
-# Geshardete Vitest-Läufe für ci.yml und release.yml. Mit `coverage` schreibt jeder Shard einen
+# Geshardete Vitest-Läufe für ci.yml und macos.yml. Mit `coverage` schreibt jeder Shard einen
 # Blob-Report; der Job `coverage` führt sie zusammen und prüft erst dort die Schwellen, denn ein
 # einzelner Shard reißt sie zwangsläufig (siehe vitest.config.ts).
 on:

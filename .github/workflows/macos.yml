@@ -28,18 +28,36 @@ jobs:
       ) }}
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
     outputs:
       run: ${{ steps.gate.outputs.run }}
     steps:
+      # Ein Release-Commit auf geprüftem Parent bringt keinen neuen Code (scripts/ci-gate.ts).
+      - if: ${{ github.event_name == 'workflow_run' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - if: ${{ github.event_name == 'workflow_run' }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           if [ "$EVENT" = workflow_dispatch ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if node scripts/ci-gate.ts "$SHA" | grep -qx 'test=false'; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Ein Lauf zählt, wenn seine macOS-Jobs nicht übersprungen wurden; laufende zählen mit.

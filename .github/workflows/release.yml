@@ -1,7 +1,12 @@
 name: Release
 
 on:
-  push:
+  # Erst nach grüner CI eines Pushs auf main: release-please baut den Release-PR nur auf geprüftem
+  # Stand, und der Merge-Commit des Release-PRs geht erst nach seinem CI-Lauf auf npm. Einen
+  # eigenen Testlauf braucht der Release darum nicht (backe.md §2.21).
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   # Rückweg, wenn build oder publish nach dem Tag scheiterte: baut und publisht
   # genau diesen Tag noch einmal, ohne release-please.
@@ -18,7 +23,11 @@ jobs:
   # Schreibt mit dem Token der GitHub App statt mit GITHUB_TOKEN: Einen PR, den GITHUB_TOKEN
   # anlegt oder aktualisiert, prüft die CI erst nach manueller Freigabe.
   release-please:
-    if: ${{ github.event_name == 'push' }}
+    if: >-
+      ${{ github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
@@ -40,13 +49,13 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # Tag und Version aus release-please (push) oder aus der Eingabe (dispatch).
+  # Tag und Version aus release-please (workflow_run) oder aus der Eingabe (dispatch).
   target:
     needs: release-please
     if: >-
       ${{ !cancelled() && (
         github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'push' && needs.release-please.outputs.release_created == 'true')
+        (github.event_name == 'workflow_run' && needs.release-please.outputs.release_created == 'true')
       ) }}
     runs-on: ubuntu-latest
     permissions:
@@ -73,7 +82,7 @@ jobs:
             exit 1
           fi
           VERSION="${TAG#v}"
-          if [ "$EVENT" = push ] && [ "$VERSION" != "$RP_VERSION" ]; then
+          if [ "$EVENT" = workflow_run ] && [ "$VERSION" != "$RP_VERSION" ]; then
             echo "::error::Tag $TAG passt nicht zur Version $RP_VERSION von release-please"
             exit 1
           fi
@@ -84,21 +93,8 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-  # Fremder Code (Dev-Abhängigkeiten, Tests) läuft nur in test und build, ohne
+  # Fremder Code (Dev-Abhängigkeiten, Build-Skripte) läuft nur in build, ohne
   # Schreibrechte und ohne OIDC; publish bekommt nur den fertigen Tarball.
-  test:
-    needs: target
-    if: ${{ !cancelled() && needs.target.result == 'success' }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/test.yml
-    with:
-      os: ubuntu-latest
-      shards: "[1, 2]"
-      coverage: true
-      ref: ${{ needs.target.outputs.tag }}
-
-  # Läuft parallel zu test; publish wartet auf beide.
   build:
     needs: target
     # !cancelled() hebt das Überspringen auf, das ein übersprungener release-please
@@ -114,7 +110,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@v5
       - run: pnpm install --frozen-lockfile
-      # Baut prepack beim Packen; die Tests laufen geshardet im Job test.
+      # Baut prepack beim Packen; die Tests hat der CI-Lauf vor dem Release bestanden.
       - run: mise run lint
 
       - name: Tarball packen
@@ -154,10 +150,10 @@ jobs:
 
   # Kein Checkout, kein Projektcode: nur Node, der Tarball und npm.
   publish:
-    needs: [target, test, build]
+    needs: [target, build]
     if: >-
       ${{ !cancelled() && needs.target.result == 'success' &&
-        needs.test.result == 'success' && needs.build.result == 'success' }}
+        needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     environment: npm
     permissions:
