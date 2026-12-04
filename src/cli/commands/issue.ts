@@ -1,17 +1,21 @@
 /**
- * `backe issue create | list | show | edit | move | resume | reopen | assign | rank | link |
- * unlink | delete` und die Aliase `new`, `ls`, `show`, `mv` (backe.md §2.17, §2.18, §2.22, §2.23).
+ * `backe issue create | list | show | edit | move | resume | reopen | decide | assign | rank | link
+ * | unlink | delete` und die Aliase `new`, `ls`, `show`, `mv` (backe.md §2.17, §2.18, §2.22, §2.23,
+ * §2.25).
  */
 
 import { rm } from 'node:fs/promises';
 import type { Command } from 'commander';
+import { decisionView } from '../../core/decision.ts';
 import { BackeError } from '../../core/errors.ts';
 import { claimIssue } from '../../services/claim.ts';
 import { type IssueListQuery, listIssues, listSort } from '../../services/issue-list.ts';
 import { showIssue } from '../../services/issue-show.ts';
 import {
+  assertOpenDecision,
   assignIssue,
   createIssue,
+  decideIssue,
   deleteIssue,
   editIssue,
   editIssueText,
@@ -49,7 +53,7 @@ import {
 } from '../options.ts';
 import { m as outputMessages } from '../output.messages.ts';
 import { headerLine, json, lines, safeText } from '../output.ts';
-import { issueDetailMd, issueDetailText, issueLines } from '../render-issue.ts';
+import { decisionText, issueDetailMd, issueDetailText, issueLines } from '../render-issue.ts';
 import { m } from './issue.messages.ts';
 
 type ReasonOpts = { reason?: string; reasonFile?: string };
@@ -433,6 +437,56 @@ function defineReopen(parent: Command, rt: Runtime): void {
     );
 }
 
+// --- decide ------------------------------------------------------------------------------------
+
+type DecideOpts = ReasonOpts & { own?: string };
+
+/** `issue decide <id> [option]` (backe.md §2.25): ohne Antwort zeigen, mit Antwort schreiben. */
+function defineDecide(parent: Command, rt: Runtime): void {
+  reasonOptions(subcommand(parent, 'decide <id> [option]', m.decideDescription))
+    .option('--own <text>', m.ownOption)
+    .action(
+      action(
+        rt,
+        async (env, ref: string, choice: string | undefined, opts: DecideOpts) => {
+          const reason = await reasonOf(env, opts);
+          if (choice === undefined && opts.own === undefined) {
+            if (reason !== undefined) throw new BackeError('usage', m.reasonNeedsAnswer);
+            const d = await showIssue(await env.context(), ref);
+            assertOpenDecision(d.issue);
+            if (env.format === 'json') {
+              const view = decisionView(d.issue.props, d.body);
+              env.out(json({ id: d.issue.id, title: d.issue.title, body: d.body, ...view }));
+            } else {
+              env.out(decisionText(d, env.color));
+            }
+            emitNotices(env, d.notices);
+            return;
+          }
+          const r = await decideIssue(
+            await env.context(),
+            ref,
+            {
+              ...(choice === undefined ? {} : { choice }),
+              ...(opts.own === undefined ? {} : { own: opts.own }),
+              ...(reason === undefined ? {} : { reason }),
+            },
+            m.decideAnswer,
+          );
+          if (env.format === 'json' || r.commit === undefined) {
+            emitOutcome(env, r, 'other');
+            return;
+          }
+          const chosen = choice ?? opts.own?.trim() ?? '';
+          env.out(`issue decide ${safeText(r.id ?? ref)} ${safeText(chosen)}\n`);
+          emitNotices(env, r.notices, r.warnings);
+          env.committed(r.commit);
+        },
+        { write: true },
+      ),
+    );
+}
+
 // --- assign, rank, link, unlink, delete --------------------------------------------------------
 
 type RankOpts = { top?: boolean; bottom?: boolean; before?: string; after?: string };
@@ -552,6 +606,7 @@ export function issueCommands(program: Command, rt: Runtime): void {
   defineMove(issue, 'move', rt, m.moveDescription);
   defineResume(issue, rt);
   defineReopen(issue, rt);
+  defineDecide(issue, rt);
   defineSmallWrites(issue, rt);
 
   // Top-Level-Aliase (backe.md §2.17).

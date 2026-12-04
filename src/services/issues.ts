@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { decisionView } from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
 import { isGitArg, isGitRef, parseRepoRef } from '../core/names.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
@@ -289,6 +290,93 @@ export async function moveIssue(
       if (input.force === true) op.force = true;
       if (reason !== undefined) op.reason = reason;
       return op;
+    },
+    deps,
+  );
+}
+
+export type IssueDecideInput = { choice?: string; own?: string; reason?: string };
+
+const SETTLED_DECISION = new Set(['done', 'cancelled', 'rejected']);
+
+/**
+ * Die Antwort auf eine Entscheidung als Batch (`backe.md §2.25`): Kommentar mit Option und
+ * Begründung, `decision.chosen`, `done`. `answerText` formuliert die Zeile mit der gewählten
+ * Option in der Sprache des Aufrufers. Eine eigene Antwort nimmt eine Entscheidung der Backstube
+ * nicht an (`backstube.md §2.10.1`); eine Eskalation der Backstube ohne Optionen nimmt `continue`.
+ */
+/** Wirft, wenn `issue` keine offene Entscheidung ist (`props.kind: decision`, nicht erledigt). */
+export function assertOpenDecision(issue: Issue): void {
+  if (issue.props?.kind !== 'decision') {
+    throw new BackeError('validation', m.notADecision(issue.id));
+  }
+  if (SETTLED_DECISION.has(issue.state)) {
+    throw new BackeError('validation', m.decisionSettled(issue.id, issue.state));
+  }
+}
+
+export function decisionAnswerOps(
+  issue: Issue,
+  body: string,
+  input: IssueDecideInput,
+  answerText: (label: string) => string,
+): Operation[] {
+  assertOpenDecision(issue);
+  if ((input.choice === undefined) === (input.own === undefined)) {
+    throw new BackeError('usage', m.decisionNeedsAnswer);
+  }
+  const fixed = issue.creator === 'backstube';
+  let value: string;
+  let label: string;
+  if (input.own !== undefined) {
+    if (fixed) throw new BackeError('validation', m.decisionFixed(issue.id));
+    value = input.own.trim();
+    if (value === '') throw new BackeError('usage', m.decisionNeedsAnswer);
+    label = value;
+  } else {
+    const { options } = decisionView(issue.props, body);
+    const legacy =
+      fixed && options.length === 0 && issue.props?.['backstube.asked_by'] === undefined
+        ? [{ key: 'continue', title: 'continue' }]
+        : [];
+    const all = [...options, ...legacy];
+    const picked = all.find((o) => o.key === input.choice);
+    if (picked === undefined) {
+      const keys = all.map((o) => o.key).join(', ');
+      throw new BackeError('validation', m.decisionUnknownOption(String(input.choice), keys));
+    }
+    value = picked.key;
+    label = picked.title === picked.key ? picked.key : `${picked.key} · ${picked.title}`;
+  }
+  const reason = input.reason?.trim();
+  return [
+    {
+      op: 'comment.add',
+      id: issue.id,
+      body: [answerText(label), reason].filter((t) => t !== undefined && t !== '').join('\n\n'),
+    },
+    {
+      op: 'issue.edit',
+      id: issue.id,
+      props: { 'decision.chosen': { from: currentProp(issue, 'decision.chosen'), to: value } },
+    },
+    { op: 'issue.move', id: issue.id, from: issue.state, to: 'done' },
+  ];
+}
+
+/** Beantwortet eine Entscheidung als ein Commit (`backe issue decide`, `backe.md §2.25`). */
+export async function decideIssue(
+  ctx: ResolvedContext,
+  ref: string,
+  input: IssueDecideInput,
+  answerText: (label: string) => string,
+  deps?: WriteDeps,
+): Promise<WriteOpsOutcome> {
+  return writeOp(
+    ctx,
+    (s) => {
+      const stored = storedIssue(s, ref);
+      return decisionAnswerOps(stored.data, stored.body, input, answerText);
     },
     deps,
   );

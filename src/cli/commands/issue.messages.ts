@@ -98,6 +98,11 @@ export const m = catalog({
     forceMoveOption: 'done despite open sub-issues or under a done parent',
     resumeDescription: 'Leave blocked or on_hold, back to paused_from',
     reopenDescription: 'Reopen a finished issue',
+    decideDescription:
+      'Answer a decision: without an option it shows question, options and proposal',
+    ownOption: 'Own answer instead of an option (not for decisions of the Backstube)',
+    reasonNeedsAnswer: '--reason needs an option or --own <text>',
+    decideAnswer: (label: string) => `Answer: ${label}`,
     toOption: 'Target state',
 
     // assign, claim, rank, link, unlink, delete
@@ -219,6 +224,11 @@ export const m = catalog({
     forceMoveOption: 'done trotz offener Sub-Issues oder unter einem done-Parent',
     resumeDescription: 'blocked oder on_hold verlassen, zurück nach paused_from',
     reopenDescription: 'erledigtes Issue wieder öffnen',
+    decideDescription:
+      'Entscheidung beantworten: ohne Option zeigt es Frage, Optionen und Vorschlag',
+    ownOption: 'eigene Antwort statt einer Option (nicht bei Entscheidungen der Backstube)',
+    reasonNeedsAnswer: '--reason braucht eine Option oder --own <text>',
+    decideAnswer: (label: string) => `Antwort: ${label}`,
     toOption: 'Zielzustand',
 
     // assign, claim, rank, link, unlink, delete

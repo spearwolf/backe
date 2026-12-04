@@ -3,6 +3,7 @@
  * und Markdown; das JSON steht in `services/views.ts`. Alles hier ist rein und liefert Text oder
  * Objekte; geschrieben wird im Befehl.
  */
+import { decisionView } from '../core/decision.ts';
 import type { State } from '../core/state.ts';
 import type { IssueListItem } from '../services/issue-list.ts';
 import type {
@@ -164,10 +165,49 @@ export function issueDetailText(d: IssueDetail, color: boolean): string {
     for (const line of props.slice(1)) more(line);
   }
   field('comments', d.commentsCount === 0 ? undefined : String(d.commentsCount));
+  const decision = decisionLines(d);
+  if (decision !== undefined) {
+    const [first, ...rest] = [...decision.options, decision.hint];
+    field('options', first);
+    for (const line of rest) more(line);
+  }
 
   const body = bodyLines(d.body);
   if (body.length > 0) out.push('', ...body);
   for (const c of d.comments) out.push('', commentHeading(c), ...bodyLines(c.body));
+  return lines(out);
+}
+
+const SETTLED_DECISION = new Set<State>(['done', 'cancelled', 'rejected']);
+
+/**
+ * Optionen einer offenen Entscheidung (`backe.md §2.25`), je Zeile `Schlüssel  Titel (Vorschlag) —
+ * Folge`, dazu der Hinweis, wie man antwortet; `undefined` für alles andere.
+ */
+function decisionLines(d: IssueDetail): { options: string[]; hint: string } | undefined {
+  const i = d.issue;
+  if (i.props?.kind !== 'decision' || SETTLED_DECISION.has(i.state)) return undefined;
+  const view = decisionView(i.props, d.body);
+  const keyWidth = Math.max(0, ...view.options.map((o) => width(o.key)));
+  const options = view.options.map((o) => {
+    const mark = o.key === view.recommended ? ` ${m.recommended}` : '';
+    const title = (o.title === o.key ? '' : o.title) + mark;
+    const text = [title.trim(), o.consequence].filter((t) => t !== '').join(' — ');
+    return safeText(`${pad(o.key, keyWidth)}  ${text}`.trimEnd());
+  });
+  return { options, hint: safeText(m.decideHint(i.id, i.creator !== 'backstube')) };
+}
+
+/** `issue decide <id>` ohne Antwort: Titel, Frage, Optionen und wie man antwortet. */
+export function decisionText(d: IssueDetail, color: boolean): string {
+  const decision = decisionLines(d);
+  const out = [`${safeText(d.issue.id)}  ${paint(color, 'bold', d.issue.title)}`];
+  const body = bodyLines(d.body);
+  if (body.length > 0) out.push('', ...body);
+  if (decision !== undefined) {
+    if (decision.options.length > 0) out.push('', ...decision.options.map((l) => `  ${l}`));
+    out.push('', decision.hint);
+  }
   return lines(out);
 }
 

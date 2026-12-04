@@ -10,12 +10,15 @@ import {
   testKey,
 } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
+import type { Issue } from '../core/schemas.ts';
 import { bodyHash, type Operation, summarizeOp } from '../ops/operation.ts';
 import { issueFile } from '../store/layout.ts';
 import { listComments, loadSnapshot } from '../store/snapshot.ts';
 import {
   assignIssue,
   createIssue,
+  decideIssue,
+  decisionAnswerOps,
   deleteIssue,
   editIssue,
   editIssueText,
@@ -629,5 +632,85 @@ describe('editIssue without effect', () => {
     const id = (await createIssue(ctx, { title: 'X' })).id as string;
     const err = await catchErrAsync(() => editIssue(ctx, id, { addProjects: [] }));
     expect(err).toMatchObject({ code: 'usage', message: 'Nichts zu ändern' });
+  });
+});
+
+describe('decideIssue (backe.md §2.25)', () => {
+  const OPTIONS = [
+    { key: 'A', title: 'Round down', consequence: '4.99 € give 4 points.' },
+    { key: 'B', title: 'Collect cents', consequence: 'Fair for small purchases.' },
+  ];
+  const answer = (label: string) => `Answer: ${label}`;
+  const decision = (over: Partial<Issue> = {}): Issue =>
+    ({
+      id: 'bk-d1',
+      title: 'Round?',
+      state: 'todo',
+      creator: 'bs-w1',
+      created: '2026-12-04T08:00:00Z',
+      props: { kind: 'decision', 'decision.options': OPTIONS },
+      ...over,
+    }) as Issue;
+
+  test('an option writes comment, decision.chosen and done', () => {
+    expect(decisionAnswerOps(decision(), '', { choice: 'B', reason: 'Brezeln' }, answer)).toEqual([
+      { op: 'comment.add', id: 'bk-d1', body: 'Answer: B · Collect cents\n\nBrezeln' },
+      { op: 'issue.edit', id: 'bk-d1', props: { 'decision.chosen': { from: null, to: 'B' } } },
+      { op: 'issue.move', id: 'bk-d1', from: 'todo', to: 'done' },
+    ]);
+  });
+
+  test('an own answer is the chosen value, but not on a decision of the Backstube', () => {
+    expect(decisionAnswerOps(decision(), '', { own: 'Round half up' }, answer)[1]).toEqual({
+      op: 'issue.edit',
+      id: 'bk-d1',
+      props: { 'decision.chosen': { from: null, to: 'Round half up' } },
+    });
+    expect(() =>
+      decisionAnswerOps(decision({ creator: 'backstube' }), '', { own: 'x' }, answer),
+    ).toThrow(expect.objectContaining({ code: 'validation' }));
+  });
+
+  test('an unknown option, a settled or no decision, and choice with own are refused', () => {
+    const refused = (issue: Issue, input: { choice?: string; own?: string }) => {
+      try {
+        decisionAnswerOps(issue, '', input, answer);
+      } catch (e) {
+        return (e as { code: string }).code;
+      }
+      return 'written';
+    };
+    expect(refused(decision(), { choice: 'C' })).toBe('validation');
+    expect(refused(decision({ state: 'done' }), { choice: 'A' })).toBe('validation');
+    expect(refused(decision({ props: { kind: 'task' } }), { choice: 'A' })).toBe('validation');
+    expect(refused(decision(), { choice: 'A', own: 'x' })).toBe('usage');
+    expect(refused(decision(), {})).toBe('usage');
+  });
+
+  test('an escalation of the Backstube without options still takes continue', () => {
+    const legacy = decision({ creator: 'backstube', props: { kind: 'decision' } });
+    expect(decisionAnswerOps(legacy, 'Text', { choice: 'continue' }, answer)[2]).toMatchObject({
+      to: 'done',
+    });
+  });
+
+  test('decideIssue writes the answer as one commit', async () => {
+    await setup();
+    const refs = await fixtures([
+      {
+        op: 'issue.create',
+        ref: '$d',
+        title: 'Round?',
+        props: { kind: 'decision', 'decision.options': OPTIONS, 'decision.recommended': 'A' },
+      },
+    ]);
+    const id = refs.$d as string;
+    const before = await revParse(b.root, 'HEAD');
+    await decideIssue(ctx, id, { choice: 'A' }, answer);
+    expect(await revParse(b.root, 'HEAD~1')).toBe(before);
+    const issue = (await issueOf(id)).data;
+    expect(issue.state).toBe('done');
+    expect(issue.props?.['decision.chosen']).toBe('A');
+    expect((await listComments(b.root, id)).at(-1)?.body.trim()).toBe('Answer: A · Round down');
   });
 });
