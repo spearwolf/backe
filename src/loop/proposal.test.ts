@@ -2,9 +2,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { bareRemote } from '../../test/helpers/git.ts';
+import type { Issue } from '../core/schemas.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { git } from '../git/exec.ts';
-import { checkProposal, parseProposalStatus, proposalHold } from './proposal.ts';
+import {
+  approvalOf,
+  checkProposal,
+  parseProposalStatus,
+  proposalHold,
+  specifyStatus,
+} from './proposal.ts';
 
 const PATH = 'docs/proposals/sessions.md';
 
@@ -86,6 +93,71 @@ async function repoWithRemote(status: string) {
   await g(clone, 'push', '-q', 'origin', 'main');
   return { tmp, clone, remote, canonical: normalizeRepoUrl(remote) };
 }
+
+describe('specifyStatus', () => {
+  test('sets the first status word of the head to spezifiziert, the rest of the line stays', () => {
+    expect(specifyStatus('# S\n\n> **Status: Entwurf.** Offen.\n\n## 1 Ziel\n')).toBe(
+      '# S\n\n> **Status: spezifiziert.** Offen.\n\n## 1 Ziel\n',
+    );
+    expect(specifyStatus('Status: Pre-Proposal — offen\r\nRest\r\n')).toBe(
+      'Status: spezifiziert — offen\r\nRest\r\n',
+    );
+  });
+
+  test('changes nothing but a draft: another status, no Status line or one below a heading', () => {
+    expect(specifyStatus('> **Status: spezifiziert.**\n')).toBeUndefined();
+    expect(specifyStatus('> **Status: gebaut.**\n')).toBeUndefined();
+    expect(specifyStatus('# S\n\nkein Kopf\n')).toBeUndefined();
+    expect(specifyStatus('# S\n\n## 1 Ziel\n\nStatus: Entwurf\n')).toBeUndefined();
+  });
+});
+
+describe('approvalOf', () => {
+  const REPO = 'webapp';
+  let n = 0;
+  /** Eine Freigabe-Entscheidung der Backstube für `PATH` in `REPO`, mit Abweichungen aus `over`. */
+  function decision(state: string, over: Partial<Issue> = {}): Issue {
+    n += 1;
+    return {
+      id: `bk-d${n}`,
+      title: 'approve',
+      state,
+      creator: 'backstube',
+      assignee: 'spw',
+      repos: [REPO],
+      props: { kind: 'decision', 'backstube.proposal': PATH },
+      ...over,
+    } as Issue;
+  }
+
+  test('a done decision approves, also next to an open or declined one', () => {
+    const done = decision('done');
+    expect(approvalOf([decision('cancelled'), decision('todo'), done], PATH, REPO)).toEqual({
+      state: 'approved',
+      id: done.id,
+    });
+  });
+
+  test('otherwise an open decision is awaited, and a declined one is the last word', () => {
+    const open = decision('todo');
+    expect(approvalOf([decision('rejected'), open], PATH, REPO)).toEqual({
+      state: 'open',
+      id: open.id,
+    });
+    const declined = decision('cancelled');
+    expect(approvalOf([declined], PATH, REPO)).toEqual({ state: 'declined', id: declined.id });
+  });
+
+  test('only decisions of the Backstube on the same proposal in the same repo count', () => {
+    const others = [
+      decision('done', { creator: 'spw' }),
+      decision('done', { repos: ['other'] }),
+      decision('done', { props: { kind: 'decision', 'backstube.proposal': 'docs/x.md' } }),
+      decision('done', { props: { 'backstube.proposal': PATH } }),
+    ];
+    expect(approvalOf(others, PATH, REPO)).toBeUndefined();
+  });
+});
 
 describe('checkProposal', () => {
   test('reads the remote target branch, not the local one', async () => {

@@ -1,5 +1,7 @@
 import { describe, expect, it, test } from 'vitest';
 import {
+  approvalBody,
+  approvalTitle,
   closeComment,
   closePartStoppedText,
   docsChangesText,
@@ -48,15 +50,24 @@ describe('Abschluss eines aufgeteilten Issues', () => {
   });
 });
 
-describe('hold at the proposal gate (backstube.md §2.5.7)', () => {
-  test('names what the human does: the Status line, a push, then resume', () => {
+describe('approval of a draft proposal (backstube.md §2.5.7)', () => {
+  const PATH = 'docs/proposals/loyalty.md';
+
+  test('the decision says what done does and how to leave the proposal unapproved', () => {
+    expect(approvalTitle(PATH)).toBe(`Approve proposal ${PATH}?`);
+    expect(approvalBody('ab-1', PATH, 'entwurf')).toBe(
+      `ab-1 implements ${PATH}, which has status 'entwurf' in the target branch. Mark this decision done to approve it: the Backstube sets its Status line to 'spezifiziert' in the branch of ab-1 and starts; the merge brings it into the target branch. To leave the proposal unapproved, cancel this decision; ab-1 then waits on hold.`,
+    );
+  });
+
+  test('the preview announces the approval, a declined one says how to ask again', () => {
     expect(
-      holdText({
-        code: 'proposal_not_specified',
-        detail: { path: 'docs/proposals/loyalty.md', status: 'entwurf' },
-      }),
+      holdText({ code: 'proposal_not_specified', detail: { path: PATH, status: 'entwurf' } }),
     ).toBe(
-      "Proposal 'docs/proposals/loyalty.md' has status 'entwurf' in the target branch. A comment or a claim does not change that: set its Status line to 'spezifiziert', push it to the target branch, then resume this issue (backe issue resume).",
+      `Proposal '${PATH}' has status 'entwurf' in the target branch; before the first start the Backstube asks the human to approve it`,
+    );
+    expect(holdText({ code: 'proposal_declined', detail: { path: PATH, decision: 'ab-2' } })).toBe(
+      `Proposal '${PATH}' was not approved (ab-2). Resume this issue to ask again.`,
     );
   });
 });

@@ -1079,7 +1079,6 @@ describe('workflow superpowers', () => {
   const planPath = (id: string, n: number) => `docs/superpowers/plans/2026-12-01-${id}-${n}.md`;
 
   let remote: string;
-  let clone: string;
   /** Wie die `plan`-Session arbeitet: ein Plansatz mit drei Plänen oder ein Plan hinter dem Plan-Gate. */
   let planMode: 'set' | 'gated';
   /** Issues, deren `plan`-Session das Plan-Gate schon gefragt hat. */
@@ -1229,8 +1228,7 @@ describe('workflow superpowers', () => {
       config: { repos: { webapp: { verify: ['true'] } }, ...opts.config },
       script: () => ({ kind: 'finish', write: work }),
     });
-    ({ clone, remote } = (await addCodeRepo(f, 'webapp', { files: opts.files ?? {} })) as {
-      clone: string;
+    ({ remote } = (await addCodeRepo(f, 'webapp', { files: opts.files ?? {} })) as {
       remote: string;
     });
     const owner = await f.b.context();
@@ -1468,33 +1466,30 @@ describe('workflow superpowers', () => {
     expect(await spawns()).toBeLessThanOrEqual(537);
   });
 
-  test('a draft proposal holds the issue on its first start', async () => {
+  test('a draft proposal waits for the approval of the human, then starts on a branch that specifies it', async () => {
     const id = await superFixture([`backstube.proposal=${PROPOSAL}`], {
       files: { [PROPOSAL]: proposalText('Entwurf') },
     });
     const engine = await start();
 
-    await roundsUntil(engine, inState(id, 'on_hold'));
+    await roundsUntil(engine, inState(id, 'blocked'));
     expect(f.runtime.spawned).toEqual([]);
-    expect(await seen('backstube', id)).toMatchObject({ state: 'on_hold', assignee: 'bs-w1' });
-    const comments = await listIssueComments(await f.as('backstube'), id);
-    expect(comments.map((c) => c.body)).toEqual([
-      expect.stringContaining(
-        `Proposal '${PROPOSAL}' has status 'entwurf' in the target branch. A comment or a claim does not change that`,
-      ),
-    ]);
-    for (let i = 0; i < 2; i++) await round(engine);
-    expect(f.runtime.spawned).toEqual([]);
-    expect((await seen('backstube', id)).state).toBe('on_hold');
+    const approval = await waitingOn(engine, id);
+    expect(await seen('backstube', approval)).toMatchObject({
+      assignee: f.cfg.human,
+      creator: 'backstube',
+      props: { kind: 'decision', 'backstube.proposal': PROPOSAL },
+    });
 
-    // Der Mensch spezifiziert das Proposal und nimmt das Issue wieder auf: `spec` startet.
-    await writeFile(join(clone, PROPOSAL), proposalText('spezifiziert'));
-    await git(['commit', '-q', '-am', 'specify'], { cwd: clone, env: COMMITTER });
-    await git(['push', '-q', 'origin', 'main'], { cwd: clone, env: COMMITTER });
-    // Der Backlog hat kein Remote: Der Mensch schreibt direkt in die Arbeitskopie.
-    await moveIssue(await f.b.context(), id, { to: 'in_progress' });
-    await round(engine);
-    expect(f.runtime.spawned.map((s) => [s.issue, s.phase])).toEqual([[id, 'spec']]);
+    // Der Mensch gibt frei, ohne Git: `spec` startet, das Proposal ist im Branch spezifiziert.
+    await answerByCli(approval, 'approve');
+    await roundsUntil(engine, async () => f.runtime.spawned.length > 0);
+    const [spec] = f.runtime.spawned;
+    expect([spec?.issue, spec?.phase]).toEqual([id, 'spec']);
+    expect(await readFile(join(spec?.cwd as string, PROPOSAL), 'utf8')).toBe(
+      proposalText('spezifiziert'),
+    );
+    expect(await subjects(remote, 'main')).toEqual(['init']);
   });
 
   test('a single plan with an active plan gate waits for the human and builds after approve', async () => {

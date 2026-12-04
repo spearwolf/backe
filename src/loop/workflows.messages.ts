@@ -31,7 +31,9 @@ function holdDe(r: HoldReason): string {
     case 'prepare_failed':
       return `Das Vorbereiten des Arbeitsverzeichnisses ist ${d.attempts}-mal in Folge gescheitert; letzter Fehler: ${d.message}`;
     case 'proposal_not_specified':
-      return `Proposal »${d.path}« hat im Zielbranch den Status »${d.status}«. Ein Kommentar oder ein Claim ändert daran nichts: die Status-Zeile auf »spezifiziert« setzen, in den Zielbranch pushen, dann das Issue fortsetzen (backe issue resume).`;
+      return `Proposal »${d.path}« hat im Zielbranch den Status »${d.status}«; vor dem ersten Start fragt die Backstube dich nach der Freigabe`;
+    case 'proposal_declined':
+      return `Proposal »${d.path}« ist nicht freigegeben (${d.decision}). Zum erneuten Fragen das Issue fortsetzen.`;
     case 'proposal_built':
       return `Proposal »${d.path}« ist schon gebaut; für eine Erweiterung erst das Soll ergänzen, dann das Issue fortsetzen`;
     case 'proposal_rejected':

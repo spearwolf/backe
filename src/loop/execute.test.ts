@@ -421,7 +421,38 @@ describe('start_phase', () => {
       return id;
     }
 
-    test('a draft proposal holds the issue on its first start with the hint to specify it', async () => {
+    /** Die Freigabe, auf die das Issue wartet: sein einziger Blocker. */
+    async function approvalFor(id: string): Promise<Issue> {
+      const work = await seen('backstube', id);
+      expect(work.state).toBe('blocked');
+      expect(work.blocked_by).toHaveLength(1);
+      return seen('backstube', work.blocked_by?.[0] as string);
+    }
+
+    /** Der Mensch antwortet mit `to`, dann ein Tick, der fortsetzt und startet. */
+    async function answer(
+      decision: string,
+      to: 'done' | 'cancelled',
+      d: EngineDeps,
+    ): Promise<void> {
+      await moveIssue(await f.b.context(), decision, { to });
+      await syncNow(await f.b.context(), noSpawn);
+      await runAll(await plan(d), d);
+      await runAll(await plan(d), d);
+    }
+
+    /** Ein Klon des Repos als Arbeitsverzeichnis des Issues, wie es `prepare` anlegt. */
+    async function worktreeOf(clone: string): Promise<EngineDeps['workdirs']> {
+      const cwd = join(f.b.homes.home, 'wt');
+      await git(['clone', '-q', clone, cwd], { cwd: f.b.homes.home });
+      return {
+        prepare: async () => ({ cwd, addDirs: [], repo: 'webapp' }),
+        cleanup: async () => [],
+        traces: async () => ({ dirs: new Set(), branches: new Set() }),
+      };
+    }
+
+    test('a draft proposal asks the human for approval as a decision and blocks the issue on it', async () => {
       const id = await proposalIssue('Entwurf');
       const d = deps();
 
@@ -429,11 +460,77 @@ describe('start_phase', () => {
 
       expect(listRuns(f.db)).toEqual([]);
       expect(f.runtime.spawned).toEqual([]);
+      const approval = await approvalFor(id);
+      expect(approval).toMatchObject({
+        title: `Approve proposal ${PROPOSAL}?`,
+        assignee: f.cfg.human,
+        creator: 'backstube',
+        repos: ['webapp'],
+        props: { kind: 'decision', 'backstube.proposal': PROPOSAL },
+      });
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.at(-1)?.body).toContain(approval.id);
+    });
+
+    test('a second issue on the same draft waits for the open approval instead of asking again', async () => {
+      const first = await proposalIssue('Entwurf');
+      const d = deps();
+      await runAll(await plan(d), d);
+      const approval = await approvalFor(first);
+      const second = await f.issue({
+        title: 'proposal 2',
+        assignee: 'bs-w1',
+        state: 'in_progress',
+        repos: ['webapp'],
+        props: [`backstube.proposal=${PROPOSAL}`],
+      });
+      await syncNow(await f.b.context(), noSpawn);
+
+      await runAll(await plan(d), d);
+
+      expect((await approvalFor(second)).id).toBe(approval.id);
+    });
+
+    test('after the approval the first start sets the Status line to spezifiziert in the branch, as backstube', async () => {
+      const id = await proposalIssue('Entwurf');
+      const clone = join(f.b.homes.home, 'code', 'webapp');
+      const d = deps({ workdirs: await worktreeOf(clone) });
+      await runAll(await plan(d), d);
+      const approval = await approvalFor(id);
+
+      await answer(approval.id, 'done', d);
+
+      expect(f.runtime.spawned).toHaveLength(1);
+      const cwd = join(f.b.homes.home, 'wt');
+      expect(await readFile(join(cwd, PROPOSAL), 'utf8')).toContain(
+        '> **Status: spezifiziert.** Kopf.',
+      );
+      const head = await git(['log', '-1', '--format=%ae%n%s'], { cwd });
+      expect(head.stdout.trim().split('\n')).toEqual([
+        'backstube@backe.invalid',
+        `${PROPOSAL}: spezifiziert (approved in ${approval.id})`,
+      ]);
+    });
+
+    test('a declined approval holds the issue; resumed, it asks again', async () => {
+      const id = await proposalIssue('Entwurf');
+      const d = deps();
+      await runAll(await plan(d), d);
+      const declined = await approvalFor(id);
+
+      await answer(declined.id, 'cancelled', d);
+
+      expect(f.runtime.spawned).toEqual([]);
       expect((await seen('backstube', id)).state).toBe('on_hold');
       const comments = await listIssueComments(await f.as('backstube'), id);
-      expect(comments.at(-1)?.body).toContain(
-        `Proposal '${PROPOSAL}' has status 'entwurf' in the target branch. A comment or a claim does not change that`,
-      );
+      expect(comments.at(-1)?.body).toContain(`was not approved (${declined.id})`);
+
+      await resumeIssue(await f.b.context(), id);
+      await syncNow(await f.b.context(), noSpawn);
+      await runAll(await plan(d), d);
+
+      const again = await approvalFor(id);
+      expect(again.id).not.toBe(declined.id);
     });
 
     test('a later phase does not check the proposal again', async () => {

@@ -179,6 +179,7 @@ export type HoldReason = {
     | 'local_file_outside'
     | 'prepare_failed'
     | 'proposal_not_specified'
+    | 'proposal_declined'
     | 'proposal_built'
     | 'proposal_rejected'
     | 'proposal_missing'

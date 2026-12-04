@@ -40,7 +40,9 @@ export const BACKSTUBE_PROPS = frozen({
   'backstube.plan': str(
     'Repo-relative path of the plan this issue implements; if unset, the session looks for the plan in the branch',
   ),
-  'backstube.proposal': str('Repo-relative path of the proposal this issue implements'),
+  'backstube.proposal': str(
+    'Repo-relative path of the proposal this issue implements; on an approval of the Backstube, the proposal it approves',
+  ),
   'backstube.repo': str(
     'Main repo when the config lists several repos; otherwise the first one applies',
   ),

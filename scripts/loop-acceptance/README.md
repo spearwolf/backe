@@ -27,7 +27,7 @@ Die Issues des Sprints, in Rang-Reihenfolge:
 | `first`                | `direct`; sein Test macht `repeat` im Ziel-Branch rot                                                     |
 | `dependent`            | `depends_on` auf `first`                                                                                  |
 | `overlapA`, `overlapB` | dieselbe Datei, verträgliche Änderungen                                                                   |
-| `draft`                | Proposal im `Entwurf`: Vorschau, `on_hold`, eine Meldung `stuck`                                          |
+| `draft`                | Proposal im `Entwurf`: Vorschau, Freigabe als Entscheidung, Status-Zeile im Branch ohne Git des Menschen  |
 | `repeat`               | wiederholter Fehler, Eskalation in Runde 2                                                                |
 | `conflict`             | dieselbe Zeile wie `overlapA` mit widersprechender Absicht, Eskalation spätestens nach `integrate_rounds` |
 

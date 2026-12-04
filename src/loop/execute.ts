@@ -20,6 +20,7 @@ import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import type { Action, Expect } from './actions.ts';
+import { approvalGate, specifyInBranch } from './approval.ts';
 import { backlogLineOf } from './backlog-line.ts';
 import {
   closePartStoppedText,
@@ -842,7 +843,11 @@ type Started = { run: string; handle: string } & Partial<FreshStart>;
  * Was ein Start ergibt: eine Session, ein angehaltenes Issue oder, nach einem Konflikt beim
  * frischen Stand (`backstube.md §2.6.1`), die Zeile in `failures`, aus der `integrate` startet.
  */
-type StartResult = Started | { held: string } | { integrate: number; conflicts: string[] };
+type StartResult =
+  | Started
+  | { held: string }
+  | { awaiting: string }
+  | { integrate: number; conflicts: string[] };
 
 type Start = Target & {
   slot: string;
@@ -979,7 +984,10 @@ async function prepareCounted(
  * `backstube.proposal` und ohne früheren Run; spätere Phasen prüfen nicht erneut. Ein Repo ohne
  * lokalen Pfad oder `default_ref` ist Sache des Arbeitsverzeichnisses, nicht dieser Prüfung.
  */
-async function proposalOf(deps: EngineDeps, issue: Issue): Promise<HoldReason | undefined> {
+async function proposalOf(
+  deps: EngineDeps,
+  issue: Issue,
+): Promise<{ hold: HoldReason; path: string; repo: string } | undefined> {
   const path = backstubeView(issue).proposal;
   if (path === undefined || listRuns(deps.db, { issues: [issue.id as string] }).length > 0) {
     return undefined;
@@ -1001,12 +1009,13 @@ async function proposalOf(deps: EngineDeps, issue: Issue): Promise<HoldReason | 
     throw error;
   }
   if (repo.defaultRef === undefined) return undefined;
-  return checkProposal({
+  const hold = await checkProposal({
     clone: repo.path,
     canonical: repo.canonical,
     defaultRef: repo.defaultRef,
     path,
   });
+  return hold === undefined ? undefined : { hold, path, repo: ref };
 }
 
 /**
@@ -1026,10 +1035,22 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
   checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
   const proposal = await proposalOf(deps, issue);
+  let approved: string | undefined;
   if (proposal !== undefined) {
-    const held = await hold(deps, s, holdText(proposal));
-    if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
-    return held;
+    // Ein Proposal im Entwurf braucht die Freigabe des Menschen; alles andere hält an.
+    const gate =
+      proposal.hold.code === 'proposal_not_specified'
+        ? await approvalGate(deps, s, issue, {
+            path: proposal.path,
+            repo: proposal.repo,
+            status: proposal.hold.detail.status ?? '',
+          })
+        : await hold(deps, s, holdText(proposal.hold));
+    if ('approved' in gate) approved = gate.approved;
+    else {
+      if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
+      return gate;
+    }
   }
   const prepared = s.prepared ?? (await prepareCounted(deps, s, issue, workflow));
   if ('hold' in prepared) {
@@ -1042,6 +1063,9 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
   if (fresh !== undefined && !('fresh_base' in fresh)) {
     if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
     return fresh;
+  }
+  if (approved !== undefined && proposal !== undefined && workflow.cwd === 'worktree') {
+    await specifyInBranch(deps, prepared.cwd, proposal.path, approved);
   }
   // Jede andere Phase als `integrate` beendet eine Rückkehr aus ihr (`backstube.md §2.6.1`).
   if (phase !== INTEGRATE_PHASE.name) kvDelete(deps.db, integrateReturnKey(s.issue));

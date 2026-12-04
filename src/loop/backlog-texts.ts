@@ -31,7 +31,9 @@ export function holdText(r: HoldReason): string {
     case 'prepare_failed':
       return `Preparing the working directory failed ${d.attempts} times in a row; last error: ${d.message}`;
     case 'proposal_not_specified':
-      return `Proposal '${d.path}' has status '${d.status}' in the target branch. A comment or a claim does not change that: set its Status line to 'spezifiziert', push it to the target branch, then resume this issue (backe issue resume).`;
+      return `Proposal '${d.path}' has status '${d.status}' in the target branch; before the first start the Backstube asks the human to approve it`;
+    case 'proposal_declined':
+      return `Proposal '${d.path}' was not approved (${d.decision}). Resume this issue to ask again.`;
     case 'proposal_built':
       return `Proposal '${d.path}' is already built; for an extension, add the target state first, then resume the issue`;
     case 'proposal_rejected':
@@ -41,6 +43,26 @@ export function holdText(r: HoldReason): string {
     case 'proposal_unreadable':
       return `The status in the head of proposal '${d.path}' is not readable; fix the Status line`;
   }
+}
+
+/** Titel der Freigabe eines Proposals im Entwurf (`backstube.md §2.5.7` Punkt 2). */
+export function approvalTitle(path: string): string {
+  return `Approve proposal ${path}?`;
+}
+
+/** Text der Freigabe: was `done` bewirkt und wie man sie verweigert. */
+export function approvalBody(issue: string, path: string, status: string): string {
+  return `${issue} implements ${path}, which has status '${status}' in the target branch. Mark this decision done to approve it: the Backstube sets its Status line to 'spezifiziert' in the branch of ${issue} and starts; the merge brings it into the target branch. To leave the proposal unapproved, cancel this decision; ${issue} then waits on hold.`;
+}
+
+/** Kommentar am Arbeits-Issue, das auf die Freigabe wartet. */
+export function approvalComment(decision: string, path: string): string {
+  return `Waiting for the approval of proposal '${path}': decision ${decision}.`;
+}
+
+/** Commit-Nachricht, mit der die Backstube die Status-Zeile im Branch setzt. */
+export function approvalCommit(path: string, decision: string): string {
+  return `${path}: spezifiziert (approved in ${decision})`;
 }
 
 /** Kommentar am Issue, wenn die Backstube eine unbekannte Phase zurücksetzt (`backstube.md §2.5.1`). */
