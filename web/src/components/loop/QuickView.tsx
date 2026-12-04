@@ -8,6 +8,7 @@ import { isSettled } from '@backe/core/state.ts';
 import type { FailureKind } from '@backe/loop/read-model-types.ts';
 import type { LoopJson } from '@backe/ui/api.ts';
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { prerequisitesOf } from '../../app/dep-graph.ts';
 import { loopNode } from '../../app/loop-model.ts';
 import { useLinkClick } from '../../app/router.ts';
 import { routeHref } from '../../app/routes.ts';
@@ -307,11 +308,18 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
   const href = routeHref({ kind: 'issue', backlog, id });
   const session = issue?.props?.['backstube.session'];
   const tone = node === undefined ? undefined : TONES[node.tone];
-  // Worauf es wartet: `blocked_by` ohne Erledigtes; ein unbekanntes Issue bleibt sichtbar.
-  const waits = (issue?.blocked_by ?? []).filter((b) => {
+  // Worauf es wartet (ui.md §3.12): offene Voraussetzungen aus `depends_on` und `blocked_by` und
+  // offene Sub-Issues; ein unbekanntes Issue bleibt sichtbar.
+  const open = (b: string) => {
     const blocker = snapshot?.issues.get(b)?.data;
     return blocker === undefined || !isSettled(blocker.state);
-  });
+  };
+  const waits =
+    snapshot === undefined
+      ? []
+      : [...new Set(prerequisitesOf(snapshot, id, true).map((p) => p.id))].filter(open);
+  // Zu beantworten sind die offenen Entscheidungen in `blocked_by` (ui.md §2.18).
+  const blockers = (issue?.blocked_by ?? []).filter(open);
   // Ohne `DialogTrigger` gibt Radix den Fokus nicht zurück; wie in `ConfirmDialog` merkt sich die
   // Schnellansicht den Auslöser und fokussiert ihn beim Schließen wieder.
   const opener = useRef<HTMLElement | null>(null);
@@ -400,7 +408,7 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
       <a href={href} onClick={go(href)} className="text-sm underline underline-offset-2">
         {m.openIssue}
       </a>
-      {[id, ...waits].map((d) => (
+      {[id, ...blockers].map((d) => (
         <DecisionFor key={d} id={d} backlog={backlog} />
       ))}
       <details>

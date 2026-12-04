@@ -73,6 +73,24 @@ test('a node opens the quick view: id, title, state, stepper, slot, assignee and
   expect(dialog.contains(document.activeElement)).toBe(true);
 });
 
+test('»waits on« names open prerequisites from depends_on and blocked_by and open sub-issues', async () => {
+  const issues = [
+    ...scopeIssues().slice(0, 2),
+    testIssue(3, { title: 'Bake', state: 'blocked', depends_on: [T1, tid(4)], blocked_by: [T2] }),
+    testIssue(4, { state: 'done' }),
+    testIssue(5, { parent: T3 }),
+    testIssue(6, { parent: T3, state: 'done' }),
+  ];
+  const { dialog } = await open(T3, { issues, state: scopeState() });
+  // Warum es nicht startet (ui.md §3.12): offene Voraussetzungen und offene Teile, Erledigtes nicht.
+  const waitsOn = [...dialog.querySelectorAll('dt')].find((dt) => dt.textContent === m.qvWaitsOn);
+  expect(
+    within(waitsOn?.nextElementSibling as HTMLElement)
+      .getAllByRole('link')
+      .map((l) => l.textContent),
+  ).toEqual([T1, T2, tid(5)]);
+});
+
 test('the quick view answers every open decision it is about and stays open with the new state', async () => {
   const issues = [
     ...scopeIssues().slice(0, 2),
