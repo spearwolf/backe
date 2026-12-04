@@ -14,6 +14,8 @@ Offene Entscheidungen in BS §4.1.
 
 Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe loop guard` (BS §3.32, §2.11.2); gebaut ist der Modus `default` mit Allowlist.
 
+Eigener Harness für die Triage: `triage_harness`, `harnesses.<name>.model`, Modus als Config-Option, OpenCode als erster Kandidat samt Probe-Skript (BS §3.33, §2.3.5, §2.10.3, §2.11.2).
+
 ## Offene Entscheidungen
 
 | Frage                                        | Proposal      | Stand                             |
@@ -22,7 +24,7 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 | Kontext aus zusätzlichen Verzeichnissen      | BS §4.1       | zu prüfen                         |
 | Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                      |
 | Ablage aus `sources` in der Session          | BS §4.1       | Vorschlag: Start-Prompt           |
-| Modell je Phase                              | BS §4.1       | nach Messung im Betrieb           |
+| Modell je Phase und für die Triage           | BS §4.1       | nach Messung im Betrieb           |
 | Bremse bei systemischen Harness-Fehlern      | BS §4.1       | Vorschlag                         |
 | `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |
 | Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf       |
