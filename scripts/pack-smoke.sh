@@ -31,6 +31,7 @@ package/package.json
 package/skills/backe/SKILL.md
 package/skills/backstube-clarify/SKILL.md
 package/skills/backstube-intake/SKILL.md
+package/skills/backstube-triage/SKILL.md
 package/skills/backstube-worker/SKILL.md"
 LISTING="$(tar -tzf "$TARBALL" | grep -v '/$' | LC_ALL=C sort)"
 # Neben cli.js liegen die Lazy-Chunks von tsdown als `<name>-<hash>.js`, etwa die Backstube
@@ -43,8 +44,9 @@ $ACTUAL"
 UI_FILES="$(printf '%s\n' "$LISTING" | grep '^package/dist/ui/' || true)"
 printf '%s\n' "$UI_FILES" | grep -qx 'package/dist/ui/index.html' || fail "dist/ui/index.html fehlt im Tarball"
 printf '%s\n' "$UI_FILES" | grep -qx 'package/dist/ui/theme.js' || fail "dist/ui/theme.js fehlt im Tarball"
+printf '%s\n' "$UI_FILES" | grep -qx 'package/dist/ui/zod-config.js' || fail "dist/ui/zod-config.js fehlt im Tarball"
 printf '%s\n' "$UI_FILES" | grep -qx 'package/dist/ui/favicon.svg' || fail "dist/ui/favicon.svg fehlt im Tarball"
-STRAY="$(printf '%s\n' "$UI_FILES" | grep -vx -e 'package/dist/ui/index.html' -e 'package/dist/ui/theme.js' -e 'package/dist/ui/favicon.svg' -e 'package/dist/ui/assets/.*' || true)"
+STRAY="$(printf '%s\n' "$UI_FILES" | grep -vx -e 'package/dist/ui/index.html' -e 'package/dist/ui/theme.js' -e 'package/dist/ui/zod-config.js' -e 'package/dist/ui/favicon.svg' -e 'package/dist/ui/assets/.*' || true)"
 [ -z "$STRAY" ] || fail "Unerwartete Dateien unter dist/ui:
 $STRAY"
 
