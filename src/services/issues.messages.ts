@@ -17,6 +17,7 @@ export const m = catalog({
     decisionFixed: (id: string) =>
       `Decision '${id}' of the Backstube only takes its options, no own answer`,
     decisionNeedsAnswer: 'Give an option or --own <text>, not both and not neither',
+    decisionNoOptions: (id: string) => `Decision '${id}' has no options; answer with --own <text>`,
     reasonEmpty: 'Reason is empty',
     invalidRef: (tail: string) => `Invalid ref '${tail}'`,
   },
@@ -37,6 +38,8 @@ export const m = catalog({
     decisionFixed: (id: string) =>
       `Entscheidung »${id}« der Backstube nimmt nur ihre Optionen an, keine eigene Antwort`,
     decisionNeedsAnswer: 'Eine Option oder --own <text> angeben, nicht beides und nicht keins',
+    decisionNoOptions: (id: string) =>
+      `Entscheidung '${id}' hat keine Optionen; mit --own <text> antworten`,
     reasonEmpty: 'Begründung ist leer',
     invalidRef: (tail: string) => `Ungültiger Ref »${tail}«`,
   },

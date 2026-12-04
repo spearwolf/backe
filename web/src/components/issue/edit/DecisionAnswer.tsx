@@ -1,4 +1,4 @@
-import { decisionView } from '@backe/core/decision.ts';
+import { decisionView, takesContinue } from '@backe/core/decision.ts';
 import { isSettled, moveSteps } from '@backe/core/state.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
 import { useEffect, useId, useState } from 'react';
@@ -40,11 +40,9 @@ export function optionLabel(o: Option): string {
 function choicesOf(issue: IssueJson, body: string): { choices: Choice[]; recommended?: string } {
   const props = issue.props ?? {};
   const view = decisionView(props, body);
-  const escalation = issue.creator === 'backstube' && props['backstube.asked_by'] === undefined;
-  const options =
-    view.options.length === 0 && escalation
-      ? [{ key: 'continue', title: m.answerContinue, consequence: m.continueConsequence }]
-      : view.options;
+  const options = takesContinue(issue, view)
+    ? [{ key: 'continue', title: m.answerContinue, consequence: m.continueConsequence }]
+    : view.options;
   const rec = view.recommended;
   const ordered = [
     ...options.filter((o) => o.key === rec),

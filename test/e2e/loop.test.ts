@@ -52,7 +52,7 @@ import { FakeRuntime } from '../helpers/loop-runtime.ts';
 import { fakeWatcher } from '../helpers/watch.ts';
 import { CLI, childEnv, cli, normalize, transcript } from './cli.ts';
 
-const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
+const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review', 'bs-ask', 'bs-triage'];
 
 type Setup = {
   b: TestBacklog;

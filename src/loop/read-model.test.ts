@@ -211,6 +211,54 @@ describe('readLoopState', () => {
     ]);
   });
 
+  test('a vetoed decision its asker does not wait on stands at the asker, settled or on hold', async () => {
+    const done = await f.issue({ title: 'done', state: 'done' });
+    const held = await f.issue({ title: 'held', state: 'todo', assignee: 'bs-w1' });
+    await moveIssue(owner, held, { to: 'on_hold' });
+    const vetoed = (by: string, title: string) =>
+      f.issue({
+        title,
+        state: 'backlog',
+        assignee: 'spw',
+        props: ['kind=decision', `backstube.asked_by=${by}`, 'backstube.vetoed:=true'],
+      });
+    const late = await vetoed(done, 'Rye after all?');
+    const paused = await vetoed(held, 'Wheat after all?');
+    // Beantwortet steht sie nirgends mehr.
+    const answered = await vetoed(done, 'Answered');
+    await moveIssue(owner, answered, { to: 'done' });
+    await syncAll();
+
+    const attention = (await read())?.attention ?? [];
+    expect(attention).toContainEqual({
+      issue: done,
+      kind: 'decision',
+      reason: `Waiting for vetoed decision ${late}`,
+      decision: late,
+      decision_title: 'Rye after all?',
+    });
+    expect(attention).toContainEqual(
+      expect.objectContaining({ issue: held, kind: 'decision', decision: paused }),
+    );
+    expect(attention.map((a) => a.decision)).not.toContain(answered);
+  });
+
+  test('a vetoed decision its asker waits on appears once', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const decision = await f.issue({
+      title: 'Again?',
+      state: 'backlog',
+      assignee: 'spw',
+      props: ['kind=decision', `backstube.asked_by=${id}`, 'backstube.vetoed:=true'],
+    });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'decision', decision }),
+    ]);
+  });
+
   test('triaged lists the questions the triage answered or ruled invalid', async () => {
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     const asked = await f.issue({

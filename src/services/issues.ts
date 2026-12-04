@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { decisionView } from '../core/decision.ts';
+import { decisionView, takesContinue } from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
 import { isGitArg, isGitRef, parseRepoRef } from '../core/names.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
@@ -304,12 +304,6 @@ export type IssueDecideInput = { choice?: string; own?: string; reason?: string 
 
 const SETTLED_DECISION = new Set(['done', 'cancelled', 'rejected']);
 
-/**
- * Die Antwort auf eine Entscheidung als Batch (`backe.md §2.25`): Kommentar mit Option und
- * Begründung, `decision.chosen`, `done`. `answerText` formuliert die Zeile mit der gewählten
- * Option in der Sprache des Aufrufers. Eine eigene Antwort nimmt eine Entscheidung der Backstube
- * nicht an (`backstube.md §2.10.1`); eine Eskalation der Backstube ohne Optionen nimmt `continue`.
- */
 /** Wirft, wenn `issue` keine offene Entscheidung ist (`props.kind: decision`, nicht erledigt). */
 export function assertOpenDecision(issue: Issue): void {
   if (issue.props?.kind !== 'decision') {
@@ -320,6 +314,12 @@ export function assertOpenDecision(issue: Issue): void {
   }
 }
 
+/**
+ * Die Antwort auf eine Entscheidung als Batch (`backe.md §2.25`): Kommentar mit Option und
+ * Begründung, `decision.chosen`, `done`. `answerText` formuliert die Zeile mit der gewählten
+ * Option in der Sprache des Aufrufers. Eine eigene Antwort nimmt eine Entscheidung der Backstube
+ * nicht an (`backstube.md §2.10.1`); eine Eskalation der Backstube ohne Optionen nimmt `continue`.
+ */
 export function decisionAnswerOps(
   issue: Issue,
   body: string,
@@ -340,12 +340,11 @@ export function decisionAnswerOps(
     if (value === '') throw new BackeError('usage', m.decisionNeedsAnswer);
     label = value;
   } else {
-    const { options } = decisionView(issue.props, body);
-    const legacy =
-      fixed && options.length === 0 && issue.props?.['backstube.asked_by'] === undefined
-        ? [{ key: 'continue', title: 'continue' }]
-        : [];
-    const all = [...options, ...legacy];
+    const view = decisionView(issue.props, body);
+    const all = takesContinue(issue, view)
+      ? [{ key: 'continue', title: 'continue' }]
+      : view.options;
+    if (all.length === 0) throw new BackeError('validation', m.decisionNoOptions(issue.id));
     const picked = all.find((o) => o.key === input.choice);
     if (picked === undefined) {
       const keys = all.map((o) => o.key).join(', ');

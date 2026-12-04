@@ -389,7 +389,9 @@ export function triagedColumns(t: LoopState['triaged'][number]): string[] {
   return [
     t.id,
     t.title,
-    t.route === 'invalid' ? m.triageInvalid : (t.chosen ?? ''),
+    t.route === 'invalid'
+      ? m.triageInvalid
+      : [t.chosen, t.chosen_title].filter((x) => x !== undefined).join(' · '),
     t.asked_by === undefined ? '' : m.triageFor(t.asked_by),
     `Veto: backe issue reopen ${t.id}`,
   ];

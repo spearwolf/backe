@@ -202,7 +202,8 @@ async function inUse(deps: EngineDeps, ids: Set<string>): Promise<Set<string>> {
  * Arbeitsverzeichnisse und Branches von Issues auf `done`, `cancelled` oder `rejected` →
  * `workdirs.cleanup` (`backstube.md §2.5.3`, Punkt 2): nach `done` samt Branch, sonst bleibt der
  * Branch, bis der Sprint des Issues geschlossen ist. Ein Issue ohne Verzeichnis, dessen Branch
- * bleiben soll, hat nichts zu tun, ebenso eines, dessen Verzeichnis noch benutzt wird (`inUse`).
+ * bleiben soll, hat nichts zu tun, ebenso eines, dessen Verzeichnis noch benutzt wird (`inUse`),
+ * auch von einer Triage-Session zu einer seiner Fragen.
  * Was die Arbeitskopie von `backstube` nicht kennt, bleibt liegen: Es könnte einem Issue gehören,
  * das sie erst mit dem nächsten Sync sieht. Jeder Versuch geschieht je Instanz einmal; verschwindet
  * das Issue aus den Spuren, ist er gelungen und wird vergessen.
@@ -239,7 +240,16 @@ async function cleanWorkdirs(deps: EngineDeps): Promise<void> {
     due.push({ id, keepBranch });
   }
   if (due.length === 0) return;
-  const used = await inUse(deps, new Set(due.map((d) => d.id)));
+  // Eine Triage-Session liest im Arbeitsverzeichnis des fragenden Issues (`backstube.md §2.10.3`);
+  // ihr Run steht an der Frage. Ist die Frage in Benutzung, ist es auch das Verzeichnis.
+  const askers = new Map<string, string>();
+  const dueIds = new Set(due.map((d) => d.id));
+  for (const [qid, q] of snapshot.issues) {
+    const by = q.data.props?.['backstube.asked_by'];
+    if (typeof by === 'string' && dueIds.has(by)) askers.set(qid, by);
+  }
+  const used = await inUse(deps, new Set([...dueIds, ...askers.keys()]));
+  for (const [qid, by] of askers) if (used.has(qid)) used.add(by);
   for (const { id, keepBranch } of due) {
     if (used.has(id)) continue;
     deps.reaper.cleaned.add(`${id}:${keepBranch}`);

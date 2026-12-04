@@ -422,11 +422,20 @@ describe('attention lines of loop status', () => {
     setLocale('de');
     expect(
       [
-        { id: 'ab-5', title: 'Runden?', route: 'answered', chosen: 'B', asked_by: 'ab-1' },
+        {
+          id: 'ab-5',
+          title: 'Runden?',
+          route: 'answered',
+          chosen: 'B',
+          chosen_title: 'Cent-Reste sammeln',
+          asked_by: 'ab-1',
+        },
+        { id: 'ab-7', title: 'Ohne Titel?', route: 'answered', chosen: 'A' },
         { id: 'ab-6', title: 'Doppelt?', route: 'invalid' },
       ].map((t) => triagedColumns(t as never)),
     ).toEqual([
-      ['ab-5', 'Runden?', 'B', 'für ab-1', 'Veto: backe issue reopen ab-5'],
+      ['ab-5', 'Runden?', 'B · Cent-Reste sammeln', 'für ab-1', 'Veto: backe issue reopen ab-5'],
+      ['ab-7', 'Ohne Titel?', 'A', '', 'Veto: backe issue reopen ab-7'],
       ['ab-6', 'Doppelt?', 'ungültig', '', 'Veto: backe issue reopen ab-6'],
     ]);
   });

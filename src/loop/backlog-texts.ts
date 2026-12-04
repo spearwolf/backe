@@ -577,5 +577,5 @@ export function questionMootText(issue: string): string {
  * (`backstube.md §2.10.3`, »Nacharbeit nach Veto«).
  */
 export function vetoFollowUpText(issue: string): string {
-  return `Follow-up after veto: ${issue} is already settled. The answer to this decision also says which follow-up work it needs.`;
+  return `Follow-up after veto: ${issue} is already settled, so the answer to this decision changes nothing there. Follow-up work needs an issue of its own.`;
 }

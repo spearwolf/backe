@@ -114,7 +114,7 @@ For example, one question answered and one escalated:
   {"op": "issue.edit", "id": "<q1>", "props": {
     "decision.chosen": {"from": null, "to": "a"},
     "backstube.route": {"from": null, "to": "answered"}}},
-  {"op": "issue.move", "id": "<q1>", "from": "todo", "to": "done"},
+  {"op": "issue.move", "id": "<q1>", "from": "backlog", "to": "done"},
   {"op": "comment.add", "id": "<q2>", "body": "<why it goes to the human, what was checked>"},
   {"op": "issue.edit", "id": "<q2>",
    "set": {"assignee": {"from": "<triage>", "to": "<human>"}},

@@ -11,6 +11,7 @@ import {
 } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
+import { setLocale } from '../i18n/locale.ts';
 import { bodyHash, type Operation, summarizeOp } from '../ops/operation.ts';
 import { BACKLOG_CONFIG, issueFile } from '../store/layout.ts';
 import { listComments, loadSnapshot } from '../store/snapshot.ts';
@@ -685,6 +686,18 @@ describe('decideIssue (backe.md §2.25)', () => {
     expect(refused(decision({ props: { kind: 'task' } }), { choice: 'A' })).toBe('validation');
     expect(refused(decision(), { choice: 'A', own: 'x' })).toBe('usage');
     expect(refused(decision(), {})).toBe('usage');
+  });
+
+  test('a decision without options refuses an option with the hint on an own answer', () => {
+    setLocale('en');
+    try {
+      const bare = decision({ props: { kind: 'decision' } });
+      expect(() => decisionAnswerOps(bare, 'Text', { choice: 'A' }, answer)).toThrow(
+        "Decision 'bk-d1' has no options; answer with --own <text>",
+      );
+    } finally {
+      setLocale('de');
+    }
   });
 
   test('an escalation of the Backstube without options still takes continue', () => {

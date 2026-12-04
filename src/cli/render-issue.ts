@@ -3,7 +3,7 @@
  * und Markdown; das JSON steht in `services/views.ts`. Alles hier ist rein und liefert Text oder
  * Objekte; geschrieben wird im Befehl.
  */
-import { decisionView } from '../core/decision.ts';
+import { decisionView, takesContinue } from '../core/decision.ts';
 import type { State } from '../core/state.ts';
 import type { IssueListItem } from '../services/issue-list.ts';
 import type {
@@ -188,14 +188,18 @@ function decisionLines(d: IssueDetail): { options: string[]; hint: string } | un
   const i = d.issue;
   if (i.props?.kind !== 'decision' || SETTLED_DECISION.has(i.state)) return undefined;
   const view = decisionView(i.props, d.body);
-  const keyWidth = Math.max(0, ...view.options.map((o) => width(o.key)));
-  const options = view.options.map((o) => {
+  const listed = takesContinue(i, view)
+    ? [{ key: 'continue', title: 'continue', consequence: '' }]
+    : view.options;
+  const keyWidth = Math.max(0, ...listed.map((o) => width(o.key)));
+  const options = listed.map((o) => {
     const mark = o.key === view.recommended ? ` ${m.recommended}` : '';
     const title = (o.title === o.key ? '' : o.title) + mark;
     const text = [title.trim(), o.consequence].filter((t) => t !== '').join(' — ');
     return safeText(`${pad(o.key, keyWidth)}  ${text}`.trimEnd());
   });
-  return { options, hint: safeText(m.decideHint(i.id, i.creator !== 'backstube')) };
+  const own = i.creator !== 'backstube';
+  return { options, hint: safeText(m.decideHint(i.id, options.length > 0, own)) };
 }
 
 /** `issue decide <id>` ohne Antwort: Titel, Frage, Optionen und wie man antwortet. */

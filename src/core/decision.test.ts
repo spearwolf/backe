@@ -144,6 +144,26 @@ describe('triagedQuestions (ui.md §2.18, backstube.md §2.10.3)', () => {
     ]);
   });
 
+  test('the chosen option carries its title from decision.options', () => {
+    const titled = question('t', {
+      props: {
+        kind: 'question',
+        'backstube.route': 'answered',
+        'decision.chosen': 'B',
+        'decision.options': [
+          { key: 'A', title: 'Round down', consequence: '' },
+          { key: 'B', title: 'Collect cents', consequence: '' },
+        ],
+      },
+    });
+    expect(triagedQuestions([titled], NOW)[0]).toMatchObject({
+      chosen: 'B',
+      chosen_title: 'Collect cents',
+    });
+    // Ohne Titel in den Optionen bleibt es beim Schlüssel.
+    expect(triagedQuestions([question('k')], NOW)[0]).not.toHaveProperty('chosen_title');
+  });
+
   test('at most ten', () => {
     const many = Array.from({ length: 12 }, (_, n) => question(`n${n}`));
     expect(triagedQuestions(many, NOW)).toHaveLength(10);

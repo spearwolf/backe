@@ -15,7 +15,7 @@ import type { Issue } from '../core/schemas.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { allowlistHold, listedDenials } from './allowlist-hold.ts';
-import { attentionOf } from './attention.ts';
+import { attentionOf, vetoedAttention } from './attention.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { hasKvTable, openStateDbReadOnly } from './db/open.ts';
 import {
@@ -285,10 +285,13 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       rounds:
         db === undefined ? [] : scopeIds.flatMap((id) => listFailures(db, id)).map(roundEntry),
       queues: db === undefined ? [] : queueEntries(db, paused),
-      attention: scopeIds.flatMap((id) => {
-        const issue = all.get(id) as Issue;
-        return settled(issue) ? [] : attentionOf(issue, all, allowlist(issue));
-      }),
+      attention: [
+        ...scopeIds.flatMap((id) => {
+          const issue = all.get(id) as Issue;
+          return settled(issue) ? [] : attentionOf(issue, all, allowlist(issue));
+        }),
+        ...vetoedAttention(all),
+      ],
       triaged: triagedQuestions(all.values(), Date.now()),
     };
   } finally {

@@ -7,8 +7,10 @@ export const m = catalog({
     pausedFrom: (state: string) => `(from ${state})`,
     blockedBy: (blockers: string) => `blocked by ${blockers}`,
     recommended: '(recommended)',
-    decideHint: (id: string, own: boolean) =>
-      `Answer: backe issue decide ${id} <option> [--reason <text>]${own ? ' or --own <text>' : ''}`,
+    decideHint: (id: string, option: boolean, own: boolean) =>
+      option
+        ? `Answer: backe issue decide ${id} <option> [--reason <text>]${own ? ' or --own <text>' : ''}`
+        : `Answer: backe issue decide ${id} --own <text> [--reason <text>]`,
   },
   de: {
     missingRef: 'fehlt',
@@ -16,7 +18,9 @@ export const m = catalog({
     pausedFrom: (state: string) => `(aus ${state})`,
     blockedBy: (blockers: string) => `blockiert von ${blockers}`,
     recommended: '(Vorschlag)',
-    decideHint: (id: string, own: boolean) =>
-      `Antwort: backe issue decide ${id} <option> [--reason <text>]${own ? ' oder --own <text>' : ''}`,
+    decideHint: (id: string, option: boolean, own: boolean) =>
+      option
+        ? `Antwort: backe issue decide ${id} <option> [--reason <text>]${own ? ' oder --own <text>' : ''}`
+        : `Antwort: backe issue decide ${id} --own <text> [--reason <text>]`,
   },
 });

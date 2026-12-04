@@ -109,6 +109,22 @@ export function decisionView(
   return { ...parsed, source: 'body' };
 }
 
+/**
+ * Eine Eskalation der Backstube ohne Optionen, wie sie vor `decision.options` entstand: Sie nimmt
+ * nur `continue` (`backstube.md §2.7.4`). Rückfragen der Worker legt der Worker an, nicht die
+ * Backstube.
+ */
+export function takesContinue(
+  issue: { creator: string; props?: Readonly<Record<string, unknown>> | undefined },
+  view: DecisionView,
+): boolean {
+  return (
+    issue.creator === 'backstube' &&
+    view.options.length === 0 &&
+    issue.props?.['backstube.asked_by'] === undefined
+  );
+}
+
 /** Eine Frage, die die Triage selbst erledigt hat (`backstube.md §2.10.3`). */
 export type TriagedQuestion = {
   id: string;
@@ -116,6 +132,8 @@ export type TriagedQuestion = {
   route: 'answered' | 'invalid';
   /** Die Option der Antwort aus `decision.chosen`; fehlt bei `invalid`. */
   chosen?: string;
+  /** Ihr Titel aus `decision.options`, wenn er sich vom Schlüssel unterscheidet. */
+  chosen_title?: string;
   /** Das fragende Arbeits-Issue aus `backstube.asked_by`. */
   asked_by?: string;
   created: string;
@@ -143,13 +161,18 @@ export function triagedQuestions(issues: Iterable<Issue>, now: number): TriagedQ
       continue;
     }
     if (now - Date.parse(i.created) > TRIAGE_WINDOW_MS) continue;
-    const chosen = p['decision.chosen'];
+    const chosen = route === 'answered' ? p['decision.chosen'] : undefined;
     const asked = p['backstube.asked_by'];
+    const title =
+      typeof chosen === 'string'
+        ? decisionView(p, '').options.find((o) => o.key === chosen)?.title
+        : undefined;
     out.push({
       id: i.id,
       title: i.title,
       route,
-      ...(route === 'answered' && typeof chosen === 'string' ? { chosen } : {}),
+      ...(typeof chosen === 'string' ? { chosen } : {}),
+      ...(title !== undefined && title !== chosen ? { chosen_title: title } : {}),
       ...(typeof asked === 'string' ? { asked_by: asked } : {}),
       created: i.created,
     });

@@ -11,6 +11,29 @@ const SETTLED = ['done', 'cancelled', 'rejected'];
 
 const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
 
+/**
+ * Vetierte Entscheidungen, auf die ihr fragendes Issue nicht wartet (`backstube.md §2.10.3`): Es
+ * ist erledigt oder angehalten, und ohne diesen Eintrag stünde die offene Entscheidung nirgends.
+ * Sie stehen am fragenden Issue, auch außerhalb des Umfangs eines Auftrags.
+ */
+export function vetoedAttention(all: Map<string, Issue>): LoopState['attention'] {
+  const out: LoopState['attention'] = [];
+  for (const [id, d] of all) {
+    const by = d.props?.['backstube.asked_by'];
+    if (typeof by !== 'string' || d.props?.['backstube.vetoed'] !== true) continue;
+    if (d.props.kind !== 'decision' || settled(d)) continue;
+    if (all.get(by)?.blocked_by?.includes(id) === true) continue;
+    out.push({
+      issue: by,
+      kind: 'decision',
+      reason: `Waiting for vetoed decision ${id}`,
+      decision: id,
+      decision_title: d.title,
+    });
+  }
+  return out;
+}
+
 /** `attention` eines Issues im Umfang; `reason` ist ein fester englischer Datentext, nicht lokalisiert. */
 export function attentionOf(
   issue: Issue,
