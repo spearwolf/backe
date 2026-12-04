@@ -399,6 +399,17 @@ test('a veto hands focus to the next veto, the last one to the empty notice', as
   expect(document.activeElement).toBe(within(box).getByText(m.nothingTriaged));
 });
 
+test('decided by the triage is finished work: no lilac of »working«, no amber of »your turn«', () => {
+  view({
+    issues: [triaged(20, { props: { 'backstube.route': 'answered' } })],
+    state: loopState(),
+  });
+  const row = within(region(m.triageDecided)).getByRole('listitem');
+  // Lila heißt »die Backstube arbeitet«, Bernstein »du bist dran« (ui.md §2.13).
+  expect(row.className).not.toMatch(/brand|attention/);
+  expect(row.className).toContain('border-l-muted-foreground');
+});
+
 test('decided by the triage has no veto without write access and says when it is empty', () => {
   view({
     canWrite: false,
