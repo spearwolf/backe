@@ -1,6 +1,6 @@
 # backe ui — lokale Web-Oberfläche für ein Backlog
 
-> **Status: in Umsetzung.** Gebaut ist alles aus §2, auch der Tab Loop (§2.18) gegen das Lesemodell der Backstube (BS §2.14). Merge-Queues und Triage zeigt der Tab, sobald die Backstube sie liefert (BS §6). Offen sind zwei Entscheidungen in §4.1 (Backlog-Config aus der UI, Fehlertexte in der UI-Sprache), der Wunsch an BK in §4.2 und der spätere Ausbau in §4.3.
+> **Status: in Umsetzung.** Gebaut ist alles aus §2, auch der Tab Loop (§2.18) gegen das Lesemodell der Backstube (BS §2.14). Offen sind zwei Entscheidungen in §4.1 (Backlog-Config aus der UI, Fehlertexte in der UI-Sprache), der Wunsch an BK in §4.2 und der spätere Ausbau in §4.3.
 > Bezug: Adapter über den Service-Layer von BK (`backe.md`), vor allem BK §2.14 (Kontext), §2.16 (Schreibpfad und Sync), §2.18 (Ausgabe), §2.19 (MCP als Vorbild des Adapters), §2.22–§2.24 (Abhängigkeiten, Sub-Issues, Properties); für den Tab Loop das Lesemodell der Backstube (`backstube.md` §2.14).
 > Skizzen: [`layout-tabs.png`](../assets/layout-tabs.png), [`backlog.png`](../assets/backlog.png), [`board.png`](../assets/board.png), [`issue-details.png`](../assets/issue-details.png), [`settings.png`](../assets/settings.png).
 

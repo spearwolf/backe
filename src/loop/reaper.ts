@@ -2,7 +2,7 @@
  * Der Reaper (`backstube.md §2.9.4`), beim Start und alle zehn Ticks: beendet Prozessgruppen, zu
  * denen kein laufender Run dieser Instanz gehört, räumt die Arbeitsverzeichnisse erledigter Issues
  * ab (Worktrees nach der Regel aus §2.5.3, Scratch) und kürzt Journal und Logs. `bs-ask-*`-Sessions
- * kommen mit Modul 5 dazu.
+ * kommen mit den Rückfrage-Sessions über Remote Control dazu (§4.2).
  */
 import { readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';

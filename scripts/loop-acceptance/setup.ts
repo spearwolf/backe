@@ -1,5 +1,5 @@
 /**
- * Sandbox für die Abnahme der Backstube (`docs/proposals/backstube.md` §6): ein Backlog mit Sprint
+ * Sandbox für die Abnahme der Backstube (`docs/proposals/backstube.md` §5): ein Backlog mit Sprint
  * `abnahme` und ein Code-Repo `bakery` mit Projekt-Harness, je mit Bare-Remote. Alles liegt unter
  * dem genannten Verzeichnis, mit eigenem `BACKE_HOME` und einem Wegwerf-Key; `~/.backe` und
  * `~/.ssh` bleiben unberührt. Den Lauf startet der Mensch selbst: `setup.ts` druckt die Befehle.

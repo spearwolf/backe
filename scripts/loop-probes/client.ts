@@ -1,5 +1,5 @@
 /**
- * Minimaler ACP-Client für die Vorab-Prüfung nach `backstube.md §6`: NDJSON-JSON-RPC über stdio,
+ * Minimaler ACP-Client für die Vorab-Prüfungen nach `backstube.md §5`: NDJSON-JSON-RPC über stdio,
  * jede Permission-Anfrage wird protokolliert und mit `allow_once` beantwortet, jede andere Anfrage
  * des Agents mit -32601. Bewusst ohne Import aus `src/`, damit die Prüfung vor der Runtime läuft.
  */

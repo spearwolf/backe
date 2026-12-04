@@ -23,7 +23,7 @@ const backe = (env: Record<string, string>, args: string[]) =>
     encoding: 'utf8',
   });
 
-test('the sandbox holds the sprint of backstube.md §6 and touches nothing outside its directory', async () => {
+test('the sandbox holds the sprint of backstube.md §5 and touches nothing outside its directory', async () => {
   const sandbox = await setupSandbox(join(dir, 'sb'));
 
   for (const value of Object.values(sandbox.env)) {

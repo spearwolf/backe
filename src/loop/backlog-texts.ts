@@ -247,7 +247,7 @@ export function mergePushRejectedText(target: string, attempts: number): string 
  * Rechte; `backstube.md §2.6.3`, Schritt 4): Eine Wiederholung behebt das nicht.
  */
 export function mergePushDeniedText(target: string, line: string): string {
-  return `Publishing to ${target} was refused by the remote (${line}); nothing was merged, and retrying does not help. If branch protection forbids pushes to ${target}, merging through a pull request (merge.via: github-pr) is a later extension (backstube.md §6). Fix the cause, then resume the issue.`;
+  return `Publishing to ${target} was refused by the remote (${line}); nothing was merged, and retrying does not help. If branch protection forbids pushes to ${target}, merging through a pull request (merge.via: github-pr) is a later extension (backstube.md §4.2). Fix the cause, then resume the issue.`;
 }
 
 /**

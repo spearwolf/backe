@@ -3,9 +3,9 @@
  * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
  * auf der Platte: Der Prozess hat kein Terminal, und die Einrichtung läuft nur mit einem.
  * Deshalb läuft `start` mit Einrichtung im Testprozess, mit Fake-`SetupAsk` und Fake-Runtime;
- * `stop` und `doctor` daneben als echte Prozesse. Der Abschnitt zur Runtime `acp` (Abnahme von
- * Modul 3, backstube.md §6) lässt die Engine im Testprozess laufen, mit dem Fake-ACP-Agent als
- * echtem Prozess und `backe mcp` aus `dist/cli.js`; der Abschnitt Merge (Modul 4) treibt so einen
+ * `stop` und `doctor` daneben als echte Prozesse. Der Abschnitt zur Runtime `acp`
+ * (backstube.md §2.11.2) lässt die Engine im Testprozess laufen, mit dem Fake-ACP-Agent als
+ * echtem Prozess und `backe mcp` aus `dist/cli.js`; der Abschnitt Merge (§2.6) treibt so einen
  * Sprint mit `backe loop start` bis in den Ziel-Branch eines Bare-Remotes.
  */
 import { execFileSync } from 'node:child_process';
@@ -739,7 +739,7 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
   );
 });
 
-// --- Worker mit der Runtime `acp` (backstube.md §6, Modul 3) ----------------------------------
+// --- Worker mit der Runtime `acp` (backstube.md §2.11.2) -------------------------------------
 
 const COMMITTER = {
   GIT_AUTHOR_NAME: 'T',
@@ -1149,7 +1149,7 @@ test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the
   expect(pids.filter(groupAlive)).toEqual([]);
 });
 
-// --- Merge bis in den Ziel-Branch (backstube.md §6, Modul 4) ----------------------------------
+// --- Merge bis in den Ziel-Branch (backstube.md §2.6) -----------------------------------------
 
 /**
  * Ein Issue `title` mit Repo `app` im Sprint `s1`, im Rang hinter allen bisherigen: `backe next`

@@ -10,9 +10,7 @@ sonst.
 
 ### Backstube (BS)
 
-Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
-
-Stand: Module 1–7 (Engine, Aufträge und Einrichtung, Worker, Merge, Rückfragen, Superpowers, Ende eines Auftrags) sind gebaut, dazu der Tab Loop in `backe ui`; als Nächstes kommt die Abnahme nach BS §6.
+Offene Entscheidungen in BS §4.1.
 
 Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe loop guard` (BS §3.32, §2.11.2); gebaut ist der Modus `default` mit Allowlist.
 
@@ -47,9 +45,9 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 | Gemeinsamer Lock für schwere Tests (`backe loop lock`)      | Worker-Tests und Merge-Verify verdrängen sich, obwohl die Zahl der Slots schon gesenkt ist              | BS §4.2       |
 | `merge.strategy: rebase`                                    | ein Repo braucht die einzelnen Commits eines Issues im Ziel-Branch ohne Merge-Commit                    | BS §4.2       |
 | Regelvorschläge der Triage                                  | unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich             | BS §4.2       |
-| `backe loop stats`                                          | die Triage läuft im Betrieb, und der Mensch will ihre Entlastung messen                                 | BS §6         |
-| Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §6         |
-| `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                                           | BS §6         |
+| `backe loop stats`                                          | die Triage läuft im Betrieb, und der Mensch will ihre Entlastung messen                                 | BS §4.2       |
+| Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §4.2       |
+| `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                                           | BS §4.2       |
 
 ## Später — ohne Bedingung
 

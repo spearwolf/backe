@@ -1,5 +1,5 @@
 /**
- * Vorab-Prüfung (d) nach `backstube.md §6`: Sieht eine ACP-Session von Claude Code im Modus `auto`
+ * Vorab-Prüfung (d) nach `backstube.md §5`, Ergebnis in §3.32: Sieht eine ACP-Session von Claude Code im Modus `auto`
  * die User-Skills und User-MCP-Server des Hosts, und greift ein PreToolUse-Hook, der über
  * `_meta.claudeCode.options.settings` kommt, auch ohne Permission-Anfragen? Der Hook blockt jedes
  * Bash-Kommando mit `git push` (Exit 2) und protokolliert jeden Aufruf. Aufruf:

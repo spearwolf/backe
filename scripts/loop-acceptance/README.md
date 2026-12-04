@@ -1,6 +1,6 @@
 # Abnahme der Backstube
 
-Sandbox für die Abnahme nach `docs/proposals/backstube.md` §6. Der Lauf startet echte
+Sandbox für die Abnahme nach `docs/proposals/backstube.md` §5. Der Lauf startet echte
 Claude-Code-Sessions über den ACP-Adapter und kostet viele Turns; er läuft manuell, nie in der CI.
 
 ```sh
@@ -21,7 +21,7 @@ Das Skript legt unter dem Verzeichnis an, was der Lauf braucht, und druckt die B
 
 Die Issues des Sprints, in Rang-Reihenfolge:
 
-| Rolle                  | Prüft in §6                                                                                               |
+| Rolle                  | Prüft                                                                                                     |
 | ---------------------- | --------------------------------------------------------------------------------------------------------- |
 | `proposal`             | `superpowers`, Vorab-Klärung aus `orders.md`, Rückfrage zur Stornierungsfrist, Plansatz mit vier Plänen   |
 | `first`                | `direct`; sein Test macht `repeat` im Ziel-Branch rot                                                     |
