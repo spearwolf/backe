@@ -17,6 +17,7 @@ import {
   setupAsk,
   startOutcomeJson,
   startUi,
+  triagedColumns,
   withAbort,
 } from './loop.ts';
 
@@ -400,14 +401,33 @@ describe('attention lines of loop status', () => {
     setLocale('de');
     expect(
       [
-        { issue: 'ab-1', kind: 'escalated', reason: 'Waiting for…', decision: 'ab-9' },
+        {
+          issue: 'ab-1',
+          kind: 'escalated',
+          reason: 'Waiting for…',
+          decision: 'ab-9',
+          decision_title: 'Weiter mit ab-1?',
+        },
         { issue: 'ab-2', kind: 'allowlist', reason: 'Rejected…', commands: ['npm test', 'fetch'] },
         { issue: 'ab-3', kind: 'on_hold', reason: 'On hold' },
       ].map((a) => attentionColumns(a as never)),
     ).toEqual([
-      ['ab-1', 'eskaliert', 'ab-9'],
+      ['ab-1', 'eskaliert', 'ab-9', 'Weiter mit ab-1?', 'backe issue decide ab-9'],
       ['ab-2', 'Allowlist', 'npm test, fetch'],
       ['ab-3', 'zurückgestellt', ''],
+    ]);
+  });
+
+  test('triaged questions name the answer or invalid, the asking issue and the veto command', () => {
+    setLocale('de');
+    expect(
+      [
+        { id: 'ab-5', title: 'Runden?', route: 'answered', chosen: 'B', asked_by: 'ab-1' },
+        { id: 'ab-6', title: 'Doppelt?', route: 'invalid' },
+      ].map((t) => triagedColumns(t as never)),
+    ).toEqual([
+      ['ab-5', 'Runden?', 'B', 'für ab-1', 'Veto: backe issue reopen ab-5'],
+      ['ab-6', 'Doppelt?', 'ungültig', '', 'Veto: backe issue reopen ab-6'],
     ]);
   });
 });

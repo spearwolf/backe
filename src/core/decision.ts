@@ -4,6 +4,7 @@
  * dieselben Optionen.
  */
 import { z } from 'zod';
+import type { Issue } from './schemas.ts';
 
 /** Schlüssel einer Option: der Wert, den die Antwort nach `decision.chosen` schreibt. */
 export const DECISION_KEY_RE = /^[A-Za-z0-9_-]{1,24}$/;
@@ -106,4 +107,52 @@ export function decisionView(
   const parsed = fromBody(body);
   if (parsed.options.length === 0) return { options: [], source: 'none' };
   return { ...parsed, source: 'body' };
+}
+
+/** Eine Frage, die die Triage selbst erledigt hat (`backstube.md §2.10.3`). */
+export type TriagedQuestion = {
+  id: string;
+  title: string;
+  route: 'answered' | 'invalid';
+  /** Die Option der Antwort aus `decision.chosen`; fehlt bei `invalid`. */
+  chosen?: string;
+  /** Das fragende Arbeits-Issue aus `backstube.asked_by`. */
+  asked_by?: string;
+  created: string;
+};
+
+const TRIAGE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const TRIAGE_LIST_MAX = 10;
+
+/**
+ * »Von der Triage entschieden« (`ui.md §2.18`): Fragen der letzten sieben Tage nach Anlagedatum,
+ * die die Triage mit `answered` oder `invalid` erledigt hat und an denen kein Veto steht; neueste
+ * oben, höchstens zehn. Das Anlagedatum misst die Zeit wie die Kennzahlen (`backstube.md
+ * §2.10.3`), denn die Triage entscheidet eine Frage im Tick nach ihrem Eingang.
+ */
+export function triagedQuestions(issues: Iterable<Issue>, now: number): TriagedQuestion[] {
+  const out: TriagedQuestion[] = [];
+  for (const i of issues) {
+    const p = i.props ?? {};
+    const route = p['backstube.route'];
+    if (p.kind !== 'question' || p['backstube.vetoed'] === true) continue;
+    if (
+      !(route === 'answered' && i.state === 'done') &&
+      !(route === 'invalid' && i.state === 'rejected')
+    ) {
+      continue;
+    }
+    if (now - Date.parse(i.created) > TRIAGE_WINDOW_MS) continue;
+    const chosen = p['decision.chosen'];
+    const asked = p['backstube.asked_by'];
+    out.push({
+      id: i.id,
+      title: i.title,
+      route,
+      ...(route === 'answered' && typeof chosen === 'string' ? { chosen } : {}),
+      ...(typeof asked === 'string' ? { asked_by: asked } : {}),
+      created: i.created,
+    });
+  }
+  return out.sort((a, b) => b.created.localeCompare(a.created)).slice(0, TRIAGE_LIST_MAX);
 }

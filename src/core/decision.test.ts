@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { decisionView } from './decision.ts';
+import { decisionView, triagedQuestions } from './decision.ts';
+import type { Issue } from './schemas.ts';
 
 const options = [
   { key: 'A', title: 'Round down per receipt', consequence: '4.99 € give 4 points.' },
@@ -88,5 +89,63 @@ describe('decisionView: options from the body', () => {
   test('a key counts once, and a body without options has none', () => {
     expect(decisionView({}, '1. **A**\n1. **B**').options.map((o) => o.title)).toEqual(['A']);
     expect(decisionView({}, 'Just text.')).toEqual({ options: [], source: 'none' });
+  });
+});
+
+describe('triagedQuestions (ui.md §2.18, backstube.md §2.10.3)', () => {
+  const NOW = Date.parse('2026-12-04T12:00:00Z');
+  const question = (id: string, over: Partial<Issue> = {}): Issue =>
+    ({
+      id,
+      title: `Q ${id}`,
+      state: 'done',
+      created: '2026-12-04T10:00:00Z',
+      props: {
+        kind: 'question',
+        'backstube.route': 'answered',
+        'backstube.asked_by': 'bk-w',
+        'decision.chosen': 'B',
+      },
+      ...over,
+    }) as Issue;
+
+  test('answered and invalid questions of the last seven days without veto, newest first', () => {
+    const invalid = question('b', {
+      state: 'rejected',
+      created: '2026-12-04T11:00:00Z',
+      props: { kind: 'question', 'backstube.route': 'invalid' },
+    });
+    const list = triagedQuestions(
+      [
+        question('a'),
+        invalid,
+        question('old', { created: '2026-11-27T11:59:59Z' }),
+        question('vetoed', {
+          props: { kind: 'question', 'backstube.route': 'answered', 'backstube.vetoed': true },
+        }),
+        question('open', { state: 'todo' }),
+        question('escalated', {
+          state: 'todo',
+          props: { kind: 'decision', 'backstube.route': 'escalated' },
+        }),
+      ],
+      NOW,
+    );
+    expect(list).toEqual([
+      { id: 'b', title: 'Q b', route: 'invalid', created: '2026-12-04T11:00:00Z' },
+      {
+        id: 'a',
+        title: 'Q a',
+        route: 'answered',
+        chosen: 'B',
+        asked_by: 'bk-w',
+        created: '2026-12-04T10:00:00Z',
+      },
+    ]);
+  });
+
+  test('at most ten', () => {
+    const many = Array.from({ length: 12 }, (_, n) => question(`n${n}`));
+    expect(triagedQuestions(many, NOW)).toHaveLength(10);
   });
 });

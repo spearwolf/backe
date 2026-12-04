@@ -47,6 +47,7 @@ export class LoopStore {
   readonly issueWorkflows = createSignal<LoopState['issue_workflows']>({}, { attach: this });
   readonly limits = createSignal<LoopState['limits'] | undefined>(undefined, { attach: this });
   readonly attention = createSignal<LoopState['attention']>([], { attach: this });
+  readonly triaged = createSignal<LoopState['triaged']>([], { attach: this });
   readonly slots = new EntityTable<Slot>((s) => s.handle, this);
   readonly queues = new EntityTable<Queue>(queueKey, this);
   readonly runs = new EntityTable<Run>((r) => r.id, this);
@@ -70,6 +71,7 @@ export class LoopStore {
         workflows: this.workflows.get(),
         issue_workflows: this.issueWorkflows.get(),
         attention: this.attention.get(),
+        triaged: this.triaged.get(),
         slots: this.slots.list(),
         queues: this.queues.list(),
         runs: this.runs.list(),
@@ -244,6 +246,7 @@ export class LoopStore {
       this.#setIfChanged(this.issueWorkflows, 'issue_workflows', state.issue_workflows);
       this.#setIfChanged(this.limits, 'limits', state.limits);
       this.#setIfChanged(this.attention, 'attention', state.attention);
+      this.#setIfChanged(this.triaged, 'triaged', state.triaged);
       this.#sync(this.slots, 'slot', state.slots, (s) => s.handle, mark);
       this.#sync(this.queues, 'queue', state.queues, queueKey, mark);
       this.#sync(this.runs, 'run', state.runs, (r) => r.id, mark);

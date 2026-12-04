@@ -30,6 +30,7 @@ export function attentionOf(
         kind: 'decision',
         reason: `Waiting for split approval ${blockerId}`,
         decision: blockerId,
+        decision_title: blocker.title,
       });
       continue;
     }
@@ -43,12 +44,14 @@ export function attentionOf(
             kind: 'escalated',
             reason: `Waiting for decision ${blockerId} from the Backstube`,
             decision: blockerId,
+            decision_title: blocker.title,
           }
         : {
             issue: id,
             kind: 'decision',
             reason: `Waiting for decision ${blockerId}`,
             decision: blockerId,
+            decision_title: blocker.title,
           },
     );
   }

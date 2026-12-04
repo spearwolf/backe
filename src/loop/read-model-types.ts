@@ -85,7 +85,21 @@ export type LoopState = {
     kind: AttentionKind;
     reason: string;
     decision?: string;
+    /** Titel der Entscheidung aus `decision`, damit CLI und UI die Frage ohne Nachschlagen nennen. */
+    decision_title?: string;
     commands?: string[];
+  }[];
+  /**
+   * »Von der Triage entschieden« (`ui.md §2.18`), aus `triagedQuestions` in `src/core/decision.ts`:
+   * `chosen` ist die Option der Antwort, `asked_by` das fragende Arbeits-Issue.
+   */
+  triaged: {
+    id: string;
+    title: string;
+    route: 'answered' | 'invalid';
+    chosen?: string;
+    asked_by?: string;
+    created: string;
   }[];
 };
 

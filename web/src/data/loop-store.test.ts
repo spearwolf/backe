@@ -8,6 +8,7 @@ function state(over: Partial<LoopState> = {}): LoopState {
     instance: { running: true, host: 'h', pid: 1, last_tick: null },
     paused: { all: false, repos: [] },
     orders: [],
+    triaged: [],
     workflows: { default: ['plan', 'build'] },
     issue_workflows: {},
     limits: { review_rounds: 3, integrate_rounds: 2 },

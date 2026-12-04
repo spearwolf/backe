@@ -21,6 +21,7 @@ export const WEB_ENTRIES: readonly string[] = [
   'src/core/state.ts',
   'src/core/ids.ts',
   'src/core/sync-line.ts',
+  'src/core/decision.ts',
   'src/i18n/catalog.ts',
   'src/ui/api.ts',
   'src/tools/limits.ts',

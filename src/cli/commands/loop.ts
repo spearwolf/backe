@@ -348,7 +348,27 @@ const section = (title: string, rows: string[]): string[] => [
  * oder die abgelehnten Anfragen. Den englischen Datentext `reason` zeigt nur `--format json`.
  */
 export function attentionColumns(a: LoopState['attention'][number]): string[] {
-  return [a.issue, m.attentionKind(a.kind), a.decision ?? a.commands?.join(', ') ?? ''];
+  if (a.decision !== undefined) {
+    return [
+      a.issue,
+      m.attentionKind(a.kind),
+      a.decision,
+      a.decision_title ?? '',
+      `backe issue decide ${a.decision}`,
+    ];
+  }
+  return [a.issue, m.attentionKind(a.kind), a.commands?.join(', ') ?? ''];
+}
+
+/** Eine Zeile »Von der Triage entschieden«: Frage, Antwort oder »ungültig«, Arbeits-Issue, Veto. */
+export function triagedColumns(t: LoopState['triaged'][number]): string[] {
+  return [
+    t.id,
+    t.title,
+    t.route === 'invalid' ? m.triageInvalid : (t.chosen ?? ''),
+    t.asked_by === undefined ? '' : m.triageFor(t.asked_by),
+    `Veto: backe issue reopen ${t.id}`,
+  ];
 }
 
 function statusText(s: LoopState): string {
@@ -397,6 +417,7 @@ function statusText(s: LoopState): string {
       ),
     ),
     ...section(m.attention, columns(s.attention.map(attentionColumns))),
+    ...section(m.triaged, columns(s.triaged.map(triagedColumns))),
   ]);
 }
 

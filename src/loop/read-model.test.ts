@@ -172,6 +172,7 @@ describe('readLoopState', () => {
         kind: 'decision',
         reason: `Waiting for split approval ${decision}`,
         decision,
+        decision_title: splitApprovalTitle(id),
       },
     ]);
   });
@@ -200,7 +201,28 @@ describe('readLoopState', () => {
     await syncAll();
 
     expect((await read())?.attention).toEqual([
-      expect.objectContaining({ issue: id, kind: 'decision', decision }),
+      expect.objectContaining({
+        issue: id,
+        kind: 'decision',
+        decision,
+        decision_title: 'decision',
+      }),
+    ]);
+  });
+
+  test('triaged lists the questions the triage answered or ruled invalid', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const asked = await f.issue({
+      title: 'Round how?',
+      state: 'todo',
+      props: ['kind=question', 'backstube.route=answered', `backstube.asked_by=${id}`],
+    });
+    await moveIssue(owner, asked, { to: 'done' });
+    await f.issue({ title: 'still open', state: 'todo', props: ['kind=question'] });
+    await syncAll();
+
+    expect((await read())?.triaged).toEqual([
+      expect.objectContaining({ id: asked, title: 'Round how?', route: 'answered', asked_by: id }),
     ]);
   });
 

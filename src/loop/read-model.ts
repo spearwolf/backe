@@ -10,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { LockOptions } from '../context/lock.ts';
 import type { Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { triagedQuestions } from '../core/decision.ts';
 import type { Issue } from '../core/schemas.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
@@ -288,6 +289,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
         const issue = all.get(id) as Issue;
         return settled(issue) ? [] : attentionOf(issue, all, allowlist(issue));
       }),
+      triaged: triagedQuestions(all.values(), Date.now()),
     };
   } finally {
     // Schließen beendet die Lese-Transaktion.

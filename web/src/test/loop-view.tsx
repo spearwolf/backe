@@ -58,6 +58,7 @@ export function loopState(over: Partial<LoopState> = {}): LoopState {
     instance: { running: true, host: 'h', pid: 1, last_tick: '2026-11-28T10:00:00Z' },
     paused: { all: false, repos: [] },
     orders: [],
+    triaged: [],
     workflows: { default: ['spec', 'build'] },
     issue_workflows: {},
     limits: { review_rounds: 3, integrate_rounds: 2 },
