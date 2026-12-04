@@ -554,7 +554,7 @@ describe('runMergeJob', () => {
     expect((await f.read(f.id)).state).toBe('done');
   });
 
-  test('rebase without a remote, the change already on main: held, the tip of main unchanged', async () => {
+  test('rebase without a remote, the change already on main: done after the review, the tip of main unchanged', async () => {
     const f = await mergeFixture({ remote: false, config: { merge: { strategy: 'rebase' } } });
     // Erst ein anderer Commit: Der Cherry-Pick bekommt so einen eigenen Commit statt der Spitze des Branches.
     await f.humanCommit('earlier.txt');
@@ -562,29 +562,29 @@ describe('runMergeJob', () => {
     await f.git(f.clone, 'checkout', '-q', '--detach');
     const before = await tipOf(f);
 
-    expect(await run(f)).toEqual({ status: 'held' });
+    expect(await run(f)).toEqual({ status: 'merged' });
 
     expect(await tipOf(f)).toBe(before);
     expect(
       await f.git(f.clone, 'log', '-1', '--format=%(trailers:key=Backe-Issue,valueonly)', before),
     ).toBe('');
-    expect((await f.read(f.id)).state).toBe('on_hold');
+    expect((await f.read(f.id)).state).toBe('done');
     const comments = await listIssueComments(await f.as('backstube'), f.id);
     expect(comments.at(-1)?.body).toContain('has no changes against the target');
   });
 
-  test('merge strategy, the change already on main: held, no second commit', async () => {
+  test('merge strategy, the change already on main: done after the review, no second commit', async () => {
     const f = await mergeFixture({ config: { merge: { strategy: 'merge' } } });
     await f.humanCommit('earlier.txt');
     await f.git(f.clone, 'cherry-pick', `backstube/${f.id}`);
     await f.git(f.clone, 'push', '-q', 'origin', 'main');
     const before = await tipOf(f);
 
-    expect(await run(f)).toEqual({ status: 'held' });
+    expect(await run(f)).toEqual({ status: 'merged' });
 
     expect(await tipOf(f)).toBe(before);
-    expect((await f.read(f.id)).state).toBe('on_hold');
-    expect(f.job()).toMatchObject({ status: 'pending', step: null });
+    expect((await f.read(f.id)).state).toBe('done');
+    expect(f.job()).toMatchObject({ status: 'merged', new_sha: null });
   });
 
   test('a job without base_sha whose commit is already on the target (database lost): finish, exactly one commit', async () => {
@@ -631,8 +631,45 @@ describe('runMergeJob', () => {
     expect((await f.read(f.id)).state).toBe('on_hold');
   });
 
-  test('a branch without changes against the target: on_hold, no commit', async () => {
+  /** Ein leerer Branch in einem Workflow ohne Review: Der Job hält das Issue an. */
+  const unreviewed = {
+    files: {},
+    config: {
+      workflows: {
+        quick: {
+          repo: 'required',
+          cwd: 'worktree',
+          phases: [{ name: 'build' }, { name: 'merge', role: 'backstube' }],
+        },
+      },
+    },
+    props: ['backstube.workflow=quick'],
+  };
+
+  test('a branch without changes after an approving review: done without a commit or link', async () => {
     const f = await mergeFixture({ files: {}, config: { merge: { strategy: 'rebase' } } });
+    const before = await tipOf(f);
+    const { repos } = await f.read(f.id);
+
+    expect(await run(f)).toEqual({ status: 'merged' });
+
+    expect(await tipOf(f)).toBe(before);
+    const issue = await f.read(f.id);
+    expect(issue.state).toBe('done');
+    expect(issue.repos).toEqual(repos);
+    expect(issue.props?.['backstube.status']).toBeUndefined();
+    const comments = await listIssueComments(await f.as('backstube'), f.id);
+    expect(comments.at(-1)?.body.trim()).toBe(
+      `Nothing to merge: the branch backstube/${f.id} has no changes against the target main, and the review approved it. The issue is done without a commit.`,
+    );
+    expect(f.job()).toMatchObject({ status: 'merged', new_sha: null });
+  });
+
+  test('a branch without changes in a workflow without review: on_hold, nobody confirmed it', async () => {
+    const f = await mergeFixture({
+      ...unreviewed,
+      config: { ...unreviewed.config, merge: { strategy: 'rebase' } },
+    });
     const before = await tipOf(f);
 
     expect(await run(f)).toEqual({ status: 'held' });
@@ -652,7 +689,7 @@ describe('runMergeJob', () => {
   }
 
   test('a held job whose issue the human resumes on another phase publishes nothing and ends', async () => {
-    const f = await mergeFixture({ files: {} });
+    const f = await mergeFixture(unreviewed);
     const before = await tipOf(f);
     expect(await run(f)).toEqual({ status: 'held' });
     expect(f.job()).toMatchObject({ status: 'pending', step: null });
@@ -679,7 +716,7 @@ describe('runMergeJob', () => {
   });
 
   test('a held job whose issue the human resumes on phase merge runs as usual', async () => {
-    const f = await mergeFixture({ files: {} });
+    const f = await mergeFixture(unreviewed);
     expect(await run(f)).toEqual({ status: 'held' });
 
     await slotCommit(f, f.worktree, 'fix.txt');

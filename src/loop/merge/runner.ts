@@ -37,6 +37,7 @@ import {
   holdText,
   mergeCheckedOutText,
   mergedComment,
+  mergedEmptyText,
   mergeEmptyBranchText,
   mergeErrorText,
   mergePushDeniedText,
@@ -88,7 +89,7 @@ import {
   splitGateKey,
   splitOps,
 } from '../split.ts';
-import { backstubeView, type HoldReason, mergeDue } from '../workflows.ts';
+import { backstubeView, type HoldReason, mergeDue, pickWorkflow } from '../workflows.ts';
 import { branchExists, resolveBase } from '../worktree.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
 import {
@@ -480,7 +481,8 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     if (revert) return stopRevert(r, revertEmptyReason());
     // Ein Doku-Job ohne Änderungen endet ohne Commit mit demselben Abschluss-Batch (§2.6.3, 5).
     if (r.job.kind === 'docs') return finishDocs(r, undefined, undefined);
-    return held(r.job, deps, mergeEmptyBranchText(r.job.branch, r.target));
+    // Ein Issue-Job ohne Änderungen endet ohne Commit, wenn ein Review den Stand freigab.
+    return finish(r, undefined, undefined);
   }
   if (!applied.ok) {
     if (revert) return stopRevert(r, revertConflictReason(applied.conflicts));
@@ -704,16 +706,24 @@ async function verifyFailed(r: Run, v: Extract<VerifyResult, { ok: false }>): Pr
  * `backstube/<id>`, damit ein späterer Build von einem frischen Branch ausgeht und die
  * Wiederaufnahme nicht den alten Commit findet, aber nur nach dem eigenen Reopen (`ownReopen`).
  */
-async function finish(r: Run, sha: string, verify: number | undefined): Promise<JobOutcome> {
+async function finish(
+  r: Run,
+  sha: string | undefined,
+  verify: number | undefined,
+): Promise<JobOutcome> {
   if (r.job.kind === 'docs') return finishDocs(r, sha, verify);
   const { deps } = r;
-  step(r, 'finish', { new_sha: sha });
+  step(r, 'finish', { new_sha: sha ?? null });
   const verified = verify === undefined ? {} : { verify };
   const revert = r.job.kind === 'revert';
   // Erst lesen, dann schreiben wie `finishDocs`; ein Revert-Job prüft im Batch selbst (`reopenOps`).
   const reading = revert ? undefined : await readFinishing(r);
   if (reading !== undefined && !reading.due(reading.issue)) {
     return left(r, sha, leftOf(reading.issue));
+  }
+  // Ohne Commit nur nach einem Review: Ohne es hat niemand bestätigt, dass nichts fehlt.
+  if (sha === undefined && reading?.reviewed !== true) {
+    return held(r.job, deps, mergeEmptyBranchText(r.job.branch, r.target));
   }
   let cleanup = true;
   await journal(
@@ -727,23 +737,26 @@ async function finish(r: Run, sha: string, verify: number | undefined): Promise<
             cleanup = issue.state === 'done';
             return [];
           }
-          const ops = mergedOps(
-            r,
-            issue,
-            sha,
-            mergedComment({ sha, target: r.target, ...verified }),
-          );
+          const comment =
+            sha === undefined
+              ? mergedEmptyText(r.job.branch, r.target)
+              : mergedComment({ sha, target: r.target, ...verified });
+          const ops = mergedOps(r, issue, sha, comment);
           // Ein angehaltenes Issue behält Worktree und Branch für den Wiedereinstieg.
           cleanup = !isPaused(issue);
           return ops;
         }
-        const ops = reopenOps(issue, revertedComment({ sha, target: r.target, ...verified }));
+        const ops = reopenOps(
+          issue,
+          revertedComment({ sha: sha as string, target: r.target, ...verified }),
+        );
         cleanup = ops.length > 0 || ownReopen(issue);
         return ops;
       });
+      if (sha === undefined) return { issue: 'without_commit' };
       return revert ? { reverted: sha } : { merged: sha };
     },
-    { new_sha: sha },
+    sha === undefined ? {} : { new_sha: sha },
   );
   return merged(r, sha, cleanup);
 }
@@ -831,7 +844,8 @@ async function left(r: JobRef, sha: string | undefined, where: string): Promise<
 }
 
 /** Das Issue aus dem frischen Stand und die Prüfung, ob der Abschluss seines Jobs aussteht. */
-type Finishing = { issue: Issue; due: (issue: Issue) => boolean };
+/** `reviewed`: Der Workflow des Issues hat direkt vor seiner Merge-Phase ein Review. */
+type Finishing = { issue: Issue; due: (issue: Issue) => boolean; reviewed: boolean };
 
 /**
  * Liest das Issue für den Abschluss eines Issue- oder Doku-Jobs. `due` prüft `finishDue` gegen
@@ -842,7 +856,14 @@ async function readFinishing(r: JobRef): Promise<Finishing> {
   const ctx = await r.deps.as('backstube');
   const { snapshot } = await openSnapshot(ctx);
   const order = orderOfIssue(ctx, r.deps.db, snapshot, r.id);
-  return { issue: issueIn(snapshot, r.id), due: (issue) => finishDue(r, issue, order) };
+  const issue = issueIn(snapshot, r.id);
+  const wf = r.deps.workflows.get(pickWorkflow(backstubeView(issue), order, r.deps.cfg).workflow);
+  const merge = wf?.phases.findIndex((p) => p.role === 'backstube') ?? -1;
+  return {
+    issue,
+    due: (current) => finishDue(r, current, order),
+    reviewed: merge > 0 && wf?.phases[merge - 1]?.role === 'reviewer',
+  };
 }
 
 /** Wo ein Issue steht, das die Merge-Phase verlassen hat: seine Phase, ohne sie sein State. */
@@ -983,9 +1004,11 @@ function ownReopen(issue: Issue): boolean {
 }
 
 /** Der Abschluss-Batch eines Issue-Jobs, dessen Abschluss aussteht (`finishDue`). */
-function mergedOps(r: Run, issue: Issue, sha: string, comment: string): Operation[] {
+function mergedOps(r: Run, issue: Issue, sha: string | undefined, comment: string): Operation[] {
   const record: Operation[] = [
-    { op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha },
+    ...(sha === undefined
+      ? []
+      : [{ op: 'issue.link', id: r.id, repo: r.job.repo, ref: sha } as const]),
     { op: 'comment.add', id: r.id, body: comment },
   ];
   // Der Mensch hat das Issue nach dem Veröffentlichen angehalten oder blockiert: Sein Stand gewinnt

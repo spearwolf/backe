@@ -130,7 +130,12 @@ export function mergeWithoutRepoText(): string {
   return "Phase 'merge' needs a repository; set repos or backstube.repo";
 }
 
-/** Grund für `on_hold`: Der Issue-Branch bringt nichts mit, was der Ziel-Branch nicht hat. */
+/** Abschluss ohne Commit: Der Branch bringt nichts mit, und ein Review hat das freigegeben. */
+export function mergedEmptyText(branch: string, target: string): string {
+  return `Nothing to merge: the branch ${branch} has no changes against the target ${target}, and the review approved it. The issue is done without a commit.`;
+}
+
+/** Grund für `on_hold`: Der Issue-Branch bringt nichts mit, und kein Review hat das bestätigt. */
 export function mergeEmptyBranchText(branch: string, target: string): string {
   return `The branch ${branch} has no changes against the target ${target}; nothing was merged.`;
 }
