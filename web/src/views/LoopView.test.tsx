@@ -1,5 +1,5 @@
 import { setLocale } from '@backe/i18n/locale.ts';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HIGHLIGHT_MS } from '../app/backlog-list.ts';
 import { m as w } from '../components/write/write.messages.ts';
@@ -296,6 +296,72 @@ test('needs-you lists each decision to answer with its title and the issue waiti
   expect(box.textContent).not.toContain('Waiting for');
 });
 
+const triaged = (n: number, over: Partial<ReturnType<typeof testIssue>>) =>
+  testIssue(n, {
+    state: 'done',
+    created: '2026-11-27T10:00:00Z',
+    ...over,
+    props: { kind: 'question', 'backstube.asked_by': tid(7), ...over.props },
+  });
+
+test('decided by the triage shows the choice or »invalid«, for whom, and a veto that reopens', async () => {
+  const user = userEvent.setup();
+  view({
+    issues: [
+      testIssue(7, { title: 'Bake' }),
+      triaged(20, {
+        title: 'Rye or wheat?',
+        props: {
+          'backstube.route': 'answered',
+          'decision.chosen': 'rye',
+          'decision.options': [
+            { key: 'rye', title: 'Rye', consequence: 'Darker.' },
+            { key: 'wheat', title: 'Wheat', consequence: 'Lighter.' },
+          ],
+        },
+      }),
+      triaged(21, {
+        title: 'Out of scope?',
+        state: 'rejected',
+        created: '2026-11-26T10:00:00Z',
+        props: { 'backstube.route': 'invalid' },
+      }),
+      triaged(22, {
+        title: 'Vetoed',
+        props: { 'backstube.route': 'answered', 'backstube.vetoed': true },
+      }),
+    ],
+    state: loopState(),
+  });
+  const box = region(m.triageDecided);
+  const rows = within(box).getAllByRole('listitem');
+  expect(rows).toHaveLength(2);
+  const [first, second] = rows as [HTMLElement, HTMLElement];
+  expect(within(first).getByRole('link', { name: tid(20) })).toBeTruthy();
+  expect(within(first).getByText('Rye or wheat?')).toBeTruthy();
+  expect(within(first).getByText(m.triageChose('rye · Rye'))).toBeTruthy();
+  expect(within(first).getByText(m.attentionFor)).toBeTruthy();
+  expect(within(first).getByRole('link', { name: tid(7) })).toBeTruthy();
+  expect(within(second).getByText(m.triageInvalid)).toBeTruthy();
+  await user.click(within(first).getByRole('button', { name: m.vetoOf(tid(20)) }));
+  expect(call).toHaveBeenCalledExactlyOnceWith('issue_reopen', { id: tid(20) });
+  // Ein Klick auf die Frage öffnet die Schnellansicht.
+  await user.click(within(first).getByRole('link', { name: tid(20) }));
+  expect(within(screen.getByRole('dialog')).getByText('Rye or wheat?')).toBeTruthy();
+});
+
+test('decided by the triage has no veto without write access and says when it is empty', () => {
+  view({
+    canWrite: false,
+    issues: [triaged(20, { props: { 'backstube.route': 'answered' } })],
+    state: loopState(),
+  });
+  expect(within(region(m.triageDecided)).queryByRole('button')).toBeNull();
+  cleanup();
+  view({ state: loopState() });
+  expect(within(region(m.triageDecided)).getByText(m.nothingTriaged)).toBeTruthy();
+});
+
 const journal = () =>
   within(region(m.journal))
     .queryAllByRole('row')
@@ -461,6 +527,7 @@ test('the texts come in German', () => {
   expect(screen.getByRole('button', { name: 'Weiter' })).toBeTruthy();
   expect(screen.getByText('frei')).toBeTruthy();
   expect(screen.getByRole('region', { name: 'Braucht dich' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Von der Triage entschieden' })).toBeTruthy();
 });
 
 test('the texts come in English', () => {
@@ -470,4 +537,5 @@ test('the texts come in English', () => {
   expect(screen.getByText('last tick 12 s ago')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
   expect(screen.getByRole('region', { name: 'Needs you' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Decided by the triage' })).toBeTruthy();
 });

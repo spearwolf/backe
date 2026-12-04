@@ -33,7 +33,7 @@ test('a graph chunk that fails to load shows one line; list, journal and status 
         name: T2,
       }),
     );
-    expect(screen.getByRole('region', { name: m.detailsOf(T2) })).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).getByText('Knead the dough')).toBeTruthy();
   } finally {
     logged.mockRestore();
   }

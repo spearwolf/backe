@@ -22,6 +22,17 @@ export const isOpenDecision = (issue: IssueJson | undefined): issue is IssueJson
 /** Eine Option, wie die Karte sie zeigt; `label` steht im Kommentar und im Namen des Knopfs. */
 type Choice = { key: string; heading: string; detail: string; label: string };
 
+type Option = { key: string; title: string; consequence: string };
+
+/** Überschrift einer Option: Zeilen `- <wert>: <Text>` haben keinen eigenen Titel, dann der Text. */
+const headingOf = (o: Option) => (o.title === o.key ? o.consequence : o.title);
+
+/** Schlüssel und Überschrift einer Option, wie Knopf, Antwortkommentar und Tab Loop sie nennen. */
+export function optionLabel(o: Option): string {
+  const heading = headingOf(o);
+  return heading === '' ? o.key : `${o.key} · ${heading.replace(/\.$/, '')}`;
+}
+
 /**
  * Optionen aus `decision.options`, ersatzweise aus dem Body (backe.md §2.25), der Vorschlag vorn.
  * Eine Eskalation der Backstube ohne Optionen bekommt `continue` (ui.md §2.9.6).
@@ -39,13 +50,14 @@ function choicesOf(issue: IssueJson, body: string): { choices: Choice[]; recomme
     ...options.filter((o) => o.key === rec),
     ...options.filter((o) => o.key !== rec),
   ];
-  const choices = ordered.map((o): Choice => {
-    // Zeilen `- <wert>: <Text>` haben keinen eigenen Titel; dann ist der Text die Überschrift.
-    const heading = o.title === o.key ? o.consequence : o.title;
-    const detail = o.title === o.key ? '' : o.consequence;
-    const label = heading === '' ? o.key : `${o.key} · ${heading.replace(/\.$/, '')}`;
-    return { key: o.key, heading, detail, label };
-  });
+  const choices = ordered.map(
+    (o): Choice => ({
+      key: o.key,
+      heading: headingOf(o),
+      detail: o.title === o.key ? '' : o.consequence,
+      label: optionLabel(o),
+    }),
+  );
   return rec === undefined ? { choices } : { choices, recommended: rec };
 }
 

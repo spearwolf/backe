@@ -57,22 +57,22 @@ test('the graph shares the dependency graph: edges, legend and controls', async 
   expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(1);
 });
 
-test('a click on a node filters the journal and opens the details', async () => {
+test('a click on a node filters the journal and opens the quick view', async () => {
   const user = userEvent.setup();
   await show({ journal: [entry(1, { issue: T1 }), entry(2, { issue: T2 })] });
   expect(journalIssues()).toEqual([T2, T1]);
   await user.click(nodeButton(T2));
-  expect(journalIssues()).toEqual([T2]);
-  expect(
-    (within(journal()).getByRole('combobox', { name: m.journalFilter }) as HTMLSelectElement).value,
-  ).toBe(T2);
-  expect(screen.getByRole('region', { name: m.detailsOf(T2) })).toBeTruthy();
+  expect(within(screen.getByRole('dialog')).getByText('Knead the dough')).toBeTruthy();
   expect(nodeEl(T2).getAttribute('aria-current')).toBe('true');
   expect(nodeEl(T1).getAttribute('aria-current')).toBeNull();
   expect(nodeButton(T2).hasAttribute('aria-pressed')).toBe(false);
 
-  await user.click(screen.getByRole('button', { name: m.closeDetails }));
-  expect(screen.queryByRole('region', { name: m.detailsOf(T2) })).toBeNull();
+  await user.click(screen.getByRole('button', { name: m.closeQuickView }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(journalIssues()).toEqual([T2]);
+  expect(
+    (within(journal()).getByRole('combobox', { name: m.journalFilter }) as HTMLSelectElement).value,
+  ).toBe(T2);
 });
 
 test('graph or list stays per backlog after the view is rebuilt', async () => {

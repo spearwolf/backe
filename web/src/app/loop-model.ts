@@ -37,14 +37,15 @@ export type StepperPhase = {
 /**
  * Was ein Knoten dem Menschen sagt (ui.md §2.18): `working` die Backstube arbeitet daran, `answer`
  * eine offene Entscheidung an ihn, `needs_you` ein Issue, das er selbst anfassen muss (`on_hold`,
- * hängt), `waiting` wartet auf seine Antwort in `waitsOn`, `failed` die Phase scheiterte, `settled`
- * erledigt, sonst `idle`.
+ * hängt), `waiting` wartet auf seine Antwort in `waitsOn`, `triage` wartet auf die Triage, die die
+ * Fragen in `waitsOn` prüft, `failed` die Phase scheiterte, `settled` erledigt, sonst `idle`.
  */
 export type LoopTone =
   | 'working'
   | 'answer'
   | 'needs_you'
   | 'waiting'
+  | 'triage'
   | 'failed'
   | 'settled'
   | 'idle';
@@ -52,7 +53,7 @@ export type LoopTone =
 export type LoopNode = {
   id: string;
   tone: LoopTone;
-  /** Bei `waiting`: die offenen Entscheidungen, auf die das Issue wartet. */
+  /** Bei `waiting` die offenen Entscheidungen, bei `triage` die offenen Fragen, auf die es wartet. */
   waitsOn?: string[];
   /** `undefined`: das Issue fehlt im Store (Knoten nur mit ID). */
   title?: string;
@@ -117,7 +118,22 @@ function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): stri
   return ids.filter((id) => keep.has(id));
 }
 
-function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
+/** Die Triage-Identität: der Slot mit Rolle `triage`, sonst der Default (backstube.md §2.10.3). */
+export function triageHandle(loop: LoopJson): string {
+  return loop.slots.find((x) => x.role === 'triage')?.handle ?? 'bs-triage';
+}
+
+/** Offene Fragen an die Triage in `blocked_by` (backstube.md §2.10.3). */
+function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | undefined): string[] {
+  const handle = triageHandle(loop);
+  return (issue?.blocked_by ?? []).filter((b) => {
+    const q = s.issues.get(b)?.data;
+    return q?.props?.kind === 'question' && q.assignee === handle && !isSettled(q.state);
+  });
+}
+
+/** Ein Knoten wie im Graphen, auch für die Schnellansicht (ui.md §2.18). */
+export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   const issue: Issue | undefined = s.issues.get(id)?.data;
   const view = issue === undefined ? undefined : backstubeView(issue);
   const node: LoopNode = {
@@ -171,6 +187,7 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
 
   const own = loop.attention.filter((a) => a.issue === id);
   const waitsOn = [...new Set(own.flatMap((a) => (a.decision === undefined ? [] : [a.decision])))];
+  const triage = triageQuestions(s, loop, issue);
   if (node.faded) node.tone = 'settled';
   else if (decision) node.tone = 'answer';
   else if (kinds.has('on_hold') || kinds.has('stalled') || kinds.has('allowlist')) {
@@ -179,6 +196,9 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   else if (waitsOn.length > 0) {
     node.tone = 'waiting';
     node.waitsOn = waitsOn;
+  } else if (triage.length > 0) {
+    node.tone = 'triage';
+    node.waitsOn = triage;
   } else if (view?.status === 'failed') node.tone = 'failed';
 
   const children = graphOf(s).children.get(id) ?? [];
@@ -195,7 +215,7 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
 function pick(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts) {
   const ids = scopeIds(s, loop, opts);
   const kept = ids.slice(0, DEP_NODE_LIMIT);
-  return { nodes: kept.map((id) => nodeOf(s, loop, id)), kept, more: ids.length - kept.length };
+  return { nodes: kept.map((id) => loopNode(s, loop, id)), kept, more: ids.length - kept.length };
 }
 
 export function loopGraph(
@@ -298,4 +318,27 @@ export function sortLoopRows(
         : String(va).localeCompare(String(vb));
     return sign * order || a.id.localeCompare(b.id);
   });
+}
+
+/** Zeitraum und Länge der Leiste »Von der Triage entschieden« (ui.md §2.18). */
+const TRIAGE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const TRIAGE_LIMIT = 10;
+
+/**
+ * »Von der Triage entschieden« (ui.md §2.18, backstube.md §2.10.3): Fragen mit Route `answered`
+ * oder `invalid`, erledigt und ohne Veto, aus den letzten sieben Tagen, neueste oben, höchstens
+ * zehn. Maß ist `created` der Frage: Transitionen kennt der Store nicht, und die Triage beantwortet
+ * eine Frage, kurz nachdem sie entstand.
+ */
+export function triageDecided(s: BacklogSnapshot, now: number): Issue[] {
+  const since = now - TRIAGE_WINDOW_MS;
+  const decided: Issue[] = [];
+  for (const { data: q } of s.issues.values()) {
+    const p = q.props ?? {};
+    const route = p['backstube.route'];
+    if (p.kind !== 'question' || (route !== 'answered' && route !== 'invalid')) continue;
+    if ((q.state !== 'done' && q.state !== 'rejected') || p['backstube.vetoed'] === true) continue;
+    if (Date.parse(q.created) >= since) decided.push(q);
+  }
+  return decided.sort((a, b) => b.created.localeCompare(a.created)).slice(0, TRIAGE_LIMIT);
 }
