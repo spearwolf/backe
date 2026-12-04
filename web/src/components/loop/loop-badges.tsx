@@ -41,6 +41,8 @@ export const ATTENTION_KINDS: Record<AttentionKind, Badge> = {
 /**
  * Ton eines Knotens: Icon, Text und Farbe zusammen (ui.md §2.13). Lila heißt »die Backstube
  * arbeitet«, Bernstein »du bist dran«, Rot »gescheitert«; erledigt und ruhend haben keinen Ton.
+ * Die Farbe trägt der linke Rand, nie eine getönte Fläche: Auf ihr hielten Ton und gedämpfter
+ * Text im hellen Theme kein AA mehr.
  */
 export const TONES: Partial<
   Record<
@@ -51,17 +53,17 @@ export const TONES: Partial<
   working: {
     icon: Activity,
     label: () => m.toneWorking,
-    color: 'border-l-brand bg-brand/10 [--tone:var(--brand)]',
+    color: 'border-l-brand [--tone:var(--brand)]',
   },
   answer: {
     icon: MessageCircleReply,
     label: () => m.toneAnswer,
-    color: 'border-l-attention bg-attention/15 [--tone:var(--attention)]',
+    color: 'border-l-attention [--tone:var(--attention)]',
   },
   needs_you: {
     icon: TriangleAlert,
     label: () => m.toneNeedsYou,
-    color: 'border-l-attention bg-attention/15 [--tone:var(--attention)]',
+    color: 'border-l-attention [--tone:var(--attention)]',
   },
   waiting: {
     icon: Hourglass,
@@ -72,12 +74,12 @@ export const TONES: Partial<
   triage: {
     icon: ScanSearch,
     label: (ids) => m.toneTriage(ids.join(', ')),
-    color: 'border-l-brand bg-brand/5 [--tone:var(--brand)]',
+    color: 'border-l-brand [--tone:var(--brand)]',
   },
   failed: {
     icon: CircleX,
     label: () => m.toneFailed,
-    color: 'border-l-destructive bg-destructive/10 [--tone:var(--destructive)]',
+    color: 'border-l-destructive [--tone:var(--destructive)]',
   },
 };
 
