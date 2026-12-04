@@ -90,7 +90,11 @@ Moving an issue to the state it already has changes nothing and is not an error.
 An open question that blocks work becomes its own issue with `props.kind: "decision"`,
 assigned to the person who decides, and the affected issues hang on it via `depends_on`. Its
 body states the question, what triggered it, two or three options with their consequences, and
-the option you recommend. If you are already in the middle of the work, move your issue to
+the option you recommend. Put the options also into `props["decision.options"]` as a JSON list
+of two to five `{"key", "title", "consequence"}` (`key`: letters, digits, `-` or `_`, at most 24
+characters, unique; it is what the answer writes) and the recommended key into
+`props["decision.recommended"]`: the CLI (`backe issue decide`) and the UI offer exactly these
+as answers. If you are already in the middle of the work, move your issue to
 `blocked` with `blocked_by` set to the decision issue instead. Do not claim a decision issue
 that is assigned to a human. The answer arrives as a comment on it, the chosen option in
 `props.decision.chosen`, and the issue goes to `done`; afterwards `issue_resume` your blocked

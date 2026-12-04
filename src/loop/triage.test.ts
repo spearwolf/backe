@@ -1,0 +1,381 @@
+import { join } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
+import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import type { Issue } from '../core/schemas.ts';
+import { listIssueComments } from '../services/comments.ts';
+import { editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issues.ts';
+import { openSnapshot } from '../services/read.ts';
+import { syncNow } from '../services/sync.ts';
+import type { Action } from './actions.ts';
+import {
+  questionMootText,
+  triageFallbackComment,
+  triageGoneComment,
+  vetoFollowUpText,
+} from './backlog-texts.ts';
+import { insertRun, kvGet, kvSet, listRuns } from './db/tables.ts';
+import { type EngineDeps, executeAction } from './execute.ts';
+import { readJournal } from './journal.ts';
+import type { HarnessRuntime } from './runtime/types.ts';
+
+/** Der Executor der Triage (`backstube.md §2.10.3`): Start, Ende, Eskalation und Veto. */
+
+const noSpawn = { sleep: async () => {}, spawn: () => {} };
+const T1 = '2026-06-01T10:00:00.000Z';
+
+let f: LoopFixture;
+
+beforeEach(async () => {
+  f = await loopFixture({ slots: ['bs-w1'], script: () => ({ kind: 'hang' }) });
+});
+
+afterEach(async () => {
+  await f.runtime.settle();
+  expect(f.runtime.errors).toEqual([]);
+});
+
+function deps(over: Partial<EngineDeps> = {}): EngineDeps {
+  return f.deps({ now: () => new Date(T1), ...over });
+}
+
+async function pushed<T>(write: Promise<T>): Promise<T> {
+  const value = await write;
+  await syncNow(await f.b.context(), noSpawn);
+  return value;
+}
+
+async function seen(id: string): Promise<Issue> {
+  await syncNow(await f.as('backstube'), noSpawn);
+  const { snapshot } = await openSnapshot(await f.as('backstube'));
+  return snapshot.issues.get(id)?.data as Issue;
+}
+
+/** Das fragende Issue, gehalten von `bs-w1`, und zwei Fragen an die Triage. */
+async function bundle(state: Issue['state'] = 'in_progress'): Promise<[string, string, string]> {
+  const asker = await f.issue({
+    title: 'asker',
+    assignee: 'bs-w1',
+    state,
+    props: ['backstube.workflow=task'],
+  });
+  const ask = (title: string) =>
+    f.issue({
+      title,
+      body: `${title}\n`,
+      assignee: 'bs-triage',
+      props: ['kind=question', `backstube.asked_by=${asker}`],
+    });
+  const q1 = await ask('Which storage?');
+  const q2 = await ask('Which name?');
+  await syncNow(await f.b.context(), noSpawn);
+  return [asker, q1, q2];
+}
+
+async function bodyOf(id: string): Promise<string | undefined> {
+  await syncNow(await f.as('backstube'), noSpawn);
+  const { snapshot } = await openSnapshot(await f.as('backstube'));
+  return snapshot.issues.get(id)?.body;
+}
+
+const journal = () => readJournal(f.db, { limit: 100 }).events.reverse();
+
+describe('start_triage', () => {
+  test('starts as the triage in the working directory of the asking issue, read-only', async () => {
+    const [asker, q1, q2] = await bundle();
+    const cwd = await tempDir();
+    insertRun(f.db, {
+      issue_id: asker,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      cwd,
+      handle: 'h0',
+      status: 'waiting',
+      started_at: T1,
+      heartbeat_at: T1,
+    });
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q1,
+      questions: [q1, q2],
+      askedBy: asker,
+    };
+
+    expect(await executeAction(a, deps())).toBe(true);
+
+    const [spec] = f.runtime.spawned;
+    expect(spec).toMatchObject({
+      issue: q1,
+      phase: 'triage',
+      slot: 'bs-triage',
+      harness: 'fake',
+      cwd,
+      mode: 'repo',
+      addDirs: [],
+      prompt: `Backstube triage. Questions \`${q1}\`, \`${q2}\` asked by \`${asker}\`, human \`${f.cfg.human}\`. Load the skill \`backstube-triage\`.`,
+    });
+    expect(spec?.env).toMatchObject({ BACKE_USER: 'bs-triage', BACKE_LOOP_PHASE: 'triage' });
+    expect(spec?.env).not.toHaveProperty('BACKE_LOOP_PORT_BASE');
+    expect(spec?.allow).toEqual(expect.arrayContaining(['read', 'search', 'mcp:backe']));
+    for (const write of ['edit', 'delete', 'move', 'execute:git *']) {
+      expect(spec?.allow).not.toContain(write);
+    }
+    const run = listRuns(f.db, { issues: [q1] })[0];
+    expect(run).toMatchObject({ phase: 'triage', slot: 'bs-triage', status: 'running', cwd });
+    expect(run?.handle).not.toBeNull();
+  });
+
+  test('without a working directory of the asking issue it starts in scratch', async () => {
+    const [asker, q1, q2] = await bundle();
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q1,
+      questions: [q1, q2],
+      askedBy: asker,
+    };
+    await executeAction(a, deps());
+    expect(f.runtime.spawned[0]).toMatchObject({
+      cwd: join(f.paths.scratch, q1),
+      mode: 'scratch',
+    });
+  });
+
+  test('the prompt names only the questions still open; a settled first question starts nothing', async () => {
+    const [asker, q1, q2] = await bundle();
+    await pushed(moveIssue(await f.b.context(), q2, { to: 'done' }));
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q1,
+      questions: [q1, q2],
+      askedBy: asker,
+    };
+    await executeAction(a, deps());
+    expect(f.runtime.spawned[0]?.prompt).toContain(`Questions \`${q1}\` asked by`);
+
+    await pushed(moveIssue(await f.b.context(), q1, { to: 'done' }));
+    await executeAction({ ...a, questions: [q1] }, deps());
+    expect(f.runtime.spawned).toHaveLength(1);
+    expect(journal().at(-1)).toMatchObject({ action: 'start_triage', status: 'skipped' });
+  });
+
+  test('a failing spawn closes the run as failed and counts an attempt of the bundle', async () => {
+    const [asker, q1] = await bundle();
+    kvSet(f.db, `triage_attempts:${q1}`, '1');
+    const broken: HarnessRuntime = {
+      spawn: async () => {
+        throw new Error('no agent');
+      },
+      alive: async () => false,
+      kill: async () => {},
+      link: () => undefined,
+      list: async () => [],
+      onExit: () => () => {},
+    };
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q1,
+      questions: [q1],
+      askedBy: asker,
+    };
+
+    expect(await executeAction(a, deps({ runtimes: { acp: broken } }))).toBe(false);
+
+    expect(listRuns(f.db, { issues: [q1] })[0]?.status).toBe('failed');
+    expect(kvGet(f.db, `triage_attempts:${q1}`)).toBe('2');
+  });
+});
+
+describe('end_triage and forget_triage', () => {
+  test('a live session is killed, the run closed, the counter set; 0 removes it', async () => {
+    const [, q1] = await bundle();
+    const handle = await f.runtime.spawn({ run: 'r', issue: q1 } as never);
+    const run = insertRun(f.db, {
+      issue_id: q1,
+      phase: 'triage',
+      slot: 'bs-triage',
+      harness: 'fake',
+      cwd: '/x',
+      handle,
+      status: 'running',
+      started_at: T1,
+      heartbeat_at: T1,
+    });
+    const end: Action = {
+      rule: '2.7',
+      kind: 'end_triage',
+      issue: q1,
+      run: run.id,
+      handle,
+      runStatus: 'stalled',
+      attempts: 1,
+    };
+    await executeAction(end, deps());
+    expect(f.runtime.killed).toEqual([handle]);
+    expect(listRuns(f.db, { issues: [q1] })[0]?.status).toBe('stalled');
+    expect(kvGet(f.db, `triage_attempts:${q1}`)).toBe('1');
+
+    await executeAction({ rule: '2.13', kind: 'forget_triage', issue: q1 }, deps());
+    expect(kvGet(f.db, `triage_attempts:${q1}`)).toBeUndefined();
+  });
+});
+
+describe('escalate_triage', () => {
+  test('open questions go to the human unchanged with the reason; settled ones stay', async () => {
+    const [asker, q1, q2] = await bundle();
+    await pushed(moveIssue(await f.b.context(), q2, { to: 'done' }));
+    kvSet(f.db, `triage_attempts:${q1}`, '2');
+    const a: Action = {
+      rule: '2.13',
+      kind: 'escalate_triage',
+      issue: q1,
+      questions: [q1, q2],
+      attempts: 2,
+    };
+
+    expect(await executeAction(a, deps())).toBe(true);
+
+    expect(await bodyOf(q1)).toBe('Which storage?\n');
+    expect(await seen(q1)).toMatchObject({
+      assignee: f.cfg.human,
+      props: { kind: 'decision', 'backstube.asked_by': asker, 'backstube.route': 'escalated' },
+    });
+    const comments = await listIssueComments(await f.as('backstube'), q1);
+    expect(comments.map((c) => c.body.trim())).toEqual([triageFallbackComment(2)]);
+    expect(await seen(q2)).toMatchObject({ assignee: 'bs-triage', props: { kind: 'question' } });
+    expect(kvGet(f.db, `triage_attempts:${q1}`)).toBeUndefined();
+  });
+});
+
+describe('orphan_question', () => {
+  test('a question no triage takes goes to the human unchanged with the reason', async () => {
+    const [, q1] = await bundle();
+    const a: Action = { rule: '2.13', kind: 'orphan_question', issue: q1, to: 'human' };
+
+    expect(await executeAction(a, deps({ cfg: { ...f.cfg, triage: null } }))).toBe(true);
+
+    expect(await seen(q1)).toMatchObject({
+      assignee: f.cfg.human,
+      props: { kind: 'decision', 'backstube.route': 'escalated' },
+    });
+    const comments = await listIssueComments(await f.as('backstube'), q1);
+    expect(comments.map((c) => c.body.trim())).toEqual([triageGoneComment('bs-triage')]);
+  });
+
+  test('a question whose asker is settled is cancelled with the reason', async () => {
+    const [asker, q1] = await bundle('done');
+
+    await executeAction(
+      { rule: '2.13', kind: 'orphan_question', issue: q1, to: 'cancelled' },
+      deps(),
+    );
+
+    expect((await seen(q1)).state).toBe('cancelled');
+    const comments = await listIssueComments(await f.as('backstube'), q1);
+    expect(comments.at(-1)).toMatchObject({ to: 'cancelled' });
+    expect(comments.at(-1)?.body.trim()).toBe(questionMootText(asker));
+  });
+
+  test('a question the triage takes again writes nothing', async () => {
+    const [, q1] = await bundle();
+
+    await executeAction({ rule: '2.13', kind: 'orphan_question', issue: q1, to: 'human' }, deps());
+
+    expect(journal().at(-1)).toMatchObject({ action: 'orphan_question', status: 'skipped' });
+    expect(await seen(q1)).toMatchObject({ assignee: 'bs-triage', props: { kind: 'question' } });
+  });
+});
+
+describe('veto', () => {
+  /** Die Triage hat `q1` beantwortet; der Mensch öffnet es wieder. */
+  async function vetoed(q1: string): Promise<void> {
+    const human = await f.b.context();
+    await editIssue(human, q1, {
+      props: ['decision.chosen=a', 'backstube.route=answered'],
+    });
+    await moveIssue(human, q1, { to: 'done' });
+    await pushed(reopenIssue(human, q1, {}));
+  }
+
+  test('a working issue in a running phase goes back to blocked on the decision and waits', async () => {
+    const [asker, q1] = await bundle();
+    await pushed(editIssue(await f.b.context(), asker, { props: ['backstube.status=running'] }));
+    await vetoed(q1);
+
+    expect(
+      await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps()),
+    ).toBe(true);
+
+    const q = await seen(q1);
+    expect(q).toMatchObject({
+      assignee: f.cfg.human,
+      props: {
+        kind: 'decision',
+        'backstube.route': 'escalated',
+        'backstube.vetoed': true,
+        'backstube.asked_by': asker,
+      },
+    });
+    expect(q.props).not.toHaveProperty(['decision.chosen']);
+    expect(await seen(asker)).toMatchObject({
+      state: 'blocked',
+      blocked_by: [q1],
+      props: { 'backstube.status': 'waiting' },
+    });
+  });
+
+  test('a blocked working issue gets the decision added to blocked_by', async () => {
+    const [asker, q1, q2] = await bundle();
+    await pushed(moveIssue(await f.b.context(), asker, { to: 'blocked', blockedBy: [q2] }));
+    await vetoed(q1);
+
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect((await seen(asker)).blocked_by?.sort()).toEqual([q1, q2].sort());
+  });
+
+  test('a working issue the human put on hold stays there; the veto books only the question', async () => {
+    const [asker, q1] = await bundle();
+    await pushed(moveIssue(await f.b.context(), asker, { to: 'on_hold' }));
+    await vetoed(q1);
+
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(await seen(q1)).toMatchObject({
+      assignee: f.cfg.human,
+      props: { kind: 'decision', 'backstube.vetoed': true, 'backstube.route': 'escalated' },
+    });
+    expect(await seen(asker)).toMatchObject({ state: 'on_hold', paused_from: 'in_progress' });
+
+    // Setzt der Mensch es fort, solange die Entscheidung offen ist, wartet es auf sie.
+    await pushed(resumeIssue(await f.b.context(), asker));
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(await seen(asker)).toMatchObject({ state: 'blocked', blocked_by: [q1] });
+    expect(await seen(q1)).toMatchObject({ props: { 'backstube.route': 'escalated' } });
+  });
+
+  test('a working issue already done is named in the body as follow-up after veto', async () => {
+    const [asker, q1] = await bundle('done');
+    await vetoed(q1);
+
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(await bodyOf(q1)).toBe(`Which storage?\n\n${vetoFollowUpText(asker)}\n`);
+    expect((await seen(asker)).state).toBe('done');
+  });
+
+  test('a question whose route fits its state again books nothing', async () => {
+    const [asker, q1] = await bundle();
+    await vetoed(q1);
+    await pushed(moveIssue(await f.b.context(), q1, { to: 'done' }));
+
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(journal().at(-1)).toMatchObject({ action: 'veto', status: 'skipped' });
+    expect((await seen(q1)).props).not.toHaveProperty(['backstube.vetoed']);
+  });
+});

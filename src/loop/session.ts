@@ -44,7 +44,8 @@ export function mergePortBase(cfg: LoopConfig, repo: string): number {
 /**
  * Env einer Session nach §2.12 plus `BACKE_USER`; `slot` ist die Identität der Session. `backeHome`
  * ist das absolute `BACKE_HOME`, falls die Engine eines gesetzt bekam: Geerbte `BACKE_*` fallen
- * beim Start weg (`agentEnv` in `runtime/acp.ts`).
+ * beim Start weg (`agentEnv` in `runtime/acp.ts`). Die Triage startet keine Server und hat keinen
+ * Port-Bereich (§2.10.3), ihre Env darum keine Port-Basis.
  */
 export function sessionEnv(i: {
   cfg: LoopConfig;
@@ -60,7 +61,7 @@ export function sessionEnv(i: {
     BACKE_LOOP_ISSUE: i.issue,
     BACKE_LOOP_PHASE: i.phase,
     BACKE_LOOP_SLOT: i.slot,
-    BACKE_LOOP_PORT_BASE: String(portBase(i.cfg, i.slot)),
+    ...(i.slot === i.cfg.triage ? {} : { BACKE_LOOP_PORT_BASE: String(portBase(i.cfg, i.slot)) }),
   };
 }
 
@@ -174,8 +175,6 @@ export async function sessionParts(i: {
   mode: SessionMode;
 }): Promise<Pick<SpawnSpec, 'env' | 'mcpServers' | 'allow'>> {
   const harness = i.cfg.harnesses[i.harness];
-  const repo = i.repo === undefined || i.mode === 'scratch' ? undefined : i.cfg.repos[i.repo];
-  const commands = [...(repo?.verify ?? []), ...(repo?.prepare?.run ?? [])];
   const backe = backeMcpServer({
     backeCommand: i.backe.command,
     backlog: i.backe.backlog,
@@ -194,6 +193,22 @@ export async function sessionParts(i: {
       ...(home === undefined ? {} : { backeHome: home }),
     }),
     mcpServers: [backe, ...project],
-    allow: harness?.allow ?? defaultAllow(commands, i.mode),
+    allow: allowFor(i.cfg, i.harness, i.repo, i.mode),
   };
+}
+
+/**
+ * Die Allowlist eines Starts: `harnesses.<h>.allow`, sonst die Vorgabe für `mode` mit den
+ * `verify`- und `prepare.run`-Kommandos des Haupt-Repos; in `scratch` und ohne Repo ohne diese.
+ */
+export function allowFor(
+  cfg: LoopConfig,
+  harness: string,
+  repoName: string | undefined,
+  mode: SessionMode,
+): string[] {
+  const own = cfg.harnesses[harness]?.allow;
+  if (own !== undefined) return own;
+  const repo = repoName === undefined || mode === 'scratch' ? undefined : cfg.repos[repoName];
+  return defaultAllow([...(repo?.verify ?? []), ...(repo?.prepare?.run ?? [])], mode);
 }

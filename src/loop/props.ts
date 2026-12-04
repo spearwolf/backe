@@ -40,7 +40,9 @@ export const BACKSTUBE_PROPS = frozen({
   'backstube.plan': str(
     'Repo-relative path of the plan this issue implements; if unset, the session looks for the plan in the branch',
   ),
-  'backstube.proposal': str('Repo-relative path of the proposal this issue implements'),
+  'backstube.proposal': str(
+    'Repo-relative path of the proposal this issue implements; on an approval of the Backstube, the proposal it approves',
+  ),
   'backstube.repo': str(
     'Main repo when the config lists several repos; otherwise the first one applies',
   ),
@@ -65,7 +67,6 @@ export const BACKSTUBE_PROPS = frozen({
     'default',
     'sprint',
   ]),
-  'backstube.merge': oneOf('manual: obtain an approval before the merge', ['auto', 'manual']),
   'backstube.pr': str('URL of the pull request, only with merge via github-pr'),
   'backstube.gate': oneOf('Overrides the plan gate for this issue', ['none', 'plan']),
   'backstube.skip': bool('Do not touch this issue'),
@@ -77,4 +78,11 @@ export const BACKSTUBE_PROPS = frozen({
   'backstube.vetoed': bool(
     'A human rejected the answer of the triage; stays set whatever happens to the question afterwards',
   ),
+  'decision.options': {
+    type: 'json',
+    description:
+      'Options of a decision: a list of 2 to 5 {"key", "title", "consequence"}; the answer writes the key to decision.chosen',
+  },
+  'decision.recommended': str('Key of the recommended option of a decision'),
+  'decision.chosen': str('The answer to a decision: key of the chosen option, or an own answer'),
 });

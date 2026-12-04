@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { decisionAnswerOps, type IssueDecideInput } from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
 import { isGitArg, isGitRef, parseRepoRef } from '../core/names.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
@@ -185,7 +186,7 @@ export async function editIssue(
       if (Object.keys(changes).length > 0) op.props = changes;
 
       if (input.body !== undefined && canonicalBody(input.body) !== current.body) {
-        op.body = { from_hash: bodyHash(current.body), to: input.body };
+        op.body = bodyEdit(current.body, input.body);
       }
 
       // Ohne wirksame Änderung bleibt `op` die bloße `{op, id}`: `executeWrite` schreibt nichts, und
@@ -194,6 +195,11 @@ export async function editIssue(
     },
     deps,
   );
+}
+
+/** Neuer Body für `issue.edit`; Vorbedingung ist der Hash des Bodys, von dem die Änderung ausgeht. */
+export function bodyEdit(current: string, to: string): NonNullable<OpOf<'issue.edit'>['body']> {
+  return { from_hash: bodyHash(current), to };
 }
 
 /** Die Issue-Datei so, wie sie in der Arbeitskopie liegt: Ausgangstext für `issue edit` per Editor. */
@@ -289,6 +295,26 @@ export async function moveIssue(
       if (input.force === true) op.force = true;
       if (reason !== undefined) op.reason = reason;
       return op;
+    },
+    deps,
+  );
+}
+
+/**
+ * Beantwortet eine Entscheidung als ein Commit (`backe issue decide`, `backe.md §2.25`), mit
+ * demselben Batch wie die UI (`decisionAnswerOps`).
+ */
+export async function decideIssue(
+  ctx: ResolvedContext,
+  ref: string,
+  input: IssueDecideInput,
+  deps?: WriteDeps,
+): Promise<WriteOpsOutcome> {
+  return writeOp(
+    ctx,
+    (s) => {
+      const stored = storedIssue(s, ref);
+      return decisionAnswerOps(stored.data, stored.body, input, s.config.workflow.strict);
     },
     deps,
   );

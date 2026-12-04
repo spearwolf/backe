@@ -1,5 +1,5 @@
 /**
- * Vorab-Prüfung (c) nach `backstube.md §6`: lässt sich eine interaktive Claude-Code-Session mit
+ * Vorab-Prüfung (c) nach `backstube.md §5`, Ergebnis in §3.31: lässt sich eine interaktive Claude-Code-Session mit
  * initialem Prompt und aktiver Remote Control aus einem Skript in einer tmux-Session starten
  * (`backstube.md §2.11.1`, `§4.1`)? Die Prüfungen 1 bis 4 liest das Skript aus dem Pane, Prüfung 5
  * (App, Benachrichtigung) bleibt dem Menschen. Die tmux-Session bleibt danach stehen; `--kill`

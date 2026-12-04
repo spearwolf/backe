@@ -1,3 +1,4 @@
+import type { DecisionOption } from '../core/decision.ts';
 import type { EscalationReason } from './actions.ts';
 import type { OrderReport } from './order-end.ts';
 import type { HoldReason } from './workflows.ts';
@@ -20,6 +21,8 @@ export function holdText(r: HoldReason): string {
       return `Repository '${d.repo}' has no verify commands; the merge phase needs them`;
     case 'target_missing':
       return `Repository '${d.repo}' has no default_ref; a worktree branches from the target branch`;
+    case 'target_sprint':
+      return "backstube.target 'sprint' is not available yet (backstube.md §2.6.1); remove it or set 'default'";
     case 'worktree_failed':
       return `The worktree for repository '${d.repo}' could not be created: ${d.message}`;
     case 'dir_outside':
@@ -31,7 +34,9 @@ export function holdText(r: HoldReason): string {
     case 'prepare_failed':
       return `Preparing the working directory failed ${d.attempts} times in a row; last error: ${d.message}`;
     case 'proposal_not_specified':
-      return `Proposal '${d.path}' has status '${d.status}'; specify the proposal first, then resume the issue`;
+      return `Proposal '${d.path}' has status '${d.status}' in the target branch; before the first start the Backstube asks the human to approve it`;
+    case 'proposal_declined':
+      return `Proposal '${d.path}' was not approved (${d.decision}). Resume this issue to ask again.`;
     case 'proposal_built':
       return `Proposal '${d.path}' is already built; for an extension, add the target state first, then resume the issue`;
     case 'proposal_rejected':
@@ -41,6 +46,42 @@ export function holdText(r: HoldReason): string {
     case 'proposal_unreadable':
       return `The status in the head of proposal '${d.path}' is not readable; fix the Status line`;
   }
+}
+
+/** Titel der Freigabe eines Proposals im Entwurf (`backstube.md §2.5.7` Punkt 2). */
+export function approvalTitle(path: string): string {
+  return `Approve proposal ${path}?`;
+}
+
+/** Text der Freigabe: was `done` bewirkt und wie man sie verweigert. */
+export function approvalBody(issue: string, path: string, status: string): string {
+  return `**Question:** May ${issue} start on ${path}?\n\n**Trigger:** ${path} has status '${status}' in the target branch. A draft is not binding yet, so the Backstube asks before the first session of ${issue}.`;
+}
+
+/** Optionen der Freigabe (`backstube.md §2.5.7`, `backe.md §2.25`); `approve` ist der Vorschlag. */
+export function approvalOptions(issue: string): DecisionOption[] {
+  return [
+    {
+      key: 'approve',
+      title: 'Approve the proposal',
+      consequence: `The Backstube sets the Status line to 'spezifiziert' in the branch of ${issue} and starts it; the merge brings the change into the target branch.`,
+    },
+    {
+      key: 'decline',
+      title: 'Leave it unapproved',
+      consequence: `${issue} waits on hold; resuming it asks again.`,
+    },
+  ];
+}
+
+/** Kommentar am Arbeits-Issue, das auf die Freigabe wartet. */
+export function approvalComment(decision: string, path: string): string {
+  return `Waiting for the approval of proposal '${path}': decision ${decision}.`;
+}
+
+/** Commit-Nachricht, mit der die Backstube die Status-Zeile im Branch setzt. */
+export function approvalCommit(path: string, decision: string): string {
+  return `${path}: spezifiziert (approved in ${decision})`;
 }
 
 /** Kommentar am Issue, wenn die Backstube eine unbekannte Phase zurücksetzt (`backstube.md §2.5.1`). */
@@ -74,7 +115,32 @@ export function escalationBody(issue: string, reason?: EscalationReason): string
     reason !== undefined && failureReason(reason)
       ? ' Continuing starts the integrate round for the failure that was escalated.'
       : '';
-  return `The Backstube stopped working on ${issue} and needs a decision. Mark this decision done to let it continue with reset counters; move ${issue} to cancelled or on_hold to stop.${integrate}`;
+  return `The Backstube stopped working on ${issue} and needs a decision. Choose continue or hold; to stop for good, move ${issue} to cancelled.${integrate}`;
+}
+
+/** Optionen der Eskalation (`backstube.md §2.7.4`); `continue` ist der Vorschlag. */
+export function escalationOptions(issue: string, reason?: EscalationReason): DecisionOption[] {
+  const integrate =
+    reason !== undefined && failureReason(reason)
+      ? ' It starts with the integrate round for the escalated failure.'
+      : '';
+  return [
+    {
+      key: 'continue',
+      title: 'Continue with reset counters',
+      consequence: `The Backstube resumes ${issue} in its slot and worktree.${integrate}`,
+    },
+    {
+      key: 'hold',
+      title: 'Put it on hold',
+      consequence: `${issue} goes on_hold with reset counters; resume it to continue later.`,
+    },
+  ];
+}
+
+/** Grund für `on_hold`: Der Mensch hat die Eskalation mit `hold` beantwortet (`backstube.md §2.7.4`). */
+export function escalationHeldText(decision: string): string {
+  return `On hold: decision ${decision} answered the escalation with hold. The counters are reset; resume this issue to continue.`;
 }
 
 /** Kommentar am Arbeits-Issue: Grund, Zähler bzw. Runde, Fingerprint und Anhänge der Eskalation. */
@@ -108,47 +174,12 @@ export function mergeWithoutRepoText(): string {
   return "Phase 'merge' needs a repository; set repos or backstube.repo";
 }
 
-/** Titel der Freigabe-Entscheidung eines Merge-Jobs (`backstube.md §2.6.5`, Freigabe je Job). */
-export function mergeApprovalTitle(issue: string): string {
-  return `Merge ${issue}?`;
+/** Abschluss ohne Commit: Der Branch bringt nichts mit, und ein Review hat das freigegeben. */
+export function mergedEmptyText(branch: string, target: string): string {
+  return `Nothing to merge: the branch ${branch} has no changes against the target ${target}, and the review approved it. The issue is done without a commit.`;
 }
 
-export type MergeApprovalText = {
-  issue: string;
-  /** Pfade, die ein Gate ausgelöst haben; fehlt bei `backstube.merge: manual`. */
-  paths?: readonly string[];
-  manual: boolean;
-};
-
-/** Body der Freigabe-Entscheidung im Format der Entscheidungsvorlage (`backe.md §2.25`). */
-export function mergeApprovalBody(a: MergeApprovalText): string {
-  const trigger = a.manual
-    ? `${a.issue} is set to backstube.merge: manual, so the Backstube asks before merging it.`
-    : `The change of ${a.issue} touches gated paths:\n${(a.paths ?? []).map((p) => `- ${p}`).join('\n')}`;
-  const merge = a.manual
-    ? '- merge: merge the change as it is.'
-    : '- merge (recommended if the listed paths look intended): merge the change as it is.';
-  const tipping = a.manual
-    ? ''
-    : '\n\nTipping point: if the listed paths should not change in this issue, choose hold.';
-  return [
-    `Question: Merge the change of ${a.issue} into the target branch?`,
-    `Trigger: ${trigger}`,
-    `Options:\n${merge}\n- hold: merge nothing; ${a.issue} goes on_hold until you resume it.`,
-  ]
-    .join('\n\n')
-    .concat(
-      tipping,
-      `\n\nAnswer: set decision.chosen to merge or hold, then mark this decision done.`,
-    );
-}
-
-/** Kommentar am Arbeits-Issue, wenn die Freigabe abgelehnt wurde (`backstube.md §2.6.5`). */
-export function mergeHeldText(issue: string, decision: string): string {
-  return `Merge of ${issue} not approved by decision ${decision}; the issue is on_hold and nothing was merged. Resuming it asks again.`;
-}
-
-/** Grund für `on_hold`: Der Issue-Branch bringt nichts mit, was der Ziel-Branch nicht hat. */
+/** Grund für `on_hold`: Der Issue-Branch bringt nichts mit, und kein Review hat das bestätigt. */
 export function mergeEmptyBranchText(branch: string, target: string): string {
   return `The branch ${branch} has no changes against the target ${target}; nothing was merged.`;
 }
@@ -213,10 +244,10 @@ export function mergePushRejectedText(target: string, attempts: number): string 
 
 /**
  * Grund für `on_hold`, wenn der Remote den Push verweigert (Hook, Branch-Protection, fehlende
- * Rechte; `backstube.md §2.6.3`, Schritt 5): Eine Wiederholung behebt das nicht.
+ * Rechte; `backstube.md §2.6.3`, Schritt 4): Eine Wiederholung behebt das nicht.
  */
 export function mergePushDeniedText(target: string, line: string): string {
-  return `Publishing to ${target} was refused by the remote (${line}); nothing was merged, and retrying does not help. If branch protection forbids pushes to ${target}, merging through a pull request (merge.via: github-pr) is a later extension (backstube.md §6). Fix the cause, then resume the issue.`;
+  return `Publishing to ${target} was refused by the remote (${line}); nothing was merged, and retrying does not help. If branch protection forbids pushes to ${target}, merging through a pull request (merge.via: github-pr) is a later extension (backstube.md §4.2). Fix the cause, then resume the issue.`;
 }
 
 /**
@@ -297,6 +328,10 @@ export function noConflictPathsText(command: string): string {
  * Ziel-Branches vor einer Phase mit `fresh_base` (`backstube.md §2.6.1`); `line` ist die erste
  * Zeile des letzten Fehlers.
  */
+export function approvalCommitErrorText(path: string, count: number, line: string): string {
+  return `Committing the approved status of ${path} failed ${count} times in a row (limits.attempts): ${line}. Fix the cause (a commit hook, for example), then resume the issue.`;
+}
+
 export function freshBaseErrorText(phase: string, count: number, line: string): string {
   return `Merging the target branch before phase '${phase}' failed ${count} times in a row (limits.attempts): ${line}. Fix the cause, then resume the issue.`;
 }
@@ -462,12 +497,34 @@ export function splitApprovalBody(a: {
   ].join('\n\n');
 }
 
+/** Optionen der Split-Freigabe (`backstube.md §2.5.5`); `approve` ist der Vorschlag. */
+export function splitApprovalOptions(issue: string): DecisionOption[] {
+  return [
+    {
+      key: 'approve',
+      title: 'Create the sub-issues',
+      consequence:
+        'The Backstube creates the sub-issues as listed; the approval covers the whole set.',
+    },
+    {
+      key: 'revise',
+      title: 'Send it back',
+      consequence: `Add your hint as a comment here; ${issue} returns to the phase that wrote the manifest.`,
+    },
+    {
+      key: 'cancel',
+      title: 'Split nothing',
+      consequence: `${issue} goes on_hold until you resume it.`,
+    },
+  ];
+}
+
 /** Kommentar bei `revise`: zurück auf die teilende Phase, der Hinweis steht an der Entscheidung. */
 export function splitRevisedText(decision: string, phase: string): string {
   return `The split was sent back for revision by decision ${decision}; its hint is there. split.json was removed, and phase '${phase}' runs again.`;
 }
 
-/** Kommentar am Issue, wenn die Freigabe abgelehnt wurde (`backstube.md §2.5.5`, wie §2.6.5). */
+/** Kommentar am Issue, wenn die Freigabe abgelehnt wurde (`backstube.md §2.5.5`). */
 export function splitHeldText(issue: string, decision: string): string {
   return `Split of ${issue} not approved by decision ${decision}; the issue is on_hold and nothing was split. Resuming it asks again.`;
 }
@@ -494,7 +551,38 @@ export function orderReportComment(r: OrderReport): string {
   }
   for (const i of r.without_commit) lines.push(`- ${i.issue} ${i.title}: no merge commit`);
   for (const i of r.dropped) lines.push(`- ${i.issue} ${i.title}: ${i.state}`);
-  lines.push(`Questions to the human: ${r.questions}; decided upfront: ${r.predecided}.`);
+  const triaged = r.triaged > 0 ? `, ${r.triaged} of them decided by the triage` : '';
+  lines.push(`Questions: ${r.questions}${triaged}; decided upfront: ${r.predecided}.`);
   if (r.sprint_closed) lines.push('The sprint is closed.');
   return lines.join('\n');
+}
+
+/**
+ * Kommentar an einer Frage, die die Backstube nach `attempts` Fehlversuchen der Triage unverändert
+ * an den Menschen gibt (`backstube.md §2.10.3`, §2.9.3 Punkt 2.13).
+ */
+export function triageFallbackComment(attempts: number): string {
+  return `The triage did not settle this question in ${attempts} attempts, so it goes to the human unchanged. Answer it as a decision.`;
+}
+
+/**
+ * Kommentar, mit dem eine Frage an den Menschen geht, die keine Triage nimmt: die Triage ist aus,
+ * hat eine andere Identität, oder jemand hat die Frage übernommen (`backstube.md §2.10.3`).
+ */
+export function triageGoneComment(assignee: string | undefined): string {
+  const at = assignee === undefined ? 'without an assignee' : `at ${assignee}`;
+  return `No triage takes this question ${at} (the triage is off or has another identity), so it goes to the human unchanged. Answer it as a decision.`;
+}
+
+/** Begründung, mit der eine Frage auf `cancelled` geht, weil ihr Arbeits-Issue erledigt ist. */
+export function questionMootText(issue: string): string {
+  return `${issue} is settled, so this question no longer blocks anything.`;
+}
+
+/**
+ * Absatz im Body einer Entscheidung nach einem Veto, deren Arbeits-Issue schon erledigt ist
+ * (`backstube.md §2.10.3`, »Nacharbeit nach Veto«).
+ */
+export function vetoFollowUpText(issue: string): string {
+  return `Follow-up after veto: ${issue} is already settled, so the answer to this decision changes nothing there. Follow-up work needs an issue of its own.`;
 }

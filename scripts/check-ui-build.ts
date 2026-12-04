@@ -1,7 +1,9 @@
 /**
  * Prüft den gebauten Client in `dist/ui/` gegen die Regeln, die der Server voraussetzt: Die CSP
  * verbietet Inline-Skripte, `theme.js` muss vor dem ersten Stylesheet und Modul-Skript laufen
- * (sonst blitzt das falsche Theme auf), und der initiale Chunk bleibt im Budget von 300 KB gzip.
+ * (sonst blitzt das falsche Theme auf), `zod-config.js` blockierend vor dem ersten Modul-Skript
+ * (sonst prüft Zod per `eval`, und die CSP meldet es), und der initiale Chunk bleibt im Budget von
+ * 300 KB gzip.
  */
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -73,6 +75,18 @@ export async function checkUiBuild(
     }
   }
   if (!(await exists(join(dir, 'theme.js')))) problems.push('theme.js is missing');
+
+  const zod = scripts.find((t) => t.attrs.get('src') === '/zod-config.js');
+  const firstModule = scripts.find(isModule);
+  if (zod === undefined) {
+    problems.push('index.html lacks <script src="/zod-config.js">');
+  } else if (isModule(zod) || zod.attrs.has('async') || zod.attrs.has('defer')) {
+    problems.push('<script src="/zod-config.js"> must be a blocking classic script');
+  } else if (firstModule !== undefined && firstModule.at < zod.at) {
+    problems.push('a module script comes before <script src="/zod-config.js">');
+  } else if (!(await exists(join(dir, 'zod-config.js')))) {
+    problems.push('zod-config.js is missing');
+  }
   if (!(await exists(join(dir, 'favicon.svg')))) problems.push('favicon.svg is missing');
 
   const initial = new Set([

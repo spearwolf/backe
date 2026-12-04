@@ -212,11 +212,12 @@ describe('loop.identities', () => {
     expect(c.detail).toContain('gone.key');
   });
 
-  test('triage counts as role only when set', async () => {
-    await writeConfig({ triage: 'bs-triage' });
+  test('triage counts as role unless null', async () => {
+    expect(ROLES).toContain('bs-triage');
+    await writeConfig({ triage: 'bs-sort' });
     const c = await one('loop.identities');
     expect(c.status).toBe('fail');
-    expect(c.detail).toContain('bs-triage');
+    expect(c.detail).toContain('bs-sort');
   });
 });
 
@@ -368,6 +369,32 @@ describe('loop.repo', () => {
     const c = await one('loop.repo.webapp.verify');
     expect(c).toMatchObject({ status: 'warn' });
     expect(c.detail).toContain('Auto-Merge');
+  });
+
+  test('a verify command with a fixed port warns and points to BACKE_LOOP_PORT_BASE', async () => {
+    await writeConfig({
+      repos: {
+        webapp: {
+          local_files: ['.env'],
+          verify: ['npm test', 'PORT=3000 npm run e2e', 'curl -f http://localhost:8080/health'],
+        },
+      },
+    });
+    const c = await one('loop.repo.webapp.verify');
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain('PORT=3000 npm run e2e');
+    expect(c.detail).toContain('localhost:8080');
+    expect(c.detail).not.toContain('npm test');
+    expect(c.hint).toContain('BACKE_LOOP_PORT_BASE');
+  });
+
+  test('a verify that reads the port from the env stays ok', async () => {
+    await writeConfig({
+      repos: {
+        webapp: { local_files: ['.env'], verify: ['PORT=$BACKE_LOOP_PORT_BASE npm run e2e'] },
+      },
+    });
+    expect((await one('loop.repo.webapp.verify')).status).toBe('ok');
   });
 
   test('missing context files of a harness warn; any one of them is enough', async () => {
@@ -604,7 +631,11 @@ describe('loop.notify', () => {
     const { notify: _drop, ...rest } = config;
     config = rest;
     await writeConfig();
-    expect(await one('loop.notify')).toMatchObject({ status: 'warn' });
+    // Die Rückfrage-Session gibt es nicht (`backstube.md §3.31`): Der Text nennt Status und UI.
+    expect(await one('loop.notify')).toMatchObject({
+      status: 'warn',
+      detail: expect.stringContaining('backe ui'),
+    });
   });
 
   test('a program missing on PATH fails', async () => {
@@ -634,7 +665,7 @@ describe('loop.skills', () => {
     expect(c.detail).toContain(skill);
   });
 
-  test.each(['backstube-clarify', 'backstube-intake'])(
+  test.each(['backstube-clarify', 'backstube-intake', 'backstube-triage'])(
     'doctor reports a missing %s skill',
     async (name) => {
       await rm(join(skillsDir(), name), { recursive: true });
@@ -791,13 +822,12 @@ describe('--fix', () => {
     expect((error as { hint?: string }).hint).toBeDefined();
   });
 
-  test('installs missing skills after confirmation', async () => {
+  test('installs missing skills without a question: nothing is overwritten', async () => {
     await rm(skillsDir(), { recursive: true });
     const confirm = vi.fn(async (_message: string) => true);
     const checks = await fix(confirm);
 
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm.mock.calls[0]?.[0]).toContain(`nach ${skillsDir()} installieren?`);
+    expect(confirm).not.toHaveBeenCalled();
     expect(byId(checks, 'loop.skills.claude-acp')).toEqual([
       expect.objectContaining({ status: 'ok' }),
     ]);

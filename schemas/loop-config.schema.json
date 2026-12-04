@@ -361,7 +361,7 @@
       "type": "string"
     },
     "triage": {
-      "default": null,
+      "default": "bs-triage",
       "type": [
         "string",
         "null"
@@ -420,7 +420,14 @@
         "events": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "question",
+              "escalated",
+              "stalled",
+              "stuck",
+              "done"
+            ]
           }
         }
       },
@@ -437,8 +444,7 @@
       "default": {
         "plan": false,
         "split": true,
-        "sprint": false,
-        "paths": []
+        "sprint": false
       },
       "type": "object",
       "properties": {
@@ -453,13 +459,6 @@
         "sprint": {
           "default": false,
           "type": "boolean"
-        },
-        "paths": {
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         }
       },
       "additionalProperties": false

@@ -3,9 +3,9 @@
  * Die Rollen-Identitäten entstehen über das CLI, `config.jsonc` und der Sprint-Auftrag direkt
  * auf der Platte: Der Prozess hat kein Terminal, und die Einrichtung läuft nur mit einem.
  * Deshalb läuft `start` mit Einrichtung im Testprozess, mit Fake-`SetupAsk` und Fake-Runtime;
- * `stop` und `doctor` daneben als echte Prozesse. Der Abschnitt zur Runtime `acp` (Abnahme von
- * Modul 3, backstube.md §6) lässt die Engine im Testprozess laufen, mit dem Fake-ACP-Agent als
- * echtem Prozess und `backe mcp` aus `dist/cli.js`; der Abschnitt Merge (Modul 4) treibt so einen
+ * `stop` und `doctor` daneben als echte Prozesse. Der Abschnitt zur Runtime `acp`
+ * (backstube.md §2.11.2) lässt die Engine im Testprozess laufen, mit dem Fake-ACP-Agent als
+ * echtem Prozess und `backe mcp` aus `dist/cli.js`; der Abschnitt Merge (§2.6) treibt so einen
  * Sprint mit `backe loop start` bis in den Ziel-Branch eines Bare-Remotes.
  */
 import { execFileSync } from 'node:child_process';
@@ -52,7 +52,7 @@ import { FakeRuntime } from '../helpers/loop-runtime.ts';
 import { fakeWatcher } from '../helpers/watch.ts';
 import { CLI, childEnv, cli, normalize, transcript } from './cli.ts';
 
-const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
+const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review', 'bs-ask', 'bs-triage'];
 
 type Setup = {
   b: TestBacklog;
@@ -197,6 +197,26 @@ async function seedQueues(s: Setup): Promise<void> {
   kvSet(db, 'paused', JSON.stringify({ all: false, repos: ['lib'] }));
   db.close();
 }
+
+test('workflows lists built-in and configured workflows; without a config the defaults', async () => {
+  const s = await setup();
+  const none = await cli(['loop', 'workflows', '--format', 'json'], s);
+  expect(none.code).toBe(0);
+  const names = (out: string) =>
+    (JSON.parse(out).workflows as { name: string }[]).map((w) => w.name);
+  expect(names(none.stdout)).toEqual(['direct', 'superpowers', 'task']);
+
+  await writeConfig(s);
+  const json = JSON.parse((await cli(['loop', 'workflows', '--format', 'json'], s)).stdout);
+  const build = json.workflows
+    .find((w: { name: string }) => w.name === 'superpowers')
+    .phases.find((p: { name: string }) => p.name === 'build');
+  expect(build.harness).toBe('fake');
+  const text = await cli(['loop', 'workflows'], s);
+  expect(text.code).toBe(0);
+  expect(text.stdout).toContain('superpowers');
+  expect(text.stdout).toContain('execution');
+});
 
 test('queue lists running job with base and step, waiting jobs and the last merge', async () => {
   const s = await setup();
@@ -566,7 +586,7 @@ test('start hands the order over to a running instance with all its options, as 
   const id = await sprintWithIssue(s);
   fakeInstance(s);
   const r = await cli(
-    ['loop', 'start', 's1', '--level', 'top', '--workflow', 'task', '--no-close', '-y', '--json'],
+    ['loop', 'start', 's1', '--level', 'top', '--workflow', 'task', '--no-close', '--json'],
     s,
   );
   expect(r.code).toBe(0);
@@ -578,10 +598,10 @@ test('start hands the order over to a running instance with all its options, as 
     { kind: 'sprint', ref: 's1', level: 'top', workflow: 'task', close: 0, state: 'active' },
   ]);
   // Ein zweiter Start legt keinen zweiten Auftrag an.
-  const again = await cli(['loop', 'start', 's1', '-y', '--json'], s);
+  const again = await cli(['loop', 'start', 's1', '--json'], s);
   expect(JSON.parse(again.stdout).created).toBe(false);
   expect(storedOrders(s)).toHaveLength(1);
-  const text = await cli(['loop', 'start', 's1', '-y'], s);
+  const text = await cli(['loop', 'start', 's1'], s);
   expect(text.stdout).toContain('Order already running: sprint s1');
   expect(text.stdout).toContain(`Handed to the running instance (${hostname()}:${process.pid})`);
 });
@@ -594,7 +614,7 @@ test('start -p orders a project and stores the default merge target', async () =
   expect(created.code).toBe(0);
   expect((await cli(['sync'], s)).code).toBe(0);
   fakeInstance(s);
-  const r = await cli(['loop', 'start', '-p', 'web', '--target', 'default', '-y', '--json'], s);
+  const r = await cli(['loop', 'start', '-p', 'web', '--target', 'default', '--json'], s);
   expect(r.code).toBe(0);
   expect(JSON.parse(r.stdout).preview.target).toEqual({ kind: 'project', ref: 'web' });
   expect(storedOrders(s)).toMatchObject([{ kind: 'project', ref: 'web', target: 'default' }]);
@@ -613,7 +633,6 @@ function foregroundUi() {
     tty: true,
     verify: async () => [],
     harnessCommand: async () => [process.execPath],
-    notifyCommand: async () => undefined,
     confirm: async () => true,
     showPreview: () => {},
     showReport: () => {},
@@ -675,7 +694,6 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
       ctx: await s.b.context(),
       args: { ref: 's1' },
       dryRun: false,
-      yes: true,
       ui,
       signal: new AbortController().signal,
     }).finally(() => {
@@ -684,9 +702,11 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
     // Scheitert `start` vor dem ersten Tick, kommt sein Fehler hier heraus statt als Timeout.
     await Promise.race([ticked(1), done]);
 
-    // Fünf Rollen: `backstube`, `bs-w1`, `bs-w2`, `bs-review`, `bs-ask` (`backstube.md §2.3.2`).
+    // Sechs Rollen: `backstube`, `bs-w1`, `bs-w2`, `bs-review`, `bs-ask` und die Triage
+    // `bs-triage` (`backstube.md §2.3.2`).
     expect(steps.filter((st) => st.status === 'done').map((st) => st.step)).toEqual([
       'harness',
+      'identities',
       'identities',
       'identities',
       'identities',
@@ -739,7 +759,7 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
   );
 });
 
-// --- Worker mit der Runtime `acp` (backstube.md §6, Modul 3) ----------------------------------
+// --- Worker mit der Runtime `acp` (backstube.md §2.11.2) -------------------------------------
 
 const COMMITTER = {
   GIT_AUTHOR_NAME: 'T',
@@ -1023,10 +1043,10 @@ test('a direct issue runs with the acp fake through build and review until its m
     .map((r) => (r.params as { prompt: { text: string }[] }).prompt[0]?.text);
   expect(prompts).toEqual([
     expect.stringContaining(
-      'phase `build`, next phase `review`, state after `review`, human `spw`.',
+      'phase `build`, next phase `review`, state after `review`, human `spw`, triage `bs-triage`.',
     ),
     expect.stringContaining(
-      'phase `review`, next phase `merge`, state after unchanged, human `spw`, on changes: phase `build`',
+      'phase `review`, next phase `merge`, state after unchanged, human `spw`, triage `bs-triage`, on changes: phase `build`',
     ),
   ]);
   const calls = rec.filter((r) => r.method === 'mcp/call');
@@ -1149,7 +1169,7 @@ test('a fake that dies mid-turn books attempts 1 by rule 2.3 and restarts in the
   expect(pids.filter(groupAlive)).toEqual([]);
 });
 
-// --- Merge bis in den Ziel-Branch (backstube.md §6, Modul 4) ----------------------------------
+// --- Merge bis in den Ziel-Branch (backstube.md §2.6) -----------------------------------------
 
 /**
  * Ein Issue `title` mit Repo `app` im Sprint `s1`, im Rang hinter allen bisherigen: `backe next`
@@ -1260,7 +1280,7 @@ test('loop start brings a sprint of three direct issues into main without a huma
     const w = await worker(s);
     engine = w.engine;
     // Der einzige Befehl des Menschen; die laufende Instanz übernimmt den Auftrag.
-    const start = await cli(['loop', 'start', 's1', '-y', '--format', 'json'], s);
+    const start = await cli(['loop', 'start', 's1', '--format', 'json'], s);
     expect(start.code).toBe(0);
     const out = JSON.parse(start.stdout);
     expect(out.handed_to).toEqual({ host: hostname(), pid: process.pid });
@@ -1355,7 +1375,7 @@ test('an unsolvable conflict with the same fingerprint escalates in round 2 as r
   try {
     const w = await worker(s);
     engine = w.engine;
-    expect((await cli(['loop', 'start', 's1', '-y'], s)).code).toBe(0);
+    expect((await cli(['loop', 'start', 's1'], s)).code).toBe(0);
     decision = await w.settleUntil(() => {
       const [key] = kvKeys(w.engine.deps.db, 'failure_escalated:');
       return key === undefined ? undefined : kvGet(w.engine.deps.db, key);
@@ -1450,7 +1470,7 @@ test('a restart of the engine in the middle of verify leaves exactly one commit 
   try {
     const first = await worker(s);
     engine = first.engine;
-    expect((await cli(['loop', 'start', 's1', '-y'], s)).code).toBe(0);
+    expect((await cli(['loop', 'start', 's1'], s)).code).toBe(0);
     await first.settleUntil(() => listMergeJobs(first.engine.deps.db)[0], 10);
     let inVerify = readFile(started, 'utf8');
     await first.tickUntil(running(first));

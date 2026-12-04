@@ -260,6 +260,49 @@ test.each([
   ]);
 });
 
+test('a phase model the harness offers is set via session/set_config_option before the start prompt', async () => {
+  const s = await setup({ turns: [{}] });
+  const handle = await s.spawn({ model: 'opus' });
+  await s.exits.exited(handle);
+  const rec = await readRecord(s.record);
+  const methods = rec.filter((r) => r.result === undefined).map((r) => r.method);
+  expect(methods.indexOf('session/set_config_option')).toBeLessThan(
+    methods.indexOf('session/prompt'),
+  );
+  expect(rec.find((r) => r.method === 'session/set_config_option')?.params).toEqual({
+    sessionId: 'fake-session-1',
+    configId: 'model',
+    value: 'opus',
+  });
+  expect(s.events[0]?.payload).toMatchObject({ model: { id: 'opus', state: 'set' } });
+});
+
+test('a phase model already current is not set again', async () => {
+  const s = await setup({ turns: [{}] });
+  const handle = await s.spawn({ model: 'default' });
+  await s.exits.exited(handle);
+  expect(await requests(s.record, 'session/set_config_option')).toEqual([]);
+  expect(s.events[0]?.payload).toMatchObject({ model: { id: 'default', state: 'active' } });
+});
+
+test('a phase model the harness does not offer sends no prompt: turn_end failed names model and offer', async () => {
+  const s = await setup({ turns: [{}] });
+  const handle = await s.spawn({ model: 'gpt-9' });
+  await s.exits.exited(handle);
+  expect(await requests(s.record, 'session/prompt')).toEqual([]);
+  expect(s.events).toEqual([
+    {
+      run: 'run-1',
+      kind: 'turn_end',
+      status: 'failed',
+      payload: {
+        reason: 'error',
+        message: expect.stringMatching(/gpt-9.*default, opus, sonnet/),
+      },
+    },
+  ]);
+});
+
 test('a phase still running gets exactly one follow-up prompt, then turn_end failed', async () => {
   const phaseStatus = vi.fn(async (): Promise<PhaseStatus> => 'running');
   const s = await setup({ turns: [{}, {}, {}] }, { phaseStatus });

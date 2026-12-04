@@ -4,7 +4,7 @@ import { parse } from 'yaml';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErr } from '../../test/helpers/catch.ts';
 import { toolsFor } from '../tools/catalog.ts';
-import { startPrompt } from './prompt.ts';
+import { startPrompt, triagePrompt } from './prompt.ts';
 import {
   installSkill,
   LOOP_SKILLS,
@@ -64,7 +64,30 @@ describe('the packaged skills', () => {
   });
 
   test('the worker contract is backstube-worker, the prompt loads it by that name', () => {
-    expect(LOOP_SKILLS).toEqual(['backstube-worker', 'backstube-clarify', 'backstube-intake']);
+    expect(LOOP_SKILLS).toEqual([
+      'backstube-worker',
+      'backstube-clarify',
+      'backstube-intake',
+      'backstube-triage',
+    ]);
+  });
+
+  test('the triage contract names its outcomes and the prompt that loads it (backstube.md §2.10.3)', async () => {
+    const text = await readFile(join(pkg, 'backstube-triage', 'SKILL.md'), 'utf8');
+    expect(triagePrompt({ questions: ['bk-2'], askedBy: 'bk-1', human: 'spw' })).toContain(
+      'Load the skill `backstube-triage`.',
+    );
+    expect(text).toContain('"Backstube triage."');
+    for (const word of ['`answered`', '`invalid`', '`escalated`', '`backstube-clarify`']) {
+      expect(text).toContain(word);
+    }
+    for (const prop of ['decision.chosen', 'decision.options', 'decision.recommended']) {
+      expect(text).toContain(`\`${prop}\``);
+    }
+    // Mit Triage fragt der Worker die Triage, ohne den Menschen (`backstube.md §2.10.2`).
+    const worker = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
+    expect(worker).toContain('`kind: "question"`');
+    expect(worker).toContain('`decision.options`');
   });
 
   test('the packaged skills include backstube-intake (backstube.md §2.5.4)', async () => {
@@ -100,7 +123,15 @@ describe('the packaged skills', () => {
       next: 'build',
       stateAfter: undefined,
       choices: [
-        { name: 'execution', source: 'recommended', default: 'subagent' },
+        {
+          name: 'execution',
+          source: 'recommended',
+          default: 'subagent',
+          values: [
+            { key: 'subagent', skills: ['subagent-driven-development'] },
+            { key: 'inline', skills: ['executing-plans'] },
+          ],
+        },
         { name: 'worktree', source: 'fixed', default: 'existing', value: 'existing' },
       ],
       split: { planTasks: 12, parts: 5 },
@@ -113,14 +144,15 @@ describe('the packaged skills', () => {
     expect(prompt).toContain(', gate plan.');
     expect(text).toContain('`, gate plan`');
     expect(prompt).toContain(
-      'Process choices: execution recommended, default subagent | worktree = existing (fixed).',
+      'Process choices: execution recommended, values subagent (subagent-driven-development) / inline (executing-plans), default subagent | worktree = existing (fixed).',
     );
     expect(text).toContain('`Process choices: <entry> | <entry> | …`');
     for (const entry of [
       '`<q> = <v> (issue)`',
       '`<q> = <v> (fixed)`',
-      '`<q> recommended, default <d>`',
-      '`<q> ask`',
+      '`<q> recommended, values <values>, default <d>`',
+      '`<q> ask, values <values>`',
+      '`<v> (<skills>) / <v> (<skills>)`',
       '`, note: <note>`',
     ]) {
       expect(text).toContain(entry);

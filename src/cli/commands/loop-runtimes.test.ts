@@ -71,7 +71,7 @@ const inputOf = (fn: string) =>
   seen.calls.find((c) => c.fn === fn)?.input as Partial<EngineInput> | undefined;
 
 test.each([
-  ['start', ['loop', 'start', '--dry-run', '--yes'], 'startOrder'],
+  ['start', ['loop', 'start', '--dry-run'], 'startOrder'],
   ['run', ['loop', 'run'], 'runService'],
   ['tick', ['loop', 'tick'], 'startEngine'],
 ])('loop %s hands the engine an acp runtime factory and the sink binding', async (_n, argv, fn) => {

@@ -44,7 +44,7 @@ export type LoopFixture = {
   deps(over?: Partial<EngineDeps>): EngineDeps;
 };
 
-const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review'];
+const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review', 'bs-triage'];
 
 /**
  * Backlog mit Remote (ohne `remote: false`), den Rollen der Backstube, geschriebener
@@ -69,6 +69,9 @@ export async function loopFixture(
     human: b.handle,
     harness: 'fake',
     harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
+    // Jede Rolle aus `loopRoles` hat so eine Identität, ohne einen Agent mehr für `questions.as`
+    // (Prozessbudget, backe.md §2.26); geschrieben wird unter ihr nichts.
+    questions: { via: 'backlog', as: 'backstube' },
     ...(opts.slots === undefined ? {} : { slots: opts.slots }),
     ...(opts.limits === undefined ? {} : { limits: opts.limits }),
     ...opts.config,

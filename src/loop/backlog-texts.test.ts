@@ -1,51 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, test } from 'vitest';
+import { DecisionOptionsSchema } from '../core/decision.ts';
 import {
+  approvalBody,
+  approvalOptions,
+  approvalTitle,
   closeComment,
   closePartStoppedText,
   docsChangesText,
   docsWithoutPartsText,
-  mergeApprovalBody,
-  mergeApprovalTitle,
-  mergeHeldText,
+  escalationOptions,
+  holdText,
+  splitApprovalOptions,
 } from './backlog-texts.ts';
-
-describe('Merge-Freigabe', () => {
-  it('Titel nennt das Issue', () => {
-    expect(mergeApprovalTitle('bck-1')).toBe('Merge bck-1?');
-  });
-
-  it('manual: keine Pfade, keine Empfehlung, beide Optionen', () => {
-    const b = mergeApprovalBody({ issue: 'bck-1', manual: true });
-    expect(b).toContain('backstube.merge: manual');
-    expect(b).toContain('- merge: ');
-    expect(b).toContain('- hold: ');
-    expect(b).not.toContain('recommended');
-    expect(b).not.toContain('Tipping point');
-    expect(b).toContain('decision.chosen');
-  });
-
-  it('Pfad-Gate: listet Pfade, empfiehlt merge bei erwarteten Pfaden, Kipp-Punkt', () => {
-    const b = mergeApprovalBody({
-      issue: 'bck-1',
-      manual: false,
-      paths: ['a/x.sql', 'pnpm-lock.yaml'],
-    });
-    expect(b).toContain('- a/x.sql\n- pnpm-lock.yaml');
-    expect(b).toContain('- merge (recommended if the listed paths look intended)');
-    expect(b).toContain('Tipping point');
-  });
-
-  it('Pfad-Gate ohne paths bleibt robust', () => {
-    expect(mergeApprovalBody({ issue: 'bck-1', manual: false })).toContain('gated paths');
-  });
-
-  it('mergeHeldText nennt Issue und Entscheidung', () => {
-    const t = mergeHeldText('bck-1', 'bck-2');
-    expect(t).toContain('bck-1');
-    expect(t).toContain('bck-2');
-    expect(t).toContain('on_hold');
-  });
-});
 
 describe('Abschluss eines aufgeteilten Issues', () => {
   it('closeComment nennt je Teil ID, Titel und Merge-Commit oder dessen Fehlen', () => {
@@ -85,5 +51,48 @@ describe('Abschluss eines aufgeteilten Issues', () => {
       'Fix the docs in the branch, then set backstube.phase to review and resume this issue; or cancel the issue.',
     );
     expect(t).toContain('Resuming it as it is holds it again');
+  });
+});
+
+describe('approval of a draft proposal (backstube.md §2.5.7)', () => {
+  const PATH = 'docs/proposals/loyalty.md';
+
+  test('the decision asks, names the trigger and offers approve and decline with their consequence', () => {
+    expect(approvalTitle(PATH)).toBe(`Approve proposal ${PATH}?`);
+    expect(approvalBody('ab-1', PATH, 'entwurf')).toBe(
+      `**Question:** May ab-1 start on ${PATH}?\n\n**Trigger:** ${PATH} has status 'entwurf' in the target branch. A draft is not binding yet, so the Backstube asks before the first session of ab-1.`,
+    );
+    expect(approvalOptions('ab-1')).toEqual([
+      {
+        key: 'approve',
+        title: 'Approve the proposal',
+        consequence:
+          "The Backstube sets the Status line to 'spezifiziert' in the branch of ab-1 and starts it; the merge brings the change into the target branch.",
+      },
+      {
+        key: 'decline',
+        title: 'Leave it unapproved',
+        consequence: 'ab-1 waits on hold; resuming it asks again.',
+      },
+    ]);
+    expect(DecisionOptionsSchema.safeParse(approvalOptions('ab-1')).success).toBe(true);
+  });
+
+  test('escalations offer continue and hold, split approvals approve, revise and cancel', () => {
+    expect(escalationOptions('ab-1').map((o) => o.key)).toEqual(['continue', 'hold']);
+    expect(splitApprovalOptions('ab-1').map((o) => o.key)).toEqual(['approve', 'revise', 'cancel']);
+    expect(DecisionOptionsSchema.safeParse(escalationOptions('ab-1')).success).toBe(true);
+    expect(DecisionOptionsSchema.safeParse(splitApprovalOptions('ab-1')).success).toBe(true);
+  });
+
+  test('the preview announces the approval, a declined one says how to ask again', () => {
+    expect(
+      holdText({ code: 'proposal_not_specified', detail: { path: PATH, status: 'entwurf' } }),
+    ).toBe(
+      `Proposal '${PATH}' has status 'entwurf' in the target branch; before the first start the Backstube asks the human to approve it`,
+    );
+    expect(holdText({ code: 'proposal_declined', detail: { path: PATH, decision: 'ab-2' } })).toBe(
+      `Proposal '${PATH}' was not approved (ab-2). Resume this issue to ask again.`,
+    );
   });
 });

@@ -1,5 +1,5 @@
 /**
- * Vorab-Prüfung (b) nach `backstube.md §6`: kommt eine ACP-Session in einem frischen Worktree mit
+ * Vorab-Prüfung (b) nach `backstube.md §5`, Ergebnis in §3.24: kommt eine ACP-Session in einem frischen Worktree mit
  * eingechecktem `.mcp.json` ohne Abfrage bis zum Tool-Call des Projekt-MCP-Servers? Drei Läufe:
  * ohne Zutun, mit `.claude/settings.local.json` im Worktree, mit dem Server in `session/new`.
  */

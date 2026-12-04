@@ -576,9 +576,21 @@ export function defaultAllow(commands: readonly string[], mode: SessionMode): st
       'think',
       ...git,
       'mcp:backe',
-      ...parts.flatMap((part) => [`execute:${part}`, `execute:${part} *`]),
+      ...parts.flatMap(withTestAlias).flatMap((part) => [`execute:${part}`, `execute:${part} *`]),
     ]),
   ];
+}
+
+/**
+ * Zu `<pm> run test` auch die Kurzform `<pm> test` und umgekehrt: Bei npm, pnpm und yarn ruft sie
+ * dasselbe Skript, und ein Worker nimmt meist die Kurzform. `bun test` ist dagegen Buns eigener
+ * Test-Runner und bleibt außen vor.
+ */
+function withTestAlias(part: string): string[] {
+  const m = /^(npm|pnpm|yarn)( run)? test( .*)?$/.exec(part);
+  if (m === null) return [part];
+  const [, pm, run, rest = ''] = m;
+  return [part, run === undefined ? `${pm} run test${rest}` : `${pm} test${rest}`];
 }
 
 /** Wählt die einmalige Option; nie eine `*_always`-Option, sonst wird abgebrochen. */

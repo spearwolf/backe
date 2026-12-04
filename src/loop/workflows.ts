@@ -2,6 +2,7 @@ import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { type ChoiceState, phaseSkills, resolveChoices } from './choices.ts';
 import {
+  type ChoiceDef,
   type LoopConfig,
   type PhaseDef,
   PhaseDefSchema,
@@ -146,6 +147,60 @@ function validate(name: string, wf: WorkflowDef): void {
 }
 
 /** Eingebaute Workflows, überschrieben bzw. ergänzt um `cfg.workflows`; ungültige Definitionen werfen `validation`. */
+/** Ein Workflow, wie `backe loop workflows` ihn zeigt (`backstube.md §2.13`). */
+export type WorkflowListing = {
+  name: string;
+  source: 'builtin' | 'config';
+  repo: WorkflowDef['repo'];
+  cwd: WorkflowDef['cwd'];
+  phases: {
+    name: string;
+    role: PhaseDef['role'];
+    harness: string;
+    skills: string[];
+    skills_from?: string;
+    proposal_skills: string[];
+    gate?: string;
+    fresh_base: boolean;
+  }[];
+  choices: {
+    name: string;
+    asked_by: string;
+    policy: ChoiceDef['policy'];
+    default: string;
+    values: { key: string; skills: string[] }[];
+  }[];
+};
+
+/** Eingebaute und konfigurierte Workflows nach Namen, Harness je Phase aufgelöst. */
+export function listWorkflows(cfg: LoopConfig): WorkflowListing[] {
+  return [...resolveWorkflows(cfg)]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, wf]) => ({
+      name,
+      source: Object.hasOwn(cfg.workflows, name) ? 'config' : 'builtin',
+      repo: wf.repo,
+      cwd: wf.cwd,
+      phases: wf.phases.map((p) => ({
+        name: p.name,
+        role: p.role,
+        harness: p.harness ?? cfg.harness,
+        skills: p.skills,
+        ...(p.skills_from === undefined ? {} : { skills_from: p.skills_from }),
+        proposal_skills: p.proposal_skills,
+        ...(p.gate === undefined ? {} : { gate: p.gate }),
+        fresh_base: p.fresh_base,
+      })),
+      choices: Object.entries(wf.choices).map(([choice, c]) => ({
+        name: choice,
+        asked_by: c.asked_by,
+        policy: c.policy,
+        default: c.default,
+        values: Object.entries(c.values).map(([key, v]) => ({ key, skills: v.skills })),
+      })),
+    }));
+}
+
 export function resolveWorkflows(cfg: LoopConfig): Map<string, WorkflowDef> {
   const all = new Map<string, WorkflowDef>(Object.entries(BUILTIN_WORKFLOWS));
   for (const [name, wf] of Object.entries(cfg.workflows)) all.set(name, wf);
@@ -158,6 +213,8 @@ export type StartPlan = {
   workflowSource: 'issue' | 'proposal' | 'order' | 'config';
   phase: PhaseDef;
   harness: string;
+  /** `model` der Phase, nur solange `harness` der Harness der Phase ist (`backstube.md §2.5.1`). */
+  model?: string;
   /** Skills der Phase samt gewähltem `skills_from`-Wert und `proposal_skills` (`backstube.md §2.5.6`). */
   skills: string[];
   /** Alle Prozessfragen des Workflows, aufgelöst (`backstube.md §2.5.6`). */
@@ -173,12 +230,14 @@ export type HoldReason = {
     | 'repo_not_local'
     | 'verify_missing'
     | 'target_missing'
+    | 'target_sprint'
     | 'worktree_failed'
     | 'dir_outside'
     | 'dir_missing'
     | 'local_file_outside'
     | 'prepare_failed'
     | 'proposal_not_specified'
+    | 'proposal_declined'
     | 'proposal_built'
     | 'proposal_rejected'
     | 'proposal_missing'
@@ -250,7 +309,17 @@ export function resolveStart(
     return { hold: { code: 'unknown_harness', detail: { harness } } };
   }
   const skills = phaseSkills(wf, phase, view, choices);
-  return { workflow, workflowSource, phase, harness, skills, choices };
+  // Ein Modell gehört zum Harness der Phase; ein anderer Harness am Issue startet mit seinem Default.
+  const model = harness === (phase.harness ?? cfg.harness) ? phase.model : undefined;
+  return {
+    workflow,
+    workflowSource,
+    phase,
+    harness,
+    ...(model === undefined ? {} : { model }),
+    skills,
+    choices,
+  };
 }
 
 /**

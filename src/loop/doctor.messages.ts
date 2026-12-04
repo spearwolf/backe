@@ -96,11 +96,14 @@ export const m = catalog({
     verifyOk: (n: number) => `${n} commands`,
     verifyEmpty: 'no verify; required for auto-merge',
     verifyEmptyHint: (name: string) => `Add repos.${name}.verify to the config`,
+    verifyFixedPorts: (cmds: string[]) =>
+      `fixed ports collide between parallel worktrees: ${cmds.join('; ')}`,
+    verifyFixedPortsHint: 'Derive ports from BACKE_LOOP_PORT_BASE (backstube.md §2.12)',
     contextOk: 'context files present or not required',
     contextMissing: (harness: string, files: string) =>
       `${harness}: none of ${files} in the repo; sessions would run without project conventions`,
     contextHint: 'Add one of the files to the repo; the backstube creates none',
-    notifyMissing: 'no notify command; questions only reach the question session and the status',
+    notifyMissing: 'no notify command; what needs you shows only in backe loop status and backe ui',
     notifyMissingHint: 'Add notify.command to the config',
     notifyOk: (file: string) => file,
     notifyNotFound: (bin: string) => `${bin} not found on PATH`,
@@ -207,12 +210,15 @@ export const m = catalog({
     verifyOk: (n: number) => `${n} Kommandos`,
     verifyEmpty: 'kein verify; Pflicht für Auto-Merge',
     verifyEmptyHint: (name: string) => `repos.${name}.verify in der Config ergänzen`,
+    verifyFixedPorts: (cmds: string[]) =>
+      `feste Ports kollidieren zwischen parallelen Worktrees: ${cmds.join('; ')}`,
+    verifyFixedPortsHint: 'Ports aus BACKE_LOOP_PORT_BASE ableiten (backstube.md §2.12)',
     contextOk: 'Kontextdateien vorhanden oder nicht verlangt',
     contextMissing: (harness: string, files: string) =>
       `${harness}: keine von ${files} im Repo; Sessions liefen ohne Projektkonventionen`,
     contextHint: 'Eine der Dateien im Repo anlegen; die Backstube erzeugt keine',
     notifyMissing:
-      'kein Kommando für Meldungen; Rückfragen erreichen nur die Rückfrage-Session und den Status',
+      'kein Kommando für Meldungen; was dich braucht, zeigen nur backe loop status und backe ui',
     notifyMissingHint: 'notify.command in der Config ergänzen',
     notifyOk: (file: string) => file,
     notifyNotFound: (bin: string) => `${bin} nicht auf dem PATH`,

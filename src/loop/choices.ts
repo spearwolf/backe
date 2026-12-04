@@ -11,6 +11,11 @@ export type ChoiceState = {
   default: string;
   /** `note` des geltenden Werts, sonst des Defaults. */
   note?: string;
+  /**
+   * Bei `recommended` und `ask` die Werte samt Skills: Skills benennen ihre Optionen mit eigenen
+   * Worten, die Session bildet sie über die Skills auf einen Wert ab (`backstube.md §2.5.6`).
+   */
+  values?: { key: string; skills: string[] }[];
 };
 
 /**
@@ -40,6 +45,9 @@ export function resolveChoices(wf: WorkflowDef, view: BackstubeView): ChoiceStat
     }
     const note = def.values[state.value ?? def.default]?.note;
     if (note !== undefined) state.note = note;
+    if (state.source === 'recommended' || state.source === 'ask') {
+      state.values = Object.entries(def.values).map(([key, v]) => ({ key, skills: v.skills }));
+    }
     out.push(state);
   }
   return out;

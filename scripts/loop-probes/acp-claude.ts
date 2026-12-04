@@ -1,5 +1,5 @@
 /**
- * Vorab-Prüfung (a) nach `backstube.md §6`: trägt der ACP-Adapter von Claude Code Start, Kontext
+ * Vorab-Prüfung (a) nach `backstube.md §5`, Ergebnis in §3.23: trägt der ACP-Adapter von Claude Code Start, Kontext
  * (`CLAUDE.md`), Skills, MCP-Server aus `session/new` und Permission-Anfragen? Ausgabe ist eine
  * Tabelle, kein Pass/Fail; das Roh-Protokoll liegt unter dem ausgegebenen Pfad. Aufruf:
  * `node scripts/loop-probes/acp-claude.ts [modeId|-] [meta-json]`.

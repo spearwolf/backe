@@ -9,7 +9,7 @@ import { m } from './worktree.messages.ts';
 
 /**
  * Basis eines neuen Issue-Branches: der volle Ref, von dem er abzweigt. `remote` nennt den Remote,
- * von dem der Ref frisch geholt wurde; ohne passenden Remote fehlt er (backstube.md §2.6.3 Schritt 5).
+ * von dem der Ref frisch geholt wurde; ohne passenden Remote fehlt er (backstube.md §2.6.3 Schritt 4).
  */
 export type Base = { ref: string; remote?: string };
 

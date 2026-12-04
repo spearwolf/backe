@@ -1,7 +1,7 @@
 import { catalog } from '../i18n/catalog.ts';
 import type { EscalationReason } from './actions.ts';
 import { durationText, ORDER_KIND_EN, orderReportComment } from './backlog-texts.ts';
-import type { Hanging, OrderReport } from './order-end.ts';
+import { type Hanging, namedDecisions, type OrderReport } from './order-end.ts';
 import type { OrderKind } from './read-model-types.ts';
 
 type OrderName = { kind: OrderKind; ref: string };
@@ -28,16 +28,12 @@ const ESCALATION_DE: Record<EscalationReason, string> = {
  * steht schon in dessen Grund und fällt als eigene Zeile weg.
  */
 function hangingLines(hanging: readonly Hanging[], reason: (h: Hanging) => string): string {
-  const named = new Set(
-    hanging.filter((h) => DECISION_KINDS.includes(h.kind)).flatMap((h) => h.on),
-  );
+  const named = namedDecisions(hanging);
   return hanging
     .filter((h) => !named.has(h.issue))
     .map((h) => `- ${h.issue} »${h.title}« (${reason(h)})`)
     .join('\n');
 }
-
-const DECISION_KINDS: readonly Hanging['kind'][] = ['decision', 'merge_approval', 'escalated'];
 
 function reasonDe(h: Hanging): string {
   const on = h.on.join(', ');
@@ -46,8 +42,6 @@ function reasonDe(h: Hanging): string {
       return 'angehalten';
     case 'decision':
       return `wartet auf die Entscheidung ${on}`;
-    case 'merge_approval':
-      return `wartet auf die Freigabe zum Mergen ${on}`;
     case 'escalated':
       return `wartet auf die Entscheidung ${on} der Backstube`;
     case 'skip':
@@ -56,6 +50,8 @@ function reasonDe(h: Hanging): string {
       return `zugewiesen an ${on}`;
     case 'waiting':
       return `wartet auf ${on}`;
+    case 'allowlist':
+      return `die Allowlist lehnt ${on} ab`;
   }
 }
 
@@ -70,7 +66,8 @@ function doneDe(r: OrderReport): string {
   }
   for (const i of r.without_commit) lines.push(`- ${i.issue} ${i.title}: kein Merge-Commit`);
   for (const i of r.dropped) lines.push(`- ${i.issue} ${i.title}: ${i.state}`);
-  lines.push(`Rückfragen an dich: ${r.questions}; vorab entschieden: ${r.predecided}.`);
+  const triaged = r.triaged > 0 ? `, davon ${r.triaged} von der Triage entschieden` : '';
+  lines.push(`Rückfragen: ${r.questions}${triaged}; vorab entschieden: ${r.predecided}.`);
   if (r.sprint_closed) lines.push('Der Sprint ist geschlossen.');
   return lines.join('\n');
 }

@@ -16,7 +16,7 @@ import type { LoopConfig, WorkflowDef } from './config.ts';
 import type { OrderRow } from './db/tables.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import type { OrderTarget } from './orders.ts';
-import { repoOf } from './rules/shared.ts';
+import { repoOf, roles } from './rules/shared.ts';
 import { type LoopSnapshot, orderScope } from './snapshot.ts';
 import {
   type HoldReason,
@@ -67,7 +67,8 @@ export type LocalRepo = { path: string; defaultRef?: string; canonical?: string 
  * Hindernis, das ein Workflow durch das Repo des Issues hat (`backstube.md §2.5.3`, Punkt 1): ein
  * verlangtes Repo fehlt am Issue, das Repo hat keinen lokalen Pfad, ein Workflow mit
  * `merge`-Phase trifft ein Repo ohne `verify`, oder ein Workflow im Modus `worktree` eines ohne
- * `default_ref` (§3.29). Die Vorschau und der Dispatch (`workdirs.ts`) rufen dieselbe Funktion,
+ * `default_ref` (§3.29), oder das Issue verlangt das noch nicht gebaute Ziel `sprint` (§2.6.1) und
+ * landete sonst still im `default_ref`. Die Vorschau und der Dispatch (`workdirs.ts`) rufen dieselbe Funktion,
  * damit beide übereinstimmen.
  */
 export function repoObstacle(
@@ -93,8 +94,12 @@ export function repoObstacle(
   }
   const found = local.get(repo);
   if (found === undefined) return { code: 'repo_not_local', detail: { repo } };
-  if (wf.phases.some((p) => p.name === 'merge') && (cfg.repos[repo]?.verify ?? []).length === 0) {
+  const merges = wf.phases.some((p) => p.name === 'merge');
+  if (merges && (cfg.repos[repo]?.verify ?? []).length === 0) {
     return { code: 'verify_missing', detail: { repo } };
+  }
+  if (merges && issue.props?.['backstube.target'] === 'sprint') {
+    return { code: 'target_sprint', detail: { issue: issue.id } };
   }
   if (wf.cwd === 'worktree' && found.defaultRef === undefined) {
     return { code: 'target_missing', detail: { repo } };
@@ -102,14 +107,30 @@ export function repoObstacle(
   return undefined;
 }
 
-/** Offene Issues des Umfangs in `compareIssues`-Reihenfolge, ohne `backstube.skip`. */
-function openInScope(ctx: ResolvedContext, order: OrderRow, snapshot: BacklogSnapshot): Issue[] {
+/**
+ * Offene Issues des Umfangs in `compareIssues`-Reihenfolge, ohne `backstube.skip` und ohne
+ * Issues, die jemandem außerhalb der Rollen gehören, etwa Entscheidungen an den Menschen: Die
+ * Backstube bearbeitet sie nicht, also sind sie weder bereit noch ein Hindernis.
+ */
+function openInScope(
+  ctx: ResolvedContext,
+  order: OrderRow,
+  snapshot: BacklogSnapshot,
+  cfg: LoopConfig,
+): Issue[] {
+  const ours = new Set([...roles(cfg), 'backstube']);
   const all = new Map<string, Issue>();
   for (const [id, stored] of snapshot.issues) all.set(id, stored.data);
   const scope = new Set(orderScope(ctx, order, snapshot, all));
   return listIssuesIn(ctx, snapshot, { states: ['all'], all: true })
     .items.map((i) => i.issue)
-    .filter((i) => scope.has(i.id) && !isSettled(i.state) && !backstubeView(i).skip);
+    .filter(
+      (i) =>
+        scope.has(i.id) &&
+        !isSettled(i.state) &&
+        !backstubeView(i).skip &&
+        (i.assignee === undefined || ours.has(i.assignee)),
+    );
 }
 
 /**
@@ -197,7 +218,7 @@ export function buildPreview(input: {
   const paused = input.paused ?? { all: false, repos: [] };
   const ctx = withoutFilters(input.ctx);
   const workflows = resolveWorkflows(cfg);
-  const open = openInScope(ctx, order, snapshot);
+  const open = openInScope(ctx, order, snapshot, cfg);
   const held = new Map<string, NotReady>();
   for (const issue of open) {
     const reason = notReady(issue, order, cfg, workflows, paused);

@@ -10,7 +10,7 @@ export const m = catalog({
     initDescription: 'Set up the Backstube without placing an order',
     doctorDescription: 'Check the setup of the Backstube',
     doctorFixOption:
-      'Re-create missing or broken merge worktrees, install missing or outdated skills after confirmation (needs a terminal)',
+      'Re-create missing or broken merge worktrees, install missing skills, replace outdated ones after confirmation (needs a terminal)',
     targetArg: 'Sprint or issue; without it the sprint of the context',
     projectFlags: '-p, --project <path>',
     projectOption: 'Order the issues of this project',
@@ -21,7 +21,6 @@ export const m = catalog({
     targetOption: 'Merge target of this order (default|sprint)',
     noCloseOption: 'Do not close finished issues',
     dryRunOption: 'Only show the preview',
-    yesOption: 'Accept obstacles without asking',
     invalidLevel: (v: string) => `Invalid level: ${v}`,
     invalidLevelHint: 'Use `--level leaf` or `--level top`',
     invalidTarget: (v: string) => `Invalid merge target: ${v}`,
@@ -37,14 +36,11 @@ export const m = catalog({
     askVerify: (repo: string) => `Verify commands for ${repo}, separated by ";" (empty for none): `,
     askHarness:
       'Command of the ACP adapter (an executable and its arguments; quote arguments with spaces in \'…\' or "…"): ',
-    askNotify:
-      'Command for notifications (empty for none; quote arguments with spaces in \'…\' or "…"): ',
     unclosedQuote: (answer: string) => `Unclosed quote in: ${answer}`,
     unclosedQuoteHint: 'Close the quote, or drop it if the argument has no spaces',
     confirmSuffix: ' [y/N] ',
     orderPlaced: (kind: string, ref: string) => `Order placed: ${kind} ${ref}`,
     orderExists: (kind: string, ref: string) => `Order already running: ${kind} ${ref}`,
-    orderDeclined: 'No order placed',
     optionsIgnored: (flags: string) => `The running order keeps its own options; ignored: ${flags}`,
     handedTo: (host: string, pid: number) => `Handed to the running instance (${host}:${pid})`,
     orderStopped: (kind: string, ref: string) => `Order withdrawn: ${kind} ${ref}`,
@@ -58,6 +54,11 @@ export const m = catalog({
       'Lift the pause of the merge queues and the dispatch; with --repo only that of one repo',
     queueDescription:
       'Show the merge queues: running job with base and step, waiting jobs, last merge',
+    workflowsDescription:
+      'Show the built-in and configured workflows with phases, skills, process choices, harness and cwd',
+    workflowSource: (source: 'builtin' | 'config'): string =>
+      source === 'builtin' ? 'built-in' : 'config',
+    workflowChoice: 'choice',
     queueRepoOption: 'Only the queues of this repo',
     noQueues: 'No merge queues',
     queueStep: 'step',
@@ -88,6 +89,9 @@ export const m = catalog({
     queues: 'Merge queues',
     pendingJobs: 'waiting',
     attention: 'Needs you',
+    triaged: 'Decided by the triage',
+    triageInvalid: 'invalid',
+    triageFor: (issue: string) => `for ${issue}`,
     running: 'running',
     stopped: 'not running',
     lastTick: 'last tick',
@@ -102,8 +106,8 @@ export const m = catalog({
         escalated: 'escalated',
         stalled: 'stalled',
         decision: 'decision',
-        merge_approval: 'merge approval',
         on_hold: 'on hold',
+        allowlist: 'allowlist',
       })[kind] ?? kind,
   },
   de: {
@@ -115,7 +119,7 @@ export const m = catalog({
     initDescription: 'Die Backstube ohne Auftrag einrichten',
     doctorDescription: 'Die Einrichtung der Backstube prüfen',
     doctorFixOption:
-      'Fehlende oder kaputte Merge-Worktrees neu anlegen, fehlende oder veraltete Skills nach Bestätigung installieren (braucht ein Terminal)',
+      'Fehlende oder kaputte Merge-Worktrees neu anlegen, fehlende Skills installieren, veraltete nach Bestätigung ersetzen (braucht ein Terminal)',
     targetArg: 'Sprint oder Issue; ohne Angabe der Sprint des Kontexts',
     projectFlags: '-p, --project <pfad>',
     projectOption: 'Die Issues dieses Projekts beauftragen',
@@ -126,7 +130,6 @@ export const m = catalog({
     targetOption: 'Merge-Ziel dieses Auftrags (default|sprint)',
     noCloseOption: 'Fertige Issues nicht schließen',
     dryRunOption: 'Nur die Vorschau zeigen',
-    yesOption: 'Hindernisse ohne Rückfrage annehmen',
     invalidLevel: (v: string) => `Ungültige Ebene: ${v}`,
     invalidLevelHint: 'Mit `--level leaf` oder `--level top`',
     invalidTarget: (v: string) => `Ungültiges Merge-Ziel: ${v}`,
@@ -143,15 +146,12 @@ export const m = catalog({
       `Verify-Kommandos für ${repo}, getrennt durch ";" (leer für keine): `,
     askHarness:
       'Kommando des ACP-Adapters (Programm samt Argumenten; Argumente mit Leerzeichen in \'…\' oder "…" setzen): ',
-    askNotify:
-      'Kommando für Meldungen (leer für keins; Argumente mit Leerzeichen in \'…\' oder "…" setzen): ',
     unclosedQuote: (answer: string) => `Nicht geschlossenes Anführungszeichen in: ${answer}`,
     unclosedQuoteHint:
       'Das Anführungszeichen schließen oder weglassen, wenn das Argument keine Leerzeichen hat',
     confirmSuffix: ' [j/N] ',
     orderPlaced: (kind: string, ref: string) => `Auftrag erteilt: ${kind} ${ref}`,
     orderExists: (kind: string, ref: string) => `Auftrag läuft schon: ${kind} ${ref}`,
-    orderDeclined: 'Kein Auftrag erteilt',
     optionsIgnored: (flags: string) =>
       `Der laufende Auftrag behält seine Optionen; ignoriert: ${flags}`,
     handedTo: (host: string, pid: number) => `An die laufende Instanz übergeben (${host}:${pid})`,
@@ -166,6 +166,11 @@ export const m = catalog({
       'Die Pause der Merge-Queues und des Dispatch aufheben; mit --repo nur die eines Repos',
     queueDescription:
       'Die Merge-Queues zeigen: laufender Job mit Basis und Schritt, wartende Jobs, letzter Merge',
+    workflowsDescription:
+      'Die eingebauten und konfigurierten Workflows zeigen: Phasen, Skills, Prozessfragen, Harness und cwd',
+    workflowSource: (source: 'builtin' | 'config') =>
+      source === 'builtin' ? 'eingebaut' : 'Config',
+    workflowChoice: 'Prozessfrage',
     queueRepoOption: 'Nur die Queues dieses Repos',
     noQueues: 'Keine Merge-Queues',
     queueStep: 'Schritt',
@@ -199,6 +204,9 @@ export const m = catalog({
     queues: 'Merge-Queues',
     pendingJobs: 'wartend',
     attention: 'Braucht dich',
+    triaged: 'Von der Triage entschieden',
+    triageInvalid: 'ungültig',
+    triageFor: (issue: string) => `für ${issue}`,
     running: 'läuft',
     stopped: 'läuft nicht',
     lastTick: 'letzter Tick',
@@ -213,8 +221,8 @@ export const m = catalog({
         escalated: 'eskaliert',
         stalled: 'hängt',
         decision: 'Entscheidung',
-        merge_approval: 'Merge-Freigabe',
         on_hold: 'zurückgestellt',
+        allowlist: 'Allowlist',
       })[kind] ?? kind,
   },
 });

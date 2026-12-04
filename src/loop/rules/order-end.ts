@@ -1,10 +1,11 @@
 import type { Action, Rule } from '../actions.ts';
-import { hangingHash, orderEnd } from '../order-end.ts';
+import { hangingIds, orderEnd, stuckNews } from '../order-end.ts';
 
 /**
  * Regel 2.11 aus `backstube.md §2.9.3`: Ende eines Auftrags (§2.3.3). Ein fertiger Auftrag bekommt
- * `finish_order`. Ein hängender geht auf `stuck`; gemeldet wird nur eine Menge, deren Hash nicht in
- * `stuck_seen` steht. Ein Auftrag auf `stuck`, der wieder läuft, geht auf `active` zurück.
+ * `finish_order`. Ein hängender geht auf `stuck`; gemeldet wird nur, wenn ein Issue neu hängt, das
+ * nicht in `stuck_seen` steht und dessen Grund keine andere Meldung schon nannte (`stuckNews`). Ein
+ * Auftrag auf `stuck`, der wieder läuft, geht auf `active` zurück.
  */
 export const orderEnds: Rule = (s, p) => {
   const out: Action[] = [];
@@ -15,16 +16,17 @@ export const orderEnds: Rule = (s, p) => {
       const scope = s.orderIssues.get(order.id) ?? [];
       out.push({ rule: '2.11', kind: 'finish_order', order: order.id, scope: [...scope].sort() });
     } else if (end.kind === 'stuck') {
-      const hash = hangingHash(end.hanging);
-      const fresh = s.stuckSeen.get(order.id) !== hash;
-      if (!fresh && order.state === 'stuck') continue;
+      const seen = hangingIds(end.hanging);
+      const before = s.stuckSeen.get(order.id) ?? [];
+      const changed = seen.join('\n') !== before.join('\n');
+      if (!changed && order.state === 'stuck') continue;
       out.push({
         rule: '2.11',
         kind: 'order_stuck',
         order: order.id,
         hanging: end.hanging,
-        hash,
-        notify: fresh,
+        seen,
+        notify: stuckNews(end.hanging, before),
       });
     } else if (order.state === 'stuck') {
       out.push({ rule: '2.11', kind: 'order_active', order: order.id });

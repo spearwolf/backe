@@ -1,6 +1,7 @@
 import type { Action, Rule } from '../actions.ts';
 import { backstubeView } from '../workflows.ts';
 import { orderOf, sessions } from './shared.ts';
+import { isTriageRun } from './triage.ts';
 
 const MINUTE_MS = 60_000;
 
@@ -12,7 +13,8 @@ export const timeout: Rule = (s, p) => {
   const out: Action[] = [];
   const limit = p.cfg.limits.phase_timeout_min * MINUTE_MS;
   for (const r of sessions(s)) {
-    if (p.touched.has(r.issue_id)) continue;
+    // Den Timeout einer Triage-Session bucht `triageRuns` an ihrem Bündel.
+    if (p.touched.has(r.issue_id) || isTriageRun(r, p.cfg)) continue;
     const issue = s.issues.get(r.issue_id);
     if (issue === undefined) continue;
     if (Date.parse(r.started_at) + limit > p.now.getTime()) continue;

@@ -2,7 +2,7 @@ import { setLocale } from '../i18n/locale.ts';
 import { planGateActive, resolveChoices } from './choices.ts';
 import type { LoopConfig, PhaseDef, WorkflowDef } from './config.ts';
 import { type BackstubeView, backstubeView } from './issue-view.ts';
-import { phaseTransitions, startPrompt } from './prompt.ts';
+import { phaseTransitions, startPrompt, triagePrompt } from './prompt.ts';
 import { BUILTIN_WORKFLOWS } from './workflows.ts';
 
 const EXPECTED =
@@ -58,6 +58,32 @@ test('start prompt names the human (backstube.md §2.8)', () => {
     onChanges: 'p0',
   });
   expect(text).toContain('state after `review`, human `ada`, on changes: phase `p0`');
+});
+
+test('with triage the start prompt names its identity after the human (backstube.md §2.8)', () => {
+  const text = startPrompt({
+    issue: 'bk-1',
+    workflow: 'w',
+    mode: 'scratch',
+    phase: 'p',
+    skills: [],
+    human: 'ada',
+    triage: 'bs-triage',
+    next: 'q',
+    stateAfter: 'review',
+    onChanges: 'p0',
+  });
+  expect(text).toContain('human `ada`, triage `bs-triage`, on changes: phase `p0`');
+});
+
+test('the triage prompt names the bundle, the asking issue and the human (backstube.md §2.10.3)', () => {
+  expect(triagePrompt({ questions: ['bk-2', 'bk-3'], askedBy: 'bk-1', human: 'spw' })).toBe(
+    'Backstube triage. Questions `bk-2`, `bk-3` asked by `bk-1`, human `spw`. Load the skill `backstube-triage`.',
+  );
+  // Eine Frage ohne `backstube.asked_by` ist ihr eigenes Bündel.
+  expect(triagePrompt({ questions: ['bk-2'], askedBy: undefined, human: 'spw' })).toBe(
+    'Backstube triage. Questions `bk-2` asked by none, human `spw`. Load the skill `backstube-triage`.',
+  );
 });
 
 describe('the built-in workflows', () => {
@@ -159,17 +185,17 @@ describe('process choices, split limits and gate (backstube.md §2.8)', () => {
     );
   });
 
-  test('a recommended choice names its default, an ask choice just asks', () => {
+  test('a recommended or ask choice names its values with their skills, so a skill that words its options differently maps onto them', () => {
     const text = startPrompt({
-      ...base('build'),
+      ...base('plan'),
       skills: [],
       choices: [
-        { name: 'execution', source: 'recommended', default: 'subagent', note: 'n' },
-        { name: 'x', source: 'ask', default: 'a' },
+        ...choicesFor({}).filter((c) => c.name === 'execution'),
+        { name: 'x', source: 'ask', default: 'a', values: [{ key: 'a', skills: [] }] },
       ],
     });
     expect(text).toContain(
-      'Process choices: execution recommended, default subagent, note: n | x ask. Load',
+      'Process choices: execution recommended, values subagent (subagent-driven-development) / inline (executing-plans), default subagent | x ask, values a. Load',
     );
   });
 

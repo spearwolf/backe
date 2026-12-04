@@ -15,6 +15,7 @@ import {
   insertMergeJob,
   insertOrder,
   insertRun,
+  insertStepEvent,
   kvSet,
   setOrderState,
   updateMergeJob,
@@ -99,6 +100,7 @@ describe('readLoopState', () => {
     expect(state?.slots).toEqual([
       { handle: 'bs-w1', role: 'slot' },
       { handle: 'bs-review', role: 'reviewer' },
+      { handle: 'bs-triage', role: 'triage' },
     ]);
     expect(state?.scope).toHaveLength(1);
   });
@@ -149,41 +151,30 @@ describe('readLoopState', () => {
     await syncAll();
 
     expect((await read())?.attention).toEqual([
-      expect.objectContaining({ issue: id, kind: 'escalated' }),
+      expect.objectContaining({ issue: id, kind: 'escalated', decision }),
     ]);
   });
 
-  test('merge_approval: blocked on the decision a merge_gate key names, not escalated', async () => {
-    const decision = await backstubeDecision();
-    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
-    const job = insertMergeJob(f.db, { issue_id: id, repo: 'app', target: 'main', branch: 'b' });
-    kvSet(f.db, `merge_gate:${job.id}`, decision);
-    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
-    await syncAll();
-
-    expect((await read())?.attention).toEqual([
-      {
-        issue: id,
-        kind: 'merge_approval',
-        reason: `Waiting for merge approval ${decision}`,
-      },
-    ]);
-  });
-
-  test('merge_approval: also recognised by title and asked_by before merge_gate is written', async () => {
+  test('the proposal approval of the Backstube is a decision, not an escalation', async () => {
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await syncAll('backstube');
     const { id: decision } = await createIssue(await f.as('backstube'), {
-      title: `Merge ${id}?`,
+      title: 'Approve proposal docs/proposals/x.md?',
       state: 'todo',
-      props: ['kind=decision', `backstube.asked_by=${id}`],
+      props: ['kind=decision', 'backstube.proposal=docs/proposals/x.md'],
     });
     await syncAll('backstube');
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
     await syncAll('backstube');
 
     expect((await read())?.attention).toEqual([
-      expect.objectContaining({ issue: id, kind: 'merge_approval' }),
+      {
+        issue: id,
+        kind: 'decision',
+        reason: `Waiting for proposal approval ${decision}`,
+        decision,
+        decision_title: 'Approve proposal docs/proposals/x.md?',
+      },
     ]);
   });
 
@@ -200,7 +191,13 @@ describe('readLoopState', () => {
     await syncAll('backstube');
 
     expect((await read())?.attention).toEqual([
-      { issue: id, kind: 'decision', reason: `Waiting for split approval ${decision}` },
+      {
+        issue: id,
+        kind: 'decision',
+        reason: `Waiting for split approval ${decision}`,
+        decision,
+        decision_title: splitApprovalTitle(id),
+      },
     ]);
   });
 
@@ -221,14 +218,83 @@ describe('readLoopState', () => {
     ]);
   });
 
-  test('decision: blocked on an open decision of someone else', async () => {
+  test('decision: blocked on an open decision of someone else, naming it', async () => {
     const decision = await f.issue({ title: 'decision', state: 'todo', props: ['kind=decision'] });
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
     await syncAll();
 
     expect((await read())?.attention).toEqual([
-      expect.objectContaining({ issue: id, kind: 'decision' }),
+      expect.objectContaining({
+        issue: id,
+        kind: 'decision',
+        decision,
+        decision_title: 'decision',
+      }),
+    ]);
+  });
+
+  test('a vetoed decision its asker does not wait on stands at the asker, settled or on hold', async () => {
+    const done = await f.issue({ title: 'done', state: 'done' });
+    const held = await f.issue({ title: 'held', state: 'todo', assignee: 'bs-w1' });
+    await moveIssue(owner, held, { to: 'on_hold' });
+    const vetoed = (by: string, title: string) =>
+      f.issue({
+        title,
+        state: 'backlog',
+        assignee: 'spw',
+        props: ['kind=decision', `backstube.asked_by=${by}`, 'backstube.vetoed:=true'],
+      });
+    const late = await vetoed(done, 'Rye after all?');
+    const paused = await vetoed(held, 'Wheat after all?');
+    // Beantwortet steht sie nirgends mehr.
+    const answered = await vetoed(done, 'Answered');
+    await moveIssue(owner, answered, { to: 'done' });
+    await syncAll();
+
+    const attention = (await read())?.attention ?? [];
+    expect(attention).toContainEqual({
+      issue: done,
+      kind: 'decision',
+      reason: `Waiting for vetoed decision ${late}`,
+      decision: late,
+      decision_title: 'Rye after all?',
+    });
+    expect(attention).toContainEqual(
+      expect.objectContaining({ issue: held, kind: 'decision', decision: paused }),
+    );
+    expect(attention.map((a) => a.decision)).not.toContain(answered);
+  });
+
+  test('a vetoed decision its asker waits on appears once', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const decision = await f.issue({
+      title: 'Again?',
+      state: 'backlog',
+      assignee: 'spw',
+      props: ['kind=decision', `backstube.asked_by=${id}`, 'backstube.vetoed:=true'],
+    });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'decision', decision }),
+    ]);
+  });
+
+  test('triaged lists the questions the triage answered or ruled invalid', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const asked = await f.issue({
+      title: 'Round how?',
+      state: 'todo',
+      props: ['kind=question', 'backstube.route=answered', `backstube.asked_by=${id}`],
+    });
+    await moveIssue(owner, asked, { to: 'done' });
+    await f.issue({ title: 'still open', state: 'todo', props: ['kind=question'] });
+    await syncAll();
+
+    expect((await read())?.triaged).toEqual([
+      expect.objectContaining({ id: asked, title: 'Round how?', route: 'answered', asked_by: id }),
     ]);
   });
 
@@ -266,6 +332,48 @@ describe('readLoopState', () => {
 
     expect((await read())?.attention).toEqual([
       expect.objectContaining({ issue: id, kind: 'on_hold' }),
+    ]);
+  });
+
+  test('allowlist: a failed phase whose last run hit the allowlist, with the requests', async () => {
+    const id = await f.issue({
+      title: 'w',
+      state: 'in_progress',
+      assignee: 'bs-w1',
+      props: ['backstube.workflow=direct', 'backstube.phase=build', 'backstube.status=failed'],
+    });
+    await syncAll();
+    const r = insertRun(f.db, {
+      issue_id: id,
+      phase: 'build',
+      slot: 'bs-w1',
+      harness: 'fake',
+      cwd: '/x',
+      handle: 'h1',
+      status: 'failed',
+      started_at: '2026-06-01T10:00:00.000Z',
+      heartbeat_at: '2026-06-01T10:00:00.000Z',
+    });
+    insertStepEvent(f.db, {
+      tick: 1,
+      action: 'permission',
+      rule: 'runtime',
+      status: 'skipped',
+      run_id: r.id,
+      issue_id: id,
+      payload_json: JSON.stringify({
+        view: { kind: 'execute', command: 'npm test', paths: [] },
+        reason: 'not_listed',
+      }),
+    });
+
+    expect((await read())?.attention).toEqual([
+      {
+        issue: id,
+        kind: 'allowlist',
+        reason: 'Rejected by the allowlist: npm test',
+        commands: ['npm test'],
+      },
     ]);
   });
 
@@ -423,9 +531,13 @@ describe('readLoopState', () => {
     expect((await read())?.instance.last_tick).toBe('T2');
   });
 
-  test('a configured triage identity gets a slot entry with role triage', async () => {
+  test('without triage (triage: null) the triage identity has no slot entry', async () => {
     const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
-    await writeFile(f.paths.config, JSON.stringify({ ...raw, triage: 'bs-triage' }));
+    await writeFile(f.paths.config, JSON.stringify({ ...raw, triage: null }));
+    expect((await read())?.slots.map((s) => s.role)).not.toContain('triage');
+  });
+
+  test('the default triage identity gets a slot entry with role triage', async () => {
     const id = await f.issue({ title: 't', state: 'todo' });
     await syncAll();
     insertRun(f.db, {

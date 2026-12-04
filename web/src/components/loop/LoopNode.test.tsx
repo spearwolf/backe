@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { screen, within } from '@testing-library/react';
 import { run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
 import { testIssue, tid } from '../../test/state.ts';
 import { m } from '../../views/loop.messages.ts';
+import { TONES } from './loop-badges.tsx';
 
 registerLoopViewHarness();
 
@@ -88,6 +91,79 @@ test('a node shows id, title, stepper, slot, runtime, round and marks as icon an
   expect(within(node(T2)).queryByText(/running/)).toBeNull();
 });
 
+test('a node names its tone in icon and text and carries it for the colour', async () => {
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { title: 'Which flour?', assignee: 'spw', props: { kind: 'decision' } });
+  issues[2] = testIssue(3, { title: 'Bake the bread', state: 'blocked', blocked_by: [T2] });
+  view({
+    issues,
+    state: scopeState({
+      attention: [{ issue: T3, kind: 'decision', reason: 'r', decision: T2 }],
+    }),
+  });
+  await settle();
+  const tone = (id: string) => node(id).querySelector('[data-tone-label]');
+  expect(node(T1).getAttribute('data-tone')).toBe('working');
+  expect(tone(T1)?.textContent).toBe(m.toneWorking);
+  expect(node(T2).getAttribute('data-tone')).toBe('answer');
+  expect(tone(T2)?.textContent).toBe(m.toneAnswer);
+  expect(node(T3).getAttribute('data-tone')).toBe('waiting');
+  expect(tone(T3)?.textContent).toBe(m.toneWaiting(T2));
+  for (const id of [T1, T2, T3]) expect(tone(id)?.querySelector('svg')).toBeTruthy();
+});
+
+test('a node waiting on the triage says so in lilac, with the questions', async () => {
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { title: 'Rye?', assignee: 'bs-triage', props: { kind: 'question' } });
+  issues[2] = testIssue(3, { title: 'Bake the bread', state: 'blocked', blocked_by: [T2] });
+  const slots = [...scopeState().slots, { handle: 'bs-triage', role: 'triage' as const }];
+  view({ issues, state: scopeState({ slots }) });
+  await settle();
+  expect(node(T3).getAttribute('data-tone')).toBe('triage');
+  const label = node(T3).querySelector('[data-tone-label]');
+  expect(label?.textContent).toBe(m.toneTriage(T2));
+  expect(label?.querySelector('svg')).toBeTruthy();
+  expect(node(T3).className).toContain('border-l-brand');
+});
+
+test('a stalled node says so without an accent colour, the Backstube handles it itself', async () => {
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { state: 'in_progress', props: { 'backstube.status': 'stalled' } });
+  view({
+    issues,
+    state: scopeState({ attention: [{ issue: T2, kind: 'stalled', reason: 'x' }] }),
+  });
+  await settle();
+  expect(node(T2).getAttribute('data-tone')).toBe('stalled');
+  const label = node(T2).querySelector('[data-tone-label]');
+  expect(label?.textContent).toBe(m.attentionStalled);
+  expect(label?.querySelector('svg')).toBeTruthy();
+  // Bernstein heißt »du bist dran«, Lila »arbeitet«, Rot »gescheitert« (ui.md §2.13).
+  expect(node(T2).className).not.toMatch(/attention|brand|destructive/);
+});
+
+test('a node in a running merge job says »working« and names the step', async () => {
+  const running = {
+    issue: T2,
+    kind: 'issue' as const,
+    step: 'verify',
+    base_sha: 'abc1234',
+    started_at: '2026-11-28T09:58:12Z',
+  };
+  view({
+    issues: scopeIssues(),
+    state: scopeState({
+      queues: [{ repo: 'webapp', target: 'main', paused: false, running, pending: [] }],
+    }),
+  });
+  await settle();
+  expect(node(T2).getAttribute('data-tone')).toBe('working');
+  const marks = within(node(T2)).getByRole('list', { name: m.colMarks });
+  expect(within(marks).getByText(m.markMerging('webapp', '3/5 verify'))).toBeTruthy();
+  expect(within(marks).getByRole('listitem').querySelector('svg')).toBeTruthy();
+  expect(within(node(T2)).getByText(m.runtime('2 min'))).toBeTruthy();
+});
+
 test('a split issue shows the progress of its parts', async () => {
   view({
     issues: [
@@ -144,4 +220,148 @@ test('a settled prerequisite is faded with a dashed border', async () => {
   expect(faded.getAttribute('data-faded')).toBe('true');
   expect(faded.className).toContain('border-dashed');
   expect(screen.getAllByText(m.settled).length).toBeGreaterThan(0);
+});
+
+// --- Kontrast der Töne (ui.md §2.13: WCAG AA in beiden Themes) --------------------------------
+
+type Rgb = readonly [number, number, number];
+
+/** OKLCH nach sRGB (0…1), wie der Browser die Tokens aus `styles.css` malt. */
+function oklchToSrgb(l: number, c: number, h: number): Rgb {
+  const a = c * Math.cos((h * Math.PI) / 180);
+  const b = c * Math.sin((h * Math.PI) / 180);
+  const l3 = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m3 = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s3 = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const linear = [
+    4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+    -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+    -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3,
+  ];
+  const gamma = (x: number) => (x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055);
+  const [r, g, bl] = linear.map((x) => gamma(Math.min(1, Math.max(0, x))));
+  return [r ?? 0, g ?? 0, bl ?? 0];
+}
+
+function luminance([r, g, b]: Rgb): number {
+  const lin = (x: number) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrast(a: Rgb, b: Rgb): number {
+  const [la, lb] = [luminance(a), luminance(b)];
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** Eine Fläche mit Deckkraft `alpha` über `under`, gemischt in sRGB wie im Browser. */
+const over = (top: Rgb, under: Rgb, alpha: number): Rgb => [
+  top[0] * alpha + under[0] * (1 - alpha),
+  top[1] * alpha + under[1] * (1 - alpha),
+  top[2] * alpha + under[2] * (1 - alpha),
+];
+
+// Vitest ersetzt CSS-Importe durch leere Texte, auch `?raw`; darum direkt von der Platte, relativ
+// zur Wurzel des Repos, in der Vitest läuft (unter jsdom ist `import.meta.url` keine Datei).
+const STYLES = readFileSync(join(process.cwd(), 'web/src/styles.css'), 'utf8');
+const OKLCH_TOKEN = /--([\w-]+):\s*oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/g;
+const VAR_TOKEN = /--([\w-]+):\s*var\(--([\w-]+)\)/g;
+
+/** Die deckenden Farb-Tokens eines Theme-Blocks aus `styles.css`, `var()`-Verweise aufgelöst. */
+function themeTokens(selector: string, base = new Map<string, Rgb>()): Map<string, Rgb> {
+  const start = STYLES.indexOf(`${selector} {`);
+  const block = STYLES.slice(start, STYLES.indexOf('}', start));
+  const out = new Map(base);
+  for (const [, name, l, c, h] of block.matchAll(OKLCH_TOKEN)) {
+    out.set(name as string, oklchToSrgb(Number(l), Number(c), Number(h)));
+  }
+  for (const [, name, ref] of block.matchAll(VAR_TOKEN)) {
+    const value = out.get(ref as string);
+    if (value !== undefined) out.set(name as string, value);
+  }
+  return out;
+}
+
+const LIGHT = themeTokens(':root');
+const THEMES = { light: LIGHT, dark: themeTokens('[data-theme="dark"]', LIGHT) };
+
+const token = (t: Map<string, Rgb>, name: string): Rgb => {
+  const value = t.get(name);
+  if (value === undefined) throw new Error(`no token --${name}`);
+  return value;
+};
+
+/** Hintergrund eines Knotens aus seinen Klassen; ohne eigene Fläche scheint die Ebene durch. */
+function nodeBackground(cls: string, t: Map<string, Rgb>): Rgb {
+  const pane = token(t, 'background');
+  const tint = /(?:^|\s)bg-([a-z-]+)\/(\d+)(?=\s|$)/.exec(cls);
+  if (tint !== null) return over(token(t, tint[1] ?? ''), pane, Number(tint[2]) / 100);
+  const solid = /(?:^|\s)bg-([a-z-]+)(?=\s|$)/.exec(cls)?.[1];
+  return solid === undefined ? pane : token(t, solid);
+}
+
+/** Textfarben im Knoten: Vordergrund und Gedämpftes immer, dazu jede Farbklasse darin. */
+function textTokens(el: HTMLElement, t: Map<string, Rgb>): string[] {
+  const tone = /\[--tone:var\(--([\w-]+)\)\]/.exec(el.className)?.[1];
+  const found = new Set(['card-foreground', 'muted-foreground']);
+  for (const x of [el, ...el.querySelectorAll('[class]')]) {
+    for (const [, name] of (x.getAttribute('class') ?? '').matchAll(/(?:^|\s)text-(\S+)/g)) {
+      if (name === '(--tone)' && tone !== undefined) found.add(tone);
+      else if (name !== undefined && t.has(name)) found.add(name);
+    }
+  }
+  return [...found];
+}
+
+test('every text on a toned node keeps AA contrast in both themes', async () => {
+  const issues = [
+    ...scopeIssues(),
+    testIssue(4, { state: 'blocked', blocked_by: [tid(5)] }),
+    testIssue(5, { assignee: 'bs-triage', props: { kind: 'question' } }),
+    testIssue(6, { state: 'on_hold' }),
+    testIssue(7, {
+      props: {
+        'backstube.workflow': 'default',
+        'backstube.phase': 'spec',
+        'backstube.status': 'failed',
+      },
+    }),
+    testIssue(8, { state: 'in_progress', props: { 'backstube.status': 'stalled' } }),
+    testIssue(9, { assignee: 'alice', props: { kind: 'decision' } }),
+  ];
+  issues[1] = testIssue(2, { assignee: 'spw', props: { kind: 'decision' } });
+  issues[2] = testIssue(3, { state: 'blocked', blocked_by: [T2] });
+  view({
+    issues,
+    state: scopeState({
+      scope: [T1, T2, T3, tid(4), tid(5), tid(6), tid(7), tid(8), tid(9)],
+      slots: [...scopeState().slots, { handle: 'bs-triage', role: 'triage' }],
+      attention: [
+        { issue: T3, kind: 'decision', reason: 'r', decision: T2 },
+        { issue: tid(6), kind: 'on_hold', reason: 'r' },
+        { issue: tid(8), kind: 'stalled', reason: 'r' },
+      ],
+    }),
+  });
+  await settle();
+
+  const toned = [...document.querySelectorAll<HTMLElement>('[data-loop-node]')].filter(
+    (el) => el.dataset.tone !== undefined && el.dataset.tone in TONES,
+  );
+  // Jeder Ton steht im Bild, auch ein neuer.
+  expect(new Set(toned.map((el) => el.dataset.tone))).toEqual(new Set(Object.keys(TONES)));
+  // Die Entscheidung eines anderen nennt, wer dran ist.
+  expect(node(tid(9)).querySelector('[data-tone-label]')?.textContent).toBe(
+    m.toneDecision('alice'),
+  );
+  const below: string[] = [];
+  for (const el of toned) {
+    for (const [theme, t] of Object.entries(THEMES)) {
+      const bg = nodeBackground(el.className, t);
+      for (const name of textTokens(el, t)) {
+        const ratio = contrast(token(t, name), bg);
+        if (ratio < 4.5) below.push(`${el.dataset.tone} ${theme} ${name} ${ratio.toFixed(2)}:1`);
+      }
+    }
+  }
+  expect(below).toEqual([]);
 });

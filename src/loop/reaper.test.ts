@@ -400,6 +400,23 @@ describe('worktrees', () => {
     expect(journal().filter((e) => e.action === 'cleanup')).toEqual([]);
   });
 
+  test('an asker keeps its worktree while a triage session of its question reads there', async () => {
+    const { id, path } = await doneWithWorktree();
+    // Die Triage liest im Arbeitsverzeichnis des fragenden Issues (backstube.md §2.10.3).
+    const question = await f.issue({
+      title: 'Which flour?',
+      props: ['kind=question', `backstube.asked_by=${id}`],
+    });
+    await syncNow(await f.b.context(), noSpawnSync);
+    await syncNow(await f.as('backstube'), noSpawnSync);
+    run(question, 'fake-none');
+
+    await reap(deps());
+
+    expect(existsSync(path)).toBe(true);
+    expect(journal().filter((e) => e.action === 'cleanup')).toEqual([]);
+  });
+
   test('an issue whose latest run still has a living session keeps its worktree', async () => {
     const { id, path } = await doneWithWorktree();
     const handle = await f.runtime.spawn(spec('a'));

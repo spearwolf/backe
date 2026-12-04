@@ -35,6 +35,7 @@ test('without write access there is no composer, upload or action', async () => 
   expect(screen.queryByLabelText(m.uploadFiles)).toBeNull();
   expect(screen.queryByRole('button', { name: m.remove('dump.bin') })).toBeNull();
   expect(screen.queryByRole('button', { name: m.claim })).toBeNull();
+  expect(screen.queryByRole('button', { name: m.resume })).toBeNull();
   expect(screen.queryByRole('button', { name: m.deleteNamed(ID) })).toBeNull();
   fireEvent.dragOver(screen.getByRole('heading', { level: 1 }), {
     dataTransfer: { types: ['Files'], files: [] },
@@ -82,6 +83,23 @@ test('claim is offered only where it can change the assignee', async () => {
   expect(await offered(testIssue(1, { state: 'review' }))).toBe(false);
   expect(await offered(testIssue(1, { state: 'done' }))).toBe(false);
   expect(await offered(testIssue(1, { state: 'on_hold', paused_from: 'todo' }))).toBe(false);
+  // Eine Entscheidung beantwortet der Mensch im Block, übernommen wird sie nicht (backe.md §2.25).
+  expect(await offered(testIssue(1, { state: 'todo', props: { kind: 'decision' } }))).toBe(false);
+  // Ebenso die Frage eines Workers: Sie gehört der Triage oder dem Menschen (backstube.md §2.10.3).
+  expect(await offered(testIssue(1, { state: 'backlog', props: { kind: 'question' } }))).toBe(
+    false,
+  );
+});
+
+test('an issue on hold offers resume in the header', async () => {
+  view([testIssue(1, { state: 'on_hold', paused_from: 'todo' })]);
+  await flush();
+  await userEvent.click(button(m.resume));
+  expectOneCall('issue_resume', { id: ID });
+  cleanup();
+  view([testIssue(1, { state: 'todo' })]);
+  await flush();
+  expect(screen.queryByRole('button', { name: m.resume })).toBeNull();
 });
 
 test('reopen asks for target and reason', async () => {

@@ -3,16 +3,19 @@ import { m as app } from '../app/app.messages.ts';
 import { type LoopScopeOpts, loopGraph, loopRows } from '../app/loop-model.ts';
 import { ChunkBoundary } from '../components/ChunkBoundary.tsx';
 import { AttentionPanel } from '../components/loop/AttentionPanel.tsx';
+import { QuickViewContext } from '../components/loop/IssueLink.tsx';
 import { JournalPanel } from '../components/loop/JournalPanel.tsx';
-import { LoopDetails } from '../components/loop/LoopDetails.tsx';
 import { LoopList } from '../components/loop/LoopList.tsx';
 import { QueuesPanel } from '../components/loop/QueuesPanel.tsx';
+import { QuickView } from '../components/loop/QuickView.tsx';
 import { SlotsPanel } from '../components/loop/SlotsPanel.tsx';
 import { StatusLine } from '../components/loop/StatusLine.tsx';
+import { TriagePanel } from '../components/loop/TriagePanel.tsx';
 import { Button } from '../components/ui/button.tsx';
 import type { LoopStore } from '../data/loop-store.ts';
 import { useStore } from '../data/store-context.tsx';
 import { useSignal } from '../data/use-signal.ts';
+import { useWrites } from '../data/write-context.tsx';
 import { readText, writeText } from '../lib/storage.ts';
 import { type Clock, systemClock, useNow } from '../lib/use-now.ts';
 import { m } from './loop.messages.ts';
@@ -112,9 +115,10 @@ function LoopMain(props: {
   // Ein Auftrag, den es nicht mehr gibt, filtert nicht mehr.
   const order = state?.orders.some((o) => o.id === chosen) === true ? chosen : undefined;
 
+  const { me } = useWrites();
   const opts = useMemo(
-    (): LoopScopeOpts => (order === undefined ? { activeOnly } : { order, activeOnly }),
-    [order, activeOnly],
+    (): LoopScopeOpts => (order === undefined ? { activeOnly, me } : { order, activeOnly, me }),
+    [order, activeOnly, me],
   );
   const graph = useMemo(
     () =>
@@ -173,52 +177,44 @@ function LoopMain(props: {
 
 /**
  * Tab Loop (ui.md §2.18), als eigener Chunk geladen: Statuszeile, Seitenleiste (Slots,
- * Merge-Queues, Braucht dich), Graph oder Liste mit den Details eines Knotens und das Journal.
+ * Merge-Queues, Braucht dich, Von der Triage entschieden), Graph oder Liste und das Journal. Ein
+ * Knoten, eine Zeile oder ein Link auf ein Issue öffnet die Schnellansicht; Knoten und Zeile
+ * filtern dazu das Journal.
  */
 export default function LoopView({ backlog, loop, clock = systemClock }: Props) {
   const now = useNow(clock);
   const [issue, setIssue] = useState<string | undefined>(undefined);
-  const [details, setDetails] = useState<string | undefined>(undefined);
+  const [quick, setQuick] = useState<string | undefined>(undefined);
   // Stabil: Der Graph baut sonst bei jedem Render alle Knotenobjekte neu.
   const select = useCallback((id: string) => {
     setIssue(id);
-    setDetails(id);
+    setQuick(id);
   }, []);
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <h1 className="sr-only">{m.title}</h1>
-      <div className="grid min-h-0 flex-1 content-start gap-4 overflow-auto p-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
-        <aside className="space-y-4">
-          <SlotsPanel backlog={backlog} loop={loop} now={now} />
-          <QueuesPanel backlog={backlog} loop={loop} now={now} />
-          <AttentionPanel backlog={backlog} loop={loop} />
-        </aside>
-        <div className="flex min-w-0 flex-col gap-4">
-          <div data-loop-main className="flex min-w-0 flex-col gap-4 xl:flex-row">
-            <div className="min-w-0 flex-1">
-              <LoopMain
-                backlog={backlog}
-                loop={loop}
-                clock={clock}
-                selected={details}
-                onSelect={select}
-              />
-            </div>
-            {details !== undefined && (
-              <div className="min-w-0 xl:w-96 xl:shrink-0">
-                <LoopDetails
-                  backlog={backlog}
-                  loop={loop}
-                  id={details}
-                  onClose={() => setDetails(undefined)}
-                />
-              </div>
-            )}
+    <QuickViewContext value={setQuick}>
+      <div className="flex h-full min-h-0 flex-col">
+        <h1 className="sr-only">{m.title}</h1>
+        <div className="grid min-h-0 flex-1 content-start gap-4 overflow-auto p-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
+          <aside className="space-y-4">
+            <SlotsPanel backlog={backlog} loop={loop} now={now} />
+            <QueuesPanel backlog={backlog} loop={loop} now={now} />
+            <AttentionPanel backlog={backlog} loop={loop} />
+            <TriagePanel backlog={backlog} now={now} />
+          </aside>
+          <div className="flex min-w-0 flex-col gap-4">
+            <LoopMain
+              backlog={backlog}
+              loop={loop}
+              clock={clock}
+              selected={quick}
+              onSelect={select}
+            />
+            <JournalPanel backlog={backlog} loop={loop} issue={issue} onIssue={setIssue} />
           </div>
-          <JournalPanel backlog={backlog} loop={loop} issue={issue} onIssue={setIssue} />
         </div>
+        <StatusLine loop={loop} now={now} />
+        <QuickView backlog={backlog} loop={loop} id={quick} onClose={() => setQuick(undefined)} />
       </div>
-      <StatusLine loop={loop} now={now} />
-    </div>
+    </QuickViewContext>
   );
 }

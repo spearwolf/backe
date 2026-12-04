@@ -5,7 +5,6 @@ import { BACKSTUBE_PROPS } from './props.ts';
 const ENUMS: Record<string, string[]> = {
   'backstube.status': ['running', 'waiting', 'done', 'failed', 'stalled'],
   'backstube.target': ['default', 'sprint'],
-  'backstube.merge': ['auto', 'manual'],
   'backstube.gate': ['none', 'plan'],
   'backstube.route': ['answered', 'escalated', 'invalid'],
 };
@@ -17,6 +16,7 @@ const TYPES: Record<string, string> = {
   'backstube.predecided': 'integer',
   'backstube.skip': 'boolean',
   'backstube.vetoed': 'boolean',
+  'decision.options': 'json',
 };
 
 const KEYS = [
@@ -33,7 +33,6 @@ const KEYS = [
   'round',
   'session',
   'target',
-  'merge',
   'pr',
   'gate',
   'skip',
@@ -41,7 +40,9 @@ const KEYS = [
   'asked_by',
   'route',
   'vetoed',
-].map((k) => `backstube.${k}`);
+]
+  .map((k) => `backstube.${k}`)
+  .concat(['decision.options', 'decision.recommended', 'decision.chosen']);
 
 describe('BACKSTUBE_PROPS', () => {
   it('declares every property of backstube.md §2.4', () => {

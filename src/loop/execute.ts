@@ -13,18 +13,22 @@ import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue } from '../core/schemas.ts';
 import { isSettled } from '../core/state.ts';
-import type { OpOf } from '../ops/operation.ts';
+import type { Operation, OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
 import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import type { Action, Expect } from './actions.ts';
+import { approvalGate, specifyInBranch } from './approval.ts';
 import { backlogLineOf } from './backlog-line.ts';
 import {
+  approvalCommitErrorText,
   closePartStoppedText,
   escalationBody,
   escalationComment,
+  escalationHeldText,
+  escalationOptions,
   escalationTitle,
   freshBaseErrorText,
   holdText,
@@ -65,7 +69,6 @@ import {
   listOrders,
   listRuns,
   type MergeJobRow,
-  type MergeJobStatus,
   type OrderRow,
   type RunRow,
   type RunStatus,
@@ -86,16 +89,10 @@ import {
   SHORT_SHA,
   syncIntegrate,
 } from './merge/integrate.ts';
-import {
-  askMergeApproval,
-  dropApproval,
-  errorLine,
-  type JobPoint,
-  runMergeJob,
-} from './merge/runner.ts';
+import { errorLine, type JobPoint, runMergeJob } from './merge/runner.ts';
 import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
-import { buildOrderReport, type OrderReport } from './order-end.ts';
+import { buildOrderReport, isAsked, type OrderReport } from './order-end.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import { checkProposal } from './proposal.ts';
@@ -113,6 +110,13 @@ import {
   STUCK_SEEN_PREFIX,
 } from './snapshot.ts';
 import { awaitPartsOps, hasManifest, inDocsLoop, isPaused, runSplit, SPLIT_FILE } from './split.ts';
+import {
+  bookVeto,
+  escalateTriage,
+  orphanQuestion,
+  setTriageAttempts,
+  startTriage,
+} from './triage.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -176,11 +180,16 @@ export type EngineDeps = SnapshotDeps & {
 /**
  * Führt eine Aktion aus, mit `started` davor und `succeeded`, `skipped` oder `failed` danach. Ein
  * `BackeError` steht dann im Journal und hält die Schleife nicht an; alles andere wird geworfen.
- * Liefert, ob die Aktion ohne `BackeError` durchlief.
+ * Liefert, ob die Aktion ohne `BackeError` durchlief. `done` sammelt, was gewirkt hat: die Aktion
+ * mit `succeeded` und nach einem Claim dessen Start, nicht aber eine übersprungene.
  */
-export async function executeAction(a: Action, deps: EngineDeps): Promise<boolean> {
+export async function executeAction(
+  a: Action,
+  deps: EngineDeps,
+  done: Action[] = [],
+): Promise<boolean> {
   try {
-    await perform(a, deps);
+    await perform(a, deps, done);
     return true;
   } catch (error) {
     if (!(error instanceof BackeError)) throw error;
@@ -197,11 +206,12 @@ function entryOf(a: Action, tick: number): JournalEntry {
   return entry;
 }
 
-async function perform(a: Action, deps: EngineDeps): Promise<void> {
+async function perform(a: Action, deps: EngineDeps, done: Action[]): Promise<void> {
   const entry = entryOf(a, deps.tick);
   const opts = { now: deps.now };
   if (a.kind !== 'claim') {
-    await journaled(deps.db, entry, () => effect(a, deps), opts);
+    const result = await journaled(deps.db, entry, () => effect(a, deps), opts);
+    if (!(result instanceof Skipped)) done.push(a);
     return;
   }
   // Der Start nach dem Claim ist eine eigene Aktion mit eigenem Eintrag, im selben Tick.
@@ -209,8 +219,9 @@ async function perform(a: Action, deps: EngineDeps): Promise<void> {
     ...opts,
     issueOf: (r) => (r instanceof Skipped ? undefined : r.issue),
   });
-  if (!(claimed instanceof Skipped) && claimed.next !== undefined)
-    await perform(claimed.next, deps);
+  if (claimed instanceof Skipped) return;
+  done.push(a);
+  if (claimed.next !== undefined) await perform(claimed.next, deps, done);
 }
 
 async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): Promise<unknown> {
@@ -265,22 +276,6 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return undefined;
     case 'start_job':
       return startJob(a, deps);
-    case 'gate_job': {
-      const job = jobIn(deps, a.job, 'pending');
-      if (job instanceof Skipped) return job;
-      return { decision: await askMergeApproval(deps, job, a, a.paths) };
-    }
-    case 'ungate_job': {
-      const job = jobIn(deps, a.job, 'gated');
-      if (job instanceof Skipped) return job;
-      updateMergeJob(deps.db, job.id, { status: 'pending', step: null }, deps.now());
-      return undefined;
-    }
-    case 'drop_job': {
-      const job = jobIn(deps, a.job, 'gated');
-      if (job instanceof Skipped) return job;
-      return dropApproval(deps, job.id, a, a.reason);
-    }
     case 'abort_job': {
       const running = deps.jobs.running.get(a.job);
       if (running === undefined) return new Skipped('not_running');
@@ -311,6 +306,22 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return orderStuck(a, deps);
     case 'order_active':
       return orderActive(a, deps);
+    case 'start_triage':
+      return startTriage(a, deps, runtimeFor(deps, deps.cfg.harness));
+    case 'end_triage':
+      if (a.handle !== undefined) await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
+      closeRun(deps, a.run, a.runStatus);
+      setTriageAttempts(deps.db, a.issue, a.attempts);
+      return undefined;
+    case 'escalate_triage':
+      return escalateTriage(a, deps);
+    case 'forget_triage':
+      setTriageAttempts(deps.db, a.issue, 0);
+      return undefined;
+    case 'veto':
+      return bookVeto(a, deps);
+    case 'orphan_question':
+      return orphanQuestion(a, deps);
     default: {
       const unreachable: never = a;
       return unreachable;
@@ -363,7 +374,11 @@ async function escalate(
       title: escalationTitle(a.issue),
       body: escalationBody(a.issue, a.reason),
       assignee: human,
-      props: { kind: 'decision' },
+      props: {
+        kind: 'decision',
+        'decision.options': escalationOptions(a.issue, a.reason),
+        'decision.recommended': 'continue',
+      },
     };
     if ((issue.projects ?? []).length > 0) decision.projects = issue.projects;
     if ((issue.sprints ?? []).length > 0) decision.sprints = issue.sprints;
@@ -479,7 +494,7 @@ async function finishOrder(
   const report = buildOrderReport({
     order,
     scope: all.filter((x) => scope.has(x.id as string)),
-    questions: all.filter((x) => x.props?.kind === 'decision'),
+    questions: all.filter(isAsked),
     jobs: listMergeJobs(deps.db).filter((j) => scope.has(j.issue_id)),
     sprintClosed: snapshot.sprints.get(order.ref)?.data.closed === true && order.kind === 'sprint',
     now,
@@ -517,7 +532,7 @@ async function finishOrder(
   return { report };
 }
 
-/** Regel 2.11, hängt: Auftrag `stuck`, `stuck_seen` auf den Hash, bei `notify` Meldung `stuck`. */
+/** Regel 2.11, hängt: Auftrag `stuck`, `stuck_seen` auf die Menge, bei `notify` Meldung `stuck`. */
 async function orderStuck(
   a: Extract<Action, { kind: 'order_stuck' }>,
   deps: EngineDeps,
@@ -527,7 +542,7 @@ async function orderStuck(
   if (!setOrderState(deps.db, order.id, 'stuck', undefined, LIVE_ORDER)) {
     return new Skipped('order_ended');
   }
-  kvSet(deps.db, `${STUCK_SEEN_PREFIX}${order.id}`, a.hash);
+  kvSet(deps.db, `${STUCK_SEEN_PREFIX}${order.id}`, JSON.stringify(a.seen));
   if (!a.notify) return undefined;
   await tell(deps, async () => ({
     event: 'stuck',
@@ -641,13 +656,25 @@ async function resume(
 ): Promise<undefined> {
   await writeIssue(deps, a, (issue) => {
     const resumeOp = { op: 'issue.resume', id: a.issue, from: issue.state } as OpOf<'issue.resume'>;
-    return [
+    const ops: Operation[] = [
       resumeOp,
       ...editProps(issue, {
         ...(a.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(a.resetRound ? { 'backstube.round': 0 } : {}),
         ...(a.clearWaiting ? { 'backstube.status': null } : {}),
       }),
+    ];
+    if (a.hold === undefined) return ops;
+    // `hold` (`backstube.md §2.7.4`): erst fortsetzen, damit `paused_from` der Arbeits-State bleibt.
+    return [
+      ...ops,
+      {
+        op: 'issue.move',
+        id: a.issue,
+        from: issue.paused_from ?? 'todo',
+        to: 'on_hold',
+        reason: escalationHeldText(a.hold),
+      },
     ];
   });
   return undefined;
@@ -681,9 +708,14 @@ async function enqueueMerge(
   const issue = await readIssue(deps, id);
   const ref = mainRepoRef(issue);
   if (ref === undefined) return hold(deps, a, mergeWithoutRepoText());
+  // Das Ziel `sprint` ist nicht gebaut (`backstube.md §2.6.1`); gesetzt nach dem Start der Session,
+  // bemerkt es erst dieser Schritt, und ohne ihn landete das Issue still im `default_ref`.
+  if (issue.props?.['backstube.target'] === 'sprint') {
+    return hold(deps, a, holdText({ code: 'target_sprint', detail: { issue: id } }));
+  }
   // Ein Doku-Job (`backstube.md §2.5.5`, Schritt 2): vor dem Split (`split.json`) oder nach einer
   // `close`-Session. Sub-Issues allein machen keinen: Ein gewöhnliches Issue mit einem von Hand
-  // angelegten Kind ist ein Issue-Job, und `backstube.merge: manual` hält ihn an.
+  // angelegten Kind ist ein Issue-Job.
   const docs =
     hasManifest(issue) ||
     inCloseRound(listRuns(deps.db, { issues: [id] }), listMergeJobs(deps.db, { issues: [id] }), id);
@@ -704,12 +736,12 @@ async function enqueueMerge(
 // --- Merge-Jobs -------------------------------------------------------------------------------
 
 /**
- * Der Job, wenn er noch auf `status` steht und hier kein Strang für ihn läuft; sonst ist die
+ * Der Job, wenn er noch auf `pending` steht und hier kein Strang für ihn läuft; sonst ist die
  * Aktion überholt (`Skipped`), und der nächste Tick bewertet neu.
  */
-function jobIn(deps: EngineDeps, id: number, status: MergeJobStatus): MergeJobRow | Skipped {
+function pendingJob(deps: EngineDeps, id: number): MergeJobRow | Skipped {
   const job = listMergeJobs(deps.db).find((j) => j.id === id);
-  if (job === undefined || job.status !== status || deps.activeJobs.has(id)) {
+  if (job === undefined || job.status !== 'pending' || deps.activeJobs.has(id)) {
     return new Skipped('job_changed');
   }
   return job;
@@ -724,7 +756,7 @@ async function startJob(
   a: Extract<Action, { kind: 'start_job' }>,
   deps: EngineDeps,
 ): Promise<{ job: number } | Skipped> {
-  const job = jobIn(deps, a.job, 'pending');
+  const job = pendingJob(deps, a.job);
   if (job instanceof Skipped) return job;
   checkExpect(await readIssue(deps, a.issue), a.expect);
   const stamp = deps.now().toISOString();
@@ -858,7 +890,11 @@ type Started = { run: string; handle: string } & Partial<FreshStart>;
  * Was ein Start ergibt: eine Session, ein angehaltenes Issue oder, nach einem Konflikt beim
  * frischen Stand (`backstube.md §2.6.1`), die Zeile in `failures`, aus der `integrate` startet.
  */
-type StartResult = Started | { held: string } | { integrate: number; conflicts: string[] };
+type StartResult =
+  | Started
+  | { held: string }
+  | { awaiting: string }
+  | { integrate: number; conflicts: string[] };
 
 type Start = Target & {
   slot: string;
@@ -876,6 +912,9 @@ const integrateErrorsKey = (failure: number): string => `integrate_errors:${fail
 
 /** `kv`-Schlüssel der unerwarteten Fehler des frischen Stands in Folge, je Issue (§2.6.1). */
 const freshBaseErrorsKey = (issue: string): string => `fresh_base_errors:${issue}`;
+
+/** `kv`-Schlüssel der gescheiterten Commits der freigegebenen Status-Zeile in Folge (§2.5.7). */
+const approvalCommitErrorsKey = (issue: string): string => `approval_commit_errors:${issue}`;
 
 /**
  * Ein Merge des Ziel-Branches mit Zähler: der Sync einer `integrate`-Runde (`backstube.md §2.6.4`,
@@ -918,6 +957,7 @@ const prepareFailuresKey = (issue: string, phase: string): string =>
 export function clearPrepareFailures(deps: Pick<EngineDeps, 'db'>, issue: string): void {
   kvDeletePrefix(deps.db, `prepare_failures:${issue}:`);
   kvDelete(deps.db, freshBaseErrorsKey(issue));
+  kvDelete(deps.db, approvalCommitErrorsKey(issue));
 }
 
 /** Wie viele Fehlschläge in Folge, seit wann und wann zuletzt (ISO). */
@@ -995,7 +1035,10 @@ async function prepareCounted(
  * `backstube.proposal` und ohne früheren Run; spätere Phasen prüfen nicht erneut. Ein Repo ohne
  * lokalen Pfad oder `default_ref` ist Sache des Arbeitsverzeichnisses, nicht dieser Prüfung.
  */
-async function proposalOf(deps: EngineDeps, issue: Issue): Promise<HoldReason | undefined> {
+async function proposalOf(
+  deps: EngineDeps,
+  issue: Issue,
+): Promise<{ hold: HoldReason; path: string; repo: string } | undefined> {
   const path = backstubeView(issue).proposal;
   if (path === undefined || listRuns(deps.db, { issues: [issue.id as string] }).length > 0) {
     return undefined;
@@ -1017,12 +1060,13 @@ async function proposalOf(deps: EngineDeps, issue: Issue): Promise<HoldReason | 
     throw error;
   }
   if (repo.defaultRef === undefined) return undefined;
-  return checkProposal({
+  const hold = await checkProposal({
     clone: repo.path,
     canonical: repo.canonical,
     defaultRef: repo.defaultRef,
     path,
   });
+  return hold === undefined ? undefined : { hold, path, repo: ref };
 }
 
 /**
@@ -1042,10 +1086,22 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
   checkExpect(issue, s.expect);
   const workflow = deps.workflows.get(s.plan.workflow) as WorkflowDef;
   const proposal = await proposalOf(deps, issue);
+  let approved: string | undefined;
   if (proposal !== undefined) {
-    const held = await hold(deps, s, holdText(proposal));
-    if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
-    return held;
+    // Ein Proposal im Entwurf braucht die Freigabe des Menschen; alles andere hält an.
+    const gate =
+      proposal.hold.code === 'proposal_not_specified'
+        ? await approvalGate(deps, s, issue, {
+            path: proposal.path,
+            repo: proposal.repo,
+            status: proposal.hold.detail.status ?? '',
+          })
+        : await hold(deps, s, holdText(proposal.hold));
+    if ('approved' in gate) approved = gate.approved;
+    else {
+      if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
+      return gate;
+    }
   }
   const prepared = s.prepared ?? (await prepareCounted(deps, s, issue, workflow));
   if ('hold' in prepared) {
@@ -1058,6 +1114,23 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
   if (fresh !== undefined && !('fresh_base' in fresh)) {
     if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
     return fresh;
+  }
+  if (approved !== undefined && proposal !== undefined && workflow.cwd === 'worktree') {
+    const { path } = proposal;
+    const specified = await counted(
+      deps,
+      s,
+      approvalCommitErrorsKey(s.issue),
+      (count, line) => approvalCommitErrorText(path, count, line),
+      async () => {
+        await specifyInBranch(deps, prepared.cwd, path, approved);
+        return { specified: true };
+      },
+    );
+    if ('held' in specified) {
+      if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
+      return specified;
+    }
   }
   // Jede andere Phase als `integrate` beendet eine Rückkehr aus ihr (`backstube.md §2.6.1`).
   if (phase !== INTEGRATE_PHASE.name) kvDelete(deps.db, integrateReturnKey(s.issue));
@@ -1114,6 +1187,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       phase,
       slot: s.slot,
       harness: s.plan.harness,
+      ...(s.plan.model === undefined ? {} : { model: s.plan.model }),
       prompt: startPrompt({
         issue: s.issue,
         workflow: s.plan.workflow,
@@ -1121,6 +1195,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
         phase,
         skills: s.plan.skills,
         human: deps.cfg.human,
+        ...(deps.cfg.triage === null ? {} : { triage: deps.cfg.triage }),
         ...phaseTransitions(
           workflow,
           phase,
@@ -1572,8 +1647,13 @@ async function closeIssue(
     if (late === undefined) return closeOps(issue, closeParts(snapshot, a.issue), strict);
     if ('open' in late) return awaitPartsOps(issue, strict);
     return [
-      { op: 'issue.move', id: a.issue, from: issue.state, to: 'on_hold' },
-      { op: 'comment.add', id: a.issue, body: stoppedText(late.stopped) },
+      {
+        op: 'issue.move',
+        id: a.issue,
+        from: issue.state,
+        to: 'on_hold',
+        reason: stoppedText(late.stopped),
+      },
     ];
   });
   if (paused) return new Skipped('paused');

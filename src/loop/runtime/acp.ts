@@ -176,6 +176,26 @@ function modeState(modes: unknown, id: string): 'set' | 'active' | 'not_offered'
   return offer.currentModeId === id ? 'active' : 'set';
 }
 
+/**
+ * Die Modellwahl im Angebot von `session/new`: die Config-Option der Kategorie `model` (ACP Session
+ * Config Options), ihre Werte flach, auch aus Gruppen.
+ */
+function modelOffer(
+  configOptions: unknown,
+): { configId: string; current: unknown; values: string[] } | undefined {
+  const option = (Array.isArray(configOptions) ? configOptions : []).find(
+    (o) => isRecord(o) && o.category === 'model' && o.type === 'select',
+  );
+  if (!isRecord(option) || typeof option.id !== 'string') return undefined;
+  const flat = (Array.isArray(option.options) ? option.options : []).flatMap((o: unknown) =>
+    isRecord(o) && Array.isArray(o.options) ? o.options : [o],
+  );
+  const values = flat.flatMap((o: unknown) =>
+    isRecord(o) && typeof o.value === 'string' ? [o.value] : [],
+  );
+  return { configId: option.id, current: option.currentValue, values };
+}
+
 export class AcpRuntime implements HarnessRuntime {
   private readonly deps: AcpDeps;
   private readonly sessions = new Map<string, Session>();
@@ -428,7 +448,11 @@ export class AcpRuntime implements HarnessRuntime {
       clientInfo: { name: 'backe', version: pkg.version },
     });
     const dirs = init.agentCapabilities?.sessionCapabilities?.additionalDirectories !== undefined;
-    const created = await peer.request<{ sessionId: string; modes?: unknown }>('session/new', {
+    const created = await peer.request<{
+      sessionId: string;
+      modes?: unknown;
+      configOptions?: unknown;
+    }>('session/new', {
       cwd: spec.cwd,
       mcpServers: spec.mcpServers.map((server) => ({
         name: server.name,
@@ -447,6 +471,22 @@ export class AcpRuntime implements HarnessRuntime {
     if (mode?.state === 'set') {
       await peer.request('session/set_mode', { sessionId, modeId: mode.id });
     }
+    // Ohne das Modell der Phase kein Prompt: Still auf dem Default zu laufen, verfehlte die Phase.
+    let model: { id: string; state: 'set' | 'active' } | undefined;
+    if (spec.model !== undefined) {
+      const offer = modelOffer(created.configOptions);
+      if (offer === undefined || !offer.values.includes(spec.model)) {
+        throw new Error(m.modelNotOffered(spec.model, offer?.values ?? []));
+      }
+      model = { id: spec.model, state: offer.current === spec.model ? 'active' : 'set' };
+      if (model.state === 'set') {
+        await peer.request('session/set_config_option', {
+          sessionId,
+          configId: offer.configId,
+          value: spec.model,
+        });
+      }
+    }
     this.report({
       run: spec.run,
       kind: 'session',
@@ -455,6 +495,7 @@ export class AcpRuntime implements HarnessRuntime {
         handle: s.handle,
         session_id: sessionId,
         ...(mode ? { mode } : {}),
+        ...(model ? { model } : {}),
         additional_directories:
           spec.addDirs.length === 0 ? 'none' : dirs ? 'passed' : 'not_supported',
       },

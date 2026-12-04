@@ -129,10 +129,26 @@ handle('session/new', (params: { cwd?: string; mcpServers?: McpServerSpec[] }) =
         { id: 'auto', name: 'Auto' },
       ],
     },
+    // Wie der Adapter von Claude Code: das Modell als Config-Option der Kategorie `model`.
+    configOptions: [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'opus', name: 'Opus' },
+          { value: 'sonnet', name: 'Sonnet' },
+        ],
+      },
+    ],
   };
 });
 
 handle('session/set_mode', () => ({}));
+handle('session/set_config_option', () => ({ configOptions: [] }));
 
 peer.onNotification('session/cancel', (params) => record('session/cancel', params));
 
@@ -142,6 +158,7 @@ const handledRequests = new Set([
   'initialize',
   'session/new',
   'session/set_mode',
+  'session/set_config_option',
   'session/prompt',
 ]);
 let tap = '';

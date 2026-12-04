@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useWrites } from '../../../data/write-context.tsx';
+import { cn } from '../../../lib/utils.ts';
 import { Markdown, type MarkdownProps } from '../../../markdown/index.tsx';
 import { m } from '../../../views/issue.messages.ts';
 import { MarkdownEditor } from '../../editor/MarkdownEditor.tsx';
+import { Badge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { ActionError } from '../../write/ActionError.tsx';
 import { useAction } from '../../write/use-action.ts';
@@ -16,6 +18,11 @@ type Props = {
   backlog: string;
   issue: MarkdownProps['issue'];
   uploads: AttachmentUpload;
+  /**
+   * Beschreibung einer offenen Entscheidung: Rahmen und Marke »Entscheidungsvorlage«, Bernstein nur
+   * bei `yours`, einer Entscheidung an dich (ui.md §2.9.6).
+   */
+  template?: { yours: boolean } | undefined;
 };
 
 /** Entwurf samt dem Body, auf dem er beruht: Weicht der geladene davon ab, hat ihn jemand geändert. */
@@ -31,7 +38,8 @@ type Saved = { text: string; over: string };
  * Nach dem Speichern steht der gespeicherte Text da, bis das Neuladen den alten Body ablöst. Ohne
  * Schreibrecht (etwa nach dem Löschen des Issues) verschwindet ein offener Editor.
  */
-export function DescriptionEditor({ id, body: loaded, backlog, issue, uploads }: Props) {
+export function DescriptionEditor(props: Props) {
+  const { id, body: loaded, backlog, issue, uploads, template } = props;
   const { canWrite, writes } = useWrites();
   const [draft, setDraft] = useState<Draft>();
   const [saved, setSaved] = useState<Saved>();
@@ -67,11 +75,26 @@ export function DescriptionEditor({ id, body: loaded, backlog, issue, uploads }:
   const changed = draft !== undefined && body !== draft.base;
 
   return (
-    <section aria-labelledby="issue-description" className="space-y-2">
+    <section
+      aria-labelledby="issue-description"
+      className={cn(
+        'space-y-2',
+        template !== undefined && 'rounded-md border p-3',
+        template?.yours && 'border-l-4 border-attention',
+      )}
+    >
       <div className="flex items-center gap-2">
         <h2 id="issue-description" className="text-sm font-semibold">
           {m.description}
         </h2>
+        {template !== undefined && (
+          <Badge
+            variant="outline"
+            className={cn(template.yours && 'border-attention text-attention')}
+          >
+            {m.template}
+          </Badge>
+        )}
         {canWrite && !editing && (
           <Button
             ref={editButton}

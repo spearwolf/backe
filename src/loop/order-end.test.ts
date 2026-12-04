@@ -1,5 +1,4 @@
 import {
-  decision,
   held,
   issue,
   mergeJob,
@@ -16,7 +15,7 @@ import { m as notifyText } from './notify.messages.ts';
 import {
   buildOrderReport,
   type Hanging,
-  hangingHash,
+  hangingIds,
   type OrderReport,
   orderEnd,
 } from './order-end.ts';
@@ -112,17 +111,6 @@ describe('orderEnd', () => {
       },
       [],
       { kind: 'stuck', hanging: [[A, 'escalated']] },
-    ],
-    [
-      'blocked on a merge approval with a gated job',
-      {
-        issues: [held(A, { phase: 'merge' }, { state: 'blocked', blocked_by: [D] })],
-        blockers: [decision(D, A)],
-        mergeJobs: [mergeJob(1, A, 'gated')],
-        gates: { 1: decision(D, A) },
-      },
-      [],
-      { kind: 'stuck', hanging: [[A, 'merge_approval']] },
     ],
     [
       'a dependency on an issue on hold',
@@ -318,16 +306,37 @@ describe('orderEnd', () => {
   });
 });
 
-describe('hangingHash', () => {
+describe('several open decisions of one issue', () => {
+  test('stuck names all of them, so none shows up as merely assigned to the human', () => {
+    const r = orderEnd(
+      snapshot({
+        issues: [issue(A, { state: 'blocked', blocked_by: [X, D], paused_from: 'todo' })],
+        blockers: [question(D, A), question(X, A)],
+      }),
+      planConfig(),
+      new Set(),
+      1,
+    );
+    expect(r.kind === 'stuck' && r.hanging).toEqual([
+      {
+        issue: A,
+        title: expect.any(String),
+        kind: 'decision',
+        reason: `Waiting for decision ${X}; Waiting for decision ${D}`,
+        on: [X, D],
+      },
+    ]);
+  });
+});
+
+describe('hangingIds', () => {
   const h = (ids: string[]) =>
-    hangingHash(
+    hangingIds(
       ids.map((id) => ({ issue: id, title: id, kind: 'on_hold', reason: 'On hold', on: [] })),
     );
 
-  test('depends on the set of issues, not on their order or reasons', () => {
-    expect(h([A, B])).toBe(h([B, A]));
-    expect(h([A, B])).not.toBe(h([A]));
-    expect(h([A])).toMatch(/^[0-9a-f]{64}$/);
+  test('is the sorted set of issues, not their order or reasons', () => {
+    expect(h([B, A, B])).toEqual([A, B]);
   });
 });
 
@@ -385,10 +394,40 @@ describe('buildOrderReport', () => {
         { issue: 'bck-0000g', title: 'Refused', state: 'rejected' },
       ],
       questions: 2,
+      triaged: 0,
       predecided: 5,
       duration_s: 8070,
       sprint_closed: true,
     });
+  });
+
+  test('questions the triage settled are questions, not work (backstube.md §2.10.3)', () => {
+    const triaged = (id: string, state: Issue['state'], route: string): Issue =>
+      issue(id, {
+        state,
+        assignee: 'bs-triage',
+        props: { kind: 'question', 'backstube.asked_by': A, 'backstube.route': route },
+      });
+    const answered = triaged('bck-0000q', 'done', 'answered');
+    const invalid = triaged('bck-0000r', 'rejected', 'invalid');
+    const vetoed: Issue = {
+      ...triaged('bck-0000s', 'done', 'escalated'),
+      props: {
+        kind: 'decision',
+        'backstube.asked_by': A,
+        'backstube.route': 'escalated',
+        'backstube.vetoed': true,
+      },
+    };
+    const r = buildOrderReport({
+      order: ord,
+      scope: [issue(A, { state: 'done', title: 'First' }), answered, invalid, vetoed],
+      questions: [answered, invalid, vetoed],
+      jobs: [merged(1, A, 'webapp', 'aaaaaaa1111')],
+      sprintClosed: false,
+      now: NOW,
+    });
+    expect(r).toMatchObject({ without_commit: [], dropped: [], questions: 3, triaged: 2 });
   });
 
   test('a revert commit is no merge commit of the issue', () => {
@@ -431,6 +470,7 @@ describe('report texts', () => {
     without_commit: [{ issue: 'bck-0000e', title: 'No code' }],
     dropped: [{ issue: 'bck-0000f', title: 'Dropped', state: 'cancelled' }],
     questions: 2,
+    triaged: 0,
     predecided: 5,
     duration_s: 8070,
     sprint_closed: true,
@@ -448,7 +488,7 @@ describe('report texts', () => {
         '- bck-0000a First: merge commit webapp@bbbbbbb',
         '- bck-0000e No code: no merge commit',
         '- bck-0000f Dropped: cancelled',
-        'Questions to the human: 2; decided upfront: 5.',
+        'Questions: 2; decided upfront: 5.',
         'The sprint is closed.',
       ].join('\n'),
     );
@@ -465,8 +505,18 @@ describe('report texts', () => {
     expect(t).toContain('- bck-0000a First: Merge-Commit webapp@bbbbbbb');
     expect(t).toContain('- bck-0000e No code: kein Merge-Commit');
     expect(t).toContain('- bck-0000f Dropped: cancelled');
-    expect(t).toContain('Rückfragen an dich: 2; vorab entschieden: 5.');
+    expect(t).toContain('Rückfragen: 2; vorab entschieden: 5.');
     expect(t).toContain('Der Sprint ist geschlossen.');
+  });
+
+  test('questions the triage decided are named apart, they never reached the human', () => {
+    const r = { ...report, questions: 17, triaged: 3 };
+    expect(orderReportComment(r)).toContain(
+      'Questions: 17, 3 of them decided by the triage; decided upfront: 5.',
+    );
+    expect(notifyText.done(r)).toContain(
+      'Rückfragen: 17, davon 3 von der Triage entschieden; vorab entschieden: 5.',
+    );
   });
 
   test('a short order counts minutes only, an open sprint says nothing about closing', () => {
@@ -498,7 +548,6 @@ describe('report texts', () => {
     const reasons = [
       h('on_hold', []),
       h('decision', [D]),
-      h('merge_approval', [D]),
       h('escalated', [D]),
       h('skip', []),
       h('assigned', ['spw']),
@@ -507,7 +556,6 @@ describe('report texts', () => {
     expect(reasons).toEqual([
       'angehalten)',
       `wartet auf die Entscheidung ${D})`,
-      `wartet auf die Freigabe zum Mergen ${D})`,
       `wartet auf die Entscheidung ${D} der Backstube)`,
       'per backstube.skip ausgenommen)',
       'zugewiesen an spw)',

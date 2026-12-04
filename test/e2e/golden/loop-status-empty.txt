@@ -6,10 +6,13 @@ Orders
 Slots
   bs-w1      slot      idle
   bs-review  reviewer  idle
+  bs-triage  triage    idle
 Runs
   -
 Merge queues
   -
 Needs you
+  -
+Decided by the triage
   -
 [stderr]

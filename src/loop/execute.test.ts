@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   addCodeRepo,
@@ -24,11 +24,14 @@ import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
 import type { Action } from './actions.ts';
 import {
+  approvalOptions,
   closeComment,
   closePartStoppedText,
   docsChangesText,
   docsWithoutPartsText,
-  mergeHeldText,
+  escalationHeldText,
+  escalationOptions,
+  splitApprovalOptions,
 } from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
 import {
@@ -59,7 +62,7 @@ import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { buildSnapshot } from './snapshot.ts';
-import { backstubeView, resolveStart } from './workflows.ts';
+import { BUILTIN_WORKFLOWS, backstubeView, resolveStart } from './workflows.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 
@@ -276,6 +279,20 @@ describe('start_phase', () => {
     expect((await seen('backstube', id)).state).toBe('in_progress');
   });
 
+  test('the model of the phase reaches the spawn', async () => {
+    const id = await heldIssue();
+    const base = deps();
+    const task = BUILTIN_WORKFLOWS.task;
+    const d = deps({
+      cfg: {
+        ...base.cfg,
+        workflows: { task: { ...task, phases: task.phases.map((p) => ({ ...p, model: 'opus' })) } },
+      },
+    });
+    await runAll(await plan(d), d);
+    expect(f.runtime.spawned).toMatchObject([{ issue: id, model: 'opus' }]);
+  });
+
   test('creates the run, writes the props and spawns in scratch as the slot', async () => {
     const id = await heldIssue();
     const d = deps();
@@ -304,7 +321,7 @@ describe('start_phase', () => {
     // Die Übergänge kommen aus dem Workflow (`backstube.md §2.8`).
     // Ohne Repo läuft `task` im Scratch-Verzeichnis, und der Prompt sagt das.
     expect(spec?.prompt).toMatch(
-      /mode `scratch`, phase `run`, next phase \S+, state after \S+, human \S+\./,
+      /mode `scratch`, phase `run`, next phase \S+, state after \S+, human \S+, triage `bs-triage`\./,
     );
     const props = (await seen('backstube', id)).props;
     expect(props).toMatchObject({
@@ -400,6 +417,8 @@ describe('start_phase', () => {
     expect(listRuns(f.db)).toEqual([]);
     expect((await seen('backstube', id)).state).toBe('on_hold');
     const comments = await listIssueComments(await f.as('backstube'), id);
+    // Der Grund steht am Wechsel nach on_hold, wie bei einem Menschen, der zurückstellt.
+    expect(comments.at(-1)).toMatchObject({ to: 'on_hold' });
     expect(comments.at(-1)?.body).toContain("Repository 'webapp' has no local path");
   });
 
@@ -422,7 +441,38 @@ describe('start_phase', () => {
       return id;
     }
 
-    test('a draft proposal holds the issue on its first start with the hint to specify it', async () => {
+    /** Die Freigabe, auf die das Issue wartet: sein einziger Blocker. */
+    async function approvalFor(id: string): Promise<Issue> {
+      const work = await seen('backstube', id);
+      expect(work.state).toBe('blocked');
+      expect(work.blocked_by).toHaveLength(1);
+      return seen('backstube', work.blocked_by?.[0] as string);
+    }
+
+    /** Der Mensch antwortet mit `to`, dann ein Tick, der fortsetzt und startet. */
+    async function answer(
+      decision: string,
+      to: 'done' | 'cancelled',
+      d: EngineDeps,
+    ): Promise<void> {
+      await moveIssue(await f.b.context(), decision, { to });
+      await syncNow(await f.b.context(), noSpawn);
+      await runAll(await plan(d), d);
+      await runAll(await plan(d), d);
+    }
+
+    /** Ein Klon des Repos als Arbeitsverzeichnis des Issues, wie es `prepare` anlegt. */
+    async function worktreeOf(clone: string): Promise<EngineDeps['workdirs']> {
+      const cwd = join(f.b.homes.home, 'wt');
+      await git(['clone', '-q', clone, cwd], { cwd: f.b.homes.home });
+      return {
+        prepare: async () => ({ cwd, addDirs: [], repo: 'webapp' }),
+        cleanup: async () => [],
+        traces: async () => ({ dirs: new Set(), branches: new Set() }),
+      };
+    }
+
+    test('a draft proposal asks the human for approval as a decision and blocks the issue on it', async () => {
       const id = await proposalIssue('Entwurf');
       const d = deps();
 
@@ -430,11 +480,109 @@ describe('start_phase', () => {
 
       expect(listRuns(f.db)).toEqual([]);
       expect(f.runtime.spawned).toEqual([]);
+      const approval = await approvalFor(id);
+      expect(approval).toMatchObject({
+        title: `Approve proposal ${PROPOSAL}?`,
+        assignee: f.cfg.human,
+        creator: 'backstube',
+        repos: ['webapp'],
+        props: {
+          kind: 'decision',
+          'backstube.proposal': PROPOSAL,
+          'decision.options': approvalOptions(id),
+          'decision.recommended': 'approve',
+        },
+      });
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.at(-1)?.body).toContain(approval.id);
+    });
+
+    test('a second issue on the same draft waits for the open approval instead of asking again', async () => {
+      const first = await proposalIssue('Entwurf');
+      const d = deps();
+      await runAll(await plan(d), d);
+      const approval = await approvalFor(first);
+      const second = await f.issue({
+        title: 'proposal 2',
+        assignee: 'bs-w1',
+        state: 'in_progress',
+        repos: ['webapp'],
+        props: [`backstube.proposal=${PROPOSAL}`],
+      });
+      await syncNow(await f.b.context(), noSpawn);
+
+      await runAll(await plan(d), d);
+
+      expect((await approvalFor(second)).id).toBe(approval.id);
+    });
+
+    test('after the approval the first start sets the Status line to spezifiziert in the branch, as backstube', async () => {
+      const id = await proposalIssue('Entwurf');
+      const clone = join(f.b.homes.home, 'code', 'webapp');
+      const d = deps({ workdirs: await worktreeOf(clone) });
+      await runAll(await plan(d), d);
+      const approval = await approvalFor(id);
+
+      await answer(approval.id, 'done', d);
+
+      expect(f.runtime.spawned).toHaveLength(1);
+      const cwd = join(f.b.homes.home, 'wt');
+      expect(await readFile(join(cwd, PROPOSAL), 'utf8')).toContain(
+        '> **Status: spezifiziert.** Kopf.',
+      );
+      const head = await git(['log', '-1', '--format=%ae%n%s'], { cwd });
+      expect(head.stdout.trim().split('\n')).toEqual([
+        'backstube@backe.invalid',
+        `${PROPOSAL}: spezifiziert (approved in ${approval.id})`,
+      ]);
+    });
+
+    test('a commit hook rejecting the status commit starts nothing and leaves no changed line; at limits.attempts the issue holds', async () => {
+      const id = await proposalIssue('Entwurf');
+      const clone = join(f.b.homes.home, 'code', 'webapp');
+      const d = deps({ workdirs: await worktreeOf(clone) });
+      const cwd = join(f.b.homes.home, 'wt');
+      const hook = join(cwd, '.git', 'hooks', 'commit-msg');
+      await writeFile(hook, '#!/bin/sh\necho "subject is not conventional" >&2\nexit 1\n');
+      await chmod(hook, 0o755);
+      await runAll(await plan(d), d);
+      const approval = await approvalFor(id);
+
+      await answer(approval.id, 'done', d);
+      await runAll(await plan(d), d);
+
+      expect(f.runtime.spawned).toEqual([]);
+      expect(await readFile(join(cwd, PROPOSAL), 'utf8')).toContain('> **Status: Entwurf.**');
+      expect((await git(['status', '--porcelain'], { cwd })).stdout).toBe('');
       expect((await seen('backstube', id)).state).toBe('on_hold');
       const comments = await listIssueComments(await f.as('backstube'), id);
-      expect(comments.at(-1)?.body).toContain(
-        `Proposal '${PROPOSAL}' has status 'entwurf'; specify the proposal first`,
+      expect(comments.map((c) => c.body)).toContainEqual(
+        expect.stringContaining(`Committing the approved status of ${PROPOSAL} failed 2 times`),
       );
+    });
+
+    test('a declined approval holds the issue; resumed, it asks again', async () => {
+      const id = await proposalIssue('Entwurf');
+      const d = deps();
+      await runAll(await plan(d), d);
+      const declined = await approvalFor(id);
+
+      await answer(declined.id, 'cancelled', d);
+
+      expect(f.runtime.spawned).toEqual([]);
+      expect((await seen('backstube', id)).state).toBe('on_hold');
+      // Kommentare derselben Sekunde und desselben Autors ordnet der Zufallsteil des Dateinamens.
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.map((c) => c.body)).toContainEqual(
+        expect.stringContaining(`was not approved (${declined.id})`),
+      );
+
+      await resumeIssue(await f.b.context(), id);
+      await syncNow(await f.b.context(), noSpawn);
+      await runAll(await plan(d), d);
+
+      const again = await approvalFor(id);
+      expect(again.id).not.toBe(declined.id);
     });
 
     test('a later phase does not check the proposal again', async () => {
@@ -1284,7 +1432,11 @@ describe('escalate', () => {
     expect(decision).toMatchObject({
       assignee: f.cfg.human,
       creator: 'backstube',
-      props: { kind: 'decision' },
+      props: {
+        kind: 'decision',
+        'decision.options': escalationOptions(id),
+        'decision.recommended': 'continue',
+      },
       projects: ['p1'],
       sprints: ['s1'],
     });
@@ -1611,7 +1763,7 @@ describe('start_integrate (backstube.md §2.6.4, §2.7.1)', () => {
     });
     const [spawned] = mf.runtime.spawned;
     expect(spawned?.prompt).toContain(
-      'phase `integrate`, next phase `review`, state after `review`, human `spw`.',
+      'phase `integrate`, next phase `review`, state after `review`, human `spw`, triage `bs-triage`.',
     );
     expect(spawned?.cwd).toBe(mf.worktree);
     const subjects = await subjectsSince(backlogBefore);
@@ -2714,6 +2866,33 @@ describe('resume', () => {
     expect(issue.state).toBe('in_progress');
     expect(issue.props).toMatchObject({ 'backstube.attempts': 0, 'backstube.round': 0 });
   });
+
+  test('with hold the answered escalation puts the issue on hold with reset counters', async () => {
+    const id = await blockedOnDone(['backstube.attempts:=2', 'backstube.status=failed']);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction(
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: true,
+        resetRound: false,
+        clearWaiting: false,
+        hold: 'bck-0000x',
+      },
+      deps(),
+    );
+
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('on_hold');
+    expect(issue.blocked_by ?? []).toEqual([]);
+    expect(issue.props).toMatchObject({ 'backstube.attempts': 0 });
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.find((c) => c.to === 'on_hold')?.body.trim()).toBe(
+      escalationHeldText('bck-0000x'),
+    );
+  });
 });
 
 describe('resume after waiting', () => {
@@ -2997,6 +3176,17 @@ describe('merge and slots', () => {
     expect((await seen('backstube', without)).state).toBe('on_hold');
   });
 
+  test('enqueue_merge holds an issue with backstube.target sprint instead of merging into default_ref', async () => {
+    const id = await heldIssue(['backstube.repo=webapp', 'backstube.target=sprint']);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: id }, deps());
+
+    expect(listMergeJobs(f.db)).toEqual([]);
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('on_hold');
+  });
+
   test('enqueue_merge queues a docs job for an issue with split.json or after a close session', async () => {
     const manifest = await heldIssue(['backstube.repo=webapp']);
     const closed = await heldIssue(['backstube.repo=webapp']);
@@ -3097,26 +3287,20 @@ describe('merge and slots', () => {
     expect(listMergeJobs(f.db).map((j) => j.kind)).toEqual(['docs', 'docs']);
   });
 
-  test('an ordinary issue with a hand-made sub-issue queues an issue job that waits for manual', async () => {
+  test('an ordinary issue with a hand-made sub-issue queues an issue job', async () => {
     const id = await heldIssue([
       'backstube.workflow=superpowers',
       'backstube.repo=webapp',
-      'backstube.merge=manual',
       'backstube.phase=merge',
       'backstube.status=done',
     ]);
     await f.issue({ title: 'Hand-made', parent: id });
     await syncNow(await f.b.context(), noSpawn);
     await syncNow(await f.as('backstube'), noSpawn);
-    const d = deps();
 
-    await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: id }, d);
+    await executeAction({ rule: '3.1', kind: 'enqueue_merge', issue: id }, deps());
 
-    const [job] = listMergeJobs(f.db);
-    expect(job).toMatchObject({ issue_id: id, kind: 'issue' });
-    expect(forIssue(await plan(d), id)).toMatchObject([
-      { rule: '3.3', kind: 'gate_job', job: job?.id },
-    ]);
+    expect(listMergeJobs(f.db)).toMatchObject([{ issue_id: id, kind: 'issue' }]);
   });
 
   test('requeue_job puts a running job back to pending', async () => {
@@ -3130,142 +3314,24 @@ describe('merge and slots', () => {
   });
 });
 
-describe('merge queue actions (backstube.md §2.6.5)', () => {
+describe('merge queue actions (backstube.md §2.6.3)', () => {
   let mf: MergeFixture;
-  const gateKey = () => `merge_gate:${mf.jobId}`;
 
-  async function merging(opts: Parameters<typeof mergeFixture>[0] = {}): Promise<void> {
-    mf = await mergeFixture({ assignee: 'bs-w1', props: ['backstube.merge=manual'], ...opts });
+  async function merging(): Promise<void> {
+    mf = await mergeFixture({ assignee: 'bs-w1' });
     f = mf;
   }
 
-  const gate = (): Action => ({
-    rule: '3.3',
-    kind: 'gate_job',
-    job: mf.jobId,
-    issue: mf.id,
-    paths: [],
-  });
-
-  const decisions = async () => {
-    const { snapshot } = await openSnapshot(await mf.as('backstube'));
-    return [...snapshot.issues.values()].filter(
-      (i) => i.data.props?.['backstube.asked_by'] === mf.id,
-    );
-  };
-
-  /** Der Mensch beantwortet die Frage »Mergen?« mit `chosen`. */
-  async function answer(decision: string, chosen: 'merge' | 'hold'): Promise<void> {
-    const owner = await mf.b.context();
-    await editIssue(owner, decision, { props: [`decision.chosen=${chosen}`] });
-    await moveIssue(owner, decision, { to: 'done' });
-  }
-
-  test('gate_job asks without paths: decision, issue blocked on it, job gated, merge_gate set', async () => {
-    await merging();
-
-    expect(await executeAction(gate(), mf.deps())).toBe(true);
-
-    const decision = kvGet(mf.db, gateKey()) as string;
-    expect(await mf.read(decision)).toMatchObject({
-      title: `Merge ${mf.id}?`,
-      props: { kind: 'decision', 'backstube.asked_by': mf.id },
-    });
-    expect(await mf.read(mf.id)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
-    expect(mf.job()).toMatchObject({ status: 'gated', step: null });
-  });
-
-  test('gate_job reuses the open question of the issue when merge_gate is missing (crash window)', async () => {
-    await merging();
-    await executeAction(gate(), mf.deps());
-    const first = kvGet(mf.db, gateKey()) as string;
-    // Abbruch zwischen Batch und `kvSet`: die Frage steht, die Zuordnung fehlt.
-    kvDelete(mf.db, gateKey());
-    updateMergeJob(mf.db, mf.jobId, { status: 'pending' });
-
-    await executeAction(gate(), mf.deps());
-
-    expect(kvGet(mf.db, gateKey())).toBe(first);
-    expect(mf.job()).toMatchObject({ status: 'gated' });
-    expect(await decisions()).toHaveLength(1);
-  });
-
-  test('gate_job asks again once the earlier question is settled', async () => {
-    await merging();
-    await executeAction(gate(), mf.deps());
-    const first = kvGet(mf.db, gateKey()) as string;
-    await answer(first, 'hold');
-    kvDelete(mf.db, gateKey());
-    updateMergeJob(mf.db, mf.jobId, { status: 'pending' });
-    await resumeIssue(await mf.b.context(), mf.id);
-
-    await executeAction(gate(), mf.deps());
-
-    expect(kvGet(mf.db, gateKey())).not.toBe(first);
-    expect(await decisions()).toHaveLength(2);
-  });
-
-  test('ungate_job puts a gated job back to pending and keeps its approval', async () => {
-    await merging();
-    await executeAction(gate(), mf.deps());
-    const decision = kvGet(mf.db, gateKey());
-
-    await executeAction(
-      { rule: '3.3', kind: 'ungate_job', job: mf.jobId, issue: mf.id },
-      mf.deps(),
-    );
-
-    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
-    expect(kvGet(mf.db, gateKey())).toBe(decision);
-  });
-
-  test('drop_job: issue on_hold with the reason, merge_gate gone, job pending', async () => {
-    await merging();
-    await executeAction(gate(), mf.deps());
-    const decision = kvGet(mf.db, gateKey()) as string;
-    await answer(decision, 'hold');
-    const reason = mergeHeldText(mf.id, decision);
-
-    await executeAction(
-      { rule: '3.3', kind: 'drop_job', job: mf.jobId, issue: mf.id, reason },
-      mf.deps(),
-    );
-
-    expect((await mf.read(mf.id)).state).toBe('on_hold');
-    const comments = await listIssueComments(await mf.as('backstube'), mf.id);
-    expect(comments.at(-1)?.body.trim()).toBe(reason);
-    expect(kvGet(mf.db, gateKey())).toBeUndefined();
-    expect(mf.job()).toMatchObject({ status: 'pending', step: null });
-  });
-
-  test('drop_job on an issue the human already put on hold only releases the job', async () => {
-    await merging();
-    await executeAction(gate(), mf.deps());
-    const decision = kvGet(mf.db, gateKey()) as string;
-    await answer(decision, 'hold');
-    await moveIssue(await mf.b.context(), mf.id, { to: 'on_hold' });
-    const before = await listIssueComments(await mf.as('backstube'), mf.id);
-
-    await executeAction(
-      { rule: '3.3', kind: 'drop_job', job: mf.jobId, issue: mf.id, reason: 'x' },
-      mf.deps(),
-    );
-
-    expect(await listIssueComments(await mf.as('backstube'), mf.id)).toEqual(before);
-    expect(kvGet(mf.db, gateKey())).toBeUndefined();
-    expect(mf.job()).toMatchObject({ status: 'pending' });
-  });
-
   test('start_job of a job that is no longer pending, and abort_job of a job that does not run here, skip', async () => {
-    await merging({ props: [] });
-    updateMergeJob(mf.db, mf.jobId, { status: 'gated' });
+    await merging();
+    updateMergeJob(mf.db, mf.jobId, { status: 'merged' });
     const d = mf.deps();
 
     await executeAction({ rule: '3.3', kind: 'start_job', job: mf.jobId, issue: mf.id }, d);
     await executeAction({ rule: '2.1', kind: 'abort_job', job: mf.jobId, issue: mf.id }, d);
 
     expect(d.activeJobs.size).toBe(0);
-    expect(mf.job()).toMatchObject({ status: 'gated' });
+    expect(mf.job()).toMatchObject({ status: 'merged' });
     const skipped = readJournal(mf.db, { limit: 20 })
       .events.filter((e) => e.status === 'skipped')
       .map((e) => e.action)
@@ -3274,7 +3340,7 @@ describe('merge queue actions (backstube.md §2.6.5)', () => {
   });
 
   test('start_job against an issue that changed since planning starts nothing', async () => {
-    await merging({ props: [] });
+    await merging();
     const d = mf.deps();
     const a: Action = {
       rule: '3.3',
@@ -3436,7 +3502,12 @@ describe('split (backstube.md §2.5.5)', () => {
     expect(decision).toMatchObject({
       title: `Split ${mf.id} into sub-issues?`,
       assignee: mf.b.handle,
-      props: { kind: 'decision', 'backstube.asked_by': mf.id },
+      props: {
+        kind: 'decision',
+        'backstube.asked_by': mf.id,
+        'decision.options': splitApprovalOptions(mf.id),
+        'decision.recommended': 'approve',
+      },
     });
     const { snapshot } = await openSnapshot(await mf.as('backstube'));
     const body = snapshot.issues.get(decision?.id as string)?.body ?? '';
@@ -4155,7 +4226,7 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     expect(orderRow(order)?.state).toBe('done');
   });
 
-  test('order_stuck sets stuck, remembers the hash and notifies once per new set', async () => {
+  test('order_stuck sets stuck, remembers the set and notifies only when told', async () => {
     const order = f.order('sprint', 's1');
     const r = recording();
     const hanging = [
@@ -4163,11 +4234,11 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     ];
 
     await executeAction(
-      { rule: '2.11', kind: 'order_stuck', order, hanging, hash: 'h1', notify: true },
+      { rule: '2.11', kind: 'order_stuck', order, hanging, seen: ['bck-0000a'], notify: true },
       deps({ notify: r.notify }),
     );
     expect(orderRow(order)?.state).toBe('stuck');
-    expect(kvGet(f.db, `stuck_seen:${order}`)).toBe('h1');
+    expect(kvGet(f.db, `stuck_seen:${order}`)).toBe('["bck-0000a"]');
     expect(r.notices).toEqual([
       {
         event: 'stuck',
@@ -4178,7 +4249,7 @@ describe('end of an order (backstube.md §2.3.3)', () => {
     ]);
 
     await executeAction(
-      { rule: '2.11', kind: 'order_stuck', order, hanging, hash: 'h1', notify: false },
+      { rule: '2.11', kind: 'order_stuck', order, hanging, seen: ['bck-0000a'], notify: false },
       deps({ notify: r.notify }),
     );
     expect(r.notices).toHaveLength(1);

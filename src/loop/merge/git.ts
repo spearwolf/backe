@@ -36,7 +36,7 @@ export type CasResult = 'published' | 'rejected' | { denied: string };
  * Identität per `-c` am Aufruf, nie über die Git-Config des Menschen; Signieren aus, weil die
  * Queue-Commits keinen Schlüssel haben.
  */
-function identity(author: GitAuthor): string[] {
+export function gitIdentity(author: GitAuthor): string[] {
   return [
     '-c',
     `user.name=${author.name}`,
@@ -87,7 +87,7 @@ async function commitStaged(
   message: string,
   author: GitAuthor,
 ): Promise<Applied> {
-  await git([...identity(author), 'commit', '-q', '-F', '-'], { cwd: worktree, input: message });
+  await git([...gitIdentity(author), 'commit', '-q', '-F', '-'], { cwd: worktree, input: message });
   return { ok: true, sha: await headSha(worktree) };
 }
 
@@ -115,7 +115,7 @@ export async function applyIssue(i: {
 }): Promise<Applied> {
   const { worktree, branch, author } = i;
   const base = await headSha(worktree);
-  const id = identity(author);
+  const id = gitIdentity(author);
 
   if (i.strategy === 'rebase') {
     // Detached auf die Branch-Spitze, dann die Commits auf `base` umsetzen: der Branch-Ref bleibt.
@@ -203,7 +203,7 @@ export async function applyRevert(i: {
     return { ok: false, unrevertable: `${parents.parents.length} parents` };
   }
   const base = await headSha(worktree);
-  const r = await git([...identity(author), 'revert', '--no-commit', i.sha], {
+  const r = await git([...gitIdentity(author), 'revert', '--no-commit', i.sha], {
     cwd: worktree,
     okExitCodes: [1, 128],
   });
@@ -261,7 +261,7 @@ export function pushDenial(stderr: string): string | undefined {
 const REF_MISMATCH = /is at \S+ but expected/;
 
 /**
- * Veröffentlicht `newSha` als Compare-and-Swap (backstube.md §2.6.3 Schritt 5). Mit Remote ein Push
+ * Veröffentlicht `newSha` als Compare-and-Swap (backstube.md §2.6.3 Schritt 4). Mit Remote ein Push
  * ohne Force, ohne Remote `update-ref` mit erwartetem alten Stand `baseSha`. Eine Ablehnung ist
  * `rejected`, eine Verweigerung `denied`; jeder andere Fehler eines Pushes wirft `unexpected`.
  */
@@ -307,7 +307,7 @@ export async function publish(i: {
   );
 }
 
-/** Pfad des Worktrees, der `refs/heads/<target>` ausgecheckt hat (backstube.md §2.6.3 Schritt 5). */
+/** Pfad des Worktrees, der `refs/heads/<target>` ausgecheckt hat (backstube.md §2.6.3 Schritt 4). */
 export async function targetCheckedOut(clone: string, target: string): Promise<string | undefined> {
   const wanted = `refs/heads/${target}`;
   return (await registeredWorktrees(clone)).find((w) => w.branch === wanted)?.path;
@@ -373,7 +373,7 @@ export async function mergeTargetInto(i: {
 }): Promise<
   { ok: true } | { ok: false; conflicts: string[] } | { ok: false; overwritten: string[] }
 > {
-  const r = await git([...identity(i.author), 'merge', '--no-edit', i.ref], {
+  const r = await git([...gitIdentity(i.author), 'merge', '--no-edit', i.ref], {
     cwd: i.worktree,
     okExitCodes: [1, 2],
   });

@@ -1,26 +1,23 @@
-import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { catchErrAsync } from '../../../test/helpers/catch.ts';
 import { revParse, testBacklog } from '../../../test/helpers/git.ts';
 import { setLocale } from '../../i18n/locale.ts';
 import { holdText } from '../../loop/backlog-texts.ts';
-import type { Preview, PreviewItem } from '../../loop/index.ts';
-import { loopPaths } from '../../loop/paths.ts';
-import { createIssue } from '../../services/issues.ts';
-import { createSprint } from '../../services/sprints.ts';
+import type { Preview, PreviewItem, StartOutcome } from '../../loop/index.ts';
+import { previewHold } from '../../loop/workflows.messages.ts';
 import { type CliIo, isCliAbort, type PromptOptions, promptAborted, promptOn } from '../io.ts';
 import type { CommandEnv } from '../options.ts';
 import { run } from '../run.ts';
 import { m } from './loop.messages.ts';
 import {
+  attentionColumns,
   commandWords,
   outcomeText,
   previewLines,
   setupAsk,
   startOutcomeJson,
   startUi,
+  triagedColumns,
   withAbort,
 } from './loop.ts';
 
@@ -86,12 +83,9 @@ describe('setupAsk', () => {
     expect(await ask.verify('app', detected)).toEqual([]);
   });
 
-  test('harness and notify commands keep quoted arguments together', async () => {
-    const ask = setupAsk(
-      fake([`"/opt/my tools/acp" --name 'a b'`, `notify-send "Backstube ok"`]).io,
-    );
+  test('the harness command keeps quoted arguments together', async () => {
+    const ask = setupAsk(fake([`"/opt/my tools/acp" --name 'a b'`]).io);
     expect(await ask.harnessCommand()).toEqual(['/opt/my tools/acp', '--name', 'a b']);
-    expect(await ask.notifyCommand()).toEqual(['notify-send', 'Backstube ok']);
   });
 
   test('an unclosed quote in a command is validation, not a guessed command', async () => {
@@ -99,16 +93,13 @@ describe('setupAsk', () => {
     expect(err).toMatchObject({ code: 'validation', message: 'Unclosed quote in: acp "--x' });
   });
 
-  test('the command questions say how to quote', () => {
+  test('the command question says how to quote', () => {
     expect(m.askHarness).toContain('quote');
-    expect(m.askNotify).toContain('quote');
   });
 
-  test('harness and notify commands split on whitespace; empty notify is undefined', async () => {
-    const ask = setupAsk(fake(['npx  claude-acp --x', 'notify-send  backe', '']).io);
+  test('the harness command splits on whitespace', async () => {
+    const ask = setupAsk(fake(['npx  claude-acp --x']).io);
     expect(await ask.harnessCommand()).toEqual(['npx', 'claude-acp', '--x']);
-    expect(await ask.notifyCommand()).toEqual(['notify-send', 'backe']);
-    expect(await ask.notifyCommand()).toBeUndefined();
   });
 
   test('every question aborts at the end of input instead of taking it as an empty answer', async () => {
@@ -117,20 +108,18 @@ describe('setupAsk', () => {
     const abort = { name: 'AbortError' };
     await expect(ask.verify('app', detected)).rejects.toMatchObject(abort);
     await expect(ask.harnessCommand()).rejects.toMatchObject(abort);
-    await expect(ask.notifyCommand()).rejects.toMatchObject(abort);
     await expect(ask.confirm('ok?')).rejects.toMatchObject(abort);
-    expect(f.strict).toEqual([true, true, true, true]);
+    expect(f.strict).toEqual([true, true, true]);
   });
 
   test('every question gets the signal of the command', async () => {
-    const f = fake(['', 'acp', '', 'n']);
+    const f = fake(['', 'acp', 'n']);
     const { signal } = new AbortController();
     const ask = setupAsk(f.io, signal);
     await ask.verify('app', detected);
     await ask.harnessCommand();
-    await ask.notifyCommand();
     await ask.confirm('ok?');
-    expect(f.signals).toEqual([signal, signal, signal, signal]);
+    expect(f.signals).toEqual([signal, signal, signal]);
   });
 
   test('Ctrl-C at a question without a terminal ends it, though withAbort holds SIGINT', async () => {
@@ -196,74 +185,6 @@ test('an abort at a setup question ends backe loop init with 130, without an err
   expect(await revParse(b.root, 'HEAD')).toBe(head);
 });
 
-/**
- * Ein Backlog mit `config.jsonc` und Sprint `s1`, dessen Issue einen unbekannten Workflow hat: Die
- * Vorschau von `start` zeigt ein Hindernis. Dazu eine Fake-Ein- und Ausgabe mit Terminal.
- */
-async function withObstacle(argv: string[], answers: string[]) {
-  const b = await testBacklog();
-  const ctx = await b.context();
-  await createSprint(ctx, { slug: 's1' });
-  await createIssue(ctx, {
-    title: 'Bake',
-    state: 'todo',
-    sprints: ['s1'],
-    props: ['backstube.workflow=nope'],
-  });
-  const paths = loopPaths(b.homes, ctx.backlog.value);
-  await mkdir(dirname(paths.config), { recursive: true });
-  await writeFile(
-    paths.config,
-    JSON.stringify({
-      human: b.handle,
-      harness: 'fake',
-      harnesses: { fake: { runtime: 'acp', command: ['fake'] } },
-    }),
-  );
-  const out = { stdout: '', stderr: '' };
-  const f = fake(answers);
-  const io: CliIo = {
-    ...f.io,
-    argv,
-    env: { ...b.env, BACKE_USER: b.handle },
-    cwd: b.root,
-    stdout: (x) => {
-      out.stdout += x;
-    },
-    stderr: (x) => {
-      out.stderr += x;
-    },
-  };
-  return { io, out, questions: f.questions, paths };
-}
-
-test('a declined order at the obstacle question places nothing and exits with 0', async () => {
-  const { io, out, questions, paths } = await withObstacle(['loop', 'start', 's1'], ['n']);
-
-  expect(await run(io)).toBe(0);
-
-  expect(questions).toEqual(['Issues that would go on hold: 1. Place the order anyway? [y/N] ']);
-  expect(out.stdout.trimEnd().split('\n').at(-1)).toBe(m.orderDeclined);
-  expect(existsSync(paths.stateDb)).toBe(false);
-});
-
-test('--format json never asks: obstacles without -y are usage with a hint on -y', async () => {
-  const { io, out, questions, paths } = await withObstacle(
-    ['loop', 'start', 's1', '--format', 'json'],
-    [],
-  );
-
-  expect(await run(io)).toBe(2);
-
-  expect(questions).toEqual([]);
-  expect(JSON.parse(out.stderr).error).toMatchObject({
-    code: 'usage',
-    hint: expect.stringContaining('-y'),
-  });
-  expect(out.stdout).toBe('');
-  expect(existsSync(paths.stateDb)).toBe(false);
-});
-
 const preview: Preview = {
   target: { kind: 'sprint', ref: 's1' },
   obstacles: 1,
@@ -304,6 +225,13 @@ test('previewLines shows target, one row per issue and the obstacle in plain Eng
   expect(out[2]).toContain('The workflow needs a repository');
   expect(out.at(-1)).toBe('1 on hold');
   expect(out.join('\n')).not.toContain('Dispatch paused');
+});
+
+test('previewLines speaks German with a German locale, obstacles included', () => {
+  setLocale('de');
+  const out = previewLines(preview, previewHold);
+  expect(out[2]).toContain('Der Workflow braucht ein Repository');
+  expect(out.at(-1)).toBe('1 zurückgestellt');
 });
 
 test('previewLines names why the claim leaves an issue out and shows the emergency brake', () => {
@@ -359,6 +287,14 @@ describe('outcomeText', () => {
       'Order already running: sprint s1',
       'The running order keeps its own options; ignored: --level, --workflow, --target, --no-close',
       'Handed to the running instance (h:7)',
+    ]);
+  });
+
+  test('an order that finished in the foreground has no order line: the report said it ended', () => {
+    const report = { order: 1 } as NonNullable<StartOutcome['reports']>[number];
+    expect(outcomeText({ preview, order, created: false, reports: [report] }, false)).toEqual([]);
+    expect(outcomeText({ preview, order, created: false }, false)).toEqual([
+      'Order already running: sprint s1',
     ]);
   });
 
@@ -439,6 +375,7 @@ describe('startUi', () => {
       without_commit: [],
       dropped: [],
       questions: 0,
+      triaged: 0,
       predecided: 0,
       duration_s: 60,
       sprint_closed: true,
@@ -455,5 +392,52 @@ describe('startUi', () => {
     const { io } = fake([]);
     const env = { io, format: 'json' } as unknown as CommandEnv;
     expect(startUi(env, holdText).tty).toBe(false);
+  });
+});
+
+describe('attention lines of loop status', () => {
+  afterEach(() => setLocale('de'));
+
+  test('name the decision or the rejected requests instead of the English data text', () => {
+    setLocale('de');
+    expect(
+      [
+        {
+          issue: 'ab-1',
+          kind: 'escalated',
+          reason: 'Waiting for…',
+          decision: 'ab-9',
+          decision_title: 'Weiter mit ab-1?',
+        },
+        { issue: 'ab-2', kind: 'allowlist', reason: 'Rejected…', commands: ['npm test', 'fetch'] },
+        { issue: 'ab-3', kind: 'on_hold', reason: 'On hold' },
+      ].map((a) => attentionColumns(a as never)),
+    ).toEqual([
+      ['ab-1', 'eskaliert', 'ab-9', 'Weiter mit ab-1?', 'backe issue decide ab-9'],
+      ['ab-2', 'Allowlist', 'npm test, fetch'],
+      ['ab-3', 'zurückgestellt', ''],
+    ]);
+  });
+
+  test('triaged questions name the answer or invalid, the asking issue and the veto command', () => {
+    setLocale('de');
+    expect(
+      [
+        {
+          id: 'ab-5',
+          title: 'Runden?',
+          route: 'answered',
+          chosen: 'B',
+          chosen_title: 'Cent-Reste sammeln',
+          asked_by: 'ab-1',
+        },
+        { id: 'ab-7', title: 'Ohne Titel?', route: 'answered', chosen: 'A' },
+        { id: 'ab-6', title: 'Doppelt?', route: 'invalid' },
+      ].map((t) => triagedColumns(t as never)),
+    ).toEqual([
+      ['ab-5', 'Runden?', 'B · Cent-Reste sammeln', 'für ab-1', 'Veto: backe issue reopen ab-5'],
+      ['ab-7', 'Ohne Titel?', 'A', '', 'Veto: backe issue reopen ab-7'],
+      ['ab-6', 'Doppelt?', 'ungültig', '', 'Veto: backe issue reopen ab-6'],
+    ]);
   });
 });

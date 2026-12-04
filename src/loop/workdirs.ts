@@ -150,7 +150,7 @@ async function statOf(path: string): Promise<Stats | undefined> {
   }
 }
 
-const isDirectory = async (path: string) => (await statOf(path))?.isDirectory() === true;
+export const isDirectory = async (path: string) => (await statOf(path))?.isDirectory() === true;
 const isFile = async (path: string) => (await statOf(path))?.isFile() === true;
 
 /** Namen der Verzeichnisse in `dir`; fehlt es, keine. */

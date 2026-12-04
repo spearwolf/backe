@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
@@ -19,7 +20,8 @@ import { addRepo } from '../services/repos.ts';
 import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
-import { LoopConfigSchema, readLoopConfig } from './config.ts';
+import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
+import { updateLoopConfig } from './config-write.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { m } from './setup.messages.ts';
@@ -32,12 +34,12 @@ import {
   runSetup,
   type SetupAsk,
   type SetupStep,
+  setupPending,
 } from './setup.ts';
 import { installSkill, LOOP_SKILLS, skillStatus } from './skills.ts';
 
-const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review', 'bs-ask'];
+const ROLES = ['backstube', 'bs-w1', 'bs-w2', 'bs-review', 'bs-ask', 'bs-triage'];
 const ACP = ['claude-code-acp'];
-const NTFY = ['ntfy', 'publish', 'backstube'];
 
 let b: TestBacklog;
 let ctx: ResolvedContext;
@@ -51,7 +53,6 @@ function fakeAsk(over: Partial<SetupAsk> = {}) {
   return {
     verify: vi.fn<SetupAsk['verify']>(async () => []),
     harnessCommand: vi.fn<SetupAsk['harnessCommand']>(async () => ACP),
-    notifyCommand: vi.fn<SetupAsk['notifyCommand']>(async () => NTFY),
     confirm: vi.fn<SetupAsk['confirm']>(async () => true),
     ...over,
   };
@@ -91,7 +92,7 @@ async function hostState(): Promise<{ userConfig: string; keys: string[] }> {
 const byStep = (steps: SetupStep[], step: SetupStep['step']) =>
   steps.filter((s) => s.step === step);
 
-test('a fresh backlog gets roles, properties, repos, harness and notify in one config', async () => {
+test('a fresh backlog gets roles, properties, repos and harness in one config; notify is not asked', async () => {
   await localRepo('webapp', NODE_REPO);
   const ask = fakeAsk();
   const reported: SetupStep[] = [];
@@ -121,7 +122,7 @@ test('a fresh backlog gets roles, properties, repos, harness and notify in one c
   expect(config.questions).toEqual({ via: 'backlog', as: 'bs-ask' });
   expect(await readFile(configFile(), 'utf8')).not.toMatch(/questions|remote-control/);
   expect(config.harnesses['claude-acp']).toEqual({ runtime: 'acp', command: ACP, mode: 'default' });
-  expect(config.notify).toEqual({ command: NTFY });
+  expect(config.notify).toBeUndefined();
   expect(config.repos.webapp).toMatchObject({
     verify: ['pnpm run lint', 'pnpm run test'],
     prepare: { run: ['pnpm install --frozen-lockfile'], when_changed: ['pnpm-lock.yaml'] },
@@ -134,13 +135,14 @@ test('a fresh backlog gets roles, properties, repos, harness and notify in one c
     ['harness', 'done'],
     // Ein von Hand genanntes Kommando bringt kein Skill-Verzeichnis mit.
     ['skills', 'warn'],
-    ['notify', 'done'],
+    ['notify', 'skipped'],
     ...ROLES.map(() => ['identities', 'done']),
     ['props', 'done'],
     ['config', 'done'],
   ]);
   expect(reported).toEqual(steps);
   expect(byStep(steps, 'skills')[0]?.detail).toContain('harnesses.claude-acp.skills_dir');
+  expect(byStep(steps, 'notify')[0]?.detail).toContain('notify.command');
   expect(ask.confirm).not.toHaveBeenCalled();
 });
 
@@ -154,7 +156,7 @@ describe('skills', () => {
     return { confirm, ask: fakeAsk({ harnessCommand, confirm }) };
   };
 
-  test('the Claude Code adapter gets session_meta and skills_dir, missing skills are installed after confirmation', async () => {
+  test('the Claude Code adapter gets session_meta and skills_dir, missing skills are installed without a question', async () => {
     const { ask, confirm } = withClaude();
     const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask });
 
@@ -165,8 +167,7 @@ describe('skills', () => {
       session_meta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
       skills_dir: '~/.claude/skills',
     });
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm.mock.calls[0]?.[0]).toContain(skillsDir());
+    expect(confirm).not.toHaveBeenCalled();
     for (const name of LOOP_SKILLS) expect(await skillStatus(skillsDir(), name)).toBe('ok');
     expect(byStep(steps, 'skills')).toEqual([expect.objectContaining({ status: 'done' })]);
     // Die Skills kommen nach dem Harness und vor den Meldungen (backstube.md §2.3.2, Punkt 4).
@@ -175,27 +176,30 @@ describe('skills', () => {
     expect(order.indexOf('notify')).toBe(order.indexOf('skills') + 1);
   });
 
-  test('declined, nothing is installed and the step warns with the doctor hint', async () => {
+  test('a declined replacement changes nothing and the step warns with the doctor hint', async () => {
+    const [name] = LOOP_SKILLS as [string];
+    await mkdir(join(skillsDir(), name), { recursive: true });
+    await writeFile(join(skillsDir(), name, 'SKILL.md'), 'old\n');
     const { ask, confirm } = withClaude(false);
     const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask });
 
     expect(confirm).toHaveBeenCalledOnce();
     expect(config.harnesses['claude-acp']?.skills_dir).toBe('~/.claude/skills');
-    for (const name of LOOP_SKILLS) expect(await skillStatus(skillsDir(), name)).toBe('missing');
+    expect(await readFile(join(skillsDir(), name, 'SKILL.md'), 'utf8')).toBe('old\n');
+    expect(await skillStatus(skillsDir(), LOOP_SKILLS[1] as string)).toBe('missing');
     const [step] = byStep(steps, 'skills');
     expect(step?.status).toBe('warn');
     expect(step?.detail).toContain('backe loop doctor --fix');
   });
 
-  test('setup offers the intake skill with the others (backstube.md §2.5.4, §2.14)', async () => {
+  test('setup installs the intake skill with the others (backstube.md §2.5.4, §2.14)', async () => {
     for (const name of LOOP_SKILLS.filter((n) => n !== 'backstube-intake')) {
       await installSkill(skillsDir(), name);
     }
     const { ask, confirm } = withClaude();
     await runSetup({ ctx, homes: b.homes, repos: [], ask });
 
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm.mock.calls[0]?.[0]).toContain('backstube-intake');
+    expect(confirm).not.toHaveBeenCalled();
     expect(await skillStatus(skillsDir(), 'backstube-intake')).toBe('ok');
   });
 
@@ -224,9 +228,12 @@ describe('skills', () => {
   test('English texts come from the catalog', async () => {
     setLocale('en');
     try {
+      const [name] = LOOP_SKILLS as [string];
+      await mkdir(join(skillsDir(), name), { recursive: true });
+      await writeFile(join(skillsDir(), name, 'SKILL.md'), 'old\n');
       const { ask, confirm } = withClaude(false);
       const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask });
-      expect(confirm.mock.calls[0]?.[0]).toMatch(/^Install /);
+      expect(confirm.mock.calls[0]?.[0]).toMatch(/^Replace /);
       expect(byStep(steps, 'skills')[0]?.detail).toMatch(/^Not installed/);
     } finally {
       setLocale('de');
@@ -328,6 +335,7 @@ test('a run aborted in the middle of the identities creates only the missing one
     ['done', m.identityCreated('bs-w2', 'spw')],
     ['done', m.identityCreated('bs-review', 'spw')],
     ['done', m.identityCreated('bs-ask', 'spw')],
+    ['done', m.identityCreated('bs-triage', 'spw')],
   ]);
   const s = await loadSnapshot(b.root);
   for (const role of ROLES) expect(s.users.has(role)).toBe(true);
@@ -340,7 +348,7 @@ test('a run aborted in the middle of the identities creates only the missing one
 test('an abort at a question leaves the backlog untouched; the next run sets everything up', async () => {
   const head = await revParse(b.root, 'HEAD');
   const failing = fakeAsk({
-    notifyCommand: vi.fn<SetupAsk['notifyCommand']>(async () => {
+    harnessCommand: vi.fn<SetupAsk['harnessCommand']>(async () => {
       throw new Error('aborted');
     }),
   });
@@ -355,7 +363,7 @@ test('an abort at a question leaves the backlog untouched; the next run sets eve
   const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
 
   expect(byStep(steps, 'identities').map((x) => x.status)).toEqual(ROLES.map(() => 'done'));
-  expect((await readLoopConfig(configFile()))?.notify).toEqual({ command: NTFY });
+  expect((await readLoopConfig(configFile()))?.harnesses['claude-acp']?.command).toEqual(ACP);
 });
 
 test('a user who is not an admin gets a warning; made admin, init declares the properties', async () => {
@@ -440,7 +448,6 @@ test('with a config in place only the missing repos are detected and asked', asy
   expect(ask.verify).toHaveBeenCalledOnce();
   expect(ask.verify).toHaveBeenCalledWith('api', { verify: [], local_files: [] });
   expect(ask.harnessCommand).not.toHaveBeenCalled();
-  expect(ask.notifyCommand).not.toHaveBeenCalled();
   expect(steps.map((x) => [x.step, x.status])).toEqual([
     ['repos', 'done'],
     ['props', 'skipped'],
@@ -448,6 +455,61 @@ test('with a config in place only the missing repos are detected and asked', asy
   ]);
   expect(config.repos.api?.verify).toEqual(['make test']);
   expect(config.repos.webapp?.verify).toEqual(['pnpm run lint', 'pnpm run test']);
+});
+
+test('a config that gained a role gets its identity and missing skills without a question', async () => {
+  const claude = HARNESS_CANDIDATES[0] as HarnessCandidate;
+  const skillsDir = join(b.homes.home, '.claude', 'skills');
+  const harnessCommand = vi.fn<SetupAsk['harnessCommand']>(async () => [...claude.command]);
+  await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk({ harnessCommand }) });
+  // Wie eine Config von vor der Triage: eine Rolle ohne Identität, ihr Skill fehlt.
+  await updateLoopConfig(configFile(), [{ path: ['triage'], value: 'bs-judge' }]);
+  await rm(join(skillsDir, 'backstube-triage'), { recursive: true });
+  ctx = await b.context();
+  const ask = fakeAsk();
+
+  const { steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask });
+
+  expect(ask.confirm).not.toHaveBeenCalled();
+  expect(steps.map((x) => [x.step, x.status])).toEqual([
+    ['identities', 'done'],
+    ['skills', 'done'],
+    ['props', 'skipped'],
+    ['config', 'skipped'],
+  ]);
+  const known = (await readUserConfig(b.homes.backeHome)).identities?.acme ?? {};
+  expect(known['bs-judge']).toBeDefined();
+  expect((await loadSnapshot(b.root)).users.has('bs-judge')).toBe(true);
+  expect(await skillStatus(skillsDir, 'backstube-triage')).toBe('ok');
+  // Danach fehlt nichts mehr, was `start` nachholen müsste.
+  ctx = await b.context();
+  const cfg = (await readLoopConfig(configFile())) as LoopConfig;
+  expect(await setupPending(ctx, b.homes, cfg, [], await loadSnapshot(b.root))).toBe(false);
+});
+
+test('setupPending names what start sets up with a config in place', async () => {
+  await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+  ctx = await b.context();
+  const cfg = (await readLoopConfig(configFile())) as LoopConfig;
+  const snap = () => loadSnapshot(b.root);
+  expect(await setupPending(ctx, b.homes, cfg, [], await snap())).toBe(false);
+  await localRepo('webapp');
+  expect(await setupPending(ctx, b.homes, cfg, ['webapp'], await snap())).toBe(true);
+  expect(await setupPending(ctx, b.homes, { ...cfg, triage: 'bs-judge' }, [], await snap())).toBe(
+    true,
+  );
+  // Eine fehlende Property zählt nur mit props_strict: sonst bleibt sie frei.
+  const unstrict = await snap();
+  const withoutOne = { ...unstrict.config, props: {} };
+  expect(await setupPending(ctx, b.homes, cfg, [], { ...unstrict, config: withoutOne })).toBe(
+    false,
+  );
+  expect(
+    await setupPending(ctx, b.homes, cfg, [], {
+      ...unstrict,
+      config: { ...withoutOne, props_strict: true },
+    }),
+  ).toBe(true);
 });
 
 test('with a config in place and nothing missing nothing is written', async () => {
@@ -481,11 +543,22 @@ test('a repo without a local path is a warning naming backe repo scan and gets n
   expect(config.repos).toEqual({});
 });
 
-test('no notify command leaves notify out', async () => {
-  const quiet = fakeAsk({ notifyCommand: vi.fn<SetupAsk['notifyCommand']>(async () => undefined) });
-  const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: quiet });
-  expect(config.notify).toBeUndefined();
-  expect(byStep(steps, 'notify').map((x) => x.status)).toEqual(['skipped']);
+test('a desktop notifier on PATH becomes notify.command without a question (backstube.md §2.3.4)', async () => {
+  const bin = await tempDir();
+  await mkdir(bin, { recursive: true });
+  const out = join(bin, 'shown');
+  await writeFile(join(bin, 'notify-send'), `#!/bin/sh\nprintf '%s|' "$@" > '${out}'\n`);
+  await chmod(join(bin, 'notify-send'), 0o755);
+  ctx = { ...ctx, env: { ...ctx.env, PATH: [bin, '/usr/bin', '/bin'].join(delimiter) } };
+
+  const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+
+  const command = config.notify?.command ?? [];
+  expect(byStep(steps, 'notify')).toEqual([expect.objectContaining({ status: 'done' })]);
+  // Der Text kommt auf stdin (backstube.md §2.3.4); der Notifier bekommt ihn als ein Argument.
+  const [program, ...args] = command as [string, ...string[]];
+  execFileSync(program, args, { input: 'Zeile 1\n»Zeile« 2', env: { PATH: ctx.env.PATH } });
+  expect(await readFile(out, 'utf8')).toBe('Backstube|Zeile 1\n»Zeile« 2|');
 });
 
 test('an empty harness command is rejected before anything is written', async () => {
@@ -542,17 +615,18 @@ describe('findHarness', () => {
 });
 
 describe('loopRoles and missingRepos', () => {
-  test('roles come from the config, triage only when set', () => {
+  test('roles come from the config, triage by default and not with triage null (backstube.md §2.10.3)', () => {
     const cfg = LoopConfigSchema.parse({ human: 'spw' });
     expect(loopRoles(cfg)).toEqual(ROLES);
     expect(
       loopRoles({
         ...cfg,
         slots: ['bs-w1'],
-        triage: 'bs-triage',
+        triage: 'bs-sort',
         questions: { via: 'backlog', as: 'q' },
       }),
-    ).toEqual(['backstube', 'bs-w1', 'bs-review', 'q', 'bs-triage']);
+    ).toEqual(['backstube', 'bs-w1', 'bs-review', 'q', 'bs-sort']);
+    expect(loopRoles({ ...cfg, triage: null })).not.toContain('bs-triage');
   });
 
   test('missing repos keep their order and appear once', () => {

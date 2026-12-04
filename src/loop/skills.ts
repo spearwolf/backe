@@ -17,6 +17,7 @@ export const LOOP_SKILLS: readonly string[] = [
   'backstube-worker',
   'backstube-clarify',
   'backstube-intake',
+  'backstube-triage',
 ];
 
 export type SkillStatus = 'ok' | 'missing' | 'outdated';
@@ -75,10 +76,10 @@ export async function staleSkills(
 export type SkillOffer = { missing: string[]; outdated: string[]; installed: boolean };
 
 /**
- * Bietet die fehlenden und veralteten Skills aus `LOOP_SKILLS` in `skillsDir` an: Gibt es welche
- * und stimmt `confirm` zu, werden sie installiert (`installed`). Ohne `confirm` oder ohne
- * Fehlendes wird nicht gefragt. Eine abweichende Fassung kann ein Hand-Edit sein: Die Frage sagt
- * dann, dass sie ersetzt wird. Einrichtung und `backe loop doctor --fix` teilen diesen Ablauf.
+ * Installiert die fehlenden und veralteten Skills aus `LOOP_SKILLS` in `skillsDir` (`installed`).
+ * Ohne `confirm` bleibt alles, wie es ist. Fehlende kommen ohne Frage, denn sie überschreiben
+ * nichts; eine abweichende Fassung kann ein Hand-Edit sein, und nur ihr Ersetzen fragt `confirm`.
+ * Einrichtung und `backe loop doctor --fix` teilen diesen Ablauf.
  */
 export async function offerSkills(
   skillsDir: string,
@@ -87,11 +88,11 @@ export async function offerSkills(
   const { missing, outdated } = await staleSkills(skillsDir);
   const stale = [...missing, ...outdated];
   if (stale.length === 0 || confirm === undefined) return { missing, outdated, installed: false };
-  const question =
-    outdated.length === 0
-      ? m.skillsConfirm(stale.join(', '), skillsDir)
-      : m.skillsReplace(outdated.join(', '), missing.join(', '), skillsDir);
-  if (!(await confirm(question))) return { missing, outdated, installed: false };
+  // Ein fehlender Skill überschreibt nichts; eine abweichende Fassung kann ein Hand-Edit sein.
+  const question = m.skillsReplace(outdated.join(', '), missing.join(', '), skillsDir);
+  if (outdated.length > 0 && !(await confirm(question))) {
+    return { missing, outdated, installed: false };
+  }
   for (const name of stale) await installSkill(skillsDir, name);
   return { missing, outdated, installed: true };
 }

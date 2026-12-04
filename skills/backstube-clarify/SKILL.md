@@ -9,11 +9,13 @@ Many questions an agent would ask, the project answered long ago: in a human dec
 proposal, an ADR, a guardrail. This skill turns such a question into an answer with proof before
 anybody asks a human. Run it for every open question of the phase, in the worker itself (in
 phase `spec` before the brainstorming) and, with triage, a second time and independently in the
-triage session. Both use the rules below.
+triage session. Both search the sources below. The worker decides in advance only what sections
+2 and 3 allow; the triage has more leeway for what stays open here, and `backstube-triage` says
+how much.
 
-This skill builds on `backe` for tools and on `backstube-worker` for the contract of the session;
-it does not repeat them. It decides only whether a question is answered or stays open. Writing
-the question as an issue is the job of `backstube-worker` ("Questions").
+This skill builds on `backe` for tools and on `backstube-worker` or `backstube-triage` for the
+contract of the session; it does not repeat them. It decides only whether a question is answered
+or stays open. Writing the question as an issue is the job of `backstube-worker` ("Questions").
 
 ## 1. Sources, searched in this order
 
@@ -59,12 +61,6 @@ These are never decided in advance; each one becomes a question:
 - **Mandatory escalation where no binding source decides:** public APIs, data formats and
   migrations; security, licences, costs, dependencies and external services. If a specified
   proposal or an ADR already fixes it, the answer is implementation, not a new decision.
-
-When a question escalates because of scope, interfaces and formats, or security, licences and
-costs, `backstube.merge` becomes `manual` on the work issue. The worker sets it in its question
-batch (`backstube-worker`, "Questions", item 4); do not write it earlier with a single
-`issue_update`, the batch's `from` would no longer match. Triage sets it on the work issue named
-in `backstube.asked_by` of the question.
 
 ## 4. Record it and object to it
 

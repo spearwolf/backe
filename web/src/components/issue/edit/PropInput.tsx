@@ -6,6 +6,7 @@ import type { BacklogConfig } from '@backe/core/schemas.ts';
 import { type ComponentProps, useEffect, useState } from 'react';
 import { cn } from '../../../lib/utils.ts';
 import { Input } from '../../ui/input.tsx';
+import { Textarea } from '../../ui/textarea.tsx';
 
 export type PropDeclaration = NonNullable<BacklogConfig['props']>[string];
 export type DeclaredProps = Record<string, PropDeclaration> | undefined;
@@ -29,9 +30,9 @@ function NativeSelect({ className, ...props }: ComponentProps<'select'>) {
 
 type TextKind = 'string' | 'integer' | 'number' | 'json';
 
-function formatProp(kind: TextKind, value: unknown): string {
+function formatProp(kind: TextKind, value: unknown, multiline: boolean): string {
   if (value === undefined) return '';
-  return kind === 'json' ? JSON.stringify(value) : String(value);
+  return kind === 'json' ? JSON.stringify(value, null, multiline ? 2 : undefined) : String(value);
 }
 
 /** `undefined` heißt »kein gültiger Wert«; `null` ist kein Property-Wert, sondern »entfernen«. */
@@ -66,6 +67,11 @@ type Props = {
    * Auswahl und Checkbox sind immer gültig und melden nichts.
    */
   onValidity?: (valid: boolean) => void;
+  /**
+   * Text und JSON mehrzeilig und umbrechend, JSON eingerückt: Werte werden nie abgeschnitten
+   * (ui.md §2.9.1). Enter speichert Text weiterhin, Umschalt+Enter bricht um.
+   */
+  multiline?: boolean;
 };
 
 /**
@@ -109,17 +115,41 @@ export function PropInput(props: Props) {
 
 function TextProp(props: Props & { kind: TextKind; label: string }) {
   const { kind, label, value, onChange, disabled, describedBy } = props;
-  const [text, setText] = useState(() => formatProp(kind, value));
+  const multiline = props.multiline === true && (kind === 'string' || kind === 'json');
+  const [text, setText] = useState(() => formatProp(kind, value, multiline));
   // Der Text bleibt beim Tippen stehen (»1.«, halbes JSON); nur ein neuer Wert von außen ersetzt ihn.
   const [seen, setSeen] = useState(value);
   if (!sameValue(seen, value)) {
     setSeen(value);
-    if (!sameValue(parseProp(kind, text), value)) setText(formatProp(kind, value));
+    if (!sameValue(parseProp(kind, text), value)) setText(formatProp(kind, value, multiline));
   }
   const invalid = text.trim() !== '' && parseProp(kind, text) === undefined;
   const { onValidity } = props;
   useEffect(() => onValidity?.(!invalid), [invalid, onValidity]);
   const numeric = kind === 'integer' || kind === 'number';
+  if (multiline) {
+    return (
+      <Textarea
+        aria-label={label}
+        aria-describedby={describedBy}
+        rows={text.split('\n').length}
+        value={text}
+        disabled={disabled}
+        aria-invalid={invalid || undefined}
+        spellCheck={false}
+        className={cn('min-h-8 px-2 py-1', kind === 'json' && 'font-mono text-xs md:text-xs')}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(parseProp(kind, e.target.value));
+        }}
+        onKeyDown={(e) => {
+          if (kind !== 'string' || e.key !== 'Enter' || e.shiftKey) return;
+          e.preventDefault();
+          e.currentTarget.form?.requestSubmit();
+        }}
+      />
+    );
+  }
   return (
     <Input
       aria-label={label}

@@ -49,10 +49,15 @@ import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from 
 
 /**
  * Ergebnis eines Ticks. `again`: Der Tick hat eine Session beendet, einen Run geschlossen, einen
- * Fehlversuch gebucht (Absturz, Timeout) oder ein Issue fortgesetzt; die
- * Folgephase startet erst im nächsten Tick (Regel 3.1), der darum gleich folgen soll.
+ * Fehlversuch gebucht (Absturz, Timeout), ein Issue fortgesetzt oder eine Frage der Triage an den
+ * Menschen gegeben oder erledigt (Eskalation, Veto, verwaiste Frage); die Folgephase oder die
+ * Meldung startet erst im nächsten Tick (Regel 3.1, §2.3.4), der darum gleich folgen soll.
  */
-export type TickResult = { tick: number; actions: Action[]; again: boolean };
+/**
+ * `actions` sind die geplanten Aktionen eines Ticks, `done` die, die gewirkt haben: ohne
+ * übersprungene wie einen Claim ohne Kandidaten, mit dem Start, den ein Claim mitbringt.
+ */
+export type TickResult = { tick: number; actions: Action[]; done: Action[]; again: boolean };
 
 /** `dispatch: false`: Der Tick startet keine Session (Default `true`). */
 export type TickOptions = { dispatch?: boolean };
@@ -141,7 +146,10 @@ const AGAIN: readonly Action['kind'][] = [
   'book_crash',
   'stall',
   'resume',
-  'ungate_job',
+  'end_triage',
+  'escalate_triage',
+  'orphan_question',
+  'veto',
 ];
 
 /**
@@ -262,11 +270,17 @@ async function reconstructRuns(deps: ReconstructDeps): Promise<void> {
 }
 
 /**
+ * Status, die beim Start zurück auf `pending` gehen: `running` (§2.9.4) und `gated`, den eine
+ * `state.db` aus der Zeit der Freigabe je Job noch tragen kann; ihn erzeugt nichts mehr (§3.30).
+ */
+const REQUEUED: readonly string[] = ['running', 'gated'];
+
+/**
  * Wiederaufnahme nach §2.9.4: Merge-Jobs auf `running` gehen auf `pending`; nach einer neuen
  * `state.db` folgt die Rekonstruktion der Runs. Runs auf `running` gleicht Regel 2.8 ab.
  */
 async function recover(deps: EngineDeps): Promise<void> {
-  for (const job of listMergeJobs(deps.db, { status: ['running'] })) {
+  for (const job of listMergeJobs(deps.db).filter((j) => REQUEUED.includes(j.status))) {
     const entry = {
       tick: deps.tick,
       action: 'requeue_job',
@@ -323,13 +337,14 @@ async function runTick(deps: EngineDeps, opts: TickOptions = {}): Promise<TickRe
     opts.dispatch === false ? { ...built, paused: { ...built.paused, all: true } } : built;
   const actions = planTick(snapshot, { now: deps.now(), cfg: deps.cfg, workflows: deps.workflows });
   let again = false;
+  const done: Action[] = [];
   for (const a of actions) {
-    if ((await executeAction(a, deps)) && AGAIN.includes(a.kind)) again = true;
+    if ((await executeAction(a, deps, done)) && AGAIN.includes(a.kind)) again = true;
   }
   heartbeat(deps, snapshot.live);
   if (tick % REAP_EVERY === 0) await reap(deps);
   kvSet(deps.db, 'last_tick', deps.now().toISOString());
-  return { tick, actions, again };
+  return { tick, actions, done, again };
 }
 
 function releaseAndClose(db: DatabaseSync): void {
@@ -424,7 +439,7 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   const engine: Engine = {
     deps,
     tick(opts) {
-      if (stopped) return Promise.resolve({ tick: deps.tick, actions: [], again: false });
+      if (stopped) return Promise.resolve({ tick: deps.tick, actions: [], done: [], again: false });
       const run = runTick(deps, opts);
       inflight.add(run);
       run.then(

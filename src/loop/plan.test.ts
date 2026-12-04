@@ -14,10 +14,10 @@ import {
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
-import { closePartStoppedText, docsChangesText, holdText, mergeHeldText } from './backlog-texts.ts';
+import { closePartStoppedText, docsChangesText, holdText } from './backlog-texts.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow } from './db/tables.ts';
-import { hangingHash } from './order-end.ts';
+import { hangingIds } from './order-end.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
 
@@ -107,6 +107,26 @@ describe('2.1 human first', () => {
     expect(forIssue(plan(snapshot({ issues: [i], runs: [r], live: [] })), A)).toEqual([
       { rule: '2.2', kind: 'close_run', issue: A, run: r.id, runStatus: 'failed', attempts: 1 },
     ]);
+  });
+
+  test('a phase that failed at the allowlist books no attempt (backstube.md §2.11.2)', () => {
+    const i = held(A, { status: 'failed', phase: 'build' });
+    const r = run(A);
+    const s = snapshot({ issues: [i], runs: [r], live: [], denials: { [r.id]: ['npm test'] } });
+    expect(forIssue(plan(s), A)).toEqual([
+      { rule: '2.2', kind: 'close_run', issue: A, run: r.id, runStatus: 'failed' },
+    ]);
+  });
+
+  test('it then neither restarts nor escalates until the allowlist allows the request', () => {
+    const i = held(A, { status: 'failed', phase: 'build', attempts: 1 });
+    const r = run(A, { status: 'failed', ended_at: RECENT });
+    const s = snapshot({ issues: [i], runs: [r], live: [], denials: { [r.id]: ['npm test'] } });
+    expect(forIssue(plan(s), A)).toEqual([]);
+    const allowing = planConfig({
+      harnesses: { fake: { runtime: 'acp', command: ['fake'], allow: ['execute:npm test'] } },
+    });
+    expect(kinds(forIssue(plan(s, allowing), A))).toEqual(['start_phase']);
   });
 
   test('backstube.phase set by hand while running overrules the run', () => {
@@ -514,6 +534,23 @@ describe('2.5 unblocked', () => {
     ]);
   });
 
+  test('an escalation answered with hold puts the issue on hold with reset counters', () => {
+    const s = snapshot({
+      issues: [blocked({ status: 'failed', phase: 'build', attempts: 2 })],
+      unblockable: [A],
+      blockers: [
+        issue('bck-0000x', {
+          state: 'done',
+          creator: 'backstube',
+          props: { kind: 'decision', 'decision.chosen': 'hold' },
+        }),
+      ],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      { kind: 'resume', resetAttempts: true, hold: 'bck-0000x' },
+    ]);
+  });
+
   test('a cancelled decision of the Backstube is no answer: no reset', () => {
     const s = snapshot({
       issues: [blocked({ status: 'failed', attempts: 2 })],
@@ -693,6 +730,18 @@ describe('2.12 question open (backstube.md §2.9.3, §2.10.1)', () => {
     ]);
   });
 
+  test('a proposal approval of the Backstube is a decision and notifies (backstube.md §2.5.7)', () => {
+    const approval = issue(D1, {
+      title: 'Approve proposal docs/proposals/x.md?',
+      assignee: 'spw',
+      creator: 'backstube',
+      state: 'backlog',
+      props: { kind: 'decision', 'backstube.proposal': 'docs/proposals/x.md' },
+    });
+    const s = snapshot({ issues: [blocked([D1])], blockers: [approval] });
+    expect(twelve(s)).toMatchObject([{ decisions: [D1], notify: true }]);
+  });
+
   test('a new escalation next to an announced question does not notify', () => {
     const s = snapshot({
       issues: [blocked([D1, D2])],
@@ -705,7 +754,7 @@ describe('2.12 question open (backstube.md §2.9.3, §2.10.1)', () => {
   test('one of two decisions answered: nothing', () => {
     const s = snapshot({
       issues: [blocked([D1, D2])],
-      blockers: [decision(D1, A, 'merge'), asked(D2)],
+      blockers: [decision(D1, A, 'done'), asked(D2)],
       askSeen: { [A]: [D1, D2] },
     });
     expect(twelve(s)).toEqual([]);
@@ -763,7 +812,7 @@ describe('2.12 question open (backstube.md §2.9.3, §2.10.1)', () => {
     const s = snapshot({
       issues: [blocked([D1])],
       unblockable: [A],
-      blockers: [decision(D1, A, 'merge')],
+      blockers: [decision(D1, A, 'done')],
       askSeen: { [A]: [D1] },
     });
     expect(kinds(forIssue(plan(s), A))).toEqual(['resume']);
@@ -857,8 +906,8 @@ describe('3.1 continue', () => {
     ]);
     const open = snapshot({
       issues: [i],
-      mergeJobs: [mergeJob(1, A, 'gated')],
-      gates: { 1: decision('bck-00d01', A) },
+      mergeJobs: [mergeJob(1, A, 'running')],
+      activeJobs: [1],
     });
     expect(forIssue(plan(open), A)).toEqual([]);
     const settled = snapshot({ issues: [i], mergeJobs: [mergeJob(1, A, 'merged')] });
@@ -1578,13 +1627,7 @@ describe('3.3 merge queues', () => {
     kind: 'revert',
     branch: 'a'.repeat(40),
   });
-  const QUEUE_KINDS: readonly Action['kind'][] = [
-    'start_job',
-    'gate_job',
-    'ungate_job',
-    'drop_job',
-    'abort_job',
-  ];
+  const QUEUE_KINDS: readonly Action['kind'][] = ['start_job', 'abort_job'];
   const queueActions = (actions: Action[]) => actions.filter((a) => QUEUE_KINDS.includes(a.kind));
   const cfgWith = (verify_concurrency: number) => planConfig({ limits: { verify_concurrency } });
 
@@ -1593,7 +1636,6 @@ describe('3.3 merge queues', () => {
     jobs: MergeJobRow[];
     active?: number[];
     paused?: { all?: boolean; repos?: string[] };
-    gates?: Record<number, Issue>;
     concurrency?: number;
     expected: Action[];
   };
@@ -1658,174 +1700,20 @@ describe('3.3 merge queues', () => {
       },
     ],
     [
-      'global pause: nothing, not even a gate',
+      'global pause: nothing',
       {
-        issues: [merging(A, 'webapp', { merge: 'manual' }), merging(B, 'api')],
-        jobs: [job(1, A, 'webapp'), job(2, B, 'api'), job(3, C, 'api', 'gated')],
-        gates: { 3: decision(D, C, 'merge') },
+        issues: [merging(A, 'webapp'), merging(B, 'api')],
+        jobs: [job(1, A, 'webapp'), job(2, B, 'api')],
         paused: { all: true },
         expected: [],
       },
     ],
     [
-      'backstube.merge manual without approval: gate_job without paths',
+      'an issue on its merge phase starts its job without a decision, even with backstube.merge manual from an existing backlog (backstube.md §3.30)',
       {
         issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [job(1, A, 'webapp')],
-        expected: [{ rule: '3.3', kind: 'gate_job', job: 1, issue: A, paths: [] }],
-      },
-    ],
-    [
-      'backstube.merge manual, the issue no longer on its merge phase: start_job without asking (the runner ends the job)',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual', phase: 'build' }, { assignee: 'spw' })],
         jobs: [job(1, A, 'webapp')],
         expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
-      },
-    ],
-    [
-      'backstube.merge manual on a done issue still on its merge phase: start_job without asking (the runner ends the job)',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' }, { state: 'done' })],
-        jobs: [job(1, A, 'webapp')],
-        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
-      },
-    ],
-    [
-      'backstube.merge manual, the previous job of the issue in this queue published: start_job without asking (step 1 finds the commit)',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [{ ...job(1, A, 'webapp', 'merged'), new_sha: 'a'.repeat(40) }, job(2, A, 'webapp')],
-        expected: [{ rule: '3.3', kind: 'start_job', job: 2, issue: A }],
-      },
-    ],
-    ...(
-      [
-        ['ended without publishing', { ...job(1, A, 'webapp', 'merged') }],
-        ['ended in a conflict', { ...job(1, A, 'webapp', 'conflict'), new_sha: 'a'.repeat(40) }],
-        [
-          'was a revert',
-          { ...revertJob(1, A, 'webapp'), status: 'merged', new_sha: 'a'.repeat(40) },
-        ],
-        [
-          'published to another target',
-          { ...job(1, A, 'webapp', 'merged'), target: 'sprint', new_sha: 'a'.repeat(40) },
-        ],
-      ] as const
-    ).map(([what, previous]): [string, Case] => [
-      `backstube.merge manual, the previous job of the issue ${what}: gate_job`,
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [previous as MergeJobRow, job(2, A, 'webapp')],
-        expected: [{ rule: '3.3', kind: 'gate_job', job: 2, issue: A, paths: [] }],
-      },
-    ]),
-    [
-      'backstube.merge manual, a published job followed by a revert: gate_job',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [
-          { ...job(1, A, 'webapp', 'merged'), new_sha: 'a'.repeat(40) },
-          { ...revertJob(2, A, 'webapp'), status: 'merged', new_sha: 'b'.repeat(40) },
-          job(3, A, 'webapp'),
-        ],
-        expected: [{ rule: '3.3', kind: 'gate_job', job: 3, issue: A, paths: [] }],
-      },
-    ],
-    [
-      "backstube.merge manual does not hold a docs job: start_job (gates.paths is the runner's)",
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [{ ...job(1, A, 'webapp'), kind: 'docs' }],
-        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
-      },
-    ],
-    [
-      'backstube.merge manual, the question to this job still open: gate_job (it is reused)',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [job(1, A, 'webapp')],
-        gates: { 1: decision(D, A, 'open') },
-        expected: [{ rule: '3.3', kind: 'gate_job', job: 1, issue: A, paths: [] }],
-      },
-    ],
-    [
-      'backstube.merge manual, approved for this job: start_job',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [job(1, A, 'webapp')],
-        gates: { 1: decision(D, A, 'merge') },
-        expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
-      },
-    ],
-    [
-      'gated and approved: ungate_job',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [job(1, A, 'webapp', 'gated')],
-        gates: { 1: decision(D, A, 'merge') },
-        expected: [{ rule: '3.3', kind: 'ungate_job', job: 1, issue: A }],
-      },
-    ],
-    [
-      'gated and declined: drop_job with the reason for on_hold',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [job(1, A, 'webapp', 'gated')],
-        gates: { 1: decision(D, A, 'hold') },
-        expected: [
-          { rule: '3.3', kind: 'drop_job', job: 1, issue: A, reason: mergeHeldText(A, D) },
-        ],
-      },
-    ],
-    [
-      'gated and cancelled: drop_job',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [job(1, A, 'webapp', 'gated')],
-        gates: { 1: decision(D, A, 'cancelled') },
-        expected: [
-          { rule: '3.3', kind: 'drop_job', job: 1, issue: A, reason: mergeHeldText(A, D) },
-        ],
-      },
-    ],
-    [
-      'gated without a visible decision: ungate_job, the queue asks again',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' })],
-        jobs: [job(1, A, 'webapp', 'gated')],
-        expected: [{ rule: '3.3', kind: 'ungate_job', job: 1, issue: A }],
-      },
-    ],
-    [
-      'an approved older job goes back to pending: the younger one does not overtake it',
-      {
-        issues: [merging(A, 'webapp', { merge: 'manual' }), merging(B, 'webapp')],
-        jobs: [job(5, A, 'webapp', 'gated'), job(7, B, 'webapp')],
-        gates: { 5: decision(D, A, 'merge') },
-        concurrency: 2,
-        expected: [{ rule: '3.3', kind: 'ungate_job', job: 5, issue: A }],
-      },
-    ],
-    [
-      'an approved job younger than the head: both, ungate and the head start',
-      {
-        issues: [merging(A, 'webapp'), merging(B, 'webapp', { merge: 'manual' })],
-        jobs: [job(5, A, 'webapp'), job(7, B, 'webapp', 'gated')],
-        gates: { 7: decision(D, B, 'merge') },
-        expected: [
-          { rule: '3.3', kind: 'ungate_job', job: 7, issue: B },
-          { rule: '3.3', kind: 'start_job', job: 5, issue: A },
-        ],
-      },
-    ],
-    [
-      'a gated job with an open question frees its queue: the next job starts',
-      {
-        issues: [merging(A, 'webapp', {}, { state: 'blocked' }), merging(B, 'webapp')],
-        jobs: [job(1, A, 'webapp', 'gated'), job(2, B, 'webapp')],
-        gates: { 1: decision(D, A, 'open') },
-        expected: [{ rule: '3.3', kind: 'start_job', job: 2, issue: B }],
       },
     ],
     ...(['blocked', 'on_hold', 'cancelled', 'rejected'] as const).map((state): [string, Case] => [
@@ -1845,9 +1733,9 @@ describe('3.3 merge queues', () => {
       },
     ],
     [
-      'a revert job of a done issue starts, without asking even under backstube.merge manual (backstube.md §2.6.5)',
+      'a revert job of a done issue starts (backstube.md §2.6.5)',
       {
-        issues: [merging(A, 'webapp', { merge: 'manual' }, { state: 'done' })],
+        issues: [merging(A, 'webapp', {}, { state: 'done' })],
         jobs: [revertJob(1, A, 'webapp')],
         expected: [{ rule: '3.3', kind: 'start_job', job: 1, issue: A }],
       },
@@ -1967,7 +1855,6 @@ describe('3.3 merge queues', () => {
       issues: c.issues,
       mergeJobs: c.jobs,
       activeJobs: c.active ?? [],
-      gates: c.gates ?? {},
       paused: c.paused ?? {},
     });
     expect(queueActions(plan(s, cfgWith(c.concurrency ?? 1)))).toEqual(c.expected);
@@ -2255,8 +2142,28 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
         kind: 'order_stuck',
         order: 1,
         hanging: [...hanging],
-        hash: hangingHash([...hanging]),
+        seen: hangingIds([...hanging]),
         notify: true,
+      },
+    ]);
+  });
+
+  test('an issue that hangs at the allowlist leaves the order stuck, naming the requests', () => {
+    const i = held(A, { status: 'failed', phase: 'build' }, { title: 'Fix it' });
+    const r = run(A, { status: 'failed', ended_at: RECENT });
+    const s = snapshot({ issues: [i], runs: [r], live: [], denials: { [r.id]: ['npm test'] } });
+    expect(ends(plan(s))).toMatchObject([
+      {
+        kind: 'order_stuck',
+        hanging: [
+          {
+            issue: A,
+            title: 'Fix it',
+            kind: 'allowlist',
+            reason: 'Rejected by the allowlist: npm test',
+            on: ['npm test'],
+          },
+        ],
       },
     ]);
   });
@@ -2265,13 +2172,13 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
     const s = snapshot({
       issues: [held1],
       orders: [order(1, 'stuck')],
-      stuckSeen: { 1: hangingHash([...hanging]) },
+      stuckSeen: { 1: hangingIds([...hanging]) },
     });
     expect(ends(plan(s))).toEqual([]);
   });
 
   test('an active order with the announced set goes to stuck without a notice', () => {
-    const s = snapshot({ issues: [held1], stuckSeen: { 1: hangingHash([...hanging]) } });
+    const s = snapshot({ issues: [held1], stuckSeen: { 1: hangingIds([...hanging]) } });
     expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: false }]);
   });
 
@@ -2279,9 +2186,45 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
     const s = snapshot({
       issues: [held1, issue(B, { state: 'on_hold' })],
       orders: [order(1, 'stuck')],
-      stuckSeen: { 1: hangingHash([...hanging]) },
+      stuckSeen: { 1: hangingIds([...hanging]) },
     });
     expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: true }]);
+  });
+
+  test('a set that only shrinks is not announced again', () => {
+    const s = snapshot({
+      issues: [held1],
+      orders: [order(1, 'stuck')],
+      stuckSeen: { 1: [A, B] },
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', seen: [A], notify: false }]);
+  });
+
+  test('a hang that only waits on decisions is not announced, the question already was', () => {
+    const s = snapshot({
+      issues: [issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: ['bck-0000x'] })],
+      blockers: [decision('bck-0000x', A)],
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: false }]);
+  });
+
+  test('a decision inside the order is no news either, the issue waiting on it names it', () => {
+    const s = snapshot({
+      issues: [
+        issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: ['bck-0000x'] }),
+        decision('bck-0000x', A),
+      ],
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: false }]);
+  });
+
+  test('a new issue on hold is announced even when the others were seen', () => {
+    const s = snapshot({
+      issues: [held1, issue(B, { state: 'on_hold' })],
+      orders: [order(1, 'stuck')],
+      stuckSeen: { 1: [A, 'bck-0000z'] },
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', seen: [A, B], notify: true }]);
   });
 
   test('a stuck order that moves again goes back to active and claims in the same tick', () => {

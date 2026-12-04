@@ -9,6 +9,7 @@ import type { Issue } from '../core/schemas.ts';
 import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
+import { type Denial, listedDenials } from './allowlist-hold.ts';
 import type { LoopConfig } from './config.ts';
 import {
   type FailureRow,
@@ -23,7 +24,6 @@ import {
   type OrderRow,
   type RunRow,
 } from './db/tables.ts';
-import { readMergeGates } from './merge/gates.ts';
 import { roles as loopRoles } from './rules/shared.ts';
 import type { Runtimes } from './runtime/types.ts';
 
@@ -54,21 +54,20 @@ export type LoopSnapshot = {
    */
   activeJobs: Set<number>;
   failures: FailureRow[];
+  /** Run-ID → Ablehnungen der Allowlist mit Grund `not_listed` aus dem Journal (`backstube.md §2.11.2`). */
+  denials: ReadonlyMap<string, readonly Denial[]>;
   /** IDs eskalierter Zeilen in `failures` aus `kv` `failure_escalated:<id>` (`backstube.md §2.7.4`). */
   escalatedFailures: Set<number>;
-  /**
-   * Job-ID → Entscheidung »Mergen?« aus `merge_gate:<job>` (`backstube.md §2.6.5`), gelesen aus
-   * der Arbeitskopie von `backstube`; fehlt die Entscheidung dort, fehlt der Eintrag.
-   */
-  gates: Map<number, Issue>;
   /**
    * Issue-ID → sortierte IDs der offenen Entscheidungen, die die letzte Meldung `question`
    * abgedeckt hat, aus `kv` `ask_seen:<issue>` (`backstube.md §2.9.3` Punkt 2.12).
    */
   askSeen: Map<string, string[]>;
-  /** Auftrags-ID → Hash der zuletzt gemeldeten hängenden Menge, aus `kv` `stuck_seen:<order>` (`backstube.md §2.3.3`). */
-  stuckSeen: Map<number, string>;
+  /** Auftrags-ID → IDs der zuletzt gesehenen hängenden Menge, aus `kv` `stuck_seen:<order>` (`backstube.md §2.3.3`). */
+  stuckSeen: Map<number, string[]>;
   paused: { all: boolean; repos: string[] };
+  /** Erste Frage → Fehlversuche ihres Bündels, aus `kv` `triage_attempts:<id>` (`backstube.md §2.10.3`). */
+  triageAttempts: Map<string, number>;
 };
 
 export type SnapshotDeps = {
@@ -176,13 +175,23 @@ export function parseAskSeen(raw: string | undefined): string[] {
 
 export const STUCK_SEEN_PREFIX = 'stuck_seen:';
 
-function stuckSeen(db: DatabaseSync, orders: readonly OrderRow[]): Map<number, string> {
-  const out = new Map<number, string>();
+function stuckSeen(db: DatabaseSync, orders: readonly OrderRow[]): Map<number, string[]> {
+  const out = new Map<number, string[]>();
   for (const o of orders) {
-    const hash = kvGet(db, `${STUCK_SEEN_PREFIX}${o.id}`);
-    if (hash !== undefined) out.set(o.id, hash);
+    const raw = kvGet(db, `${STUCK_SEEN_PREFIX}${o.id}`);
+    if (raw !== undefined) out.set(o.id, parseStuckSeen(raw));
   }
   return out;
+}
+
+/** Eine JSON-Liste von IDs; alles andere (etwa ein Hash älterer Fassungen) gilt als leer. */
+function parseStuckSeen(raw: string): string[] {
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 function askSeen(db: DatabaseSync): Map<string, string[]> {
@@ -192,16 +201,6 @@ function askSeen(db: DatabaseSync): Map<string, string[]> {
       parseAskSeen(kvGet(db, k)),
     ]),
   );
-}
-
-/** Job-ID → Entscheidung aus `kv` `merge_gate:<job>`, sofern die Entscheidung in `all` steht. */
-function mergeGates(db: DatabaseSync, all: Map<string, Issue>): Map<number, Issue> {
-  const gates = new Map<number, Issue>();
-  for (const [job, id] of readMergeGates(db)) {
-    const decision = all.get(id);
-    if (decision !== undefined) gates.set(job, decision);
-  }
-  return gates;
 }
 
 /**
@@ -278,6 +277,13 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
   }
 
   const runs = listRuns(db);
+  // Die erste Frage eines laufenden Triage-Runs nennt sein Bündel, auch wenn die Triage sie schon
+  // an den Menschen gegeben hat (`backstube.md §2.10.3`).
+  for (const r of runs) {
+    const question = all.get(r.issue_id);
+    if (r.status === 'running' && r.slot === cfg.triage && question)
+      issues.set(r.issue_id, question);
+  }
 
   return {
     tick,
@@ -294,9 +300,23 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     activeJobs,
     failures: [...issues.keys()].flatMap((id) => listFailures(db, id)),
     escalatedFailures: escalatedFailures(db),
-    gates: mergeGates(db, all),
     askSeen: askSeen(db),
     stuckSeen: stuckSeen(db, orders),
     paused: readPaused(db),
+    denials: listedDenials(db),
+    triageAttempts: triageAttempts(db),
   };
+}
+
+/** `kv`-Präfix der Fehlversuche eines Triage-Bündels, je erster Frage (`backstube.md §2.10.3`). */
+export const TRIAGE_ATTEMPTS_PREFIX = 'triage_attempts:';
+
+/** Ein Wert, der keine Zahl ist, zählt als kein Fehlversuch. */
+function triageAttempts(db: DatabaseSync): Map<string, number> {
+  return new Map(
+    kvKeys(db, TRIAGE_ATTEMPTS_PREFIX).map((k) => {
+      const n = Number(kvGet(db, k));
+      return [k.slice(TRIAGE_ATTEMPTS_PREFIX.length), Number.isInteger(n) && n > 0 ? n : 0];
+    }),
+  );
 }

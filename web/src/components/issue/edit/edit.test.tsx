@@ -222,8 +222,8 @@ test('properties are set, changed and removed', async () => {
   await userEvent.type(size, '5{Enter}');
   expectOneCall('issue_update', { id: ID, props: { size: 5 } });
 
-  const extra = screen.getByRole('textbox', { name: 'extra' }) as HTMLInputElement;
-  expect(extra.value).toBe('{"a":1}');
+  const extra = screen.getByRole('textbox', { name: 'extra' }) as HTMLTextAreaElement;
+  expect(extra.value).toBe('{\n  "a": 1\n}');
   await userEvent.click(screen.getByRole('button', { name: m.remove('extra') }));
   expectOneCall('issue_update', { id: ID, props: { extra: null } });
 
@@ -235,6 +235,29 @@ test('properties are set, changed and removed', async () => {
   await userEvent.type(screen.getByRole('textbox', { name: m.propValue }), '"x"');
   await userEvent.click(add);
   expectOneCall('issue_update', { id: ID, props: { neu: 'x' } });
+});
+
+test('the editor groups properties by namespace and shows long keys and values whole', async () => {
+  const long = 'session-'.repeat(12);
+  view([testIssue(1, { props: { 'backstube.phase': 'build', 'backstube.session': long } })], {
+    config: testConfig({
+      props: { 'backstube.phase': { type: 'string', description: 'Phase' } },
+    }),
+  });
+  await flush();
+  const props = screen.getByRole('region', { name: m.fieldProps });
+  expect(props.querySelector('.truncate')).toBeNull();
+  const group = props.querySelector('details[data-group="backstube"]') as HTMLElement;
+  expect(within(group).getByText('phase')).toBeTruthy();
+  // Der volle Key bleibt der Name des Felds; Text bricht um, statt in einer Zeile zu verschwinden.
+  const session = within(group).getByRole('textbox', { name: 'backstube.session' });
+  expect(session.tagName).toBe('TEXTAREA');
+  // Undeklariert ist der Wert JSON, hier ein String samt Anführungszeichen.
+  expect((session as HTMLTextAreaElement).value).toBe(JSON.stringify(long));
+  const phase = within(group).getByRole('textbox', { name: 'backstube.phase' });
+  await userEvent.clear(phase);
+  await userEvent.type(phase, 'review{Enter}');
+  expectOneCall('issue_update', { id: ID, props: { 'backstube.phase': 'review' } });
 });
 
 test('a removed property hands focus to the key of a new one', async () => {
@@ -273,4 +296,22 @@ test('a deleted issue keeps its data but loses its editors', async () => {
   expect(screen.getByRole('heading', { level: 1, name: 'Weg damit' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: m.editTitle })).toBeNull();
   expect(screen.queryByRole('button', { name: m.changeState })).toBeNull();
+});
+
+test('declared properties without a value stay folded under »more properties«', async () => {
+  view([testIssue(1, { props: { prio: 'high' } })], {
+    config: testConfig({
+      props: {
+        prio: { type: 'enum', values: ['low', 'high'], description: 'Wie dringend' },
+        note: { type: 'string', description: 'Notiz' },
+        size: { type: 'integer', description: 'Größe' },
+      },
+    }),
+  });
+  await flush();
+  const more = screen.getByText(m.moreProps(2)).closest('details') as HTMLDetailsElement;
+  expect(more.open).toBe(false);
+  expect(within(more).getByRole('textbox', { name: 'note' })).toBeTruthy();
+  expect(within(more).queryByRole('combobox', { name: 'prio' })).toBeNull();
+  expect(screen.getByRole('combobox', { name: 'prio' })).toBeTruthy();
 });

@@ -2,8 +2,8 @@
  * Ende eines Auftrags nach `backstube.md §2.3.3`: fertig, hängt oder läuft. Rein, ohne I/O; Regel
  * 2.11 (§2.9.3) plant daraus Abschluss und Meldung.
  */
-import { createHash } from 'node:crypto';
 import type { Issue } from '../core/schemas.ts';
+import { heldAtAllowlist } from './allowlist-hold.ts';
 import { attentionOf } from './attention.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow, OrderRow } from './db/tables.ts';
@@ -11,11 +11,10 @@ import type { AttentionKind, OrderKind } from './read-model-types.ts';
 import { eligible } from './rules/merge-queues.ts';
 import { hasSession, roles } from './rules/shared.ts';
 import type { LoopSnapshot } from './snapshot.ts';
-import { backstubeView } from './workflows.ts';
+import { backstubeView, resolveWorkflows } from './workflows.ts';
 
 export type HangKind = Exclude<AttentionKind, 'stalled'> | 'skip' | 'assigned' | 'waiting';
 
-/** Ein hängendes Issue; `reason` ist ein fester englischer Datentext wie bei `attention`. */
 /**
  * Ein hängendes Issue: `reason` ist ein fester englischer Datentext (`backstube.md §2.14`), `on`
  * nennt, worauf es wartet (Entscheidung, Assignee, Ziele), damit eine Meldung den Grund in ihrer
@@ -41,8 +40,8 @@ const settled = (issue: Issue): boolean => SETTLED.includes(issue.state);
 /**
  * Fertig, hängt oder läuft der Auftrag `order`? `touched` sind Issues, für die eine frühere Regel
  * dieses Ticks schon eine Aktion geplant hat: Sie bewegen sich, der Auftrag läuft. Ein Merge-Job
- * zählt nur, solange die Queue ihn starten würde (`eligible`); einer auf `gated` oder hinter einem
- * angehaltenen Issue wartet auf den Menschen.
+ * zählt nur, solange die Queue ihn starten würde (`eligible`); einer hinter einem angehaltenen
+ * Issue wartet auf den Menschen.
  */
 export function orderEnd(
   s: LoopSnapshot,
@@ -64,15 +63,16 @@ export function orderEnd(
   if (open.length === 0) return { kind: 'finished' };
 
   const all = new Map([...s.blockers, ...s.issues]);
-  const gates = new Set([...s.gates.values()].map((d) => d.id as string));
   const own = new Set([...roles(cfg), 'backstube']);
+  const workflows = resolveWorkflows(cfg);
+  const allowlist = (issue: Issue) => heldAtAllowlist(s, issue, { cfg, workflows });
   const hanging = new Map<string, Hanging>();
   // Wer nur wartet: auf Ziele aus `depends_on` und `blocked_by`, auf offene Teile eines Splits
   // oder auf einen angehaltenen Vorfahren.
   const waiting = new Map<string, Issue[]>();
   for (const issue of open) {
     const id = issue.id as string;
-    const direct = directReason(issue, all, gates, own);
+    const direct = directReason(issue, all, own, allowlist(issue));
     if (direct !== undefined) {
       hanging.set(id, direct);
       continue;
@@ -92,7 +92,7 @@ export function orderEnd(
   const stalls = (target: Issue): boolean => {
     const id = target.id as string;
     if (inScope.has(id)) return hanging.has(id) || waiting.has(id);
-    if (directReason(target, all, gates, own) !== undefined) return true;
+    if (directReason(target, all, own, allowlist(target)) !== undefined) return true;
     return !ordered.has(id) && !own.has(target.assignee ?? '');
   };
   let changed = true;
@@ -139,21 +139,23 @@ function haltedAncestors(issue: Issue, all: Map<string, Issue>): Issue[] {
 function directReason(
   issue: Issue,
   all: Map<string, Issue>,
-  gates: ReadonlySet<string>,
   own: ReadonlySet<string>,
+  allowlist: readonly string[] | undefined,
 ): Hanging | undefined {
   const id = issue.id as string;
   const title = issue.title;
   // `stalled` mit Restbudget startet Regel 3.1 neu; ohne Restbudget ist das Issue eskaliert.
-  const first = attentionOf(issue, all, gates).find((a) => a.kind !== 'stalled');
+  const attention = attentionOf(issue, all, allowlist);
+  const first = attention.find((a) => a.kind !== 'stalled');
+  if (first?.kind === 'allowlist') {
+    return { issue: id, title, kind: 'allowlist', reason: first.reason, on: first.commands ?? [] };
+  }
   if (first !== undefined) {
-    // Wie in `attentionOf`: Ein Grund aus `blocked_by` ist dessen erste offene Entscheidung.
-    const decision = (issue.blocked_by ?? []).find((b) => {
-      const blocker = all.get(b);
-      return blocker !== undefined && !settled(blocker) && blocker.props?.kind === 'decision';
-    });
-    const on = first.kind === 'on_hold' || decision === undefined ? [] : [decision];
-    return { issue: id, title, kind: first.kind as HangKind, reason: first.reason, on };
+    // Alle offenen Entscheidungen derselben Art: Keine soll in `stuck` nur als »zugewiesen« stehen.
+    const same = attention.filter((a) => a.kind === first.kind && a.decision !== undefined);
+    const on = same.map((a) => a.decision as string);
+    const reason = same.length === 0 ? first.reason : same.map((a) => a.reason).join('; ');
+    return { issue: id, title, kind: first.kind as HangKind, reason, on };
   }
   if (backstubeView(issue).skip) {
     return { issue: id, title, kind: 'skip', reason: 'Skipped by backstube.skip', on: [] };
@@ -173,10 +175,32 @@ function waitsOn(issue: Issue, all: Map<string, Issue>): Issue[] {
     .filter((t): t is Issue => !!t && !settled(t) && t.props?.kind !== 'decision');
 }
 
-/** Hash der gemeldeten Menge (`kv` `stuck_seen:<order>`): sha256 über die sortierten IDs. */
-export function hangingHash(hanging: readonly Hanging[]): string {
-  const ids = hanging.map((h) => h.issue).sort();
-  return createHash('sha256').update(ids.join('\n')).digest('hex');
+/** Die zuletzt gesehene hängende Menge (`kv` `stuck_seen:<order>`): die sortierten IDs. */
+export function hangingIds(hanging: readonly Hanging[]): string[] {
+  return [...new Set(hanging.map((h) => h.issue))].sort();
+}
+
+/**
+ * Gründe, die schon eine eigene Meldung hatten (`question`, `escalated`, `backstube.md §2.3.4`):
+ * Ein Issue, das nur darauf wartet, macht `stuck` nicht neu meldenswert.
+ */
+const ANNOUNCED: readonly HangKind[] = ['decision', 'escalated'];
+
+/**
+ * Die Entscheidungen, auf die ein hängendes Issue wartet: Sie stehen in dessen Grund, nicht als
+ * eigene Zeile, und machen `stuck` nicht neu meldenswert (`backstube.md §2.3.3`).
+ */
+export function namedDecisions(hanging: readonly Hanging[]): Set<string> {
+  return new Set(hanging.filter((h) => ANNOUNCED.includes(h.kind)).flatMap((h) => h.on));
+}
+
+/** Meldet `stuck`, wenn ein Issue neu hängt, dessen Grund keine andere Meldung schon nannte. */
+export function stuckNews(hanging: readonly Hanging[], seen: readonly string[]): boolean {
+  const known = new Set(seen);
+  const named = namedDecisions(hanging);
+  return hanging.some(
+    (h) => !known.has(h.issue) && !named.has(h.issue) && !ANNOUNCED.includes(h.kind),
+  );
 }
 
 /** Bericht zum Abschluss eines Auftrags (`backstube.md §2.3.3`); JSON-Keys in snake_case. */
@@ -188,15 +212,23 @@ export type OrderReport = {
   without_commit: { issue: string; title: string }[];
   dropped: { issue: string; title: string; state: 'cancelled' | 'rejected' }[];
   questions: number;
+  /** Davon von der Triage entschieden (`answered`, `invalid`) und ohne Veto: Sie erreichten den Menschen nicht. */
+  triaged: number;
   predecided: number;
   duration_s: number;
   sprint_closed: boolean;
 };
 
+/** Entscheidung oder Frage an die Triage (`backstube.md §2.10.3`): keine Arbeit, sondern Rückfrage. */
+export function isAsked(issue: Issue): boolean {
+  return issue.props?.kind === 'decision' || issue.props?.kind === 'question';
+}
+
 /**
  * Der Bericht aus dem Umfang: je Repo die erledigten Issues mit dem `new_sha` ihres jüngsten
- * gemergten Jobs, erledigte ohne Commit und abgebrochene gesondert. Entscheidungen erscheinen nicht
- * als Issues; `questions` zählt die Rückfragen (`backstube.asked_by` auf ein Issue im Umfang).
+ * gemergten Jobs, erledigte ohne Commit und abgebrochene gesondert. Entscheidungen und Fragen an
+ * die Triage erscheinen nicht als Issues; `questions` zählt die Rückfragen (`backstube.asked_by`
+ * auf ein Issue im Umfang).
  */
 export function buildOrderReport(i: {
   order: OrderRow;
@@ -207,8 +239,9 @@ export function buildOrderReport(i: {
   now: Date;
 }): OrderReport {
   const byId = (a: { issue: string }, b: { issue: string }) => a.issue.localeCompare(b.issue);
-  const work = i.scope.filter((x) => x.props?.kind !== 'decision');
+  const work = i.scope.filter((x) => !isAsked(x));
   const ids = new Set(i.scope.map((x) => x.id as string));
+  const asked = i.questions.filter((q) => ids.has(String(q.props?.['backstube.asked_by'])));
   const repos = new Map<string, { issue: string; title: string; commit: string }[]>();
   const without: OrderReport['without_commit'] = [];
   const dropped: OrderReport['dropped'] = [];
@@ -246,11 +279,18 @@ export function buildOrderReport(i: {
       .map(([repo, issues]) => ({ repo, issues: issues.sort(byId) })),
     without_commit: without.sort(byId),
     dropped: dropped.sort(byId),
-    questions: i.questions.filter((q) => ids.has(String(q.props?.['backstube.asked_by']))).length,
+    questions: asked.length,
+    triaged: asked.filter(settledByTriage).length,
     predecided: work.reduce((n, x) => n + predecidedOf(x), 0),
     duration_s: Math.max(0, Math.floor((i.now.getTime() - Date.parse(i.order.created_at)) / 1000)),
     sprint_closed: i.sprintClosed,
   };
+}
+
+/** Eine Frage, die die Triage beantwortet oder verworfen hat, ohne Veto (`backstube.md §2.10.3`). */
+function settledByTriage(q: Issue): boolean {
+  const route = q.props?.['backstube.route'];
+  return (route === 'answered' || route === 'invalid') && q.props?.['backstube.vetoed'] !== true;
 }
 
 /** `backstube.predecided` als ganze Zahl ≥ 0; fehlt es oder ist es keine, zählt es 0. */

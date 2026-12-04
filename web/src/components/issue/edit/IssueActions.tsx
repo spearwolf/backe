@@ -17,19 +17,26 @@ import { DeleteDialog } from './DeleteDialog.tsx';
 import { overlayOf, runState } from './state-write.ts';
 import { useFocusRescue, useFocusReturn } from './use-focus-return.ts';
 
-/** Übernehmen ändert etwas nur, wo das Issue noch nicht bei mir in Arbeit ist; pausierte nicht. */
+/**
+ * Übernehmen ändert etwas nur, wo das Issue noch nicht bei mir in Arbeit ist; pausierte nicht. Eine
+ * Entscheidung wird beantwortet, nicht übernommen (backe.md §2.25, ui.md §2.9.6).
+ */
 function claimable(issue: IssueJson, me: string | null): boolean {
+  // Entscheidungen beantwortet der Mensch im Block, Fragen gehören der Triage oder ihm.
+  if (issue.props?.kind === 'decision' || issue.props?.kind === 'question') return false;
   if (issue.state === 'backlog' || issue.state === 'todo') return true;
   return issue.state === 'in_progress' && issue.assignee !== me;
 }
 
 /**
  * Aktionen im Kopf des Tabs (ui.md §2.9.1): Übernehmen (`issue_claim`, synchron mit Fortschritt),
- * Wiedereröffnen erledigter Issues mit Ziel und Begründung, Löschen über den `DeleteDialog`.
+ * Fortsetzen zurückgestellter Issues (`issue_resume`), Wiedereröffnen erledigter Issues mit Ziel
+ * und Begründung, Löschen über den `DeleteDialog`.
  */
 export function IssueActions({ issue }: { issue: IssueJson }) {
   const { canWrite, me, writes } = useWrites();
   const claim = useAction();
+  const resume = useAction();
   // Während des Übernehmens ist der Knopf gesperrt (`useFocusReturn`); bringt der Patch danach
   // `in_progress` bei mir, verschwindet er (`useFocusRescue`). Beide Male landet der Fokus im Bereich.
   const { scope, capture } = useFocusReturn<HTMLDivElement>(claim.busy);
@@ -72,12 +79,23 @@ export function IssueActions({ issue }: { issue: IssueJson }) {
               </span>
             </>
           )}
+          {issue.state === 'on_hold' && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={resume.busy}
+              onClick={() => void resume.run(() => writes.run('issue_resume', { id: issue.id }))}
+            >
+              {m.resume}
+            </Button>
+          )}
           {isSettled(issue.state) && (
             <Button
               ref={reopenButton}
               type="button"
               size="sm"
               variant="outline"
+              data-focus-return
               onClick={() => setReopening(true)}
             >
               {m.reopen}
@@ -95,6 +113,7 @@ export function IssueActions({ issue }: { issue: IssueJson }) {
           </Button>
         </fieldset>
         {claim.error !== undefined && <ErrorBox error={claim.error} compact />}
+        {resume.error !== undefined && <ErrorBox error={resume.error} compact />}
         {reopening && (
           <ReopenDialog
             issue={issue}

@@ -1,5 +1,5 @@
 /**
- * `backe loop start|stop|run|init|doctor|plan|tick|status|queue|log|pause|resume|revert` (backstube.md
+ * `backe loop start|stop|run|init|doctor|plan|tick|status|queue|workflows|log|pause|resume|revert` (backstube.md
  * §2.13).
  * Die Engine lädt nur per `await import()` aus `src/loop/index.ts`, damit `node:sqlite` in einem
  * eigenen Chunk bleibt (backstube.md §2.14); Typen kommen per `import type`.
@@ -20,6 +20,7 @@ import type {
   StartOutcome,
   StartUi,
   TickResult,
+  WorkflowListing,
 } from '../../loop/index.ts';
 import { doctorFailure } from '../../services/doctor.ts';
 import { type CliIo, commandAborted } from '../io.ts';
@@ -75,13 +76,8 @@ function actionRow(a: Action): ActionRow {
     case 'requeue_job':
       return { ...base, detail: `job ${a.job}` };
     case 'start_job':
-    case 'ungate_job':
     case 'abort_job':
       return { ...base, issue: a.issue, detail: `job ${a.job}` };
-    case 'gate_job':
-      return { ...base, issue: a.issue, detail: `job ${a.job} ${a.paths.join(',')}`.trim() };
-    case 'drop_job':
-      return { ...base, issue: a.issue, detail: `job ${a.job}: ${a.reason}` };
     case 'enqueue_merge':
       return { ...base, issue: a.issue, detail: '' };
     case 'split':
@@ -99,6 +95,30 @@ function actionRow(a: Action): ActionRow {
       return { ...base, detail: `order ${a.order}` };
     case 'order_stuck':
       return { ...base, detail: `order ${a.order}: ${a.hanging.map((h) => h.issue).join(',')}` };
+    case 'start_triage':
+      return { ...base, issue: a.issue, detail: `questions ${a.questions.join(',')}` };
+    case 'end_triage':
+      return {
+        ...base,
+        issue: a.issue,
+        detail: `run ${a.run} (${a.runStatus}), attempts ${a.attempts}`,
+      };
+    case 'escalate_triage':
+      return {
+        ...base,
+        issue: a.issue,
+        detail: `attempts ${a.attempts}: ${a.questions.join(',')}`,
+      };
+    case 'forget_triage':
+      return { ...base, issue: a.issue, detail: '' };
+    case 'orphan_question':
+      return { ...base, issue: a.issue, detail: `to ${a.to}` };
+    case 'veto':
+      return {
+        ...base,
+        issue: a.issue,
+        detail: a.askedBy === undefined ? '' : `asked by ${a.askedBy}`,
+      };
   }
 }
 
@@ -160,10 +180,6 @@ export function setupAsk(io: CliIo, signal?: AbortSignal): SetupAsk {
         .map((c) => c.trim())
         .filter((c) => c !== ''),
     harnessCommand: async () => words(await ask(m.askHarness)),
-    notifyCommand: async () => {
-      const command = words(await ask(m.askNotify));
-      return command.length === 0 ? undefined : command;
-    },
     confirm: async (message) => isYes(await ask(`${message}${m.confirmSuffix}`)),
   };
 }
@@ -212,10 +228,10 @@ function showSetup(env: CommandEnv, s: SetupStep): void {
   if (env.format === 'text') env.out(lines([safeText(`${s.status}  ${s.step}  ${s.detail}`)]));
 }
 
-/** Je Tick mit Aktionen deren Zeilen; ein Tick ohne Aktionen bleibt still. */
+/** Je Tick die Zeilen der Aktionen, die gewirkt haben; ein Tick ohne solche bleibt still. */
 function showTick(env: CommandEnv, r: TickResult): void {
-  if (env.format !== 'text' || r.actions.length === 0) return;
-  env.out(lines(actionLines(r.actions.map(actionRow))));
+  if (env.format !== 'text' || r.done.length === 0) return;
+  env.out(lines(actionLines(r.done.map(actionRow))));
 }
 
 /**
@@ -265,7 +281,6 @@ type StartOpts = {
   target?: string;
   close?: boolean;
   dryRun?: boolean;
-  yes?: boolean;
 };
 
 /** Auftragsargumente aus Positionsargument und Optionen; Werte der Auswahlflags werden geprüft. */
@@ -308,11 +323,12 @@ function ignoredText(o: StartOutcome): string[] {
  * bei `--dry-run` nur der Hinweis auf ignorierte Optionen.
  */
 export function outcomeText(o: StartOutcome, dryRun: boolean): string[] {
-  if (dryRun) return ignoredText(o);
-  if (o.order === undefined) return [m.orderDeclined];
-  const { kind, ref } = o.order;
+  if (dryRun || o.order === undefined) return ignoredText(o);
+  const { id, kind, ref } = o.order;
+  // Im Vordergrund fertig geworden: Der Bericht hat das Ende schon genannt.
+  const finished = o.reports?.some((r) => r.order === id) === true;
   return [
-    (o.created === true ? m.orderPlaced : m.orderExists)(kind, ref),
+    ...(finished ? [] : [(o.created === true ? m.orderPlaced : m.orderExists)(kind, ref)]),
     ...ignoredText(o),
     ...(o.handedTo === undefined ? [] : [m.handedTo(o.handedTo.host, o.handedTo.pid)]),
   ];
@@ -351,6 +367,36 @@ const section = (title: string, rows: string[]): string[] => [
   title,
   ...(rows.length === 0 ? ['  -'] : rows.map((r) => `  ${r}`)),
 ];
+
+/**
+ * Eine Zeile »Braucht dich« in `loop status`: Issue, Art in der CLI-Sprache, dazu die Entscheidung
+ * oder die abgelehnten Anfragen. Den englischen Datentext `reason` zeigt nur `--format json`.
+ */
+export function attentionColumns(a: LoopState['attention'][number]): string[] {
+  if (a.decision !== undefined) {
+    return [
+      a.issue,
+      m.attentionKind(a.kind),
+      a.decision,
+      a.decision_title ?? '',
+      `backe issue decide ${a.decision}`,
+    ];
+  }
+  return [a.issue, m.attentionKind(a.kind), a.commands?.join(', ') ?? ''];
+}
+
+/** Eine Zeile »Von der Triage entschieden«: Frage, Antwort oder »ungültig«, Arbeits-Issue, Veto. */
+export function triagedColumns(t: LoopState['triaged'][number]): string[] {
+  return [
+    t.id,
+    t.title,
+    t.route === 'invalid'
+      ? m.triageInvalid
+      : [t.chosen, t.chosen_title].filter((x) => x !== undefined).join(' · '),
+    t.asked_by === undefined ? '' : m.triageFor(t.asked_by),
+    `Veto: backe issue reopen ${t.id}`,
+  ];
+}
 
 function statusText(s: LoopState): string {
   const instance = s.instance.running
@@ -397,16 +443,33 @@ function statusText(s: LoopState): string {
         ]),
       ),
     ),
-    ...section(
-      m.attention,
-      columns(s.attention.map((a) => [a.issue, m.attentionKind(a.kind), a.reason])),
-    ),
+    ...section(m.attention, columns(s.attention.map(attentionColumns))),
+    ...section(m.triaged, columns(s.triaged.map(triagedColumns))),
   ]);
 }
 
 const SHORT_SHA = 12;
 
 /** Eine Queue als Block: Kopf mit Repo, Ziel und Pause, dann laufender Job, wartende Jobs und letzter Merge. */
+/** Ein Workflow in `loop workflows`: Kopf, eine Zeile je Phase, eine je Prozessfrage. */
+function workflowLines(w: WorkflowListing): string[] {
+  const phase = (p: WorkflowListing['phases'][number]) => {
+    const skills = [...p.skills, ...(p.skills_from === undefined ? [] : [`<${p.skills_from}>`])];
+    return `  ${p.name}  ${p.role}  ${p.harness}${skills.length === 0 ? '' : `  ${skills.join(', ')}`}`;
+  };
+  const choice = (c: WorkflowListing['choices'][number]) => {
+    const values = c.values.map((v) =>
+      v.skills.length === 0 ? v.key : `${v.key} (${v.skills.join(', ')})`,
+    );
+    return `  ${m.workflowChoice} ${c.name}: ${c.policy}, default ${c.default}; ${values.join(' / ')}`;
+  };
+  return [
+    `${w.name} (${m.workflowSource(w.source)})  repo ${w.repo}  cwd ${w.cwd}`,
+    ...w.phases.map(phase),
+    ...w.choices.map(choice),
+  ];
+}
+
 function queueLines(q: LoopState['queues'][number]): string[] {
   const head = `${q.repo}:${q.target}${q.paused ? `  ${m.paused}` : ''}`;
   const running =
@@ -465,12 +528,11 @@ export function loopCommands(program: Command, rt: Runtime): void {
     .option('--target <default|sprint>', m.targetOption)
     .option('--no-close', m.noCloseOption)
     .option('--dry-run', m.dryRunOption)
-    .option('-y, --yes', m.yesOption)
     .action(
       action(
         rt,
         async (env, ref: string | undefined, opts: StartOpts) => {
-          const { startOrder, holdText, engineRuntimes } = await loadLoop();
+          const { startOrder, previewHold, engineRuntimes } = await loadLoop();
           const args = orderArgs(ref, opts);
           const { ctx, input } = await engineInput(env);
           const runtimes = engineRuntimes(input);
@@ -481,8 +543,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
               ctx,
               args,
               dryRun: opts.dryRun === true,
-              yes: opts.yes === true,
-              ui: startUi(env, holdText, signal),
+              ui: startUi(env, previewHold, signal),
               signal,
             }),
           );
@@ -644,6 +705,19 @@ export function loopCommands(program: Command, rt: Runtime): void {
         { read: true, statusLine: () => false },
       ),
     );
+
+  subcommand(loop, 'workflows', m.workflowsDescription).action(
+    action(
+      rt,
+      async (env) => {
+        const { listWorkflows, loopConfigOrPreview } = await loadLoop();
+        const { ctx, input } = await engineInput(env);
+        const workflows = listWorkflows(await loopConfigOrPreview(ctx, input.homes, input.backlog));
+        emit(env, { workflows }, () => lines(workflows.flatMap(workflowLines)));
+      },
+      { read: true, statusLine: () => false },
+    ),
+  );
 
   for (const [name, pause, description] of [
     ['pause', true, m.pauseDescription],

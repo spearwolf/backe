@@ -4,8 +4,11 @@
  */
 import type { AttentionKind, RunStatus } from '@backe/loop/read-model-types.ts';
 import {
+  Activity,
   Ban,
   Check,
+  Circle,
+  CircleDot,
   CirclePause,
   CircleX,
   Clock,
@@ -15,10 +18,13 @@ import {
   LoaderCircle,
   type LucideIcon,
   MessageCircleQuestion,
+  MessageCircleReply,
   OctagonX,
+  ScanSearch,
+  ShieldAlert,
   TriangleAlert,
 } from 'lucide-react';
-import type { LoopMark } from '../../app/loop-model.ts';
+import type { LoopMark, LoopNode, LoopTone, StepperPhase } from '../../app/loop-model.ts';
 import { useReducedMotion } from '../../lib/use-reduced-motion.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -29,8 +35,69 @@ export const ATTENTION_KINDS: Record<AttentionKind, Badge> = {
   escalated: { icon: TriangleAlert, label: () => m.attentionEscalated },
   stalled: { icon: Hourglass, label: () => m.attentionStalled },
   decision: { icon: MessageCircleQuestion, label: () => m.attentionDecision },
-  merge_approval: { icon: GitMerge, label: () => m.attentionMergeApproval },
   on_hold: { icon: CirclePause, label: () => m.attentionOnHold },
+  allowlist: { icon: ShieldAlert, label: () => m.attentionAllowlist },
+};
+
+/**
+ * Ton eines Knotens: Icon, Text und Farbe zusammen (ui.md §2.13). Lila heißt »die Backstube
+ * arbeitet«, Bernstein »du bist dran«, Rot »gescheitert«; erledigt und ruhend haben keinen Ton.
+ * Die Farbe trägt der linke Rand, nie eine getönte Fläche: Auf ihr hielten Ton und gedämpfter
+ * Text im hellen Theme kein AA mehr.
+ */
+export const TONES: Partial<
+  Record<
+    LoopTone,
+    {
+      icon: LucideIcon;
+      label: (node: Pick<LoopNode, 'waitsOn' | 'assignee'>) => string;
+      color: string;
+    }
+  >
+> = {
+  working: {
+    icon: Activity,
+    label: () => m.toneWorking,
+    color: 'border-l-brand [--tone:var(--brand)]',
+  },
+  answer: {
+    icon: MessageCircleReply,
+    label: () => m.toneAnswer,
+    color: 'border-l-attention [--tone:var(--attention)]',
+  },
+  // Ohne Akzent: Bernstein heißt »du bist dran« (ui.md §2.13); sie nennt, wer dran ist.
+  decision: {
+    icon: MessageCircleReply,
+    label: (n) => m.toneDecision(n.assignee),
+    color: 'border-l-muted-foreground [--tone:var(--foreground)]',
+  },
+  needs_you: {
+    icon: TriangleAlert,
+    label: () => m.toneNeedsYou,
+    color: 'border-l-attention [--tone:var(--attention)]',
+  },
+  // Ohne Akzent: Die Backstube startet die Phase selbst neu oder eskaliert sie.
+  stalled: {
+    icon: Hourglass,
+    label: () => m.attentionStalled,
+    color: 'border-l-muted-foreground [--tone:var(--foreground)]',
+  },
+  waiting: {
+    icon: Hourglass,
+    label: (n) => m.toneWaiting((n.waitsOn ?? []).join(', ')),
+    color: 'border-l-attention/60 [--tone:var(--attention)]',
+  },
+  // Lila: An den Fragen arbeitet die Backstube selbst (backstube.md §2.10.3).
+  triage: {
+    icon: ScanSearch,
+    label: (n) => m.toneTriage((n.waitsOn ?? []).join(', ')),
+    color: 'border-l-brand [--tone:var(--brand)]',
+  },
+  failed: {
+    icon: CircleX,
+    label: () => m.toneFailed,
+    color: 'border-l-destructive [--tone:var(--destructive)]',
+  },
 };
 
 /** Status einer Phase (`backstube.status`) und eines Laufs; `killed` kennt nur der Lauf. */
@@ -83,6 +150,8 @@ function markBadge(mark: LoopMark): { icon: LucideIcon; text: string } {
       return { icon: Ban, text: m.markBlocked };
     case 'queued':
       return { icon: ListOrdered, text: m.markQueued(mark.position, mark.repo) };
+    case 'merging':
+      return { icon: GitMerge, text: m.markMerging(mark.repo, mark.step) };
     default: {
       const { icon, label } = ATTENTION_KINDS[mark.kind];
       return { icon, text: label() };
@@ -90,8 +159,10 @@ function markBadge(mark: LoopMark): { icon: LucideIcon; text: string } {
   }
 }
 
-const markKey = (mark: LoopMark) =>
-  mark.kind === 'queued' ? `queued:${mark.repo}:${mark.position}` : mark.kind;
+function markKey(mark: LoopMark): string {
+  if (mark.kind === 'queued') return `queued:${mark.repo}:${mark.position}`;
+  return mark.kind === 'merging' ? `merging:${mark.repo}` : mark.kind;
+}
 
 /** Die Marken eines Issues als Liste; ohne Marken nichts. */
 export function MarkList({ marks, className }: { marks: readonly LoopMark[]; className?: string }) {
@@ -108,5 +179,53 @@ export function MarkList({ marks, className }: { marks: readonly LoopMark[]; cla
         );
       })}
     </ul>
+  );
+}
+
+function PhaseIcon({ phase }: { phase: StepperPhase }) {
+  if (phase.state === 'done') return <Check className="size-3.5 shrink-0" aria-hidden="true" />;
+  if (phase.state === 'todo') {
+    return <Circle className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  }
+  if (phase.status === undefined) {
+    return <CircleDot className="size-3.5 shrink-0" aria-hidden="true" />;
+  }
+  return <StatusIcon status={phase.status} />;
+}
+
+function phaseText(phase: StepperPhase): string | undefined {
+  if (phase.state === 'done') return m.phaseDone;
+  if (phase.state === 'todo') return m.phaseTodo;
+  return phase.status === undefined ? undefined : STATUSES[phase.status].label();
+}
+
+/** Erledigte Phasen mit Haken, die aktuelle mit dem Icon ihres Status, offene gedämpft. */
+export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
+  if (phases.length === 0) return null;
+  return (
+    <ol
+      aria-label={m.stepper}
+      className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap"
+    >
+      {phases.map((phase) => {
+        const text = phaseText(phase);
+        return (
+          <li
+            key={phase.phase}
+            data-phase={phase.phase}
+            data-state={phase.state}
+            className={cn(
+              'inline-flex items-center gap-0.5',
+              phase.state === 'current' && 'font-semibold',
+              phase.state === 'todo' && 'text-muted-foreground',
+            )}
+          >
+            <PhaseIcon phase={phase} />
+            {phase.phase}
+            {text !== undefined && <span className="sr-only">{text}</span>}
+          </li>
+        );
+      })}
+    </ol>
   );
 }

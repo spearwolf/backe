@@ -18,3 +18,6 @@ Was gilt, steht in den Proposals (`docs/proposals/`); die ADRs tragen die Histor
 | [ADR-007](./007-git-native-ssh-signaturen.md) | Writes sind über git-native SSH-Commit-Signaturen zurechenbar | akzeptiert |
 | [ADR-008](./008-entscheidungen-als-issues.md) | Offene Entscheidungen sind eigene Issues | akzeptiert |
 | [ADR-009](./009-backlog-repos-im-eigenen-prozess.md) | Backlog-Repos liest und schreibt backe im eigenen Prozess | akzeptiert |
+| [ADR-010](./010-deterministischer-orchestrator-in-backe.md) | Die Backstube ist ein deterministischer Orchestrator im Paket backe | akzeptiert |
+| [ADR-011](./011-ausfuehrungszustand-in-sqlite.md) | Der Ausführungszustand liegt in SQLite, das Backlog gewinnt | akzeptiert |
+| [ADR-012](./012-coding-agents-ueber-acp.md) | Coding-Agents werden über ACP angebunden | akzeptiert |

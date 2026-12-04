@@ -10,9 +10,7 @@ sonst.
 
 ### Backstube (BS)
 
-Offene Entscheidungen in BS §4.1. Umsetzung als Baureihenfolge mit einer Abnahme nach BS §6.
-
-Stand: Module 1–7 (Engine, Aufträge und Einrichtung, Worker, Merge, Rückfragen, Superpowers, Ende eines Auftrags) sind gebaut, dazu der Tab Loop in `backe ui`; als Nächstes kommt die Abnahme nach BS §6.
+Offene Entscheidungen in BS §4.1.
 
 Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe loop guard` (BS §3.32, §2.11.2); gebaut ist der Modus `default` mit Allowlist.
 
@@ -22,7 +20,6 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 | -------------------------------------------- | ------------- | --------------------------------- |
 | Sandboxing der Agents                        | BS §4.1       | Vorschlag lokal, Container später |
 | Kontext aus zusätzlichen Verzeichnissen      | BS §4.1       | zu prüfen                         |
-| Vorgabe für `gates.paths`                    | BS §4.1       | Vorschlag leer, Beispiel in Doku  |
 | Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                      |
 | Ablage aus `sources` in der Session          | BS §4.1       | Vorschlag: Start-Prompt           |
 | Modell je Phase                              | BS §4.1       | nach Messung im Betrieb           |
@@ -42,15 +39,16 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 | Serverseitiges Paging und Filtern in der UI                 | Ziel für `GET /state` aus UI §2.17 gerissen                                                             | UI §3.4, §4.3 |
 | `SharedWorker` für eine Event-Verbindung aller Browser-Tabs | Grenze von sechs Verbindungen je Origin stört im Betrieb                                                | UI §3.1, §4.3 |
 | Frontend als eigenes Paket `@spearwolf/backe-ui`            | `dist/ui/` vergrößert den Tarball um mehr als 3 MiB (Pack-Smoke-Test bricht ab)                         | UI §3.9, §4.3 |
-| Lease in `backe`                                            | ein zweiter Host im Betrieb                                                                             | BS §4.2       |
+| Mehrere Hosts: Lease in `backe`, Slots und Queues je Host   | ein zweiter Host im Betrieb                                                                             | BS §4.2       |
+| Aufträge ins Backlog                                        | ein zweiter Host im Betrieb                                                                             | BS §4.2, §3.9 |
 | Batch-Merges in der Merge-Queue                             | Issues warten im Mittel länger in der Queue, als ihr Verify dauert                                      | BS §4.2       |
 | Integrations-Branch je aufgeteiltem Issue                   | ein Plansatz hinterlässt einen Zwischenstand, der `verify` besteht, aber nicht in den Hauptzweig gehört | BS §4.2       |
 | Gemeinsamer Lock für schwere Tests (`backe loop lock`)      | Worker-Tests und Merge-Verify verdrängen sich, obwohl die Zahl der Slots schon gesenkt ist              | BS §4.2       |
 | `merge.strategy: rebase`                                    | ein Repo braucht die einzelnen Commits eines Issues im Ziel-Branch ohne Merge-Commit                    | BS §4.2       |
 | Regelvorschläge der Triage                                  | unter den eskalierten Fragen eines Monats beantwortet der Mensch mindestens drei sinngleich             | BS §4.2       |
-| Triage und `backe loop stats`                               | an mehreren Tagen einer Woche erreichen den Menschen mehr als fünf Fragen am Tag                        | BS §6         |
-| Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §6         |
-| `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                                           | BS §6         |
+| `backe loop stats`                                          | die Triage läuft im Betrieb, und der Mensch will ihre Entlastung messen                                 | BS §4.2       |
+| Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §4.2       |
+| `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                                           | BS §4.2       |
 
 ## Später — ohne Bedingung
 
@@ -68,5 +66,5 @@ Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe
 - `revert` im Tab Loop (UI §4.3)
 - `next` mit `--prop`-Filter (BS §4.2)
 - Weitere Harnesses über ACP, Kosten je Issue (BS §4.2)
-- CI als Verify, Container je Worktree, Aufträge ins Backlog (BS §4.2)
+- CI als Verify, Container je Worktree (BS §4.2)
 - Rückfrage-Sessions über Remote Control (BS §4.2)

@@ -23,10 +23,12 @@ export type RuleId =
   | '2.10'
   | '2.11'
   | '2.12'
+  | '2.13'
   | '3.1'
   | '3.2'
   | '3.3'
   | '3.4'
+  | '3.5'
   | 'recovery'
   | 'reaper'
   | 'runtime';
@@ -97,6 +99,8 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       resetRound: boolean;
       /** `backstube.status` stand auf `waiting`: derselbe Batch entfernt es (`backstube.md §2.9.3` Punkt 2.5). */
       clearWaiting: boolean;
+      /** Die Eskalation mit dieser ID wurde mit `hold` beantwortet: `on_hold` statt fortsetzen (`backstube.md §2.7.4`). */
+      hold?: string;
     }
   | {
       kind: 'stall';
@@ -111,15 +115,6 @@ export type Action = { rule: RuleId; expect?: Expect } & (
   | { kind: 'requeue_job'; job: number }
   /** Regel 3.3: Merge-Job im Hintergrund starten (`backstube.md §2.6.3`). */
   | { kind: 'start_job'; job: number; issue: string }
-  /**
-   * Regel 3.3: Frage »Mergen?« vor dem Start (`backstube.md §2.6.5`, Freigabe je Job); `paths` ist
-   * bei `backstube.merge: manual` leer.
-   */
-  | { kind: 'gate_job'; job: number; issue: string; paths: string[] }
-  /** Regel 3.3: freigegebener Job zurück auf `pending`; die Zuordnung `merge_gate:<job>` bleibt. */
-  | { kind: 'ungate_job'; job: number; issue: string }
-  /** Regel 3.3: Freigabe abgelehnt; Issue mit `reason` auf `on_hold`, Job zurück auf `pending`. */
-  | { kind: 'drop_job'; job: number; issue: string; reason: string }
   /** Regel 2.1: laufenden Job eines angehaltenen Issues vor dem Veröffentlichen abbrechen. */
   | { kind: 'abort_job'; job: number; issue: string }
   | {
@@ -180,12 +175,45 @@ export type Action = { rule: RuleId; expect?: Expect } & (
    */
   | { kind: 'finish_order'; order: number; scope: string[] }
   /**
-   * Regel 2.11: Der Auftrag hängt; er geht auf `stuck`, `stuck_seen:<order>` auf `hash`, und bei
-   * `notify` geht die Meldung `stuck` hinaus (die Menge ist neu).
+   * Regel 2.11: Der Auftrag hängt; er geht auf `stuck`, `stuck_seen:<order>` auf `seen` (die IDs
+   * der hängenden Menge), und bei `notify` geht die Meldung `stuck` hinaus (etwas hängt neu).
    */
-  | { kind: 'order_stuck'; order: number; hanging: Hanging[]; hash: string; notify: boolean }
+  | { kind: 'order_stuck'; order: number; hanging: Hanging[]; seen: string[]; notify: boolean }
   /** Regel 2.11: Ein Auftrag auf `stuck` hängt nicht mehr und geht auf `active` zurück. */
   | { kind: 'order_active'; order: number }
+  /**
+   * Regel 3.5 (`backstube.md §2.10.3`): Triage-Session für ein Bündel offener Fragen. `issue` ist
+   * die älteste, `questions` sind alle, älteste zuerst; `askedBy` fehlt bei einer Frage ohne
+   * `backstube.asked_by`.
+   */
+  | { kind: 'start_triage'; issue: string; questions: string[]; askedBy?: string }
+  /**
+   * Regeln 2.1, 2.7, 2.8 und 2.13: Triage-Run schließen, eine lebende Session (`handle`) vorher
+   * beenden. `issue` ist die erste Frage des Runs, `attempts` der neue Stand von
+   * `triage_attempts:<issue>`; 0 entfernt den Schlüssel.
+   */
+  | {
+      kind: 'end_triage';
+      issue: string;
+      run: string;
+      handle?: string;
+      runStatus: RunStatus;
+      attempts: number;
+    }
+  /**
+   * Regel 2.13: nach `attempts` Fehlversuchen gehen die offenen Fragen des Bündels unverändert an
+   * den Menschen (`kind: decision`, Assignee `human`, `backstube.route: escalated`, Kommentar).
+   */
+  | { kind: 'escalate_triage'; issue: string; questions: string[]; attempts: number }
+  /**
+   * Regel 2.13: Eine offene Frage eines Workers, die keine Triage nimmt: Ihr Arbeits-Issue ist
+   * erledigt (`cancelled`), oder sie steht bei einer Identität, die nicht die Triage ist (`human`).
+   */
+  | { kind: 'orphan_question'; issue: string; to: 'human' | 'cancelled' }
+  /** Regel 2.13: Die Frage steht nicht mehr offen an der Triage; `triage_attempts:<issue>` fällt weg. */
+  | { kind: 'forget_triage'; issue: string }
+  /** Regel 2.10: Der Mensch hat eine Antwort der Triage wieder geöffnet (`backstube.md §2.10.3`). */
+  | { kind: 'veto'; issue: string; askedBy?: string }
 );
 
 export type PlanContext = {

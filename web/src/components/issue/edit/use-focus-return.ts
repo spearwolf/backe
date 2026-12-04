@@ -42,9 +42,10 @@ export function useFocusReturn<E extends HTMLElement>(busy: boolean) {
 
 /**
  * Für Listen, deren Einträge samt Editor verschwinden (eine entfernte Property): Verschwindet das
- * zuletzt fokussierte Element und steht der Fokus dann nirgends, fängt der Bereich ihn auf.
+ * zuletzt fokussierte Element und steht der Fokus dann nirgends, fängt der Bereich ihn auf. Bleibt
+ * im Bereich nichts Bedienbares, geht er an `outside`.
  */
-export function useFocusRescue<E extends HTMLElement>() {
+export function useFocusRescue<E extends HTMLElement>(outside?: () => HTMLElement | null) {
   const ref = useRef<E>(null);
   const last = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -60,7 +61,7 @@ export function useFocusRescue<E extends HTMLElement>() {
     const root = ref.current;
     if (root === null || last.current === null || last.current.isConnected || !focusLost()) return;
     last.current = null;
-    fallbackIn(root)?.focus();
+    (fallbackIn(root) ?? outside?.())?.focus();
   });
   return ref;
 }

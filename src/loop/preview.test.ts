@@ -84,6 +84,16 @@ describe('buildPreview', () => {
     expect(p.items[0]).toMatchObject({ title: 'open one', state: 'todo', depends_on: [] });
   });
 
+  it('keeps issues of someone outside the roles out, such as decisions to the human', () => {
+    const p = preview([
+      { id: I(1), assignee: 'spw', props: { kind: 'decision' } },
+      { id: I(2), assignee: 'bs-w1' },
+      { id: I(3), assignee: 'backstube' },
+      { id: I(4) },
+    ]);
+    expect(p.items.map((i) => i.id).sort()).toEqual([I(2), I(3), I(4)]);
+  });
+
   it('keeps issues of other sprints out', () => {
     const p = buildPreview({
       ctx,
@@ -352,6 +362,13 @@ describe('obstacles', () => {
       'web',
     ],
     ['repo without verify', { id: I(1), repos: ['bare'] }, direct, local, 'verify_missing', 'bare'],
+    [
+      'target sprint is not built: no silent merge into default_ref',
+      { id: I(1), repos: ['web'], props: { 'backstube.target': 'sprint' } },
+      direct,
+      local,
+      'target_sprint',
+    ],
     [
       'custom merge workflow without verify',
       { id: I(1), repos: ['bare'] },

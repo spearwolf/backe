@@ -948,3 +948,68 @@ test('exit codes: not found 3, precondition 4', async () => {
   expect(settled.code).toBe(4);
   expect(settled.stderr).toMatch(/^Fehler: .*\nHinweis: backe issue reopen /);
 });
+
+test('decide shows question and options, answers as one commit, refuses unknown options', async () => {
+  const s = await setup();
+  const r = await executeWrite(
+    s.ctx,
+    {
+      kind: 'batch',
+      ops: [
+        {
+          op: 'issue.create',
+          ref: '$Q',
+          title: 'Punkte runden?',
+          assignee: 'spw',
+          body: 'Wie runden wir Bon-Beträge?\n',
+          props: {
+            kind: 'decision',
+            'decision.options': [
+              { key: 'A', title: 'Abrunden', consequence: '4,99 € geben 4 Punkte.' },
+              { key: 'B', title: 'Cent-Reste sammeln', consequence: '' },
+            ],
+            'decision.recommended': 'A',
+          },
+        },
+      ],
+    },
+    s.deps,
+  );
+  const q = r.refs.$Q as string;
+  const hint = `Antwort: backe issue decide ${q} <option> [--reason <text>] oder --own <text>`;
+
+  expect(ok(await run(s, ['issue', 'decide', q]))).toBe(
+    [
+      `${q}  Punkte runden?`,
+      '',
+      'Wie runden wir Bon-Beträge?',
+      '',
+      '  A  Abrunden (Vorschlag) — 4,99 € geben 4 Punkte.',
+      '  B  Cent-Reste sammeln',
+      '',
+      hint,
+      '',
+    ].join('\n'),
+  );
+  expect(ok(await run(s, ['issue', 'show', q]))).toContain(
+    [
+      'options     A  Abrunden (Vorschlag) — 4,99 € geben 4 Punkte.',
+      '            B  Cent-Reste sammeln',
+      `            ${hint}`,
+    ].join('\n'),
+  );
+
+  const wrong = await run(s, ['issue', 'decide', q, 'C']);
+  expect(wrong.code).not.toBe(0);
+  expect(wrong.stderr).toContain('Unbekannte Option »C«; wähle eine von: A, B');
+
+  expect(ok(await run(s, ['issue', 'decide', q, 'B', '--reason', 'Fairer']))).toBe(
+    `issue decide ${q} B\n`,
+  );
+  const shown = ok(await run(s, ['issue', 'show', q]));
+  expect(shown).toMatch(/^state +done$/m);
+  expect(shown).toContain('decision.chosen: "B"');
+  expect(shown).not.toContain('Vorschlag');
+  const comments = await listIssueComments(s.ctx, q);
+  expect(comments.at(-1)?.body.trim()).toBe('Antwort: B · Cent-Reste sammeln\n\nFairer');
+});

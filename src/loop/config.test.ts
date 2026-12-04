@@ -36,11 +36,11 @@ test('a minimal file yields the defaults', async () => {
     repos: {},
     slots: ['bs-w1', 'bs-w2'],
     reviewer: 'bs-review',
-    triage: null,
+    triage: 'bs-triage',
     triage_targets: { relief_min: 0.3, veto_max: 0.1 },
     questions: { via: 'backlog', as: 'bs-ask' },
     human: 'spw',
-    gates: { plan: false, split: true, sprint: false, paths: [] },
+    gates: { plan: false, split: true, sprint: false },
     ports: { base: 41000, span: 100 },
     limits: {
       attempts: 2,
@@ -149,10 +149,30 @@ test('an unknown key is a validation error with its path', async () => {
   expect(nested.message).toContain('tickk');
 });
 
+test('gates.paths is an unknown key: no path gates before the merge (backstube.md §3.30)', async () => {
+  const error = await failure('{ "human": "spw", "gates": { "paths": ["**/migrations/**"] } }');
+  expect(error.code).toBe('validation');
+  expect(error.message).toContain('gates');
+  expect(error.message).toContain('paths');
+});
+
 test('a missing human is a validation error', async () => {
   const error = await failure('{}');
   expect(error.code).toBe('validation');
   expect(error.message).toContain('human');
+});
+
+test('target sprint is a validation error pointing to backstube.md §2.6.1, in both languages', async () => {
+  const text = '{ "human": "spw", "target": "sprint" }';
+  setLocale('en');
+  const en = await failure(text);
+  expect(en.code).toBe('validation');
+  expect(en.message).toContain('backstube.md §2.6.1');
+  setLocale('de');
+  const de = await failure(text);
+  expect(de.message).toContain('backstube.md §2.6.1');
+  expect(de.message).not.toBe(en.message);
+  setLocale('en');
 });
 
 test('merge.via github-pr is a validation error pointing to backstube.md §2.6.5, in both languages', async () => {
@@ -255,4 +275,34 @@ test('a workflow needs at least one phase and a valid state_after', () => {
   expect(ok({ repo: 'none', cwd: 'scratch', phases: [{ name: 'a', state_after: 'review' }] })).toBe(
     true,
   );
+});
+
+test('harness mode auto is a validation error until the blocklist hook exists (backstube.md §3.32), in both languages', async () => {
+  const text = (mode: string) =>
+    `{ "human": "spw", "harnesses": { "claude-acp": { "runtime": "acp", "command": ["x"], "mode": "${mode}" } } }`;
+  setLocale('en');
+  const en = await failure(text('auto'));
+  expect(en.code).toBe('validation');
+  expect(en.message).toContain('claude-acp');
+  expect(en.message).toContain('backstube.md §3.32');
+  expect(en.hint).toContain('default');
+  setLocale('de');
+  const de = await failure(text('auto'));
+  expect(de.message).toContain('backstube.md §3.32');
+  expect(de.message).not.toBe(en.message);
+  setLocale('en');
+  const ok = await readLoopConfig(await write(text('default')));
+  expect(ok?.harnesses['claude-acp']?.mode).toBe('default');
+});
+
+test('notify.events takes only known events; a typo is a validation error naming the path', async () => {
+  const text = (events: string) =>
+    `{ "human": "spw", "notify": { "command": ["notify-send"], "events": [${events}] } }`;
+  const e = await failure(text('"questions"'));
+  expect(e.code).toBe('validation');
+  expect(e.message).toContain('notify.events');
+  const ok = await readLoopConfig(
+    await write(text('"question", "escalated", "stalled", "stuck", "done"')),
+  );
+  expect(ok?.notify?.events).toHaveLength(5);
 });

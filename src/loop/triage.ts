@@ -1,0 +1,268 @@
+/**
+ * Die Triage im Executor (`backstube.md §2.10.3`): Session für ein Bündel starten, Zähler der
+ * Fehlversuche führen, übrige Fragen an den Menschen geben und Vetos buchen. Wie `split.ts` kennt
+ * das Modul `EngineDeps` nur als Typ; die Runtime bekommt es vom Executor.
+ */
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { BackeError } from '../core/errors.ts';
+import type { Issue } from '../core/schemas.ts';
+import { isSettled } from '../core/state.ts';
+import type { Operation } from '../ops/operation.ts';
+import { bodyEdit } from '../services/issues.ts';
+import { openSnapshot } from '../services/read.ts';
+import type { Action } from './actions.ts';
+import {
+  questionMootText,
+  triageFallbackComment,
+  triageGoneComment,
+  vetoFollowUpText,
+} from './backlog-texts.ts';
+import { editProps, type Props, writeBackstube } from './backlog-writes.ts';
+import { insertRun, kvDelete, kvGet, kvSet, listRuns, updateRun } from './db/tables.ts';
+import { m } from './execute.messages.ts';
+import type { EngineDeps } from './execute.ts';
+import { backstubeView } from './issue-view.ts';
+import { Skipped } from './journal.ts';
+import { triagePrompt } from './prompt.ts';
+import { latestRun } from './rules/shared.ts';
+import {
+  askedBy,
+  isOpenVeto,
+  isReopened,
+  isWorkerQuestion,
+  mustWaitOn,
+  openAtTriage,
+  TRIAGE_PHASE,
+} from './rules/triage.ts';
+import type { HarnessRuntime, SessionMode } from './runtime/types.ts';
+import { sessionParts } from './session.ts';
+import { TRIAGE_ATTEMPTS_PREFIX } from './snapshot.ts';
+import { isDirectory } from './workdirs.ts';
+
+const attemptsKey = (question: string): string => `${TRIAGE_ATTEMPTS_PREFIX}${question}`;
+
+/** Neuer Stand von `triage_attempts:<frage>`; 0 entfernt den Schlüssel. */
+export function setTriageAttempts(db: DatabaseSync, question: string, attempts: number): void {
+  if (attempts > 0) kvSet(db, attemptsKey(question), String(attempts));
+  else kvDelete(db, attemptsKey(question));
+}
+
+/** Schreibende Rechte der Allowlist; die Triage liest nur (`backstube.md §2.10.3`). */
+const WRITES = ['edit', 'delete', 'move'];
+
+/**
+ * Arbeitsverzeichnis der Triage: das des fragenden Issues aus seinem jüngsten Run, solange es
+ * steht, im Modus `repo` (git nur lesend); sonst ein Scratch-Verzeichnis je erster Frage.
+ */
+async function triageDir(
+  deps: EngineDeps,
+  a: Extract<Action, { kind: 'start_triage' }>,
+): Promise<{ cwd: string; mode: SessionMode }> {
+  const asker = a.askedBy;
+  const runs = asker === undefined ? [] : listRuns(deps.db, { issues: [asker] });
+  const last = asker === undefined ? undefined : latestRun(runs, asker);
+  if (last !== undefined && (await isDirectory(last.cwd))) return { cwd: last.cwd, mode: 'repo' };
+  const cwd = join(deps.paths.scratch, a.issue);
+  await mkdir(cwd, { recursive: true });
+  return { cwd, mode: 'scratch' };
+}
+
+/**
+ * Regel 3.5: Run anlegen, Session mit dem Start-Prompt aus `backstube.md §2.10.3` starten, Handle
+ * eintragen. Der Prompt nennt die Fragen des Bündels, die noch offen sind; ist die erste nicht
+ * mehr offen, startet nichts, und der nächste Tick plant neu. Ein gescheiterter Start ist ein
+ * Fehlversuch des Bündels.
+ */
+export async function startTriage(
+  a: Extract<Action, { kind: 'start_triage' }>,
+  deps: EngineDeps,
+  runtime: HarnessRuntime,
+): Promise<{ run: string; handle: string } | Skipped> {
+  const slot = deps.cfg.triage as string;
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  const open = a.questions.filter((id) => {
+    const q = snapshot.issues.get(id)?.data;
+    return q !== undefined && openAtTriage(q, deps.cfg);
+  });
+  if (!open.includes(a.issue)) return new Skipped('question_settled');
+  const { cwd, mode } = await triageDir(deps, a);
+  const harness = deps.cfg.harness;
+  const stamp = deps.now().toISOString();
+  const run = insertRun(deps.db, {
+    issue_id: a.issue,
+    phase: TRIAGE_PHASE,
+    slot,
+    harness,
+    cwd,
+    handle: null,
+    status: 'running',
+    started_at: stamp,
+    heartbeat_at: stamp,
+  });
+  let handle: string;
+  try {
+    const parts = await sessionParts({
+      cfg: deps.cfg,
+      backe: deps.backe,
+      slot,
+      issue: a.issue,
+      phase: TRIAGE_PHASE,
+      harness,
+      cwd,
+      mode,
+    });
+    handle = await runtime.spawn({
+      run: run.id,
+      issue: a.issue,
+      phase: TRIAGE_PHASE,
+      slot,
+      harness,
+      prompt: triagePrompt({ questions: open, askedBy: a.askedBy, human: deps.cfg.human }),
+      cwd,
+      mode,
+      addDirs: [],
+      ...parts,
+      allow: parts.allow.filter((kind) => !WRITES.includes(kind)),
+    });
+  } catch (error) {
+    updateRun(deps.db, run.id, { status: 'failed', ended_at: deps.now().toISOString() });
+    const before = Number(kvGet(deps.db, attemptsKey(a.issue)) ?? 0) || 0;
+    setTriageAttempts(deps.db, a.issue, before + 1);
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new BackeError('unexpected', m.spawnFailed(run.id, reason));
+  }
+  updateRun(deps.db, run.id, { handle });
+  return { run: run.id, handle };
+}
+
+/**
+ * Die Frage geht an den Menschen: `kind: decision`, Assignee `human`, `backstube.route:
+ * escalated`, dazu `extra` (`backstube.md §2.10.3`).
+ */
+function toHuman(q: Issue, human: string, extra: Props = {}): Operation[] {
+  return [
+    ...editProps(q, { kind: 'decision', 'backstube.route': 'escalated', ...extra }),
+    ...(q.assignee === human
+      ? []
+      : [
+          {
+            op: 'issue.edit' as const,
+            id: q.id as string,
+            set: { assignee: { from: q.assignee ?? null, to: human } },
+          },
+        ]),
+  ];
+}
+
+/**
+ * Regel 2.13 nach `limits.attempts` Fehlversuchen: Jede Frage des Bündels, die noch offen an der
+ * Triage steht, geht unverändert an den Menschen, mit dem Grund als Kommentar. Danach fällt der
+ * Zähler weg.
+ */
+export async function escalateTriage(
+  a: Extract<Action, { kind: 'escalate_triage' }>,
+  deps: EngineDeps,
+): Promise<{ escalated: string[] }> {
+  let escalated: string[] = [];
+  await writeBackstube(deps, (s) => {
+    escalated = a.questions.filter((id) => {
+      const q = s.issues.get(id)?.data;
+      return q !== undefined && openAtTriage(q, deps.cfg);
+    });
+    return escalated.flatMap((id) => [
+      ...toHuman(s.issues.get(id)?.data as Issue, deps.cfg.human),
+      { op: 'comment.add' as const, id, body: triageFallbackComment(a.attempts) },
+    ]);
+  });
+  setTriageAttempts(deps.db, a.issue, 0);
+  return { escalated };
+}
+
+/**
+ * Regel 2.13 für eine Frage, die keine Triage nimmt (`orphanQuestions`): erledigtes Arbeits-Issue →
+ * `cancelled` mit Begründung; sonst unverändert an den Menschen, mit dem Grund als Kommentar. Nimmt
+ * die Triage die Frage inzwischen doch, schreibt sie nichts.
+ */
+export async function orphanQuestion(
+  a: Extract<Action, { kind: 'orphan_question' }>,
+  deps: EngineDeps,
+): Promise<undefined | Skipped> {
+  let wrote = false;
+  await writeBackstube(deps, (s) => {
+    const q = s.issues.get(a.issue)?.data;
+    if (q === undefined || !isWorkerQuestion(q)) return [];
+    const by = askedBy(q) as string;
+    const work = s.issues.get(by)?.data;
+    if (a.to === 'cancelled') {
+      if (work === undefined || !isSettled(work.state)) return [];
+      wrote = true;
+      return [
+        {
+          op: 'issue.move',
+          id: a.issue,
+          from: q.state,
+          to: 'cancelled',
+          reason: questionMootText(by),
+        },
+      ];
+    }
+    if (openAtTriage(q, deps.cfg)) return [];
+    wrote = true;
+    return [
+      ...toHuman(q, deps.cfg.human),
+      { op: 'comment.add', id: a.issue, body: triageGoneComment(q.assignee ?? undefined) },
+    ];
+  });
+  return wrote ? undefined : new Skipped('not_orphaned');
+}
+
+/**
+ * Regel 2.10, das Veto in einem Batch (`backstube.md §2.10.3`): `backstube.vetoed: true`, die
+ * Frage geht an den Menschen, die verworfene Wahl (`decision.chosen`) fällt weg, der Kommentar der
+ * Triage bleibt. Ein noch nicht erledigtes Arbeits-Issue geht zurück auf `blocked` mit der
+ * Entscheidung in `blocked_by`; läuft dort gerade eine Phase, steht sie danach auf `waiting`, damit
+ * Regel 2.2 die Session beendet und das Fortsetzen sie ohne Fehlversuch neu startet. Ein schon
+ * erledigtes Arbeits-Issue nennt die Entscheidung im Body als »Nacharbeit nach Veto«. Passen Route
+ * und State inzwischen wieder zusammen, ist nichts zu tun.
+ */
+export async function bookVeto(
+  a: Extract<Action, { kind: 'veto' }>,
+  deps: EngineDeps,
+): Promise<undefined | Skipped> {
+  let booked = false;
+  await writeBackstube(deps, (s) => {
+    const stored = s.issues.get(a.issue);
+    const q = stored?.data;
+    if (q === undefined || stored === undefined) return [];
+    const reopened = isReopened(q);
+    const by = askedBy(q);
+    const work = by === undefined ? undefined : s.issues.get(by)?.data;
+    const ops: Operation[] = reopened
+      ? toHuman(q, deps.cfg.human, { 'backstube.vetoed': true, 'decision.chosen': null })
+      : [];
+    if (work !== undefined && reopened && isSettled(work.state)) {
+      const to = `${stored.body.trimEnd()}\n\n${vetoFollowUpText(by as string)}\n`;
+      ops.push({ op: 'issue.edit', id: a.issue, body: bodyEdit(stored.body, to) });
+    }
+    // Wieder gebucht oder aus `on_hold` fortgesetzt: Das fragende Issue wartet auf die Entscheidung.
+    const open = reopened || isOpenVeto(q);
+    if (work !== undefined && open && mustWaitOn(work, a.issue)) ops.push(...waitOn(work, a.issue));
+    booked = ops.length > 0;
+    return ops;
+  });
+  return booked ? undefined : new Skipped('no_veto');
+}
+
+/** Das fragende Issue wartet auf die Entscheidung `id`; eine laufende Phase steht danach auf `waiting`. */
+function waitOn(work: Issue, id: string): Operation[] {
+  if (work.state === 'blocked')
+    return [{ op: 'issue.edit', id: work.id, add: { blocked_by: [id] } }];
+  return [
+    ...(backstubeView(work).status === 'running'
+      ? editProps(work, { 'backstube.status': 'waiting' })
+      : []),
+    { op: 'issue.move', id: work.id, from: work.state, to: 'blocked', blocked_by: [id] },
+  ];
+}

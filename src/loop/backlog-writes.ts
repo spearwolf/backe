@@ -90,11 +90,13 @@ export async function writeProps(deps: WriteDeps, t: Target, props: Props): Prom
   return undefined;
 }
 
-/** Das Issue auf `on_hold`, mit `reason` als Kommentar. */
+/**
+ * Das Issue auf `on_hold`, mit `reason` als Begründung des Wechsels: Der Kommentar steht wie beim
+ * Menschen am Übergang nach `on_hold`, dort findet ihn die UI als Grund (`ui.md §2.18`).
+ */
 export async function hold(deps: WriteDeps, t: Target, reason: string): Promise<{ held: string }> {
   await writeIssue(deps, t, (issue) => [
-    { op: 'issue.move', id: t.issue, from: issue.state, to: 'on_hold' },
-    { op: 'comment.add', id: t.issue, body: reason },
+    { op: 'issue.move', id: t.issue, from: issue.state, to: 'on_hold', reason },
   ]);
   return { held: reason };
 }

@@ -4,7 +4,6 @@
  * es nie lädt.
  */
 export type { Action, RuleId } from './actions.ts';
-export { holdText } from './backlog-texts.ts';
 export { type DataVersionProbe, openDataVersionProbe } from './db/probe.ts';
 export { runLoopDoctor } from './doctor.ts';
 export {
@@ -34,6 +33,7 @@ export { engineRuntimes } from './runtimes.ts';
 export { runSetup, type SetupAsk, type SetupStep } from './setup.ts';
 export {
   type LoopHooks,
+  loopConfigOrPreview,
   runService,
   type ServiceInput,
   type StartInput,
@@ -42,3 +42,5 @@ export {
   startOrder,
   stopOrder,
 } from './start.ts';
+export { previewHold } from './workflows.messages.ts';
+export { listWorkflows, type WorkflowListing } from './workflows.ts';

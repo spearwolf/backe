@@ -14,8 +14,17 @@ import type { Issue } from '../../src/core/schemas.ts';
 import { git } from '../../src/git/exec.ts';
 import { parseCommitMessage, TRAILER_ACTOR } from '../../src/git/message.ts';
 import type { Action } from '../../src/loop/actions.ts';
+import { triageFallbackComment, vetoFollowUpText } from '../../src/loop/backlog-texts.ts';
+import { updateLoopConfig } from '../../src/loop/config-write.ts';
 import { SCHEMA_VERSION } from '../../src/loop/db/schema.ts';
-import { kvGet, kvSet, listMergeJobs, listOrders, listRuns } from '../../src/loop/db/tables.ts';
+import {
+  kvGet,
+  kvKeys,
+  kvSet,
+  listMergeJobs,
+  listOrders,
+  listRuns,
+} from '../../src/loop/db/tables.ts';
 import { type Engine, startEngine, type TickResult } from '../../src/loop/engine.ts';
 import { instanceStatus } from '../../src/loop/instance.ts';
 import { readJournal } from '../../src/loop/journal.ts';
@@ -24,7 +33,7 @@ import { backstubeView } from '../../src/loop/workflows.ts';
 import { addAttachment } from '../../src/services/attachments.ts';
 import { runBatch } from '../../src/services/batch.ts';
 import { addComment, listIssueComments } from '../../src/services/comments.ts';
-import { editIssue, moveIssue, resumeIssue } from '../../src/services/issues.ts';
+import { editIssue, moveIssue, reopenIssue, resumeIssue } from '../../src/services/issues.ts';
 import { openSnapshot } from '../../src/services/read.ts';
 import { createSprint } from '../../src/services/sprints.ts';
 import { syncNow } from '../../src/services/sync.ts';
@@ -822,18 +831,30 @@ describe('questions through the backlog', () => {
     await runBatch(ctx, `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`);
   }
 
-  /** Das Batch aus `skills/backstube-worker/SKILL.md` »6. Questions« mit zwei Entscheidungen. */
+  /** Wohin die Fragen gehen: an die Triage, wenn der Start-Prompt sie nennt, sonst an den Menschen. */
+  const TRIAGE_CLAUSE = ', triage `bs-triage`';
+
+  /** Das Batch aus `skills/backstube-worker/SKILL.md` »6. Questions« mit zwei Fragen. */
   async function ask(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> {
     await syncNow(ctx, noSpawn);
     const { snapshot } = await openSnapshot(ctx);
     const issue = snapshot.issues.get(spec.issue)?.data as Issue;
+    const triage = spec.prompt.includes(TRIAGE_CLAUSE);
     const decision = (ref: string, title: string) => ({
       op: 'issue.create',
       ref,
       title,
-      body: `${title}\n\nProposal: the first option.`,
-      assignee: f.cfg.human,
-      props: { kind: 'decision', 'backstube.asked_by': spec.issue },
+      body: `${title}\n\nTriggered by the spec; tipping point: none known.`,
+      assignee: triage ? 'bs-triage' : f.cfg.human,
+      props: {
+        kind: triage ? 'question' : 'decision',
+        'backstube.asked_by': spec.issue,
+        'decision.options': [
+          { key: 'a', title: 'First', consequence: 'The first way.' },
+          { key: 'b', title: 'Second', consequence: 'The second way.' },
+        ],
+        'decision.recommended': 'a',
+      },
       ...((issue.projects ?? []).length > 0 ? { projects: issue.projects } : {}),
       ...((issue.sprints ?? []).length > 0 ? { sprints: issue.sprints } : {}),
     });
@@ -859,14 +880,80 @@ describe('questions through the backlog', () => {
     await runBatch(ctx, `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`);
   }
 
+  type Outcome = 'answered' | 'escalated';
+
+  /**
+   * Die Fake-Triage nach `skills/backstube-triage/SKILL.md` »6. Write the outcomes«: je Frage aus
+   * dem Start-Prompt, in dessen Reihenfolge, ein Ergebnis aus `outcomes`, alles in einem Batch.
+   */
+  function triage(outcomes: Outcome[]): FakeStep {
+    return {
+      kind: 'finish',
+      write: async (ctx, spec) => {
+        await syncNow(ctx, noSpawn);
+        const { snapshot } = await openSnapshot(ctx);
+        const ops = promptQuestions(spec).flatMap((id, n): object[] => {
+          const q = snapshot.issues.get(id)?.data as Issue;
+          if (outcomes[n] === 'answered') {
+            return [
+              { op: 'comment.add', id, body: 'Answer a, see docs/proposals/x.md §1 (fake).' },
+              {
+                op: 'issue.edit',
+                id,
+                props: {
+                  'decision.chosen': { from: null, to: 'a' },
+                  'backstube.route': { from: null, to: 'answered' },
+                },
+              },
+              { op: 'issue.move', id, from: q.state, to: 'done' },
+            ];
+          }
+          return [
+            { op: 'comment.add', id, body: 'No source decides this (fake).' },
+            {
+              op: 'issue.edit',
+              id,
+              set: { assignee: { from: 'bs-triage', to: f.cfg.human } },
+              props: {
+                kind: { from: 'question', to: 'decision' },
+                'backstube.route': { from: null, to: 'escalated' },
+              },
+            },
+          ];
+        });
+        await runBatch(ctx, `${ops.map((op) => JSON.stringify(op)).join('\n')}\n`);
+      },
+    };
+  }
+
+  /** Die Fragen aus dem Start-Prompt einer Triage-Session, in seiner Reihenfolge. */
+  const promptQuestions = (spec: SpawnSpec): string[] =>
+    [...(/Questions (.*) asked by/.exec(spec.prompt)?.[1] ?? '').matchAll(/`([^`]+)`/g)].map(
+      (m) => m[1] as string,
+    );
+
+  /** Was jede Triage-Session tut; ohne Angabe im Test beantwortet sie alle Fragen. */
+  let triageStep: () => FakeStep;
+  beforeEach(() => {
+    triageStep = () => triage(['answered', 'answered']);
+  });
+
+  const triageSpawns = () => f.runtime.spawned.filter((x) => x.phase === 'triage');
+
   /**
    * `direct`-Issues in Sprint `s1` als Auftrag; `slots` Slots. Der erste Issue fragt einmal, außer
-   * bei `ask: false`; mit `chain` hängt jedes Issue per `depends_on` am vorigen.
+   * bei `ask: false`; mit `chain` hängt jedes Issue per `depends_on` am vorigen. `config` ergänzt
+   * die Host-Config (`triage: null` schaltet die Triage ab).
    */
   async function directFixture(
     count: number,
     slots: string[],
-    opts: { events?: string[]; ask?: boolean; chain?: boolean } = {},
+    opts: {
+      events?: string[];
+      ask?: boolean;
+      chain?: boolean;
+      config?: Record<string, unknown>;
+    } = {},
   ): Promise<string[]> {
     let asked = opts.ask === false;
     captured = join(await tempDir(), 'notify.txt');
@@ -876,8 +963,10 @@ describe('questions through the backlog', () => {
       config: {
         repos: { webapp: { verify: ['true'] } },
         notify: { command: [NOTIFY, captured], events: opts.events ?? ['question'] },
+        ...opts.config,
       },
       script: (spec) => {
+        if (spec.phase === 'triage') return triageStep();
         if (spec.phase === 'build' && spec.issue === asker && !asked) {
           asked = true;
           return { kind: 'finish', write: ask };
@@ -934,7 +1023,10 @@ describe('questions through the backlog', () => {
   };
 
   test('a question blocks only its issue; the answers resume it into the target branch', async () => {
-    const [a, b] = (await directFixture(2, ['bs-w1', 'bs-w2'])) as [string, string];
+    // Ohne Triage gehen die Fragen direkt an den Menschen (`backstube.md §2.10.2`).
+    const [a, b] = (await directFixture(2, ['bs-w1', 'bs-w2'], {
+      config: { triage: null },
+    })) as [string, string];
     const engine = await start();
 
     const seenActions: Action[] = [];
@@ -947,6 +1039,7 @@ describe('questions through the backlog', () => {
     expect((await seen('backstube', b)).state).toBe('done');
     const blocked = await seen('backstube', a);
     const buildSession = f.runtime.spawned.find((s) => s.issue === a) as SpawnSpec;
+    expect(buildSession.prompt).not.toContain('triage');
     expect(blocked).toMatchObject({ state: 'blocked', assignee: buildSession.slot });
     expect(backstubeView(blocked)).toMatchObject({ status: 'waiting', attempts: 0 });
     const decisions = blocked.blocked_by as string[];
@@ -1048,7 +1141,7 @@ describe('questions through the backlog', () => {
   });
 
   test('a restart of the Backstube does not announce the same bundle again', async () => {
-    const [a] = (await directFixture(1, ['bs-w1'])) as [string];
+    const [a] = (await directFixture(1, ['bs-w1'], { config: { triage: null } })) as [string];
     const first = await start();
     for (let i = 0; i < 10 && (await seen('backstube', a)).state !== 'blocked'; i++) {
       await round(first);
@@ -1066,6 +1159,175 @@ describe('questions through the backlog', () => {
     expect(notices(second)).toHaveLength(1);
     expect(f.runtime.spawned.filter((s) => s.issue === a)).toHaveLength(1);
   });
+
+  // --- Triage (`backstube.md §2.10.3`) ----------------------------------------------------------
+
+  /** Die Fragen des Bündels, wie die erste Triage-Session sie bekam: älteste zuerst. */
+  const bundleOf = () => promptQuestions(triageSpawns()[0] as SpawnSpec);
+
+  async function roundsUntil(engine: Engine, done: () => Promise<boolean>, max = 30) {
+    const all: Action[] = [];
+    for (let i = 0; i < max && !(await done()); i++) all.push(...(await round(engine)));
+    expect(await done()).toBe(true);
+    return all;
+  }
+
+  test('with triage the questions go to bs-triage; it answers one and escalates the other, only that one reaches the human', async () => {
+    triageStep = () => triage(['answered', 'escalated']);
+    const [a] = (await directFixture(1, ['bs-w1'])) as [string];
+    const engine = await start();
+
+    await roundsUntil(engine, async () => notices(engine).length > 0);
+    const build = f.runtime.spawned.find((x) => x.issue === a) as SpawnSpec;
+    expect(build.prompt).toContain(`human \`${f.cfg.human}\`${TRIAGE_CLAUSE}`);
+    expect(triageSpawns()).toHaveLength(1);
+    const [q1, q2] = bundleOf() as [string, string];
+    expect([q1, q2].sort()).toEqual([...((await seen('backstube', a)).blocked_by ?? [])].sort());
+    // Start-Prompt, Identität und Arbeitsverzeichnis des fragenden Issues, nur lesend.
+    expect(triageSpawns()[0]).toMatchObject({
+      slot: 'bs-triage',
+      cwd: build.cwd,
+      mode: 'repo',
+      prompt: `Backstube triage. Questions \`${q1}\`, \`${q2}\` asked by \`${a}\`, human \`${f.cfg.human}\`. Load the skill \`backstube-triage\`.`,
+    });
+    expect(await seen('backstube', q1)).toMatchObject({
+      state: 'done',
+      assignee: 'bs-triage',
+      props: { kind: 'question', 'backstube.route': 'answered', 'decision.chosen': 'a' },
+    });
+    expect(await seen('backstube', q2)).toMatchObject({
+      assignee: f.cfg.human,
+      props: { kind: 'decision', 'backstube.route': 'escalated', 'backstube.asked_by': a },
+    });
+    expect(listRuns(engine.deps.db, { issues: [q1] })).toMatchObject([
+      { phase: 'triage', slot: 'bs-triage', status: 'done' },
+    ]);
+    // Den Menschen erreicht nur die eskalierte Frage.
+    expect(notices(engine)).toHaveLength(1);
+    expect(await readFile(captured, 'utf8')).toContain(q2);
+
+    await answer(q2);
+    await roundsUntil(engine, () => landed(a));
+    expect(triageSpawns()).toHaveLength(1);
+    expect(f.runtime.spawned.filter((x) => x.issue === a && x.phase === 'build')).toHaveLength(2);
+  });
+
+  test('a veto of a triage answer after the issue is done goes to the human, never back to the triage', async () => {
+    const [a] = (await directFixture(1, ['bs-w1'])) as [string];
+    const engine = await start();
+    await roundsUntil(engine, () => landed(a));
+    expect(notices(engine)).toEqual([]);
+    const [q1] = bundleOf() as [string];
+
+    const human = await f.b.context();
+    await syncNow(human, noSpawn);
+    await reopenIssue(human, q1);
+    await syncNow(human, noSpawn);
+    const actions = await roundsUntil(
+      engine,
+      async () => (await seen('backstube', q1)).props?.['backstube.vetoed'] === true,
+      3,
+    );
+
+    expect(actions.map(label)).toContain('2.10 veto');
+    const q = await seen('backstube', q1);
+    expect(q).toMatchObject({
+      assignee: f.cfg.human,
+      props: { kind: 'decision', 'backstube.route': 'escalated', 'backstube.vetoed': true },
+    });
+    expect(q.props).not.toHaveProperty(['decision.chosen']);
+    const { snapshot } = await openSnapshot(await f.as('backstube'));
+    expect(snapshot.issues.get(q1)?.body).toContain(vetoFollowUpText(a));
+    expect((await seen('backstube', a)).state).toBe('done');
+    for (let i = 0; i < 3; i++) await round(engine);
+    expect(triageSpawns()).toHaveLength(1);
+  });
+
+  test('a veto while the issue waits blocks it on the vetoed decision too; the answers resume it', async () => {
+    triageStep = () => triage(['answered', 'escalated']);
+    const [a] = (await directFixture(1, ['bs-w1'])) as [string];
+    const engine = await start();
+    await roundsUntil(engine, async () => notices(engine).length > 0);
+    const [q1, q2] = bundleOf() as [string, string];
+
+    const human = await f.b.context();
+    await syncNow(human, noSpawn);
+    await reopenIssue(human, q1);
+    await syncNow(human, noSpawn);
+    let vetoed: TickResult | undefined;
+    for (let i = 0; i < 10 && vetoed === undefined; i++) {
+      const t = await tick(engine);
+      await engine.jobs();
+      if (t.done.some((x) => x.kind === 'veto')) vetoed = t;
+    }
+
+    expect([...((await seen('backstube', a)).blocked_by ?? [])].sort()).toEqual([q1, q2].sort());
+    // Ein neues Bündel offener Entscheidungen: Die zweite Meldung `question` folgt sofort.
+    expect(vetoed?.again).toBe(true);
+    expect((await tick(engine)).done.map((x) => x.kind)).toContain('announce_questions');
+    expect(notices(engine)).toHaveLength(2);
+
+    await answer(q1);
+    await answer(q2);
+    await roundsUntil(engine, () => landed(a));
+    expect(triageSpawns()).toHaveLength(1);
+  });
+
+  test('a triage switched off with open questions hands them to the human; the notice follows at once', async () => {
+    triageStep = () => ({ kind: 'hang' });
+    const [a] = (await directFixture(1, ['bs-w1'])) as [string];
+    const first = await start();
+    await roundsUntil(first, async () => triageSpawns().length === 1);
+    await stop(first);
+    await updateLoopConfig(f.paths.config, [{ path: ['triage'], value: null }]);
+
+    clock += 60_000;
+    const second = await start();
+    let orphaned: TickResult | undefined;
+    for (let i = 0; i < 10 && orphaned === undefined; i++) {
+      const t = await tick(second);
+      await second.jobs();
+      if (t.done.some((x) => x.kind === 'orphan_question')) orphaned = t;
+    }
+
+    expect(orphaned?.again).toBe(true);
+    expect((await tick(second)).done.map((x) => x.kind)).toContain('announce_questions');
+    for (const id of bundleOf()) {
+      expect(await seen('backstube', id)).toMatchObject({
+        assignee: f.cfg.human,
+        props: { 'backstube.asked_by': a },
+      });
+    }
+  });
+
+  test('triage sessions that end without an outcome hand the questions to the human after limits.attempts', async () => {
+    triageStep = () => ({ kind: 'crash' });
+    const [a] = (await directFixture(1, ['bs-w1'])) as [string];
+    const engine = await start();
+
+    let escalated: TickResult | undefined;
+    for (let i = 0; i < 30 && escalated === undefined; i++) {
+      const t = await tick(engine);
+      await engine.jobs();
+      if (t.done.some((x) => x.kind === 'escalate_triage')) escalated = t;
+    }
+    // Die Meldung an den Menschen folgt sofort.
+    expect(escalated?.again).toBe(true);
+    await roundsUntil(engine, async () => notices(engine).length > 0, 1);
+
+    expect(triageSpawns()).toHaveLength(f.cfg.limits.attempts);
+    for (const id of bundleOf()) {
+      expect(await seen('backstube', id)).toMatchObject({
+        assignee: f.cfg.human,
+        props: { kind: 'decision', 'backstube.route': 'escalated', 'backstube.asked_by': a },
+      });
+      const comments = await listIssueComments(await f.as('backstube'), id);
+      expect(comments.map((c) => c.body.trim())).toEqual([
+        triageFallbackComment(f.cfg.limits.attempts),
+      ]);
+    }
+    expect(kvKeys(engine.deps.db, 'triage_attempts:')).toEqual([]);
+  });
 });
 
 // --- Workflow superpowers ---------------------------------------------------------------------
@@ -1079,7 +1341,6 @@ describe('workflow superpowers', () => {
   const planPath = (id: string, n: number) => `docs/superpowers/plans/2026-12-01-${id}-${n}.md`;
 
   let remote: string;
-  let clone: string;
   /** Wie die `plan`-Session arbeitet: ein Plansatz mit drei Plänen oder ein Plan hinter dem Plan-Gate. */
   let planMode: 'set' | 'gated';
   /** Issues, deren `plan`-Session das Plan-Gate schon gefragt hat. */
@@ -1229,8 +1490,7 @@ describe('workflow superpowers', () => {
       config: { repos: { webapp: { verify: ['true'] } }, ...opts.config },
       script: () => ({ kind: 'finish', write: work }),
     });
-    ({ clone, remote } = (await addCodeRepo(f, 'webapp', { files: opts.files ?? {} })) as {
-      clone: string;
+    ({ remote } = (await addCodeRepo(f, 'webapp', { files: opts.files ?? {} })) as {
       remote: string;
     });
     const owner = await f.b.context();
@@ -1468,33 +1728,30 @@ describe('workflow superpowers', () => {
     expect(await spawns()).toBeLessThanOrEqual(537);
   });
 
-  test('a draft proposal holds the issue on its first start', async () => {
+  test('a draft proposal waits for the approval of the human, then starts on a branch that specifies it', async () => {
     const id = await superFixture([`backstube.proposal=${PROPOSAL}`], {
       files: { [PROPOSAL]: proposalText('Entwurf') },
     });
     const engine = await start();
 
-    await roundsUntil(engine, inState(id, 'on_hold'));
+    await roundsUntil(engine, inState(id, 'blocked'));
     expect(f.runtime.spawned).toEqual([]);
-    expect(await seen('backstube', id)).toMatchObject({ state: 'on_hold', assignee: 'bs-w1' });
-    const comments = await listIssueComments(await f.as('backstube'), id);
-    expect(comments.map((c) => c.body)).toEqual([
-      expect.stringContaining(
-        `Proposal '${PROPOSAL}' has status 'entwurf'; specify the proposal first`,
-      ),
-    ]);
-    for (let i = 0; i < 2; i++) await round(engine);
-    expect(f.runtime.spawned).toEqual([]);
-    expect((await seen('backstube', id)).state).toBe('on_hold');
+    const approval = await waitingOn(engine, id);
+    expect(await seen('backstube', approval)).toMatchObject({
+      assignee: f.cfg.human,
+      creator: 'backstube',
+      props: { kind: 'decision', 'backstube.proposal': PROPOSAL },
+    });
 
-    // Der Mensch spezifiziert das Proposal und nimmt das Issue wieder auf: `spec` startet.
-    await writeFile(join(clone, PROPOSAL), proposalText('spezifiziert'));
-    await git(['commit', '-q', '-am', 'specify'], { cwd: clone, env: COMMITTER });
-    await git(['push', '-q', 'origin', 'main'], { cwd: clone, env: COMMITTER });
-    // Der Backlog hat kein Remote: Der Mensch schreibt direkt in die Arbeitskopie.
-    await moveIssue(await f.b.context(), id, { to: 'in_progress' });
-    await round(engine);
-    expect(f.runtime.spawned.map((s) => [s.issue, s.phase])).toEqual([[id, 'spec']]);
+    // Der Mensch gibt frei, ohne Git: `spec` startet, das Proposal ist im Branch spezifiziert.
+    await answerByCli(approval, 'approve');
+    await roundsUntil(engine, async () => f.runtime.spawned.length > 0);
+    const [spec] = f.runtime.spawned;
+    expect([spec?.issue, spec?.phase]).toEqual([id, 'spec']);
+    expect(await readFile(join(spec?.cwd as string, PROPOSAL), 'utf8')).toBe(
+      proposalText('spezifiziert'),
+    );
+    expect(await subjects(remote, 'main')).toEqual(['init']);
   });
 
   test('a single plan with an active plan gate waits for the human and builds after approve', async () => {

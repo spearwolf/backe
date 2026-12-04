@@ -195,7 +195,7 @@ async function untilAborted(p: Promise<void>, signal: AbortSignal | undefined): 
 
 /**
  * Eigene Sessions laufender Runs, die noch leben, samt Frist nach `limits.phase_timeout_min`.
- * Modul 5 muss hier Rückfrage-Sessions auslassen, sobald es sie als solche kennzeichnet.
+ * Rückfrage-Sessions über Remote Control (`backstube.md §4.2`) sind hier auszulassen, sobald es sie gibt.
  */
 async function liveSessions(
   engine: Engine,

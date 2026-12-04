@@ -1,6 +1,6 @@
 # Vorab-Prüfungen der Backstube
 
-Reproduzierbare Prüfungen nach `docs/proposals/backstube.md` §6. Die Ausgabe ist eine Tabelle
+Reproduzierbare Prüfungen nach `docs/proposals/backstube.md` §5. Die Ausgabe ist eine Tabelle
 `prüfung | ergebnis | beleg`, kein Pass/Fail; das Ergebnis steht in §3.23, §3.24, §3.31 und §3.32.
 
 Voraussetzungen: Claude Code ist angemeldet, `npm` liegt auf dem `PATH`. Der Adapter

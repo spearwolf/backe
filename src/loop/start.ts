@@ -51,7 +51,14 @@ import { loopPaths } from './paths.ts';
 import { buildPreview, type LocalRepo, type Preview } from './preview.ts';
 import { checkProposal } from './proposal.ts';
 import { runLoop } from './run-loop.ts';
-import { missingRepos, runSetup, type SetupAsk, type SetupStep } from './setup.ts';
+import {
+  findHarness,
+  missingIdentities,
+  runSetup,
+  type SetupAsk,
+  type SetupStep,
+  setupPending,
+} from './setup.ts';
 import { readPaused } from './snapshot.ts';
 import { m } from './start.messages.ts';
 import { type HoldReason, resolveWorkflows } from './workflows.ts';
@@ -59,7 +66,7 @@ import { type HoldReason, resolveWorkflows } from './workflows.ts';
 export type StartUi = SetupAsk & {
   /**
    * Fragen sind möglich: Ein Terminal ist da (`io.stdinIsTTY && io.isTTY`), und die Ausgabe ist
-   * Text. Nur dann richtet `start` ein und fragt bei Hindernissen nach.
+   * Text. Nur dann richtet `start` ein.
    */
   tty: boolean;
   showPreview(p: Preview): void;
@@ -80,7 +87,6 @@ export type StartInput = EngineInput &
     ctx: ResolvedContext;
     args: OrderArgs;
     dryRun: boolean;
-    yes: boolean;
     ui: StartUi;
     signal: AbortSignal;
   };
@@ -236,8 +242,8 @@ async function localPaths(
  * Darf `start` im Vordergrund enden? Erst wenn kein Auftrag mehr `active` oder `stuck` ist und kein
  * Run und kein Merge-Job mehr auf `running` steht: Nach `stop` enden laufende Phasen und Merge-Jobs
  * regulär (`backstube.md §2.3.1`), und das Ende der Schleife beendete sonst ihre Sessions. Ein Job
- * auf `pending` oder `gated` läuft nicht; der nächste `start` oder `run` nimmt ihn auf, und einen
- * hinter einem abgebrochenen Issue startet die Queue ohnehin nie.
+ * auf `pending` läuft nicht; der nächste `start` oder `run` nimmt ihn auf, und einen hinter einem
+ * abgebrochenen Issue startet die Queue ohnehin nie.
  */
 function foregroundDone(db: DatabaseSync): boolean {
   return (
@@ -268,10 +274,29 @@ async function loop(
   });
 }
 
+/** Die gespeicherte Config des Backlogs oder, ohne Datei, die der Vorschau (`previewConfig`). */
+export async function loopConfigOrPreview(
+  ctx: ResolvedContext,
+  homes: Homes,
+  backlog: string,
+): Promise<LoopConfig> {
+  return (await readLoopConfig(loopPaths(homes, backlog).config)) ?? (await previewConfig(ctx));
+}
+
+/** Die Config ohne Datei: Defaults samt dem Harness, den `findHarness` auf dem `PATH` findet. */
+async function previewConfig(ctx: ResolvedContext): Promise<LoopConfig> {
+  const base = LoopConfigSchema.parse({ human: requireUser(ctx) });
+  const found = await findHarness(ctx.env);
+  if (found === undefined) return base;
+  return LoopConfigSchema.parse({
+    human: base.human,
+    harnesses: { [base.harness]: { runtime: 'acp', command: [...found.command] } },
+  });
+}
+
 /**
  * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, bei fehlender Config oder neuen
- * Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau zeigen, bei Hindernissen
- * nachfragen (`yes` nimmt an; ohne `ui.tty` ist es `usage`), Auftrag ablegen; ist `signal` bis
+ * Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau zeigen, Auftrag ablegen; ist `signal` bis
  * dahin abgebrochen, wirft `start` dessen `AbortError`, und kein Auftrag entsteht. Läuft eine
  * Instanz, auch eine, die erst nach der Prüfung startet, übernimmt sie ihn; sonst läuft die
  * Schleife im Vordergrund, bis `foregroundDone` passt oder `signal` abbricht. Die Datenbank ist
@@ -288,8 +313,9 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   if (stored === undefined && !input.dryRun && !ui.tty) {
     throw new BackeError('usage', m.noConfigNoTerminal(paths.config), { hint: m.noConfigHint });
   }
-  // Ohne Config rechnet die Vorschau mit den Defaults; die Einrichtung ändert keine Workflows.
-  let cfg = stored ?? LoopConfigSchema.parse({ human: requireUser(ctx) });
+  // Ohne Config rechnet die Vorschau mit den Defaults und dem Harness, den die Einrichtung auf dem
+  // `PATH` fände; die Einrichtung ändert keine Workflows.
+  let cfg = stored ?? (await previewConfig(ctx));
   checkWorkflow(cfg, args.workflow);
 
   // Läuft für das Ziel schon ein Auftrag, bleibt er, wie er ist: Die Vorschau rechnet mit ihm.
@@ -297,7 +323,15 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   const basis = live ?? draftOrder(target, args, now());
   const repos = orderRepos(buildPreview({ ctx, snapshot, cfg, order: basis, local: new Map() }));
   let setup: SetupStep[] | undefined;
-  const needsSetup = stored === undefined || missingRepos(stored, repos).length > 0;
+  const needsSetup =
+    stored === undefined || (await setupPending(ctx, input.homes, stored, repos, snapshot));
+  // Ohne Identität scheitert jeder Write unter einer Rolle; ohne Terminal richtet `start` nichts ein.
+  const unknown = stored === undefined ? [] : missingIdentities(ctx, stored);
+  if (unknown.length > 0 && !input.dryRun && !ui.tty) {
+    throw new BackeError('usage', m.identitiesMissing(unknown.join(', ')), {
+      hint: m.noConfigHint,
+    });
+  }
   if (needsSetup && !input.dryRun && ui.tty) {
     const report = (s: SetupStep) => ui.showSetup(s);
     ({ config: cfg, steps: setup } = await runSetup({
@@ -318,15 +352,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   ui.showPreview(preview);
   const shown: StartOutcome = setup === undefined ? { preview } : { preview, setup };
   if (input.dryRun) return { ...shown, ...ignoredBy(live, args) };
-  if (preview.obstacles > 0 && !input.yes) {
-    if (!ui.tty) {
-      throw new BackeError('usage', m.obstaclesNoTerminal(preview.obstacles), {
-        hint: m.obstaclesNoTerminalHint,
-      });
-    }
-    if (!(await ui.confirm(m.confirmObstacles(preview.obstacles)))) return shown;
-  }
-
+  // Hindernisse sind keine Fehler (`backstube.md §2.3.1`): Die Vorschau nennt sie, gefragt wird nicht.
   input.signal.throwIfAborted();
   const { placed, instance } = admit(paths.stateDb, target, args, now, input.lock);
   const outcome: StartOutcome = {

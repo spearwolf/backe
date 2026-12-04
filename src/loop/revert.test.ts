@@ -141,6 +141,11 @@ describe('requestRevert', () => {
     expect(issue.props?.['backstube.attempts']).toBe(0);
     const comments = await commentsOf(f);
     expect(comments).toContain(`Reverted on main as ${tip}`);
+    // Der Grund des Holds ist der Transition-Kommentar, wie ihn die Schnellansicht liest.
+    const hold = (await listIssueComments(await f.as('backstube'), f.id)).find(
+      (c) => c.to === 'on_hold',
+    );
+    expect(hold?.body).toContain(`Reverted on main as ${tip}`);
     expect((await f.git(f.clone, 'branch', '--list', `backstube/${f.id}`)) === '').toBe(true);
     expect(jobRow(f, (job as MergeJobRow).id)).toMatchObject({ status: 'merged', new_sha: tip });
 

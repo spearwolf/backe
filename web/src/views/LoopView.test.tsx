@@ -1,11 +1,11 @@
 import { setLocale } from '@backe/i18n/locale.ts';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HIGHLIGHT_MS } from '../app/backlog-list.ts';
 import { m as w } from '../components/write/write.messages.ts';
 import { formatTime } from '../lib/format.ts';
 import { call, entry, loopState, registerLoopViewHarness, view } from '../test/loop-view.tsx';
-import { testIssue, tid } from '../test/state.ts';
+import { testIssue, testPatch, tid } from '../test/state.ts';
 import { m } from './loop.messages.ts';
 
 registerLoopViewHarness();
@@ -240,7 +240,7 @@ test('a queue shows the running step, kind, base, waiting jobs and the last merg
     }),
   });
   const queues = region(m.queues);
-  expect(within(queues).getByText('4/6 verify')).toBeTruthy();
+  expect(within(queues).getByText('3/5 verify')).toBeTruthy();
   const text = queues.textContent ?? '';
   expect(text).toContain(m.base('0123456'));
   expect(text).toContain(m.verifyFor('1 min'));
@@ -252,24 +252,174 @@ test('a queue shows the running step, kind, base, waiting jobs and the last merg
   ]);
 });
 
-test('needs-you lists the reason with a link to the issue tab', () => {
+test('needs-you lists each decision to answer with its title and the issue waiting for it', () => {
   view({
+    issues: [
+      testIssue(7, { title: 'Bake', state: 'blocked', blocked_by: [tid(10), tid(11)] }),
+      testIssue(8, { title: 'Split me', state: 'blocked', blocked_by: [tid(12)] }),
+      testIssue(9, { title: 'Held back', state: 'on_hold' }),
+      testIssue(13, { title: 'Needs npm test' }),
+      testIssue(10, { title: 'Which flour?', props: { kind: 'decision' } }),
+      testIssue(11, { title: 'Rye or wheat?', props: { kind: 'decision' } }),
+      testIssue(12, { title: 'Split it?', props: { kind: 'decision' } }),
+    ],
     state: loopState({
       attention: [
-        { issue: tid(7), kind: 'escalated', reason: 'three rounds failed' },
-        { issue: tid(8), kind: 'merge_approval', reason: 'manual merge' },
+        { issue: tid(7), kind: 'decision', reason: 'Waiting for decision', decision: tid(10) },
+        { issue: tid(7), kind: 'decision', reason: 'Waiting for decision', decision: tid(11) },
+        { issue: tid(8), kind: 'decision', reason: 'Waiting for split', decision: tid(12) },
+        { issue: tid(9), kind: 'on_hold', reason: 'On hold' },
+        { issue: tid(13), kind: 'allowlist', reason: 'Rejected', commands: ['npm test'] },
       ],
     }),
   });
   const box = region(m.attention);
-  expect(within(box).getByText('three rounds failed')).toBeTruthy();
-  expect(within(box).getByText(m.attentionEscalated)).toBeTruthy();
-  expect(within(box).getByText(m.attentionMergeApproval)).toBeTruthy();
-  expect(
-    within(box)
-      .getByRole('link', { name: tid(7) })
-      .getAttribute('href'),
-  ).toBe(`/b/acme/issue/${tid(7)}`);
+  const rows = within(box).getAllByRole('listitem');
+  expect(rows).toHaveLength(5);
+  const [first, , split, held] = rows as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+  // Verlinkt ist die Entscheidung selbst; dahinter steht, wer darauf wartet.
+  expect(within(first).getAllByRole('link')[0]?.getAttribute('href')).toBe(
+    `/b/acme/issue/${tid(10)}`,
+  );
+  expect(within(first).getByText('Which flour?')).toBeTruthy();
+  expect(within(first).getByText(m.attentionDecision)).toBeTruthy();
+  expect(within(first).getByRole('link', { name: tid(7) })).toBeTruthy();
+  expect(within(split).getByText(m.attentionDecision)).toBeTruthy();
+  expect(within(split).getByText('Split it?')).toBeTruthy();
+  expect(within(held).getByRole('link', { name: tid(9) })).toBeTruthy();
+  expect(within(held).getByText('Held back')).toBeTruthy();
+  expect(within(held).getByText(m.attentionOnHold)).toBeTruthy();
+  const allow = rows[4] as HTMLElement;
+  expect(within(allow).getByText(m.attentionAllowlist)).toBeTruthy();
+  expect(within(allow).getByText(m.allowlistRejects('npm test'))).toBeTruthy();
+  // Der englische Datentext des Lesemodells erscheint nicht.
+  expect(box.textContent).not.toContain('Waiting for');
+});
+
+test('needs-you leaves out stalled phases, the Backstube restarts or escalates them itself', () => {
+  view({
+    issues: [testIssue(9, { title: 'Held back', state: 'on_hold' }), testIssue(14)],
+    state: loopState({
+      attention: [
+        { issue: tid(14), kind: 'stalled', reason: 'The phase stalled' },
+        { issue: tid(9), kind: 'on_hold', reason: 'On hold' },
+      ],
+    }),
+  });
+  const rows = within(region(m.attention)).getAllByRole('listitem');
+  expect(rows).toHaveLength(1);
+  expect(within(rows[0] as HTMLElement).getByText(m.attentionOnHold)).toBeTruthy();
+});
+
+test('with only a stalled phase nothing needs the human', () => {
+  view({
+    issues: [testIssue(14)],
+    state: loopState({ attention: [{ issue: tid(14), kind: 'stalled', reason: 'x' }] }),
+  });
+  expect(within(region(m.attention)).getByText(m.nothingNeeded)).toBeTruthy();
+});
+
+const triaged = (n: number, over: Partial<ReturnType<typeof testIssue>>) =>
+  testIssue(n, {
+    state: 'done',
+    created: '2026-11-27T10:00:00Z',
+    ...over,
+    props: { kind: 'question', 'backstube.asked_by': tid(7), ...over.props },
+  });
+
+test('decided by the triage shows the choice or »invalid«, for whom, and a veto that reopens', async () => {
+  const user = userEvent.setup();
+  view({
+    issues: [
+      testIssue(7, { title: 'Bake' }),
+      triaged(20, {
+        title: 'Rye or wheat?',
+        props: {
+          'backstube.route': 'answered',
+          'decision.chosen': 'rye',
+          'decision.options': [
+            { key: 'rye', title: 'Rye', consequence: 'Darker.' },
+            { key: 'wheat', title: 'Wheat', consequence: 'Lighter.' },
+          ],
+        },
+      }),
+      triaged(21, {
+        title: 'Out of scope?',
+        state: 'rejected',
+        created: '2026-11-26T10:00:00Z',
+        props: { 'backstube.route': 'invalid' },
+      }),
+      triaged(22, {
+        title: 'Vetoed',
+        props: { 'backstube.route': 'answered', 'backstube.vetoed': true },
+      }),
+    ],
+    state: loopState(),
+  });
+  const box = region(m.triageDecided);
+  const rows = within(box).getAllByRole('listitem');
+  expect(rows).toHaveLength(2);
+  const [first, second] = rows as [HTMLElement, HTMLElement];
+  expect(within(first).getByRole('link', { name: tid(20) })).toBeTruthy();
+  expect(within(first).getByText('Rye or wheat?')).toBeTruthy();
+  expect(within(first).getByText(m.triageChose('rye · Rye'))).toBeTruthy();
+  expect(within(first).getByText(m.attentionFor)).toBeTruthy();
+  expect(within(first).getByRole('link', { name: tid(7) })).toBeTruthy();
+  expect(within(second).getByText(m.triageInvalid)).toBeTruthy();
+  await user.click(within(first).getByRole('button', { name: m.vetoOf(tid(20)) }));
+  expect(call).toHaveBeenCalledExactlyOnceWith('issue_reopen', { id: tid(20) });
+  // Ein Klick auf die Frage öffnet die Schnellansicht.
+  await user.click(within(first).getByRole('link', { name: tid(20) }));
+  expect(within(screen.getByRole('dialog')).getByText('Rye or wheat?')).toBeTruthy();
+});
+
+test('a veto hands focus to the next veto, the last one to the empty notice', async () => {
+  const user = userEvent.setup();
+  const answered = (n: number, created: string) =>
+    triaged(n, { title: `Q${n}`, created, props: { 'backstube.route': 'answered' } });
+  // Wieder geöffnet steht die Frage nicht mehr unter »von der Triage entschieden«.
+  const reopened = (n: number) =>
+    testIssue(n, { state: 'backlog', props: { kind: 'question', 'backstube.asked_by': tid(7) } });
+  const { store } = view({
+    issues: [
+      testIssue(7),
+      answered(20, '2026-11-27T10:00:00Z'),
+      answered(21, '2026-11-26T10:00:00Z'),
+    ],
+    state: loopState(),
+  });
+  const box = region(m.triageDecided);
+
+  await user.click(within(box).getByRole('button', { name: m.vetoOf(tid(20)) }));
+  act(() => store.applyPatch(testPatch(2, { upsert: { issues: [reopened(20)] } })));
+  expect(document.activeElement).toBe(within(box).getByRole('button', { name: m.vetoOf(tid(21)) }));
+
+  await user.click(within(box).getByRole('button', { name: m.vetoOf(tid(21)) }));
+  act(() => store.applyPatch(testPatch(3, { upsert: { issues: [reopened(21)] } })));
+  expect(document.activeElement).toBe(within(box).getByText(m.nothingTriaged));
+});
+
+test('decided by the triage is finished work: no lilac of »working«, no amber of »your turn«', () => {
+  view({
+    issues: [triaged(20, { props: { 'backstube.route': 'answered' } })],
+    state: loopState(),
+  });
+  const row = within(region(m.triageDecided)).getByRole('listitem');
+  // Lila heißt »die Backstube arbeitet«, Bernstein »du bist dran« (ui.md §2.13).
+  expect(row.className).not.toMatch(/brand|attention/);
+  expect(row.className).toContain('border-l-muted-foreground');
+});
+
+test('decided by the triage has no veto without write access and says when it is empty', () => {
+  view({
+    canWrite: false,
+    issues: [triaged(20, { props: { 'backstube.route': 'answered' } })],
+    state: loopState(),
+  });
+  expect(within(region(m.triageDecided)).queryByRole('button')).toBeNull();
+  cleanup();
+  view({ state: loopState() });
+  expect(within(region(m.triageDecided)).getByText(m.nothingTriaged)).toBeTruthy();
 });
 
 const journal = () =>
@@ -437,6 +587,7 @@ test('the texts come in German', () => {
   expect(screen.getByRole('button', { name: 'Weiter' })).toBeTruthy();
   expect(screen.getByText('frei')).toBeTruthy();
   expect(screen.getByRole('region', { name: 'Braucht dich' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Von der Triage entschieden' })).toBeTruthy();
 });
 
 test('the texts come in English', () => {
@@ -446,4 +597,5 @@ test('the texts come in English', () => {
   expect(screen.getByText('last tick 12 s ago')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
   expect(screen.getByRole('region', { name: 'Needs you' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Decided by the triage' })).toBeTruthy();
 });

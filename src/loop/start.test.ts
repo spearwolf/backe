@@ -16,6 +16,7 @@ import { addRepo } from '../services/repos.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { readLoopConfig } from './config.ts';
+import { updateLoopConfig } from './config-write.ts';
 import { openStateDb } from './db/open.ts';
 import {
   insertMergeJob,
@@ -102,7 +103,6 @@ function fakeUi(over: Partial<StartUi> & { onTick?: (r: TickResult) => void } = 
     tty: true,
     verify: vi.fn(async () => []),
     harnessCommand: vi.fn(async () => ['fake']),
-    notifyCommand: vi.fn(async () => undefined),
     confirm: vi.fn(async () => true),
     showPreview(p) {
       ui.log.push('preview');
@@ -143,7 +143,6 @@ async function input(over: Partial<StartInput> = {}): Promise<StartInput> {
     ctx: owner,
     args: { ref: 'w47' },
     dryRun: false,
-    yes: false,
     ui: fakeUi(),
     signal: new AbortController().signal,
     ...over,
@@ -279,13 +278,44 @@ describe('startOrder: setup', () => {
     expect(outcome.setup).toBeUndefined();
   });
 
+  test('a known config with a role that has no identity here sets it up before the preview', async () => {
+    await updateLoopConfig(f.paths.config, [{ path: ['triage'], value: 'bs-judge' }]);
+    await issue();
+    runningInstance();
+    const ui = fakeUi();
+
+    await startOrder(await input({ ui }));
+
+    expect(ui.steps.map((s) => [s.step, s.status])).toContainEqual(['identities', 'done']);
+    expect(ui.log.indexOf('setup:identities')).toBeLessThan(ui.log.indexOf('preview'));
+    expect(ui.confirm).not.toHaveBeenCalled();
+  });
+
+  test('without a terminal a role without identity is usage with a hint on backe loop init; no order', async () => {
+    setLocale('en');
+    try {
+      await updateLoopConfig(f.paths.config, [{ path: ['triage'], value: 'bs-judge' }]);
+      await issue();
+      const ui = fakeUi({ tty: false });
+
+      const err = await catchErrAsync(async () => startOrder(await input({ ui })));
+
+      expect(err.code).toBe('usage');
+      expect(err.message).toContain('bs-judge');
+      expect(err.hint).toContain('backe loop init');
+      expect(orders()).toEqual([]);
+    } finally {
+      setLocale('de');
+    }
+  });
+
   test('without a terminal a repo the config does not know is left to the preview', async () => {
     await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
     await issue([TASK], ['webapp']);
     runningInstance();
     const ui = fakeUi({ tty: false });
 
-    const outcome = await startOrder(await input({ ui, yes: true }));
+    const outcome = await startOrder(await input({ ui }));
 
     expect(ui.steps).toEqual([]);
     expect(outcome.setup).toBeUndefined();
@@ -312,7 +342,7 @@ describe('startOrder: setup', () => {
       // Ohne Suchrecht im Elternverzeichnis scheitert schon `stat` auf den Pfad (`EACCES`).
       await chmod(locked, 0o000);
       try {
-        const outcome = await startOrder(await input({ ui: fakeUi({ tty: false }), yes: true }));
+        const outcome = await startOrder(await input({ ui: fakeUi({ tty: false }) }));
 
         expect(outcome.preview.items[0]?.obstacle).toEqual({
           code: 'repo_not_local',
@@ -341,7 +371,7 @@ describe('startOrder: setup', () => {
       const ui = fakeUi();
       await chmod(locked, 0o000);
       try {
-        const outcome = await startOrder(await input({ ui, yes: true }));
+        const outcome = await startOrder(await input({ ui }));
 
         expect(ui.steps.find((st) => st.step === 'repos')).toMatchObject({
           status: 'warn',
@@ -401,42 +431,17 @@ describe('startOrder: workflow and obstacles', () => {
     expect(orders()).toEqual([]);
   });
 
-  test('with obstacles and a declined question there is no order', async () => {
+  test('obstacles are shown, not asked: the order is placed, also without a terminal', async () => {
     await issue(['backstube.workflow=nope']);
-    const ui = fakeUi({ confirm: vi.fn(async () => false) });
+    runningInstance();
+    const ui = fakeUi({ tty: false });
 
     const outcome = await startOrder(await input({ ui }));
 
-    expect(ui.confirm).toHaveBeenCalledWith(
-      'Issues, die auf on_hold gingen: 1. Den Auftrag trotzdem annehmen?',
-    );
-    expect(outcome.preview.obstacles).toBe(1);
-    expect(outcome.order).toBeUndefined();
-    expect(orders()).toEqual([]);
-  });
-
-  test('with obstacles -y places the order without asking', async () => {
-    await issue(['backstube.workflow=nope']);
-    runningInstance();
-    const ui = fakeUi();
-
-    const outcome = await startOrder(await input({ ui, yes: true }));
-
     expect(ui.confirm).not.toHaveBeenCalled();
+    expect(outcome.preview.obstacles).toBe(1);
     expect(outcome).toMatchObject({ created: true, order: { kind: 'sprint', ref: 'w47' } });
     expect(orders()).toEqual([['sprint', 'w47', 'active']]);
-  });
-
-  test('with obstacles, without a terminal and without -y it is usage with a hint on -y', async () => {
-    await issue(['backstube.workflow=nope']);
-    const ui = fakeUi({ tty: false });
-
-    const err = await catchErrAsync(async () => startOrder(await input({ ui })));
-
-    expect(err.code).toBe('usage');
-    expect(err.hint).toContain('-y');
-    expect(ui.confirm).not.toHaveBeenCalled();
-    expect(orders()).toEqual([]);
   });
 
   test('a dry run without config and without a resolved user is usage', async () => {
@@ -465,6 +470,21 @@ describe('startOrder: workflow and obstacles', () => {
     ]);
     expect(existsSync(f.paths.config)).toBe(false);
     expect(orders()).toEqual([]);
+  });
+
+  test('a dry run without config knows the harness the setup would find on PATH', async () => {
+    await rm(f.paths.config);
+    await issue([TASK]);
+    const bin = join(f.b.homes.home, 'bin');
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, 'npx'), '#!/bin/sh\n');
+    await chmod(join(bin, 'npx'), 0o755);
+    const ctx = { ...owner, env: { ...owner.env, PATH: bin } };
+
+    const outcome = await startOrder(await input({ ctx, dryRun: true }));
+
+    expect(outcome.preview.items.map((i) => i.obstacle?.code)).not.toContain('unknown_harness');
+    expect(existsSync(f.paths.config)).toBe(false);
   });
 
   describe('proposal reference in the preview (backstube.md §2.5.7)', () => {
@@ -631,6 +651,21 @@ describe('startOrder: instance', () => {
     const second = await startOrder(await input());
     expect(second.created).toBe(false);
     expect(second.order?.id).toBe(first.order?.id);
+    expect(orders()).toEqual([['sprint', 'w47', 'active']]);
+  });
+
+  test('a second start with obstacles continues the live order without asking, also without a terminal', async () => {
+    await issue(['backstube.workflow=nope']);
+    runningInstance();
+    await startOrder(await input());
+    const ui = fakeUi({ confirm: vi.fn(async () => false) });
+
+    const again = await startOrder(await input({ ui }));
+    const headless = await startOrder(await input({ ui: fakeUi({ tty: false }) }));
+
+    expect(ui.confirm).not.toHaveBeenCalled();
+    expect(again.created).toBe(false);
+    expect(headless.created).toBe(false);
     expect(orders()).toEqual([['sprint', 'w47', 'active']]);
   });
 

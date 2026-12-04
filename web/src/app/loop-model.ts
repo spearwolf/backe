@@ -4,6 +4,7 @@
  * und Voraussetzungen kommen aus `dep-graph.ts`, damit Graph und Abschnitt Abhängigkeiten
  * (ui.md §2.9.5) dieselben Regeln teilen.
  */
+import { triagedQuestions } from '@backe/core/decision.ts';
 import type { Issue } from '@backe/core/schemas.ts';
 import { isSettled } from '@backe/core/state.ts';
 import { backstubeView, type PhaseStatus } from '@backe/loop/issue-view.ts';
@@ -13,9 +14,9 @@ import type { LoopJson } from '@backe/ui/api.ts';
 import { DEP_NODE_LIMIT, type DepEdge, dependentsOf, prerequisitesOf } from './dep-graph.ts';
 
 /** Schritte eines Merge-Jobs in Reihenfolge (backstube.md §2.6.3). */
-export const MERGE_STEPS = ['base', 'apply', 'gate', 'verify', 'publish', 'finish'] as const;
+export const MERGE_STEPS = ['base', 'apply', 'verify', 'publish', 'finish'] as const;
 
-/** `'4/6 verify'` für `verify`; `undefined` ohne Schritt oder für einen unbekannten. */
+/** `'3/5 verify'` für `verify`; `undefined` ohne Schritt oder für einen unbekannten. */
 export function mergeStepLabel(step: string | null): string | undefined {
   const i = (MERGE_STEPS as readonly string[]).indexOf(step ?? '');
   return i < 0 ? undefined : `${i + 1}/${MERGE_STEPS.length} ${MERGE_STEPS[i]}`;
@@ -23,9 +24,11 @@ export function mergeStepLabel(step: string | null): string | undefined {
 
 export type LoopMark =
   | {
-      kind: 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'blocked' | 'merge_approval';
+      kind: 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'blocked' | 'allowlist';
     }
-  | { kind: 'queued'; position: number; repo: string };
+  | { kind: 'queued'; position: number; repo: string }
+  /** Der laufende Job einer Merge-Queue; `step` wie `mergeStepLabel`, ohne bekannten Schritt keiner. */
+  | { kind: 'merging'; repo: string; step?: string };
 
 export type StepperPhase = {
   phase: string;
@@ -34,8 +37,33 @@ export type StepperPhase = {
   status?: PhaseStatus;
 };
 
+/**
+ * Was ein Knoten dem Menschen sagt (ui.md §2.18): `working` die Backstube arbeitet daran, `answer`
+ * eine offene Entscheidung an ihn, `decision` eine offene Entscheidung an jemand anderen oder
+ * niemanden (backstube.md §2.10.1), `needs_you` ein Issue, das er selbst anfassen muss (`on_hold`,
+ * Allowlist), `stalled` die Phase hängt und die Backstube startet sie neu oder eskaliert,
+ * `waiting` wartet auf seine Antwort auf die Entscheidungen in `waitsOn`, `triage` wartet auf die Triage, die die
+ * Fragen in `waitsOn` prüft, `failed` die Phase scheiterte, `settled` erledigt, sonst `idle`.
+ */
+export type LoopTone =
+  | 'working'
+  | 'answer'
+  | 'decision'
+  | 'needs_you'
+  | 'stalled'
+  | 'waiting'
+  | 'triage'
+  | 'failed'
+  | 'settled'
+  | 'idle';
+
 export type LoopNode = {
   id: string;
+  tone: LoopTone;
+  /** Bei `waiting` die offenen Entscheidungen, bei `triage` die offenen Fragen, auf die es wartet. */
+  waitsOn?: string[];
+  /** Bei `decision` ihr Assignee; ohne ist sie niemandem zugewiesen. */
+  assignee?: string;
   /** `undefined`: das Issue fehlt im Store (Knoten nur mit ID). */
   title?: string;
   /** Erledigte direkte Voraussetzung eines offenen Knotens. */
@@ -60,9 +88,11 @@ export type LoopScopeOpts = {
   order?: number;
   /** Nur Issues mit laufendem Run und ihre direkten Nachbarn. */
   activeOnly: boolean;
+  /** Eigenes Handle: »deine« Entscheidungen sind die ihm zugewiesenen; `null` ohne Handle. */
+  me: string | null;
 };
 
-const ATTENTION_MARKS = ['escalated', 'stalled', 'decision', 'merge_approval', 'on_hold'] as const;
+const ATTENTION_MARKS = ['escalated', 'stalled', 'decision', 'on_hold', 'allowlist'] as const;
 
 /** Ein Issue, das im Store fehlt, zählt als offen. */
 const isOpen = (s: BacklogSnapshot, id: string): boolean => {
@@ -89,7 +119,11 @@ function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): stri
   const ids = [...open, ...faded];
   if (!opts.activeOnly) return ids;
 
-  const active = new Set(loop.runs.filter((r) => r.status === 'running').map((r) => r.issue));
+  // Laufend ist eine Phase mit Session wie ein Merge-Job (backstube.md §2.6.3).
+  const active = new Set([
+    ...loop.runs.filter((r) => r.status === 'running').map((r) => r.issue),
+    ...loop.queues.flatMap((q) => (q.running === undefined ? [] : [q.running.issue])),
+  ]);
   const keep = new Set<string>();
   for (const id of ids) {
     if (!active.has(id)) continue;
@@ -99,21 +133,45 @@ function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): stri
   return ids.filter((id) => keep.has(id));
 }
 
-function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
+/** Die Triage-Identität: der Slot mit Rolle `triage`; ohne ihn ist die Triage aus (backstube.md §2.10.3). */
+export function triageHandle(loop: LoopJson): string | undefined {
+  return loop.slots.find((x) => x.role === 'triage')?.handle;
+}
+
+/** Offene Fragen an die Triage in `blocked_by` (backstube.md §2.10.3). */
+function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | undefined): string[] {
+  const handle = triageHandle(loop);
+  if (handle === undefined) return [];
+  return (issue?.blocked_by ?? []).filter((b) => {
+    const q = s.issues.get(b)?.data;
+    return q?.props?.kind === 'question' && q.assignee === handle && !isSettled(q.state);
+  });
+}
+
+/** Ein Knoten wie im Graphen, auch für die Schnellansicht (ui.md §2.18). */
+export function loopNode(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  id: string,
+  me: string | null,
+): LoopNode {
   const issue: Issue | undefined = s.issues.get(id)?.data;
   const view = issue === undefined ? undefined : backstubeView(issue);
   const node: LoopNode = {
     id,
+    tone: 'idle',
     faded: issue !== undefined && isSettled(issue.state),
     stepper: [],
     marks: [],
   };
   if (issue !== undefined) node.title = issue.title;
+  // Eine Entscheidung gehört dem Menschen und durchläuft keinen Workflow (backstube.md §2.10.1).
+  const decision = issue?.props?.kind === 'decision';
 
   // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
   const workflow = loop.issue_workflows[id] ?? view?.workflow;
   const phases = workflow === undefined ? undefined : loop.workflows[workflow];
-  if (view !== undefined && phases !== undefined) {
+  if (view !== undefined && phases !== undefined && !decision) {
     const current = view.phase === undefined ? -1 : phases.indexOf(view.phase);
     node.stepper = phases.map((phase, i): StepperPhase => {
       if (i < current) return { phase, state: 'done' };
@@ -127,9 +185,12 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   const slot = loop.slots.find((x) => x.issue === id);
   if (slot !== undefined) node.holder = { handle: slot.handle, role: slot.role };
 
-  const started = loop.runs
-    .filter((r) => r.issue === id && r.status === 'running')
-    .map((r) => r.started_at)
+  // Die Phase `merge` läuft ohne Session als Job ihrer Queue (backstube.md §2.6.3).
+  const merging = loop.queues.filter((q) => q.running?.issue === id);
+  const started = [
+    ...loop.runs.filter((r) => r.issue === id && r.status === 'running').map((r) => r.started_at),
+    ...merging.flatMap((q) => q.running?.started_at ?? []),
+  ]
     .sort()
     .at(-1);
   if (started !== undefined) node.phaseStartedAt = started;
@@ -143,10 +204,43 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
   const kinds = new Set(loop.attention.filter((a) => a.issue === id).map((a) => a.kind));
   for (const kind of ATTENTION_MARKS) if (kinds.has(kind)) node.marks.push({ kind });
   if (issue?.state === 'blocked') node.marks.push({ kind: 'blocked' });
+  for (const q of merging) {
+    const step = mergeStepLabel(q.running?.step ?? null);
+    node.marks.push(
+      step === undefined
+        ? { kind: 'merging', repo: q.repo }
+        : { kind: 'merging', repo: q.repo, step },
+    );
+  }
   for (const q of loop.queues) {
     const at = q.pending.findIndex((p) => p.issue === id);
     if (at >= 0) node.marks.push({ kind: 'queued', position: at + 1, repo: q.repo });
   }
+
+  const own = loop.attention.filter((a) => a.issue === id);
+  // Bernstein nur für Entscheidungen an dich (ui.md §2.9.6, backstube.md §2.10.1).
+  const yours = (d: string) => me !== null && s.issues.get(d)?.data.assignee === me;
+  const waitsOn = [
+    ...new Set(
+      own.flatMap((a) => (a.decision !== undefined && yours(a.decision) ? [a.decision] : [])),
+    ),
+  ];
+  const triage = triageQuestions(s, loop, issue);
+  if (node.faded) node.tone = 'settled';
+  else if (decision && yours(id)) node.tone = 'answer';
+  else if (decision) {
+    node.tone = 'decision';
+    if (issue?.assignee !== undefined) node.assignee = issue.assignee;
+  } else if (kinds.has('on_hold') || kinds.has('allowlist')) node.tone = 'needs_you';
+  else if (kinds.has('stalled')) node.tone = 'stalled';
+  else if (started !== undefined || merging.length > 0) node.tone = 'working';
+  else if (waitsOn.length > 0) {
+    node.tone = 'waiting';
+    node.waitsOn = waitsOn;
+  } else if (triage.length > 0) {
+    node.tone = 'triage';
+    node.waitsOn = triage;
+  } else if (view?.status === 'failed') node.tone = 'failed';
 
   const children = graphOf(s).children.get(id) ?? [];
   if (children.length > 0) {
@@ -162,7 +256,8 @@ function nodeOf(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
 function pick(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts) {
   const ids = scopeIds(s, loop, opts);
   const kept = ids.slice(0, DEP_NODE_LIMIT);
-  return { nodes: kept.map((id) => nodeOf(s, loop, id)), kept, more: ids.length - kept.length };
+  const nodes = kept.map((id) => loopNode(s, loop, id, opts.me));
+  return { nodes, kept, more: ids.length - kept.length };
 }
 
 export function loopGraph(
@@ -265,4 +360,13 @@ export function sortLoopRows(
         : String(va).localeCompare(String(vb));
     return sign * order || a.id.localeCompare(b.id);
   });
+}
+
+/**
+ * »Von der Triage entschieden« (ui.md §2.18): dieselbe Liste wie `triaged` im Lesemodell
+ * (`triagedQuestions`, backstube.md §2.14), aus dem Store, damit ein Veto sofort sichtbar wird.
+ */
+export function triageDecided(s: BacklogSnapshot, now: number): Issue[] {
+  const all = [...s.issues.values()].map((e) => e.data);
+  return triagedQuestions(all, now).flatMap((t) => s.issues.get(t.id)?.data ?? []);
 }

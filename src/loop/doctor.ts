@@ -1,7 +1,7 @@
 /**
  * `backe loop doctor` (backstube.md §2.13): prüft die Einrichtung aus `backstube.md §2.3.2`
- * jederzeit nach. `--fix` installiert fehlende oder veraltete Skills nach Bestätigung und legt fehlende
- * oder kaputte Merge-Worktrees neu an (wegwerfbar, `backstube.md §2.6.2`); dafür öffnet es eine
+ * jederzeit nach. `--fix` installiert fehlende Skills, ersetzt veraltete nach Bestätigung und legt
+ * fehlende oder kaputte Merge-Worktrees neu an (wegwerfbar, `backstube.md §2.6.2`); dafür öffnet es eine
  * vorhandene `state.db` schreibend und vergisst den `prepare`-Hash des Repos.
  */
 
@@ -280,8 +280,9 @@ async function checkSessionMeta(
 
 /**
  * `loop.skills.<harness>` je Harness (`backstube.md §2.14`): ob jeder Skill aus `LOOP_SKILLS` in
- * `skills_dir` byte-gleich mit der Paketfassung liegt. Mit `confirm` (`--fix`) fragt der Check je
- * Harness einmal und kopiert bei Ja die fehlenden und veralteten Skills; das Ergebnis ist dann `ok`.
+ * `skills_dir` byte-gleich mit der Paketfassung liegt. Mit `confirm` (`--fix`) kopiert der Check
+ * fehlende Skills ohne Frage; gibt es veraltete, fragt er je Harness einmal und kopiert bei Ja alle.
+ * Das Ergebnis ist dann `ok`.
  */
 async function checkSkills(
   homes: Homes,
@@ -508,7 +509,7 @@ async function checkMergePush(r: MergeRepo, remote: string): Promise<DoctorCheck
 
 /**
  * Merge-Checks eines Repos mit `verify` und bekanntem Ziel (`backstube.md §2.6`): Merge-Worktree,
- * bei einem Repo ohne passenden Remote der Ausgecheckt-Test des Ziels (§2.6.3, Schritt 5), bei einem
+ * bei einem Repo ohne passenden Remote der Ausgecheckt-Test des Ziels (§2.6.3, Schritt 4), bei einem
  * mit Remote die Push-Rechte.
  */
 async function checkMerge(
@@ -532,6 +533,21 @@ async function checkMerge(
       : check(id, 'fail', m.checkedOutFail(r.target, at), m.checkedOutHint(at, r.name)),
   );
   return out;
+}
+
+/**
+ * Erkennbar feste Ports in `verify` (`backstube.md §2.12`): eine Portnummer nach `--port`, `PORT=`
+ * oder einem lokalen Host. Was ein Skript des Repos intern bindet, sieht der Doctor nicht.
+ */
+const FIXED_PORT = /(?:--port[= ]|\bPORT=|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):)\d{2,5}\b/;
+
+function checkVerify(name: string, verify: string[]): DoctorCheck {
+  const id = `loop.repo.${name}.verify`;
+  if (verify.length === 0) return check(id, 'warn', m.verifyEmpty, m.verifyEmptyHint(name));
+  const fixed = verify.filter((cmd) => FIXED_PORT.test(cmd));
+  return fixed.length === 0
+    ? check(id, 'ok', m.verifyOk(verify.length))
+    : check(id, 'warn', m.verifyFixedPorts(fixed), m.verifyFixedPortsHint);
 }
 
 async function checkRepo(
@@ -564,11 +580,7 @@ async function checkRepo(
         : check(id('local_files'), 'warn', lost.join('; '), m.localFileHint(name)),
     );
   }
-  out.push(
-    repo.verify.length === 0
-      ? check(id('verify'), 'warn', m.verifyEmpty, m.verifyEmptyHint(name))
-      : check(id('verify'), 'ok', m.verifyOk(repo.verify.length)),
-  );
+  out.push(checkVerify(name, repo.verify));
   if (path !== undefined) {
     const lacking = await missingContext(cfg, path);
     out.push(

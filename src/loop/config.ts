@@ -44,6 +44,9 @@ export type PhaseDef = z.infer<typeof PhaseDefSchema>;
 export type ChoiceDef = z.infer<typeof ChoiceSchema>;
 export type WorkflowDef = z.infer<typeof WorkflowDefSchema>;
 
+/** Ereignisse, zu denen `notify.command` läuft (`backstube.md §2.3.4`). */
+export const NOTIFY_EVENTS = ['question', 'escalated', 'stalled', 'stuck', 'done'] as const;
+
 const HarnessSchema = z.strictObject({
   runtime: z.enum(['acp', 'remote-control']),
   command: z.array(z.string()).min(1),
@@ -107,7 +110,7 @@ export const LoopConfigSchema = z.strictObject({
   repos: z.record(z.string(), RepoSchema).default({}),
   slots: z.array(z.string()).min(1).default(['bs-w1', 'bs-w2']),
   reviewer: z.string().default('bs-review'),
-  triage: z.string().nullable().default(null),
+  triage: z.string().nullable().default('bs-triage'),
   triage_targets: z
     .strictObject({
       relief_min: z.number().default(0.3),
@@ -123,7 +126,7 @@ export const LoopConfigSchema = z.strictObject({
   notify: z
     .strictObject({
       command: z.array(z.string()).min(1),
-      events: z.array(z.string()).optional(),
+      events: z.array(z.enum(NOTIFY_EVENTS)).optional(),
     })
     .optional(),
   human: z.string().min(1),
@@ -132,9 +135,8 @@ export const LoopConfigSchema = z.strictObject({
       plan: z.boolean().default(false),
       split: z.boolean().default(true),
       sprint: z.boolean().default(false),
-      paths: z.array(z.string()).default([]),
     })
-    .default({ plan: false, split: true, sprint: false, paths: [] }),
+    .default({ plan: false, split: true, sprint: false }),
   worktrees: z.string().optional(),
   ports: z
     .strictObject({ base: positive.default(41000), span: positive.default(100) })
@@ -158,6 +160,11 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   }
   const result = LoopConfigSchema.safeParse(value);
   if (!result.success) throw schemaError(path, result.error);
+  // Das Ziel `sprint` (`backstube.md §2.6.1`) ist noch nicht gebaut; ohne Abweisung landete jedes
+  // Issue still im `default_ref` statt im Sprint-Branch.
+  if (result.data.target === 'sprint') {
+    throw new BackeError('validation', m.targetSprint(path), { hint: m.targetSprintHint });
+  }
   // `github-pr` ist Transportmittel für geschützte Branches (`backstube.md §2.6.5`) und noch nicht
   // gebaut; bis dahin weist das Laden es ab, statt still per `git` zu pushen.
   if (result.data.merge.via === 'github-pr') {
@@ -168,6 +175,12 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   // (`backstube.md §4.2`, »Strategie `rebase`«).
   if (result.data.merge.strategy === 'rebase') {
     throw new BackeError('validation', m.rebaseStrategy(path), { hint: m.rebaseStrategyHint });
+  }
+  // Im Modus `auto` stellt der Harness keine Permission-Anfrage, die Allowlist greift nicht; ohne
+  // die Sperrliste als Hook (`backstube.md §3.32`, noch nicht gebaut) liefe der Worker ungeschützt.
+  const auto = Object.entries(result.data.harnesses).find(([, h]) => h.mode === 'auto');
+  if (auto !== undefined) {
+    throw new BackeError('validation', m.autoMode(path, auto[0]), { hint: m.autoModeHint });
   }
   // Rückfrage-Sessions über Remote Control sind späterer Ausbau (`backstube.md §4.2`); bis dahin
   // gehen Rückfragen nur über das Backlog (`backstube.md §3.31`) und das Laden weist den Wert ab.

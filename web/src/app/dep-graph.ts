@@ -51,9 +51,12 @@ export function dependentsOf(s: BacklogSnapshot, id: string, parents: boolean): 
   return out;
 }
 
-/** Zeigt der Tab den Abschnitt: eine Kante in `depends_on`, `blocked_by` oder Gegenrichtung; `parent` zählt nicht. */
+/**
+ * Zeigt der Tab den Abschnitt: eine Kante in `depends_on`, `blocked_by` oder Gegenrichtung, ein
+ * vorhandener Parent oder Sub-Issues (ui.md §2.9.5).
+ */
 export function hasDependencies(s: BacklogSnapshot, id: string): boolean {
-  return prerequisitesOf(s, id, false).length > 0 || dependentsOf(s, id, false).length > 0;
+  return prerequisitesOf(s, id, true).length > 0 || dependentsOf(s, id, true).length > 0;
 }
 
 export type DepRole = 'center' | 'up' | 'down' | 'side';
@@ -116,6 +119,16 @@ export function depGraph(
     }
     upLayer = nextUp;
     downLayer = nextDown;
+  }
+
+  // Mit Parent-Kanten die Familie wie im Tab Loop (ui.md §2.9.5, §2.18): über den Parent die
+  // Geschwister, dazu die Voraussetzungen von Parent und Geschwistern, offene Entscheidungen in
+  // `blocked_by` eingeschlossen.
+  const parent = s.issues.get(id)?.data.parent;
+  if (parents && parent !== undefined && exists(parent)) {
+    const family = [parent, ...(graphOf(s).children.get(parent) ?? [])];
+    for (const x of family) add(x, 'side');
+    for (const x of family) for (const n of prerequisitesOf(s, x, false)) add(n.id, 'side');
   }
 
   // Aufklappen: `order` wächst während des Durchlaufs, Angehängtes klappt selbst mit auf.
