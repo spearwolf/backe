@@ -32,5 +32,6 @@ Sessions der Phasen und der Triage.
 ## Folgen
 
 Ein Refactoring im Service-Layer zieht die Backstube im selben Commit mit, beide testen in einer
-Suite. Wer `backe loop` nie aufruft, lädt dessen Code nie. Ein Messaging-Gateway bleibt als Ziel
+Suite. Nur `backe loop` und `backe ui` laden dessen Code, alle anderen Befehle nie. Ein
+Messaging-Gateway bleibt als Ziel
 des Kommandos für Meldungen möglich, nicht als Runtime.

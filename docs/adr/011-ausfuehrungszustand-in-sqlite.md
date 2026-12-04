@@ -17,8 +17,9 @@ zwischen zwei Ticks ins Backlog ein.
 Eine eingebettete Datenbank `state.db` je Host über `node:sqlite` trägt, was nur die Ausführung
 auf diesem Host betrifft: Runs mit ihren Sessions, Journal, Merge-Jobs, Fehler-Fingerprints,
 Aufträge. Alles, was ein Mensch
-sehen, ändern oder nachvollziehen soll, steht im Backlog, auch die Zähler, die Grenzen tragen
-(`round`, `attempts`). Bei jedem Tick gleicht die Backstube beide Ebenen ab (level-triggered);
+sehen, ändern oder nachvollziehen soll, steht im Backlog, auch `round` und `attempts` je Phase.
+Die Fehlerzähler einzelner Schritte (Vorbereitung, frischer Stand, Integration, Merge, Triage,
+Freigabe-Commit) liegen nur in der Datenbank. Bei jedem Tick gleicht die Backstube beide Ebenen ab (level-triggered);
 widersprechen sie sich, gewinnt das Backlog.
 
 ## Alternativen
@@ -32,6 +33,7 @@ widersprechen sie sich, gewinnt das Backlog.
 
 ## Folgen
 
-Keine neue Abhängigkeit und kein eigener Betrieb. Eine verlorene Datenbank kostet Geschichte, aber
-keine Grenze; die Backstube rekonstruiert sie aus Backlog und Runtime. Deterministisches Replay
+Keine neue Abhängigkeit und kein eigener Betrieb. Eine verlorene Datenbank kostet Geschichte und
+setzt die Fehlerzähler der Schritte zurück, `round` und `attempts` aber nicht; die Backstube
+rekonstruiert sie aus Backlog und Runtime. Deterministisches Replay
 einer Workflow-Historie gibt es nicht; der Abgleich je Tick ersetzt es und ist tabellengetrieben testbar.
