@@ -2,6 +2,7 @@ import type { Attachment } from '@backe/core/schemas.ts';
 import {
   type DragEvent,
   type ReactNode,
+  type Ref,
   useCallback,
   useEffect,
   useMemo,
@@ -22,6 +23,7 @@ import { DescriptionEditor } from '../components/issue/edit/DescriptionEditor.ts
 import { IssueActions } from '../components/issue/edit/IssueActions.tsx';
 import { TitleEditor } from '../components/issue/edit/TitleEditor.tsx';
 import { useAttachmentUpload, useUploader } from '../components/issue/edit/upload.ts';
+import { useFocusRescue } from '../components/issue/edit/use-focus-return.ts';
 import { IssueFields, IssueProps } from '../components/issue/IssueFields.tsx';
 import { IssueRelations } from '../components/issue/IssueRelations.tsx';
 import { CopyValue } from '../components/issue/parts.tsx';
@@ -57,9 +59,19 @@ type Props = { backlog: string; id: string; onClose: (id: string) => void };
 const hasFiles = (e: DragEvent): boolean => e.dataTransfer.types.includes('Files');
 
 /** Ein Teil des Tabs; ohne Inhalt fällt er samt Abstand weg. */
-function Part(props: { name: string; order: number; children: ReactNode }) {
+function Part(props: {
+  name: string;
+  order: number;
+  children: ReactNode;
+  ref?: Ref<HTMLDivElement>;
+}) {
   return (
-    <div data-part={props.name} style={{ order: props.order }} className="min-w-0 empty:hidden">
+    <div
+      ref={props.ref}
+      data-part={props.name}
+      style={{ order: props.order }}
+      className="min-w-0 empty:hidden"
+    >
       {props.children}
     </div>
   );
@@ -113,6 +125,11 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
   // Nach dem Löschen sind die Bedienelemente weg; stand der Fokus im Tab, geht er an »Tab schließen«.
   const tab = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  // Verschwindet eine beantwortete Entscheidung samt Fokus, geht er an die nächste offene, sonst
+  // an das erste Element mit `data-focus-return` im Tab, bei einem erledigten Issue »Wiedereröffnen«.
+  const rescue = useFocusRescue<HTMLDivElement>(
+    () => tab.current?.querySelector<HTMLElement>('[data-focus-return]:not([disabled])') ?? null,
+  );
   useEffect(() => {
     if (!deleted) return;
     const active = document.activeElement;
@@ -215,7 +232,7 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
                   />
                 )}
               </Part>
-              <Part name="decision" order={2}>
+              <Part name="decision" order={2} ref={rescue}>
                 {issue !== undefined && (
                   <>
                     <DecisionAnswer issue={issue} body={body} />

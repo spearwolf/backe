@@ -1,5 +1,5 @@
 import { setLocale } from '@backe/i18n/locale.ts';
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   call,
@@ -10,7 +10,7 @@ import {
   served,
   view,
 } from '../../../test/issue-view.tsx';
-import { testConfig, testIssue, tid } from '../../../test/state.ts';
+import { testConfig, testIssue, testPatch, tid } from '../../../test/state.ts';
 import { m } from '../../../views/issue.messages.ts';
 
 registerIssueViewHarness();
@@ -245,6 +245,37 @@ test('an issue waiting for open decisions shows their blocks with id and title a
       { op: 'issue.move', id: tid(2), from: 'todo', to: 'done' },
     ],
   });
+});
+
+test('after the choice the focus moves to reopen instead of falling out of the tab', async () => {
+  served.body = question;
+  const open = { state: 'backlog', assignee: 'spw', props: { kind: 'decision' } } as const;
+  const { store } = view([testIssue(1, open)]);
+  await flush();
+  await userEvent.click(screen.getByRole('button', { name: m.choose('1 · Roggen') }));
+  const answered = testIssue(1, {
+    state: 'done',
+    assignee: 'spw',
+    props: { kind: 'decision', 'decision.chosen': '1' },
+  });
+  act(() => store.applyPatch(testPatch(2, { upsert: { issues: [answered] } })));
+  await flush();
+
+  expect(screen.queryByRole('region', { name: m.answerTitle })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: m.reopen }));
+});
+
+test('another issue in the same tab starts its decision with an empty note', async () => {
+  served.body = question;
+  const open = { state: 'backlog', assignee: 'spw', props: { kind: 'decision' } } as const;
+  const { show } = view([testIssue(1, open), testIssue(2, open)]);
+  await flush();
+  await userEvent.type(within(block()).getByLabelText(m.answerNote), 'nur für das erste');
+
+  show(tid(2));
+  await flush();
+
+  expect((within(block()).getByLabelText(m.answerNote) as HTMLTextAreaElement).value).toBe('');
 });
 
 test('the block texts exist in English and German', () => {

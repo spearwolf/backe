@@ -5,7 +5,7 @@ import { HIGHLIGHT_MS } from '../app/backlog-list.ts';
 import { m as w } from '../components/write/write.messages.ts';
 import { formatTime } from '../lib/format.ts';
 import { call, entry, loopState, registerLoopViewHarness, view } from '../test/loop-view.tsx';
-import { testIssue, tid } from '../test/state.ts';
+import { testIssue, testPatch, tid } from '../test/state.ts';
 import { m } from './loop.messages.ts';
 
 registerLoopViewHarness();
@@ -348,6 +348,32 @@ test('decided by the triage shows the choice or »invalid«, for whom, and a vet
   // Ein Klick auf die Frage öffnet die Schnellansicht.
   await user.click(within(first).getByRole('link', { name: tid(20) }));
   expect(within(screen.getByRole('dialog')).getByText('Rye or wheat?')).toBeTruthy();
+});
+
+test('a veto hands focus to the next veto, the last one to the empty notice', async () => {
+  const user = userEvent.setup();
+  const answered = (n: number, created: string) =>
+    triaged(n, { title: `Q${n}`, created, props: { 'backstube.route': 'answered' } });
+  // Wieder geöffnet steht die Frage nicht mehr unter »von der Triage entschieden«.
+  const reopened = (n: number) =>
+    testIssue(n, { state: 'backlog', props: { kind: 'question', 'backstube.asked_by': tid(7) } });
+  const { store } = view({
+    issues: [
+      testIssue(7),
+      answered(20, '2026-11-27T10:00:00Z'),
+      answered(21, '2026-11-26T10:00:00Z'),
+    ],
+    state: loopState(),
+  });
+  const box = region(m.triageDecided);
+
+  await user.click(within(box).getByRole('button', { name: m.vetoOf(tid(20)) }));
+  act(() => store.applyPatch(testPatch(2, { upsert: { issues: [reopened(20)] } })));
+  expect(document.activeElement).toBe(within(box).getByRole('button', { name: m.vetoOf(tid(21)) }));
+
+  await user.click(within(box).getByRole('button', { name: m.vetoOf(tid(21)) }));
+  act(() => store.applyPatch(testPatch(3, { upsert: { issues: [reopened(21)] } })));
+  expect(document.activeElement).toBe(within(box).getByText(m.nothingTriaged));
 });
 
 test('decided by the triage has no veto without write access and says when it is empty', () => {

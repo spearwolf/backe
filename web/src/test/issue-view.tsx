@@ -84,16 +84,18 @@ export function view(
     refresh: async () => {},
   });
   current = writes;
-  render(
+  const tab = (id: string) => (
     <RouterContext.Provider value={router}>
       <StoreContext.Provider value={store}>
         <WriteContext.Provider value={{ backlog: 'acme', canWrite, me: 'spw', writes }}>
-          <IssueView backlog="acme" id={ID} onClose={() => {}} />
+          <IssueView backlog="acme" id={id} onClose={() => {}} />
         </WriteContext.Provider>
       </StoreContext.Provider>
-    </RouterContext.Provider>,
+    </RouterContext.Provider>
   );
-  return { store };
+  const { rerender } = render(tab(ID));
+  // Wie `App`: Ein anderes Issue rendert denselben Tab mit neuer `id`, ohne ihn neu aufzubauen.
+  return { store, show: (id: string) => rerender(tab(id)) };
 }
 
 export const flush = () => act(async () => {});

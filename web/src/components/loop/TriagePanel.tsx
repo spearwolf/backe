@@ -7,6 +7,7 @@ import { useSignal } from '../../data/use-signal.ts';
 import { useWrites } from '../../data/write-context.tsx';
 import { m } from '../../views/loop.messages.ts';
 import { optionLabel } from '../issue/edit/DecisionAnswer.tsx';
+import { useFocusRescue } from '../issue/edit/use-focus-return.ts';
 import { Button } from '../ui/button.tsx';
 import { ActionError } from '../write/ActionError.tsx';
 import { useAction } from '../write/use-action.ts';
@@ -25,7 +26,8 @@ function verdict(q: IssueJson): string | undefined {
 /**
  * »Von der Triage entschieden« (ui.md §2.18): die Fragen, die die Triage zuletzt selbst erledigt
  * hat, mit Veto. Das Veto öffnet die Frage wieder; buchen tut es die Backstube im nächsten Tick
- * (backstube.md §2.10.3).
+ * (backstube.md §2.10.3). Verschwindet die Zeile samt Fokus, geht er ans nächste Veto, nach dem
+ * letzten an den Hinweis, dass die Liste leer ist.
  */
 export function TriagePanel({ backlog, now }: { backlog: string; now: number }) {
   const snapshot = useSignal(useStore().toSnapshot);
@@ -33,13 +35,16 @@ export function TriagePanel({ backlog, now }: { backlog: string; now: number }) 
     () => (snapshot === undefined ? [] : triageDecided(snapshot, now)),
     [snapshot, now],
   );
+  const rescue = useFocusRescue<HTMLElement>();
   return (
-    <section aria-labelledby="loop-triage" className="rounded-md border">
+    <section ref={rescue} aria-labelledby="loop-triage" className="rounded-md border">
       <h2 id="loop-triage" className="border-b px-2 py-1.5 text-sm font-semibold">
         {m.triageDecided}
       </h2>
       {rows.length === 0 ? (
-        <p className="px-2 py-1.5 text-sm text-muted-foreground">{m.nothingTriaged}</p>
+        <p tabIndex={-1} data-focus-return className="px-2 py-1.5 text-sm text-muted-foreground">
+          {m.nothingTriaged}
+        </p>
       ) : (
         <ul>
           {rows.map((q) => (
@@ -68,6 +73,7 @@ function Row({ backlog, question: q }: { backlog: string; question: IssueJson })
             variant="outline"
             className="ml-auto"
             aria-label={m.vetoOf(q.id)}
+            data-focus-return
             disabled={busy}
             onClick={() => void run(() => writes.run('issue_reopen', { id: q.id }))}
           >

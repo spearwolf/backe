@@ -22,7 +22,8 @@ import { useFocusRescue, useFocusReturn } from './use-focus-return.ts';
  * Entscheidung wird beantwortet, nicht übernommen (backe.md §2.25, ui.md §2.9.6).
  */
 function claimable(issue: IssueJson, me: string | null): boolean {
-  if (issue.props?.kind === 'decision') return false;
+  // Entscheidungen beantwortet der Mensch im Block, Fragen gehören der Triage oder ihm.
+  if (issue.props?.kind === 'decision' || issue.props?.kind === 'question') return false;
   if (issue.state === 'backlog' || issue.state === 'todo') return true;
   return issue.state === 'in_progress' && issue.assignee !== me;
 }
@@ -94,6 +95,7 @@ export function IssueActions({ issue }: { issue: IssueJson }) {
               type="button"
               size="sm"
               variant="outline"
+              data-focus-return
               onClick={() => setReopening(true)}
             >
               {m.reopen}
