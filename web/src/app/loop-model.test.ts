@@ -280,13 +280,17 @@ test('an issue waiting on open questions to the triage says »triage reviewing«
     testIssue(5, { state: 'blocked', blocked_by: [T(6)] }),
     question(6, { assignee: 'bs-judge' }),
   );
-  // Ohne Triage-Slot gilt der Default `bs-triage` (backstube.md §2.10.3).
-  const plainLoop = loop({ scope: [T(1), T(5)] });
-  const first = loopNode(s, plainLoop, T(1));
+  // Der Slot mit Rolle `triage` nennt die Identität (backstube.md §2.10.3).
+  const triageLoop = loop({
+    scope: [T(1), T(5)],
+    slots: [{ handle: 'bs-triage', role: 'triage' }],
+  });
+  const first = loopNode(s, triageLoop, T(1));
   expect(first.tone).toBe('triage');
   expect(first.waitsOn).toEqual([T(2)]);
-  expect(loopNode(s, plainLoop, T(5)).tone).toBe('idle');
-  // Der Slot mit Rolle `triage` nennt die Identität.
+  expect(loopNode(s, triageLoop, T(5)).tone).toBe('idle');
+  // Ohne Triage-Slot (`triage: null`) prüft keine Triage, auch nicht unter dem Default-Namen.
+  expect(loopNode(s, loop({ scope: [T(1), T(5)] }), T(1)).tone).toBe('idle');
   const judged = loop({ scope: [T(1), T(5)], slots: [{ handle: 'bs-judge', role: 'triage' }] });
   expect(loopNode(s, judged, T(5)).tone).toBe('triage');
   expect(loopNode(s, judged, T(5)).waitsOn).toEqual([T(6)]);

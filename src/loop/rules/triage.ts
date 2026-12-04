@@ -133,6 +133,44 @@ export const triageRuns: Rule = (s, p) => {
   return out;
 };
 
+/** Eine offene Frage eines Workers, über die noch niemand entschieden hat. */
+export function isWorkerQuestion(q: Issue): boolean {
+  const props = q.props ?? {};
+  return (
+    props.kind === 'question' &&
+    askedBy(q) !== undefined &&
+    props['backstube.route'] === undefined &&
+    !isSettled(q.state)
+  );
+}
+
+/**
+ * Regel 2.13 für Fragen, die keine Triage nimmt: Ist das Arbeits-Issue einer offenen Frage eines
+ * Workers erledigt, geht sie auf `cancelled`; steht sie sonst nicht offen an der Triage (Triage
+ * aus, eine andere Identität, von Hand übernommen), geht sie unverändert an den Menschen. Fragen
+ * eines laufenden Triage-Runs warten auf dessen Ende.
+ */
+export const orphanQuestions: Rule = (s, p) => {
+  const busy = new Set<string>();
+  for (const r of s.runs) {
+    if (r.status !== 'running' || !isTriageRun(r, p.cfg)) continue;
+    const first = s.issues.get(r.issue_id);
+    busy.add((first === undefined ? undefined : askedBy(first)) ?? r.issue_id);
+  }
+  const out: Action[] = [];
+  for (const [id, q] of s.issues) {
+    const by = askedBy(q);
+    if (by === undefined || p.touched.has(id) || busy.has(by) || !isWorkerQuestion(q)) continue;
+    const work = s.issues.get(by);
+    if (work !== undefined && isSettled(work.state)) {
+      out.push({ rule: '2.13', kind: 'orphan_question', issue: id, to: 'cancelled' });
+    } else if (!openAtTriage(q, p.cfg)) {
+      out.push({ rule: '2.13', kind: 'orphan_question', issue: id, to: 'human' });
+    }
+  }
+  return out;
+};
+
 /** Vom Menschen wieder geöffnet, nachdem die Triage sie mit `answered` oder `invalid` erledigt hat. */
 export function isReopened(q: Issue): boolean {
   const route = q.props?.['backstube.route'];

@@ -7,7 +7,12 @@ import { editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issu
 import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action } from './actions.ts';
-import { triageFallbackComment, vetoFollowUpText } from './backlog-texts.ts';
+import {
+  questionMootText,
+  triageFallbackComment,
+  triageGoneComment,
+  vetoFollowUpText,
+} from './backlog-texts.ts';
 import { insertRun, kvGet, kvSet, listRuns } from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
@@ -242,6 +247,45 @@ describe('escalate_triage', () => {
     expect(comments.map((c) => c.body.trim())).toEqual([triageFallbackComment(2)]);
     expect(await seen(q2)).toMatchObject({ assignee: 'bs-triage', props: { kind: 'question' } });
     expect(kvGet(f.db, `triage_attempts:${q1}`)).toBeUndefined();
+  });
+});
+
+describe('orphan_question', () => {
+  test('a question no triage takes goes to the human unchanged with the reason', async () => {
+    const [, q1] = await bundle();
+    const a: Action = { rule: '2.13', kind: 'orphan_question', issue: q1, to: 'human' };
+
+    expect(await executeAction(a, deps({ cfg: { ...f.cfg, triage: null } }))).toBe(true);
+
+    expect(await seen(q1)).toMatchObject({
+      assignee: f.cfg.human,
+      props: { kind: 'decision', 'backstube.route': 'escalated' },
+    });
+    const comments = await listIssueComments(await f.as('backstube'), q1);
+    expect(comments.map((c) => c.body.trim())).toEqual([triageGoneComment('bs-triage')]);
+  });
+
+  test('a question whose asker is settled is cancelled with the reason', async () => {
+    const [asker, q1] = await bundle('done');
+
+    await executeAction(
+      { rule: '2.13', kind: 'orphan_question', issue: q1, to: 'cancelled' },
+      deps(),
+    );
+
+    expect((await seen(q1)).state).toBe('cancelled');
+    const comments = await listIssueComments(await f.as('backstube'), q1);
+    expect(comments.at(-1)).toMatchObject({ to: 'cancelled' });
+    expect(comments.at(-1)?.body.trim()).toBe(questionMootText(asker));
+  });
+
+  test('a question the triage takes again writes nothing', async () => {
+    const [, q1] = await bundle();
+
+    await executeAction({ rule: '2.13', kind: 'orphan_question', issue: q1, to: 'human' }, deps());
+
+    expect(journal().at(-1)).toMatchObject({ action: 'orphan_question', status: 'skipped' });
+    expect(await seen(q1)).toMatchObject({ assignee: 'bs-triage', props: { kind: 'question' } });
   });
 });
 

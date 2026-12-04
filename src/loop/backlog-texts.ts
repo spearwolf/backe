@@ -559,6 +559,20 @@ export function triageFallbackComment(attempts: number): string {
 }
 
 /**
+ * Kommentar, mit dem eine Frage an den Menschen geht, die keine Triage nimmt: die Triage ist aus,
+ * hat eine andere Identität, oder jemand hat die Frage übernommen (`backstube.md §2.10.3`).
+ */
+export function triageGoneComment(assignee: string | undefined): string {
+  const at = assignee === undefined ? 'without an assignee' : `at ${assignee}`;
+  return `No triage takes this question ${at} (the triage is off or has another identity), so it goes to the human unchanged. Answer it as a decision.`;
+}
+
+/** Begründung, mit der eine Frage auf `cancelled` geht, weil ihr Arbeits-Issue erledigt ist. */
+export function questionMootText(issue: string): string {
+  return `${issue} is settled, so this question no longer blocks anything.`;
+}
+
+/**
  * Absatz im Body einer Entscheidung nach einem Veto, deren Arbeits-Issue schon erledigt ist
  * (`backstube.md §2.10.3`, »Nacharbeit nach Veto«).
  */

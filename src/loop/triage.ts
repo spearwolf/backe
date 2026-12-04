@@ -13,7 +13,12 @@ import type { Operation } from '../ops/operation.ts';
 import { bodyEdit } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { Action } from './actions.ts';
-import { triageFallbackComment, vetoFollowUpText } from './backlog-texts.ts';
+import {
+  questionMootText,
+  triageFallbackComment,
+  triageGoneComment,
+  vetoFollowUpText,
+} from './backlog-texts.ts';
 import { editProps, type Props, writeBackstube } from './backlog-writes.ts';
 import { insertRun, kvDelete, kvGet, kvSet, listRuns, updateRun } from './db/tables.ts';
 import { m } from './execute.messages.ts';
@@ -26,6 +31,7 @@ import {
   askedBy,
   isOpenVeto,
   isReopened,
+  isWorkerQuestion,
   mustWaitOn,
   openAtTriage,
   TRIAGE_PHASE,
@@ -172,6 +178,44 @@ export async function escalateTriage(
   });
   setTriageAttempts(deps.db, a.issue, 0);
   return { escalated };
+}
+
+/**
+ * Regel 2.13 für eine Frage, die keine Triage nimmt (`orphanQuestions`): erledigtes Arbeits-Issue →
+ * `cancelled` mit Begründung; sonst unverändert an den Menschen, mit dem Grund als Kommentar. Nimmt
+ * die Triage die Frage inzwischen doch, schreibt sie nichts.
+ */
+export async function orphanQuestion(
+  a: Extract<Action, { kind: 'orphan_question' }>,
+  deps: EngineDeps,
+): Promise<undefined | Skipped> {
+  let wrote = false;
+  await writeBackstube(deps, (s) => {
+    const q = s.issues.get(a.issue)?.data;
+    if (q === undefined || !isWorkerQuestion(q)) return [];
+    const by = askedBy(q) as string;
+    const work = s.issues.get(by)?.data;
+    if (a.to === 'cancelled') {
+      if (work === undefined || !isSettled(work.state)) return [];
+      wrote = true;
+      return [
+        {
+          op: 'issue.move',
+          id: a.issue,
+          from: q.state,
+          to: 'cancelled',
+          reason: questionMootText(by),
+        },
+      ];
+    }
+    if (openAtTriage(q, deps.cfg)) return [];
+    wrote = true;
+    return [
+      ...toHuman(q, deps.cfg.human),
+      { op: 'comment.add', id: a.issue, body: triageGoneComment(q.assignee ?? undefined) },
+    ];
+  });
+  return wrote ? undefined : new Skipped('not_orphaned');
 }
 
 /**

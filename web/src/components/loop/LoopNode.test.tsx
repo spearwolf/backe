@@ -113,7 +113,8 @@ test('a node waiting on the triage says so in lilac, with the questions', async 
   const issues = scopeIssues();
   issues[1] = testIssue(2, { title: 'Rye?', assignee: 'bs-triage', props: { kind: 'question' } });
   issues[2] = testIssue(3, { title: 'Bake the bread', state: 'blocked', blocked_by: [T2] });
-  view({ issues, state: scopeState() });
+  const slots = [...scopeState().slots, { handle: 'bs-triage', role: 'triage' as const }];
+  view({ issues, state: scopeState({ slots }) });
   await settle();
   expect(node(T3).getAttribute('data-tone')).toBe('triage');
   const label = node(T3).querySelector('[data-tone-label]');

@@ -316,3 +316,60 @@ describe('2.10 veto', () => {
     expect(triageActions(plan(snapshot({ issues: [escalated] })))).toEqual([]);
   });
 });
+
+describe('2.13 questions no triage takes', () => {
+  const kinds = (actions: Action[]) =>
+    actions.filter((a) => a.kind === 'orphan_question' || a.kind === 'start_triage');
+
+  test('without a triage an open question goes to the human', () => {
+    const s = snapshot({ issues: [asking(W, [Q1]), question(Q1, W, 1)] });
+    expect(kinds(plan(s, planConfig({ triage: null })))).toEqual([
+      { rule: '2.13', kind: 'orphan_question', issue: Q1, to: 'human' },
+    ]);
+  });
+
+  test('a question at another identity than the triage goes to the human', () => {
+    const s = snapshot({ issues: [asking(W, [Q1]), question(Q1, W, 1)] });
+    expect(kinds(plan(s, planConfig({ triage: 'bs-judge' })))).toEqual([
+      { rule: '2.13', kind: 'orphan_question', issue: Q1, to: 'human' },
+    ]);
+  });
+
+  test('a question whose asker is settled is cancelled and starts no triage', () => {
+    const s = snapshot({
+      issues: [held(W, { phase: 'build' }, { state: 'done' }), question(Q1, W, 1)],
+    });
+    expect(kinds(plan(s))).toEqual([
+      { rule: '2.13', kind: 'orphan_question', issue: Q1, to: 'cancelled' },
+    ]);
+  });
+
+  test('a question of a running triage run waits for the run, even if its asker is settled', () => {
+    const s = snapshot({
+      issues: [held(W, { phase: 'build' }, { state: 'cancelled' }), question(Q1, W, 1)],
+      runs: [triageRun(Q1, { status: 'running', heartbeat_at: RECENT })],
+    });
+    expect(plan(s).filter((a) => a.kind === 'orphan_question')).toEqual([]);
+  });
+
+  test('decided, escalated or foreign questions are left alone', () => {
+    const s = snapshot({
+      issues: [
+        asking(W, [Q1, Q2]),
+        question(Q1, W, 1, {
+          props: { kind: 'question', 'backstube.asked_by': W, 'backstube.route': 'answered' },
+          state: 'done',
+        }),
+        question(Q2, W, 2, {
+          assignee: 'spw',
+          props: { kind: 'decision', 'backstube.asked_by': W, 'backstube.route': 'escalated' },
+        }),
+        // Ohne `backstube.asked_by` ist es keine Frage eines Workers.
+        issue(Q3, { assignee: 'spw', props: { kind: 'question' } }),
+      ],
+    });
+    expect(
+      plan(s, planConfig({ triage: null })).filter((a) => a.kind === 'orphan_question'),
+    ).toEqual([]);
+  });
+});

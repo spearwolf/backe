@@ -109,7 +109,13 @@ import {
   STUCK_SEEN_PREFIX,
 } from './snapshot.ts';
 import { awaitPartsOps, hasManifest, inDocsLoop, isPaused, runSplit, SPLIT_FILE } from './split.ts';
-import { bookVeto, escalateTriage, setTriageAttempts, startTriage } from './triage.ts';
+import {
+  bookVeto,
+  escalateTriage,
+  orphanQuestion,
+  setTriageAttempts,
+  startTriage,
+} from './triage.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
   backstubeView,
@@ -313,6 +319,8 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return undefined;
     case 'veto':
       return bookVeto(a, deps);
+    case 'orphan_question':
+      return orphanQuestion(a, deps);
     default: {
       const unreachable: never = a;
       return unreachable;

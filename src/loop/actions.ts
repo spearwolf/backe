@@ -205,6 +205,11 @@ export type Action = { rule: RuleId; expect?: Expect } & (
    * den Menschen (`kind: decision`, Assignee `human`, `backstube.route: escalated`, Kommentar).
    */
   | { kind: 'escalate_triage'; issue: string; questions: string[]; attempts: number }
+  /**
+   * Regel 2.13: Eine offene Frage eines Workers, die keine Triage nimmt: Ihr Arbeits-Issue ist
+   * erledigt (`cancelled`), oder sie steht bei einer Identität, die nicht die Triage ist (`human`).
+   */
+  | { kind: 'orphan_question'; issue: string; to: 'human' | 'cancelled' }
   /** Regel 2.13: Die Frage steht nicht mehr offen an der Triage; `triage_attempts:<issue>` fällt weg. */
   | { kind: 'forget_triage'; issue: string }
   /** Regel 2.10: Der Mensch hat eine Antwort der Triage wieder geöffnet (`backstube.md §2.10.3`). */

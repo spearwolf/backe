@@ -110,6 +110,8 @@ function actionRow(a: Action): ActionRow {
       };
     case 'forget_triage':
       return { ...base, issue: a.issue, detail: '' };
+    case 'orphan_question':
+      return { ...base, issue: a.issue, detail: `to ${a.to}` };
     case 'veto':
       return {
         ...base,

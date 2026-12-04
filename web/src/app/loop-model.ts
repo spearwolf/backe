@@ -119,14 +119,15 @@ function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): stri
   return ids.filter((id) => keep.has(id));
 }
 
-/** Die Triage-Identität: der Slot mit Rolle `triage`, sonst der Default (backstube.md §2.10.3). */
-export function triageHandle(loop: LoopJson): string {
-  return loop.slots.find((x) => x.role === 'triage')?.handle ?? 'bs-triage';
+/** Die Triage-Identität: der Slot mit Rolle `triage`; ohne ihn ist die Triage aus (backstube.md §2.10.3). */
+export function triageHandle(loop: LoopJson): string | undefined {
+  return loop.slots.find((x) => x.role === 'triage')?.handle;
 }
 
 /** Offene Fragen an die Triage in `blocked_by` (backstube.md §2.10.3). */
 function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | undefined): string[] {
   const handle = triageHandle(loop);
+  if (handle === undefined) return [];
   return (issue?.blocked_by ?? []).filter((b) => {
     const q = s.issues.get(b)?.data;
     return q?.props?.kind === 'question' && q.assignee === handle && !isSettled(q.state);
