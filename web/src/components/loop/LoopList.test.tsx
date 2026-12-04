@@ -74,7 +74,7 @@ test('a column header sorts the list, a second click reverses it', async () => {
   expect(header(m.colTitle).getAttribute('aria-sort')).toBe('none');
 });
 
-test('a click on a row filters the journal and opens the details', async () => {
+test('a click on a row filters the journal and opens the quick view', async () => {
   const user = userEvent.setup();
   await showList({ journal: [entry(1, { issue: T1 }), entry(2, { issue: T3 })] });
   await user.click(
@@ -82,13 +82,18 @@ test('a click on a row filters the journal and opens the details', async () => {
       name: T3,
     }),
   );
-  const journal = screen.getByRole('region', { name: m.journal });
-  expect((within(journal).getByRole('combobox') as HTMLSelectElement).value).toBe(T3);
-  expect(screen.getByRole('region', { name: m.detailsOf(T3) })).toBeTruthy();
+  expect(within(screen.getByRole('dialog')).getByText('Bake the bread')).toBeTruthy();
+  // Der offene Dialog verbirgt den Rest vor Hilfsmitteln.
+  const journal = screen.getByRole('region', { name: m.journal, hidden: true });
+  expect((within(journal).getByRole('combobox', { hidden: true }) as HTMLSelectElement).value).toBe(
+    T3,
+  );
   const row = (id: string) => document.querySelector(`[data-loop-row="${id}"]`) as HTMLElement;
   expect(row(T3).getAttribute('aria-current')).toBe('true');
   expect(row(T1).getAttribute('aria-current')).toBeNull();
-  expect(screen.getByRole('button', { name: T3 }).hasAttribute('aria-pressed')).toBe(false);
+  expect(screen.getByRole('button', { name: T3, hidden: true }).hasAttribute('aria-pressed')).toBe(
+    false,
+  );
   // Die Auswahl zeigt sich nicht nur in Farbe, und nicht wie eine frisch geänderte Zeile.
   expect(row(T3).querySelector('[data-selected-mark]')).toBeTruthy();
   expect(row(T1).querySelector('[data-selected-mark]')).toBeNull();

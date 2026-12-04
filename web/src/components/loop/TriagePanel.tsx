@@ -1,0 +1,90 @@
+import { decisionView } from '@backe/core/decision.ts';
+import type { IssueJson } from '@backe/ui/api.ts';
+import { useMemo } from 'react';
+import { triageDecided } from '../../app/loop-model.ts';
+import { useStore } from '../../data/store-context.tsx';
+import { useSignal } from '../../data/use-signal.ts';
+import { useWrites } from '../../data/write-context.tsx';
+import { m } from '../../views/loop.messages.ts';
+import { optionLabel } from '../issue/edit/DecisionAnswer.tsx';
+import { Button } from '../ui/button.tsx';
+import { ActionError } from '../write/ActionError.tsx';
+import { useAction } from '../write/use-action.ts';
+import { IssueLink } from './IssueLink.tsx';
+
+/** Was die Triage gewählt hat: die Option mit Titel, bei `invalid` »ungültig«. */
+function verdict(q: IssueJson): string | undefined {
+  const props = q.props ?? {};
+  if (props['backstube.route'] === 'invalid') return m.triageInvalid;
+  const chosen = props['decision.chosen'];
+  if (typeof chosen !== 'string') return undefined;
+  const option = decisionView(props, '').options.find((o) => o.key === chosen);
+  return m.triageChose(option === undefined ? chosen : optionLabel(option));
+}
+
+/**
+ * »Von der Triage entschieden« (ui.md §2.18): die Fragen, die die Triage zuletzt selbst erledigt
+ * hat, mit Veto. Das Veto öffnet die Frage wieder; buchen tut es die Backstube im nächsten Tick
+ * (backstube.md §2.10.3).
+ */
+export function TriagePanel({ backlog, now }: { backlog: string; now: number }) {
+  const snapshot = useSignal(useStore().toSnapshot);
+  const rows = useMemo(
+    () => (snapshot === undefined ? [] : triageDecided(snapshot, now)),
+    [snapshot, now],
+  );
+  return (
+    <section aria-labelledby="loop-triage" className="rounded-md border">
+      <h2 id="loop-triage" className="border-b px-2 py-1.5 text-sm font-semibold">
+        {m.triageDecided}
+      </h2>
+      {rows.length === 0 ? (
+        <p className="px-2 py-1.5 text-sm text-muted-foreground">{m.nothingTriaged}</p>
+      ) : (
+        <ul>
+          {rows.map((q) => (
+            <Row key={q.id} backlog={backlog} question={q} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Row({ backlog, question: q }: { backlog: string; question: IssueJson }) {
+  const { canWrite, writes } = useWrites();
+  const { busy, error, run } = useAction();
+  const asker = q.props?.['backstube.asked_by'];
+  const said = verdict(q);
+  return (
+    <li className="border-b border-l-4 border-l-brand px-2 py-1.5 text-sm">
+      <div className="flex flex-wrap items-center gap-x-2">
+        <IssueLink backlog={backlog} id={q.id} />
+        {said !== undefined && <span className="font-medium">{said}</span>}
+        {canWrite && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="ml-auto"
+            aria-label={m.vetoOf(q.id)}
+            disabled={busy}
+            onClick={() => void run(() => writes.run('issue_reopen', { id: q.id }))}
+          >
+            {m.veto}
+          </Button>
+        )}
+      </div>
+      <span className="block min-w-0 truncate" title={q.title}>
+        {q.title}
+      </span>
+      {typeof asker === 'string' && (
+        <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          <span>{m.attentionFor}</span>
+          <IssueLink backlog={backlog} id={asker} />
+        </p>
+      )}
+      <ActionError error={error} />
+    </li>
+  );
+}

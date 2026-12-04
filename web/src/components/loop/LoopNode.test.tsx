@@ -109,6 +109,19 @@ test('a node names its tone in icon and text and carries it for the colour', asy
   for (const id of [T1, T2, T3]) expect(tone(id)?.querySelector('svg')).toBeTruthy();
 });
 
+test('a node waiting on the triage says so in lilac, with the questions', async () => {
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { title: 'Rye?', assignee: 'bs-triage', props: { kind: 'question' } });
+  issues[2] = testIssue(3, { title: 'Bake the bread', state: 'blocked', blocked_by: [T2] });
+  view({ issues, state: scopeState() });
+  await settle();
+  expect(node(T3).getAttribute('data-tone')).toBe('triage');
+  const label = node(T3).querySelector('[data-tone-label]');
+  expect(label?.textContent).toBe(m.toneTriage(T2));
+  expect(label?.querySelector('svg')).toBeTruthy();
+  expect(node(T3).className).toContain('border-l-brand');
+});
+
 test('a split issue shows the progress of its parts', async () => {
   view({
     issues: [

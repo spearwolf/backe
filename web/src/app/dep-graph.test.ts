@@ -51,7 +51,7 @@ test('prerequisites and dependents cover depends_on, blocked_by and optionally p
   expect(prerequisitesOf(s, GONE, true)).toEqual([]);
 });
 
-test('the section shows for any dependency edge but not for parent alone', () => {
+test('the section shows for any dependency edge, a parent or sub-issues', () => {
   const s = snapshot(
     testIssue(1, { depends_on: [tid(2)] }),
     testIssue(2),
@@ -59,14 +59,53 @@ test('the section shows for any dependency edge but not for parent alone', () =>
     testIssue(4),
     testIssue(5, { parent: tid(6) }),
     testIssue(6),
+    testIssue(7),
+    testIssue(8, { parent: GONE }),
   );
-  expect([1, 2, 3, 4, 5, 6].map((n) => hasDependencies(s, tid(n)))).toEqual([
+  expect([1, 2, 3, 4, 5, 6, 7, 8].map((n) => hasDependencies(s, tid(n)))).toEqual([
+    true,
+    true,
     true,
     true,
     true,
     true,
     false,
     false,
+  ]);
+});
+
+test('with parents the graph shows the family: parent, sub-issues, siblings and their prerequisites', () => {
+  const [P, C, S1, S2, K, D, X, Q] = [1, 2, 3, 4, 5, 6, 7, 8].map(tid) as string[];
+  const s = snapshot(
+    testIssue(1, { depends_on: [tid(8)] }),
+    testIssue(2, { parent: tid(1) }),
+    testIssue(3, { parent: tid(1), state: 'blocked', paused_from: 'todo', blocked_by: [tid(6)] }),
+    testIssue(4, { parent: tid(1), depends_on: [tid(7)] }),
+    testIssue(5, { parent: tid(2) }),
+    testIssue(6, { props: { kind: 'decision' } }),
+    testIssue(7),
+    testIssue(8),
+  );
+  expect(nodeIds(graph(s, C as string))).toEqual([C]);
+  const g = graph(s, C as string, none, true);
+  expect(g.nodes.map((n) => [n.id, n.role])).toEqual([
+    [C, 'center'],
+    [K, 'up'],
+    [P, 'down'],
+    [S1, 'side'],
+    [S2, 'side'],
+    [Q, 'side'],
+    [D, 'side'],
+    [X, 'side'],
+  ]);
+  expect(g.edges).toEqual([
+    { from: K, to: C, kind: 'parent' },
+    { from: Q, to: P, kind: 'depends_on' },
+    { from: C, to: P, kind: 'parent' },
+    { from: S1, to: P, kind: 'parent' },
+    { from: S2, to: P, kind: 'parent' },
+    { from: D, to: S1, kind: 'blocked_by' },
+    { from: X, to: S2, kind: 'depends_on' },
   ]);
 });
 

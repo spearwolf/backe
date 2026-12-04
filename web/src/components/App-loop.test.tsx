@@ -54,7 +54,7 @@ test('a direct visit asks GET /loop once and shows the view on 200', async () =>
   expect(loopTab()).toBeTruthy();
 });
 
-test('switching the backlog closes the details and clears the journal filter', async () => {
+test('switching the backlog closes the quick view and clears the journal filter', async () => {
   // Die Liste statt des Graphen: Dieser Test braucht den Graph-Chunk nicht.
   localStorage.setItem('backe-ui:acme:loop-view', 'list');
   localStorage.setItem('backe-ui:ops:loop-view', 'list');
@@ -79,11 +79,11 @@ test('switching the backlog closes the details and clears the journal filter', a
     },
   });
   await user.click(await screen.findByRole('button', { name: tid(1) }));
-  expect(screen.getByRole('region', { name: m.detailsOf(tid(1)) })).toBeTruthy();
+  expect(screen.getByRole('dialog')).toBeTruthy();
   const filter = () =>
-    within(screen.getByRole('region', { name: m.journal })).getByRole(
-      'combobox',
-    ) as HTMLSelectElement;
+    within(screen.getByRole('region', { name: m.journal, hidden: true })).getByRole('combobox', {
+      hidden: true,
+    }) as HTMLSelectElement;
   expect(filter().value).toBe(tid(1));
 
   await act(async () => {
@@ -98,6 +98,6 @@ test('switching the backlog closes the details and clears the journal filter', a
     for (let i = 0; i < 10; i++) await Promise.resolve();
   });
   expect(await screen.findByRole('button', { name: tid(1) })).toBeTruthy();
-  expect(screen.queryByRole('region', { name: m.detailsOf(tid(1)) })).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
   expect(filter().value).toBe('');
 });

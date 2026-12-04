@@ -7,6 +7,8 @@ import {
   Activity,
   Ban,
   Check,
+  Circle,
+  CircleDot,
   CirclePause,
   CircleX,
   Clock,
@@ -17,10 +19,11 @@ import {
   MessageCircleQuestion,
   MessageCircleReply,
   OctagonX,
+  ScanSearch,
   ShieldAlert,
   TriangleAlert,
 } from 'lucide-react';
-import type { LoopMark, LoopTone } from '../../app/loop-model.ts';
+import type { LoopMark, LoopTone, StepperPhase } from '../../app/loop-model.ts';
 import { useReducedMotion } from '../../lib/use-reduced-motion.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -64,6 +67,12 @@ export const TONES: Partial<
     icon: Hourglass,
     label: (ids) => m.toneWaiting(ids.join(', ')),
     color: 'border-l-attention/60 [--tone:var(--attention)]',
+  },
+  // Lila: An den Fragen arbeitet die Backstube selbst (backstube.md §2.10.3).
+  triage: {
+    icon: ScanSearch,
+    label: (ids) => m.toneTriage(ids.join(', ')),
+    color: 'border-l-brand bg-brand/5 [--tone:var(--brand)]',
   },
   failed: {
     icon: CircleX,
@@ -147,5 +156,53 @@ export function MarkList({ marks, className }: { marks: readonly LoopMark[]; cla
         );
       })}
     </ul>
+  );
+}
+
+function PhaseIcon({ phase }: { phase: StepperPhase }) {
+  if (phase.state === 'done') return <Check className="size-3.5 shrink-0" aria-hidden="true" />;
+  if (phase.state === 'todo') {
+    return <Circle className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  }
+  if (phase.status === undefined) {
+    return <CircleDot className="size-3.5 shrink-0" aria-hidden="true" />;
+  }
+  return <StatusIcon status={phase.status} />;
+}
+
+function phaseText(phase: StepperPhase): string | undefined {
+  if (phase.state === 'done') return m.phaseDone;
+  if (phase.state === 'todo') return m.phaseTodo;
+  return phase.status === undefined ? undefined : STATUSES[phase.status].label();
+}
+
+/** Erledigte Phasen mit Haken, die aktuelle mit dem Icon ihres Status, offene gedämpft. */
+export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
+  if (phases.length === 0) return null;
+  return (
+    <ol
+      aria-label={m.stepper}
+      className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap"
+    >
+      {phases.map((phase) => {
+        const text = phaseText(phase);
+        return (
+          <li
+            key={phase.phase}
+            data-phase={phase.phase}
+            data-state={phase.state}
+            className={cn(
+              'inline-flex items-center gap-0.5',
+              phase.state === 'current' && 'font-semibold',
+              phase.state === 'todo' && 'text-muted-foreground',
+            )}
+          >
+            <PhaseIcon phase={phase} />
+            {phase.phase}
+            {text !== undefined && <span className="sr-only">{text}</span>}
+          </li>
+        );
+      })}
+    </ol>
   );
 }

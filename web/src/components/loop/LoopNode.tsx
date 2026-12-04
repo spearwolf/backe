@@ -5,16 +5,16 @@
  * braucht die Andockpunkte von xyflow.
  */
 import type { NodeProps } from '@xyflow/react';
-import { Check, Circle, CircleDot } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { ageSince } from '../../app/loop-format.ts';
-import type { LoopNode, StepperPhase } from '../../app/loop-model.ts';
+import type { LoopNode } from '../../app/loop-model.ts';
 import { type Clock, useNow } from '../../lib/use-now.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
 import type { FlowIssueNode } from '../deps/DepGraph.tsx';
 import { Handles, POINTER, useReveal } from '../deps/DepNode.tsx';
 import type { NodeSize } from '../deps/dep-layout.ts';
-import { MarkList, STATUSES, StatusIcon, TONES } from './loop-badges.tsx';
+import { MarkList, Stepper, TONES } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
 /** Größer als im Abschnitt Abhängigkeiten: Stepper, Slot, Laufzeit und Marken brauchen Zeilen. */
@@ -33,54 +33,6 @@ export type LoopNodeData = {
 export function sameLoopNode(a: LoopNodeData, b: LoopNodeData): boolean {
   return (
     a.sig === b.sig && a.selected === b.selected && a.onSelect === b.onSelect && a.clock === b.clock
-  );
-}
-
-function PhaseIcon({ phase }: { phase: StepperPhase }) {
-  if (phase.state === 'done') return <Check className="size-3.5 shrink-0" aria-hidden="true" />;
-  if (phase.state === 'todo') {
-    return <Circle className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />;
-  }
-  if (phase.status === undefined) {
-    return <CircleDot className="size-3.5 shrink-0" aria-hidden="true" />;
-  }
-  return <StatusIcon status={phase.status} />;
-}
-
-function phaseText(phase: StepperPhase): string | undefined {
-  if (phase.state === 'done') return m.phaseDone;
-  if (phase.state === 'todo') return m.phaseTodo;
-  return phase.status === undefined ? undefined : STATUSES[phase.status].label();
-}
-
-/** Erledigte Phasen mit Haken, die aktuelle mit dem Icon ihres Status, offene gedämpft. */
-function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
-  if (phases.length === 0) return null;
-  return (
-    <ol
-      aria-label={m.stepper}
-      className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap"
-    >
-      {phases.map((phase) => {
-        const text = phaseText(phase);
-        return (
-          <li
-            key={phase.phase}
-            data-phase={phase.phase}
-            data-state={phase.state}
-            className={cn(
-              'inline-flex items-center gap-0.5',
-              phase.state === 'current' && 'font-semibold',
-              phase.state === 'todo' && 'text-muted-foreground',
-            )}
-          >
-            <PhaseIcon phase={phase} />
-            {phase.phase}
-            {text !== undefined && <span className="sr-only">{text}</span>}
-          </li>
-        );
-      })}
-    </ol>
   );
 }
 

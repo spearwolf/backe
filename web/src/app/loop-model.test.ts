@@ -3,7 +3,15 @@ import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
 import { Store } from '../data/store.ts';
 import { testIssue, testState, tid } from '../test/state.ts';
 import { DEP_NODE_LIMIT } from './dep-graph.ts';
-import { type LoopRow, loopGraph, loopRows, mergeStepLabel, sortLoopRows } from './loop-model.ts';
+import {
+  type LoopRow,
+  loopGraph,
+  loopNode,
+  loopRows,
+  mergeStepLabel,
+  sortLoopRows,
+  triageDecided,
+} from './loop-model.ts';
 
 function snapshot(...issues: ReturnType<typeof testIssue>[]): BacklogSnapshot {
   const store = new Store();
@@ -259,6 +267,62 @@ test('the tone tells working, waiting on the human, the human to act, failed and
   expect(tone(9)).toBe('needs_you');
   // Gescheitert und eskaliert: dran ist der Mensch, nicht mehr die Backstube.
   expect(tone(10)).toBe('waiting');
+});
+
+test('an issue waiting on open questions to the triage says »triage reviewing« with their ids', () => {
+  const question = (n: number, over: Partial<ReturnType<typeof testIssue>> = {}) =>
+    testIssue(n, { assignee: 'bs-triage', props: { kind: 'question' }, ...over });
+  const s = snapshot(
+    testIssue(1, { state: 'blocked', blocked_by: [T(2), T(3), T(4)] }),
+    question(2),
+    question(3, { state: 'done' }),
+    question(4, { assignee: 'spw' }),
+    testIssue(5, { state: 'blocked', blocked_by: [T(6)] }),
+    question(6, { assignee: 'bs-judge' }),
+  );
+  // Ohne Triage-Slot gilt der Default `bs-triage` (backstube.md §2.10.3).
+  const plainLoop = loop({ scope: [T(1), T(5)] });
+  const first = loopNode(s, plainLoop, T(1));
+  expect(first.tone).toBe('triage');
+  expect(first.waitsOn).toEqual([T(2)]);
+  expect(loopNode(s, plainLoop, T(5)).tone).toBe('idle');
+  // Der Slot mit Rolle `triage` nennt die Identität.
+  const judged = loop({ scope: [T(1), T(5)], slots: [{ handle: 'bs-judge', role: 'triage' }] });
+  expect(loopNode(s, judged, T(5)).tone).toBe('triage');
+  expect(loopNode(s, judged, T(5)).waitsOn).toEqual([T(6)]);
+  expect(loopNode(s, judged, T(1)).tone).toBe('idle');
+});
+
+test('decided by the triage: answered or invalid, settled, without veto, last 7 days, newest first, at most 10', () => {
+  const NOW = Date.parse('2026-11-28T10:00:00Z');
+  const day = 24 * 3600 * 1000;
+  const at = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z');
+  const q = (n: number, ageDays: number, props: Record<string, unknown>, state = 'done') =>
+    testIssue(n, {
+      state: state as never,
+      created: at(NOW - ageDays * day),
+      props: { kind: 'question', ...props },
+    });
+  const answered = { 'backstube.route': 'answered' };
+  const s = snapshot(
+    q(1, 1, answered),
+    q(2, 2, { 'backstube.route': 'invalid' }, 'rejected'),
+    q(3, 0.5, { ...answered, 'backstube.vetoed': true }),
+    q(4, 8, answered),
+    q(5, 1, { 'backstube.route': 'escalated' }),
+    q(6, 1, answered, 'todo'),
+    testIssue(7, { state: 'done', props: { 'backstube.route': 'answered' } }),
+    ...Array.from({ length: 12 }, (_, i) => q(20 + i, 3 + i / 10, answered)),
+  );
+  const got = triageDecided(s, NOW).map((i) => i.id);
+  expect(got.slice(0, 2)).toEqual([T(1), T(2)]);
+  expect(got).toHaveLength(10);
+  expect(got).not.toContain(T(3));
+  expect(got).not.toContain(T(4));
+  expect(got).not.toContain(T(5));
+  expect(got).not.toContain(T(6));
+  expect(got).not.toContain(T(7));
+  expect(got.slice(2)).toEqual(Array.from({ length: 8 }, (_, i) => T(20 + i)));
 });
 
 test('an issue hanging at the allowlist needs the human and carries the mark', () => {
