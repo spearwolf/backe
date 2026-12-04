@@ -531,8 +531,11 @@ describe('start_phase', () => {
 
       expect(f.runtime.spawned).toEqual([]);
       expect((await seen('backstube', id)).state).toBe('on_hold');
+      // Kommentare derselben Sekunde und desselben Autors ordnet der Zufallsteil des Dateinamens.
       const comments = await listIssueComments(await f.as('backstube'), id);
-      expect(comments.at(-1)?.body).toContain(`was not approved (${declined.id})`);
+      expect(comments.map((c) => c.body)).toContainEqual(
+        expect.stringContaining(`was not approved (${declined.id})`),
+      );
 
       await resumeIssue(await f.b.context(), id);
       await syncNow(await f.b.context(), noSpawn);
@@ -2846,7 +2849,7 @@ describe('resume', () => {
     expect(issue.blocked_by ?? []).toEqual([]);
     expect(issue.props).toMatchObject({ 'backstube.attempts': 0 });
     const comments = await listIssueComments(await f.as('backstube'), id);
-    expect(comments.at(-1)?.body.trim()).toBe(escalationHeldText('bck-0000x'));
+    expect(comments.map((c) => c.body.trim())).toContain(escalationHeldText('bck-0000x'));
   });
 });
 
