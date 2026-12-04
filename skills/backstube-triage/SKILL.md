@@ -35,7 +35,9 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
 
 Run `backstube-clarify` on every question, independently of the worker: its proposal is a hint,
 not a source. Search the sources in its order. Only a decision a human closed counts as
-precedent; an answer of a triage never does, your own earlier ones included.
+precedent; an answer of a triage never does, your own earlier ones included. Its list of what is
+never decided in advance binds the worker, who judges in its own cause; you decide by 4. and 5.
+of this skill. A question the worker had to ask can still be yours to answer.
 
 ## 3. Exactly one outcome per question
 
@@ -45,15 +47,18 @@ precedent; an answer of a triage never does, your own earlier ones included.
 | `invalid` | The question rests on a misunderstanding (its premise is wrong, or the issue, spec or plan already answers it), or it lies outside the scope of the asking issue |
 | `escalated` | Everything else, and always the cases of 5. |
 
-When in doubt between `answered` and `escalated`, escalate. Never leave a question open: a
-question you cannot decide is `escalated`.
+Doubt alone is no rule of 5.: when a source grounds a reversible proposal, answer it and name the
+source; the human sees every answer and can veto it. Escalate when a rule of 5. applies or nothing
+grounds a proposal. Never leave a question open: a question you cannot decide is `escalated`.
 
 ## 4. Grounded and reversible
 
 - **Grounded:** the proposal follows from a source, and your reasoning names it: a precedent (a
   done human decision, by ID), a proposal (path and section), an ADR (number), a guardrail of the
-  masterplan, a convention in the code (path), or the goal of the asking issue. "Sounds
-  reasonable" without a source is not grounded, and your own confidence is no source. Unlike the
+  masterplan, a convention in the code (path), or the goal of the asking issue. Wording and tone
+  of a text users read are grounded by a text in the project that already sets them (a
+  convention in the code). "Sounds reasonable" without a source is not grounded, and your own
+  confidence is no source. Unlike the
   worker's pre-clarification, the answer need not follow necessarily; it has to rest on the
   source.
 - **Reversible:** a later decision can change it without damaging data, users or contracts to
@@ -65,7 +70,8 @@ question you cannot decide is `escalated`.
 - Binding sources contradict each other, and the responsibilities and the precedence rule of the
   proposal index do not resolve it.
 - The answer would contradict a human decision, extend it, or change the scope of the asking
-  issue.
+  issue. Only the answer you would give counts: when the grounded answer keeps the scope, answer
+  it, and name what it leaves out as follow-up work in your comment.
 - It is hard to reverse: public APIs, data formats and migrations, deleting data, security,
   licences, costs, dependencies and external services. If a proposal with status `spezifiziert`,
   `in Umsetzung` or `gebaut` or an accepted ADR already fixes it, the answer is implementation,
