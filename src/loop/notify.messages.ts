@@ -66,7 +66,8 @@ function doneDe(r: OrderReport): string {
   }
   for (const i of r.without_commit) lines.push(`- ${i.issue} ${i.title}: kein Merge-Commit`);
   for (const i of r.dropped) lines.push(`- ${i.issue} ${i.title}: ${i.state}`);
-  lines.push(`Rückfragen an dich: ${r.questions}; vorab entschieden: ${r.predecided}.`);
+  const triaged = r.triaged > 0 ? `, davon ${r.triaged} von der Triage entschieden` : '';
+  lines.push(`Rückfragen: ${r.questions}${triaged}; vorab entschieden: ${r.predecided}.`);
   if (r.sprint_closed) lines.push('Der Sprint ist geschlossen.');
   return lines.join('\n');
 }

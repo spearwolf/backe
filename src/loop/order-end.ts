@@ -213,6 +213,8 @@ export type OrderReport = {
   without_commit: { issue: string; title: string }[];
   dropped: { issue: string; title: string; state: 'cancelled' | 'rejected' }[];
   questions: number;
+  /** Davon von der Triage entschieden (`answered`, `invalid`) und ohne Veto: Sie erreichten den Menschen nicht. */
+  triaged: number;
   predecided: number;
   duration_s: number;
   sprint_closed: boolean;
@@ -240,6 +242,7 @@ export function buildOrderReport(i: {
   const byId = (a: { issue: string }, b: { issue: string }) => a.issue.localeCompare(b.issue);
   const work = i.scope.filter((x) => !isAsked(x));
   const ids = new Set(i.scope.map((x) => x.id as string));
+  const asked = i.questions.filter((q) => ids.has(String(q.props?.['backstube.asked_by'])));
   const repos = new Map<string, { issue: string; title: string; commit: string }[]>();
   const without: OrderReport['without_commit'] = [];
   const dropped: OrderReport['dropped'] = [];
@@ -277,7 +280,8 @@ export function buildOrderReport(i: {
       .map(([repo, issues]) => ({ repo, issues: issues.sort(byId) })),
     without_commit: without.sort(byId),
     dropped: dropped.sort(byId),
-    questions: i.questions.filter((q) => ids.has(String(q.props?.['backstube.asked_by']))).length,
+    questions: asked.length,
+    triaged: asked.filter(settledByTriage).length,
     predecided: work.reduce((n, x) => n + predecidedOf(x), 0),
     duration_s: Math.max(0, Math.floor((i.now.getTime() - Date.parse(i.order.created_at)) / 1000)),
     sprint_closed: i.sprintClosed,
@@ -285,6 +289,12 @@ export function buildOrderReport(i: {
 }
 
 /** `backstube.predecided` als ganze Zahl ≥ 0; fehlt es oder ist es keine, zählt es 0. */
+/** Eine Frage, die die Triage beantwortet oder verworfen hat, ohne Veto (`backstube.md §2.10.3`). */
+function settledByTriage(q: Issue): boolean {
+  const route = q.props?.['backstube.route'];
+  return (route === 'answered' || route === 'invalid') && q.props?.['backstube.vetoed'] !== true;
+}
+
 function predecidedOf(issue: Issue): number {
   const v = issue.props?.['backstube.predecided'];
   return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0;

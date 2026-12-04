@@ -545,7 +545,8 @@ export function orderReportComment(r: OrderReport): string {
   }
   for (const i of r.without_commit) lines.push(`- ${i.issue} ${i.title}: no merge commit`);
   for (const i of r.dropped) lines.push(`- ${i.issue} ${i.title}: ${i.state}`);
-  lines.push(`Questions to the human: ${r.questions}; decided upfront: ${r.predecided}.`);
+  const triaged = r.triaged > 0 ? `, ${r.triaged} of them decided by the triage` : '';
+  lines.push(`Questions: ${r.questions}${triaged}; decided upfront: ${r.predecided}.`);
   if (r.sprint_closed) lines.push('The sprint is closed.');
   return lines.join('\n');
 }

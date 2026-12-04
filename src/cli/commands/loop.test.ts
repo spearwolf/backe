@@ -375,6 +375,7 @@ describe('startUi', () => {
       without_commit: [],
       dropped: [],
       questions: 0,
+      triaged: 0,
       predecided: 0,
       duration_s: 60,
       sprint_closed: true,

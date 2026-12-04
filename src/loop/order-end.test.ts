@@ -394,6 +394,7 @@ describe('buildOrderReport', () => {
         { issue: 'bck-0000g', title: 'Refused', state: 'rejected' },
       ],
       questions: 2,
+      triaged: 0,
       predecided: 5,
       duration_s: 8070,
       sprint_closed: true,
@@ -409,15 +410,24 @@ describe('buildOrderReport', () => {
       });
     const answered = triaged('bck-0000q', 'done', 'answered');
     const invalid = triaged('bck-0000r', 'rejected', 'invalid');
+    const vetoed: Issue = {
+      ...triaged('bck-0000s', 'done', 'escalated'),
+      props: {
+        kind: 'decision',
+        'backstube.asked_by': A,
+        'backstube.route': 'escalated',
+        'backstube.vetoed': true,
+      },
+    };
     const r = buildOrderReport({
       order: ord,
-      scope: [issue(A, { state: 'done', title: 'First' }), answered, invalid],
-      questions: [answered, invalid],
+      scope: [issue(A, { state: 'done', title: 'First' }), answered, invalid, vetoed],
+      questions: [answered, invalid, vetoed],
       jobs: [merged(1, A, 'webapp', 'aaaaaaa1111')],
       sprintClosed: false,
       now: NOW,
     });
-    expect(r).toMatchObject({ without_commit: [], dropped: [], questions: 2 });
+    expect(r).toMatchObject({ without_commit: [], dropped: [], questions: 3, triaged: 2 });
   });
 
   test('a revert commit is no merge commit of the issue', () => {
@@ -460,6 +470,7 @@ describe('report texts', () => {
     without_commit: [{ issue: 'bck-0000e', title: 'No code' }],
     dropped: [{ issue: 'bck-0000f', title: 'Dropped', state: 'cancelled' }],
     questions: 2,
+    triaged: 0,
     predecided: 5,
     duration_s: 8070,
     sprint_closed: true,
@@ -477,7 +488,7 @@ describe('report texts', () => {
         '- bck-0000a First: merge commit webapp@bbbbbbb',
         '- bck-0000e No code: no merge commit',
         '- bck-0000f Dropped: cancelled',
-        'Questions to the human: 2; decided upfront: 5.',
+        'Questions: 2; decided upfront: 5.',
         'The sprint is closed.',
       ].join('\n'),
     );
@@ -494,8 +505,18 @@ describe('report texts', () => {
     expect(t).toContain('- bck-0000a First: Merge-Commit webapp@bbbbbbb');
     expect(t).toContain('- bck-0000e No code: kein Merge-Commit');
     expect(t).toContain('- bck-0000f Dropped: cancelled');
-    expect(t).toContain('Rückfragen an dich: 2; vorab entschieden: 5.');
+    expect(t).toContain('Rückfragen: 2; vorab entschieden: 5.');
     expect(t).toContain('Der Sprint ist geschlossen.');
+  });
+
+  test('questions the triage decided are named apart, they never reached the human', () => {
+    const r = { ...report, questions: 17, triaged: 3 };
+    expect(orderReportComment(r)).toContain(
+      'Questions: 17, 3 of them decided by the triage; decided upfront: 5.',
+    );
+    expect(notifyText.done(r)).toContain(
+      'Rückfragen: 17, davon 3 von der Triage entschieden; vorab entschieden: 5.',
+    );
   });
 
   test('a short order counts minutes only, an open sprint says nothing about closing', () => {
