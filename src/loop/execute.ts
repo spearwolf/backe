@@ -644,8 +644,13 @@ async function resume(
     // `hold` (`backstube.md §2.7.4`): erst fortsetzen, damit `paused_from` der Arbeits-State bleibt.
     return [
       ...ops,
-      { op: 'issue.move', id: a.issue, from: issue.paused_from ?? 'todo', to: 'on_hold' },
-      { op: 'comment.add', id: a.issue, body: escalationHeldText(a.hold) },
+      {
+        op: 'issue.move',
+        id: a.issue,
+        from: issue.paused_from ?? 'todo',
+        to: 'on_hold',
+        reason: escalationHeldText(a.hold),
+      },
     ];
   });
   return undefined;
@@ -1593,8 +1598,13 @@ async function closeIssue(
     if (late === undefined) return closeOps(issue, closeParts(snapshot, a.issue), strict);
     if ('open' in late) return awaitPartsOps(issue, strict);
     return [
-      { op: 'issue.move', id: a.issue, from: issue.state, to: 'on_hold' },
-      { op: 'comment.add', id: a.issue, body: stoppedText(late.stopped) },
+      {
+        op: 'issue.move',
+        id: a.issue,
+        from: issue.state,
+        to: 'on_hold',
+        reason: stoppedText(late.stopped),
+      },
     ];
   });
   if (paused) return new Skipped('paused');
