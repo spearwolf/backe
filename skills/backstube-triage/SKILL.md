@@ -54,7 +54,8 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
 ## 4. Grounded and reversible
 
 - **Grounded:** the proposal follows from a source, and your reasoning names it: a precedent (a
-  done human decision, by ID), a proposal (path and section), an ADR (number), a guardrail of the
+  done human decision, by ID), a proposal with status `spezifiziert`, `in Umsetzung` or `gebaut`
+  (path and section), an ADR (number), a guardrail of the
   masterplan, a convention in the code (path), or the goal of the asking issue. Wording and tone
   of a text users read are grounded by a text in the project that already sets them (a
   convention in the code). "Sounds reasonable" without a source is not grounded, and your own
@@ -66,7 +67,8 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
 
 ## 5. Always escalate
 
-- There is no grounded proposal.
+- There is no grounded proposal. A `Pre-Proposal` or `Entwurf` grounds nothing: it supports your
+  recommendation in the decision template, the human decides.
 - A source leaves it expressly open: an open decision of a proposal or of the roadmap, or a
   question a source says the human decides.
 - Binding sources contradict each other, and the responsibilities and the precedence rule of the
