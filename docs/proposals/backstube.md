@@ -1094,24 +1094,17 @@ Die Backstube selbst ruft den Service-Layer im Prozess auf (§3.3); MCP ist die 
 
 ### 3.1 Deterministischer Orchestrator statt Agent
 
-Ob ein Issue bereit ist, steht in `backe next`. Ob eine Session lebt, sagt die Runtime. Ob eine Phase fertig ist, steht in `backstube.status`. Keine dieser Fragen braucht Urteilsvermögen, also bekommt keine davon ein Sprachmodell. Ein LLM als Orchestrator kostet bei jedem Tick Tokens, entscheidet nicht reproduzierbar und ist nur mit Prompt-Roulette zu testen. Urteil braucht es in den Phasen selbst und in der Triage, genau dort sitzen die Sessions. Verworfen: Orchestrator als langlaufende Claude-Session mit `/loop`.
+Ob ein Issue bereit ist, steht in `backe next`; ob eine Session lebt, sagt die Runtime; ob eine Phase fertig ist, steht in `backstube.status`. Keine dieser Fragen braucht Urteilsvermögen, also ist der Orchestrator deterministischer Code ohne Sprachmodell. Urteil braucht es in den Phasen selbst und in der Triage, genau dort sitzen die Sessions (ADR-010).
 
 ### 3.2 Kein Hermes
 
-Hermes Agent (Nous Research) bringt nach eigener, ungeprüfter Kenntnis eine Always-on-Runtime, einen Cron-Scheduler, ein Messaging-Gateway (Telegram, Discord, Slack u. a.), Persistent Memory und ein eigenes Skill-System mit. Für die Backstube:
-
-- Scheduler und Always-on erledigen systemd und eine Schleife, ohne Tokens pro Tick.
-- Das Gedächtnis der Fabrik ist das Backlog: Issue-Bodies, Kommentare und Entscheidungen als abfragbare Regeln.
-- Ein zweites Skill-System neben Superpowers verdoppelt die Fläche, an der Verhalten debuggt werden muss.
-- Der Orchestrator wäre wieder ein Agent (§3.1).
-
-Interessant bleibt allein das Messaging-Gateway, und zwar als mögliches Ziel des Kommandos für Meldungen (§2.3.4), nicht als Runtime.
+Hermes Agent ist keine Runtime der Backstube (ADR-010): Scheduler und Always-on erledigen systemd und eine Schleife, das Gedächtnis der Fabrik ist das Backlog. Sein Messaging-Gateway bleibt ein mögliches Ziel des Kommandos für Meldungen (§2.3.4).
 
 ### 3.3 Teil von `backe`: Service-Layer für den Orchestrator, MCP für die Worker
 
-Die Backstube lebt im Repo und im Paket von `backe`, als Befehl `backe loop`. Ein eigenes Repo wäre Zeremonie: zwei Releases, zwei CIs und ein Versionsabgleich zwischen dem CLI-Vertrag des einen und den Erwartungen des anderen. Im selben Paket ruft die Backstube die Use-Cases des Service-Layers direkt auf, so wie CLI, MCP und UI es tun (BK §3.7). Sie schreibt damit dieselben Operationen, durchläuft dieselben Vorbedingungen und erzeugt dieselben signierten Commits, nur ohne den Umweg über einen Kindprozess und das Parsen von JSON. Ein Refactoring im Service-Layer zieht die Backstube im selben Commit mit, und die Tests beider laufen in einer Suite. Befehle wie `backe issue resume` bezeichnen in diesem Proposal die Operation, nicht einen Prozessaufruf.
+Die Backstube ist der Befehl `backe loop` im Repo und Paket von `backe` und ruft die Use-Cases des Service-Layers direkt auf, so wie CLI, MCP und UI es tun (BK §3.7): dieselben Operationen, Vorbedingungen und signierten Commits, ohne Kindprozess und ohne JSON zu parsen (ADR-010). Befehle wie `backe issue resume` bezeichnen in diesem Proposal die Operation, nicht einen Prozessaufruf.
 
-Die Worker nutzen `backe mcp`, das dieselben Operationen mit demselben JSON liefert (BK §2.19) und in jedem Harness ohne Shell-Freigaben funktioniert. Wer `backe loop` nie aufruft, lädt den Code nie (§2.14). Verworfen: eigenes Repo `spearwolf/backstube` mit dem CLI-JSON von `backe` als Vertrag (Versionsabgleich und doppelte Pflege ohne Gegenwert, solange beide im selben Takt entstehen).
+Die Worker nutzen `backe mcp`, das dieselben Operationen mit demselben JSON liefert (BK §2.19) und in jedem Harness ohne Shell-Freigaben funktioniert. Wer `backe loop` nie aufruft, lädt den Code nie (§2.14).
 
 ### 3.4 Eine Session pro Phase
 
@@ -1158,20 +1151,11 @@ Die Backstube soll Sprints und Backlogs umsetzen, nicht Branches abliefern. Ein 
 
 ### 3.14 Eigene Engine auf SQLite statt Temporal oder Restate
 
-Durable-Execution-Engines wie Temporal (deterministische Workflows, persistierte Activity-Ergebnisse, Signals, Retry-Policies) oder Restate treffen die Anforderungen einer Fabrik fachlich sehr genau. Sie passen aber nicht zum Betriebsmodell von `backe`:
-
-| Kriterium | Temporal | Restate | Eigene Engine (TS + SQLite) |
-| --- | --- | --- | --- |
-| Infrastruktur auf einem Host | Server plus Datenbank | eine zusätzliche Binary | keine, eingebettet im Node-Prozess |
-| Passung zu Git als globaler Wahrheit | gering, erzwingt eine zentrale Datenbank | mittel, Instanz je Host möglich | hoch, lokaler Micro-State |
-| Auslieferung | eigener Betrieb | zusätzliche Runtime | Teil von `@spearwolf/backe`, ohne neue Abhängigkeit (`node:sqlite`) |
-| Durable-Execution-Features | vollständig | sehr gut | gezielt reduziert: Reconcile, Journal, Queue, Budgets |
-
-Die Backstube braucht dabei weniger, als diese Engines bieten: Ihr Zustand ist größtenteils im Backlog, ihre Aktionen sind idempotent oder prüfbar, und ihre langlaufenden Teile (die Sessions) überleben einen Neustart der Backstube ohnehin. Statt deterministischem Replay einer Workflow-Historie gleicht sie deshalb bei jedem Tick den Zustand ab (Level-triggered statt Edge-triggered). Das ist einfacher zu testen und verträgt Eingriffe von Menschen zwischen zwei Ticks. Verworfen: Temporal (zentraler Server bricht das dezentrale Modell), Restate (zusätzliche Runtime ohne Gewinn gegenüber einer eingebetteten Datenbank), eine JSON-Datei als Zustand (keine atomaren Transaktionen über mehrere Tabellen, kein Journal).
+Der Ausführungszustand liegt in einer eingebetteten SQLite-Datenbank über `node:sqlite`, ohne neue Abhängigkeit und ohne eigenen Betrieb. Statt eine Workflow-Historie deterministisch nachzuspielen, gleicht die Backstube bei jedem Tick den Zustand ab (level-triggered statt edge-triggered); das ist einfacher zu testen und verträgt Eingriffe von Menschen zwischen zwei Ticks (ADR-011).
 
 ### 3.15 ACP als Harness-Schnittstelle
 
-Ein Adapter je Harness über dessen eigene CLI-Flags und Ausgabeformate wäre für jeden Harness neu zu bauen und bricht mit jedem Release. ACP standardisiert genau die Teile, die die Backstube braucht: Session mit Arbeitsverzeichnis und MCP-Servern anlegen, Prompt schicken, Lebenszeichen empfangen, Permissions beantworten, abbrechen. Die Backstube bleibt damit an ein Protokoll gebunden statt an ein Produkt, und Modell und Harness werden je Phase wählbar. Verworfen: Claude Code headless (`claude -p`) als einzige Headless-Runtime (bindet die Fabrik an einen Hersteller); ein eigenes Adapter-Protokoll (erfindet ACP neu).
+Die Backstube spricht mit jedem Harness über ACP: Session mit Arbeitsverzeichnis und MCP-Servern anlegen, Prompt schicken, Lebenszeichen empfangen, Permissions beantworten, abbrechen. Sie bleibt damit an ein Protokoll gebunden statt an ein Produkt, und Modell und Harness sind je Phase wählbar (ADR-012).
 
 ### 3.16 Eigener Merge-Worktree
 
@@ -1179,7 +1163,7 @@ Merges im Checkout des Menschen verändern dessen Arbeitsverzeichnis; Merges im 
 
 ### 3.17 Zwei Zustandsebenen, das Backlog gewinnt
 
-Alles, was ein Mensch sehen, ändern oder später nachvollziehen soll, steht im Backlog; alles, was nur die Ausführung auf diesem Host betrifft, in SQLite. Widersprechen sich beide, gewinnt das Backlog, weil dort Menschen eingreifen (§2.9.3, Punkt 2.1). Zähler, die Grenzen tragen (`round`, `attempts`), stehen deshalb im Backlog und nicht nur in der Datenbank: Eine verlorene Datenbank darf Geschichte kosten, aber keine Grenze zurücksetzen. Verworfen: alles im Backlog (jeder Heartbeat wäre ein signierter Commit); alles in der Datenbank (der Mensch sähe nicht, was die Fabrik tut, und ein zweiter Host sähe es auch nicht).
+Alles, was ein Mensch sehen, ändern oder später nachvollziehen soll, steht im Backlog; alles, was nur die Ausführung auf diesem Host betrifft, in SQLite. Widersprechen sich beide, gewinnt das Backlog, weil dort Menschen eingreifen (§2.9.3, Punkt 2.1). Zähler, die Grenzen tragen (`round`, `attempts`), stehen deshalb im Backlog und nicht nur in der Datenbank: Eine verlorene Datenbank darf Geschichte kosten, aber keine Grenze zurücksetzen (ADR-011).
 
 ### 3.18 Prozessfragen folgen der Empfehlung, Designfragen nicht
 
@@ -1218,7 +1202,7 @@ Eine ACP-Session von Claude Code in einem frisch angelegten Worktree startet ohn
 
 ### 3.25 Eigener JSON-RPC-Client statt ACP-SDK
 
-Die Runtime `acp` spricht ACP über einen schlanken JSON-RPC-2.0-Peer auf NDJSON (`src/loop/runtime/jsonrpc.ts`), weil die Backstube nur eine Handvoll Methoden braucht (§3.23) und jede Runtime-Abhängigkeit nach BK §2.20 klein zu halten ist. Verworfen: das ACP-SDK (eine Runtime-Abhängigkeit für eine Handvoll Methoden).
+Die Runtime `acp` spricht ACP über einen schlanken JSON-RPC-2.0-Peer auf NDJSON (`src/loop/runtime/jsonrpc.ts`), weil die Backstube nur eine Handvoll Methoden braucht (§3.23) und jede Runtime-Abhängigkeit nach BK §2.20 klein zu halten ist (ADR-012).
 
 ### 3.26 Allowlist mit fester Sperrliste
 
