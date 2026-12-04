@@ -1,7 +1,7 @@
 import { catalog } from '../i18n/catalog.ts';
 import type { EscalationReason } from './actions.ts';
 import { durationText, ORDER_KIND_EN, orderReportComment } from './backlog-texts.ts';
-import type { Hanging, OrderReport } from './order-end.ts';
+import { type Hanging, namedDecisions, type OrderReport } from './order-end.ts';
 import type { OrderKind } from './read-model-types.ts';
 
 type OrderName = { kind: OrderKind; ref: string };
@@ -28,16 +28,12 @@ const ESCALATION_DE: Record<EscalationReason, string> = {
  * steht schon in dessen Grund und fällt als eigene Zeile weg.
  */
 function hangingLines(hanging: readonly Hanging[], reason: (h: Hanging) => string): string {
-  const named = new Set(
-    hanging.filter((h) => DECISION_KINDS.includes(h.kind)).flatMap((h) => h.on),
-  );
+  const named = namedDecisions(hanging);
   return hanging
     .filter((h) => !named.has(h.issue))
     .map((h) => `- ${h.issue} »${h.title}« (${reason(h)})`)
     .join('\n');
 }
-
-const DECISION_KINDS: readonly Hanging['kind'][] = ['decision', 'escalated'];
 
 function reasonDe(h: Hanging): string {
   const on = h.on.join(', ');

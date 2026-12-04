@@ -2208,6 +2208,16 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
     expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: false }]);
   });
 
+  test('a decision inside the order is no news either, the issue waiting on it names it', () => {
+    const s = snapshot({
+      issues: [
+        issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: ['bck-0000x'] }),
+        decision('bck-0000x', A),
+      ],
+    });
+    expect(ends(plan(s))).toMatchObject([{ kind: 'order_stuck', notify: false }]);
+  });
+
   test('a new issue on hold is announced even when the others were seen', () => {
     const s = snapshot({
       issues: [held1, issue(B, { state: 'on_hold' })],

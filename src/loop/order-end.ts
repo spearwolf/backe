@@ -187,10 +187,21 @@ export function hangingIds(hanging: readonly Hanging[]): string[] {
  */
 const ANNOUNCED: readonly HangKind[] = ['decision', 'escalated'];
 
+/**
+ * Die Entscheidungen, auf die ein hängendes Issue wartet: Sie stehen in dessen Grund, nicht als
+ * eigene Zeile, und machen `stuck` nicht neu meldenswert (`backstube.md §2.3.3`).
+ */
+export function namedDecisions(hanging: readonly Hanging[]): Set<string> {
+  return new Set(hanging.filter((h) => ANNOUNCED.includes(h.kind)).flatMap((h) => h.on));
+}
+
 /** Meldet `stuck`, wenn ein Issue neu hängt, dessen Grund keine andere Meldung schon nannte. */
 export function stuckNews(hanging: readonly Hanging[], seen: readonly string[]): boolean {
   const known = new Set(seen);
-  return hanging.some((h) => !known.has(h.issue) && !ANNOUNCED.includes(h.kind));
+  const named = namedDecisions(hanging);
+  return hanging.some(
+    (h) => !known.has(h.issue) && !named.has(h.issue) && !ANNOUNCED.includes(h.kind),
+  );
 }
 
 /** Bericht zum Abschluss eines Auftrags (`backstube.md §2.3.3`); JSON-Keys in snake_case. */
