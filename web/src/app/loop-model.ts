@@ -39,14 +39,16 @@ export type StepperPhase = {
 
 /**
  * Was ein Knoten dem Menschen sagt (ui.md §2.18): `working` die Backstube arbeitet daran, `answer`
- * eine offene Entscheidung an ihn, `needs_you` ein Issue, das er selbst anfassen muss (`on_hold`,
+ * eine offene Entscheidung an ihn, `decision` eine offene Entscheidung an jemand anderen oder
+ * niemanden (backstube.md §2.10.1), `needs_you` ein Issue, das er selbst anfassen muss (`on_hold`,
  * Allowlist), `stalled` die Phase hängt und die Backstube startet sie neu oder eskaliert,
- * `waiting` wartet auf seine Antwort in `waitsOn`, `triage` wartet auf die Triage, die die
+ * `waiting` wartet auf seine Antwort auf die Entscheidungen in `waitsOn`, `triage` wartet auf die Triage, die die
  * Fragen in `waitsOn` prüft, `failed` die Phase scheiterte, `settled` erledigt, sonst `idle`.
  */
 export type LoopTone =
   | 'working'
   | 'answer'
+  | 'decision'
   | 'needs_you'
   | 'stalled'
   | 'waiting'
@@ -60,6 +62,8 @@ export type LoopNode = {
   tone: LoopTone;
   /** Bei `waiting` die offenen Entscheidungen, bei `triage` die offenen Fragen, auf die es wartet. */
   waitsOn?: string[];
+  /** Bei `decision` ihr Assignee; ohne ist sie niemandem zugewiesen. */
+  assignee?: string;
   /** `undefined`: das Issue fehlt im Store (Knoten nur mit ID). */
   title?: string;
   /** Erledigte direkte Voraussetzung eines offenen Knotens. */
@@ -84,6 +88,8 @@ export type LoopScopeOpts = {
   order?: number;
   /** Nur Issues mit laufendem Run und ihre direkten Nachbarn. */
   activeOnly: boolean;
+  /** Eigenes Handle: »deine« Entscheidungen sind die ihm zugewiesenen; `null` ohne Handle. */
+  me: string | null;
 };
 
 const ATTENTION_MARKS = ['escalated', 'stalled', 'decision', 'on_hold', 'allowlist'] as const;
@@ -143,7 +149,12 @@ function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | unde
 }
 
 /** Ein Knoten wie im Graphen, auch für die Schnellansicht (ui.md §2.18). */
-export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNode {
+export function loopNode(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  id: string,
+  me: string | null,
+): LoopNode {
   const issue: Issue | undefined = s.issues.get(id)?.data;
   const view = issue === undefined ? undefined : backstubeView(issue);
   const node: LoopNode = {
@@ -207,11 +218,20 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
   }
 
   const own = loop.attention.filter((a) => a.issue === id);
-  const waitsOn = [...new Set(own.flatMap((a) => (a.decision === undefined ? [] : [a.decision])))];
+  // Bernstein nur für Entscheidungen an dich (ui.md §2.9.6, backstube.md §2.10.1).
+  const yours = (d: string) => me !== null && s.issues.get(d)?.data.assignee === me;
+  const waitsOn = [
+    ...new Set(
+      own.flatMap((a) => (a.decision !== undefined && yours(a.decision) ? [a.decision] : [])),
+    ),
+  ];
   const triage = triageQuestions(s, loop, issue);
   if (node.faded) node.tone = 'settled';
-  else if (decision) node.tone = 'answer';
-  else if (kinds.has('on_hold') || kinds.has('allowlist')) node.tone = 'needs_you';
+  else if (decision && yours(id)) node.tone = 'answer';
+  else if (decision) {
+    node.tone = 'decision';
+    if (issue?.assignee !== undefined) node.assignee = issue.assignee;
+  } else if (kinds.has('on_hold') || kinds.has('allowlist')) node.tone = 'needs_you';
   else if (kinds.has('stalled')) node.tone = 'stalled';
   else if (started !== undefined || merging.length > 0) node.tone = 'working';
   else if (waitsOn.length > 0) {
@@ -236,7 +256,8 @@ export function loopNode(s: BacklogSnapshot, loop: LoopJson, id: string): LoopNo
 function pick(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts) {
   const ids = scopeIds(s, loop, opts);
   const kept = ids.slice(0, DEP_NODE_LIMIT);
-  return { nodes: kept.map((id) => loopNode(s, loop, id)), kept, more: ids.length - kept.length };
+  const nodes = kept.map((id) => loopNode(s, loop, id, opts.me));
+  return { nodes, kept, more: ids.length - kept.length };
 }
 
 export function loopGraph(

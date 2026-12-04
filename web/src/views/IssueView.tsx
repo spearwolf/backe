@@ -18,6 +18,7 @@ import {
   DecisionAnswer,
   DecisionFor,
   isOpenDecision,
+  isYourDecision,
 } from '../components/issue/edit/DecisionAnswer.tsx';
 import { DescriptionEditor } from '../components/issue/edit/DescriptionEditor.tsx';
 import { IssueActions } from '../components/issue/edit/IssueActions.tsx';
@@ -260,7 +261,9 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
               <Part name="description" order={3}>
                 <DescriptionEditor
                   id={id}
-                  template={isOpenDecision(issue)}
+                  template={
+                    isOpenDecision(issue) ? { yours: isYourDecision(issue, access.me) } : undefined
+                  }
                   body={body}
                   backlog={backlog}
                   issue={markdownIssue}

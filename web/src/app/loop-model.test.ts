@@ -53,7 +53,7 @@ const run = (issue: string, over: Partial<LoopState['runs'][number]> = {}) => ({
   ...over,
 });
 
-const plain = { activeOnly: false };
+const plain = { activeOnly: false, me: 'spw' };
 const ids = (g: { nodes: { id: string }[] }) => g.nodes.map((n) => n.id);
 const T = tid;
 
@@ -94,9 +94,9 @@ test('an order restricts the scope to its issues', () => {
       { id: 7, kind: 'issue', ref: T(2), state: 'active', open: 1, done: 0, issues: [T(2)] },
     ],
   });
-  expect(ids(loopGraph(s, l, { order: 7, activeOnly: false }))).toEqual([T(2)]);
+  expect(ids(loopGraph(s, l, { order: 7, activeOnly: false, me: 'spw' }))).toEqual([T(2)]);
   expect(ids(loopGraph(s, l, plain))).toEqual([T(1), T(2), T(3)]);
-  expect(ids(loopGraph(s, l, { order: 99, activeOnly: false }))).toEqual([]);
+  expect(ids(loopGraph(s, l, { order: 99, activeOnly: false, me: 'spw' }))).toEqual([]);
 });
 
 test('active only keeps issues with a running run and their direct neighbours', () => {
@@ -110,7 +110,7 @@ test('active only keeps issues with a running run and their direct neighbours', 
     scope: [T(1), T(2), T(3), T(4)],
     runs: [run(T(2)), run(T(4), { status: 'done' })],
   });
-  const g = loopGraph(s, l, { activeOnly: true });
+  const g = loopGraph(s, l, { activeOnly: true, me: 'spw' });
   expect(ids(g)).toEqual([T(1), T(2), T(3)]);
   expect(g.edges).toHaveLength(2);
 });
@@ -239,7 +239,7 @@ test('a running merge job works on its node: tone, a mark with its step, its sta
       },
     ],
   });
-  const node = loopNode(s, l, T(1));
+  const node = loopNode(s, l, T(1), 'spw');
   expect(node.tone).toBe('working');
   expect(node.marks).toEqual([{ kind: 'merging', step: '3/5 verify', repo: 'webapp' }]);
   expect(node.phaseStartedAt).toBe('2026-11-28T09:30:00Z');
@@ -256,16 +256,16 @@ test('a running merge job works on its node: tone, a mark with its step, its sta
       },
     ],
   });
-  expect(loopNode(s, early, T(1)).tone).toBe('working');
-  expect(loopNode(s, early, T(1)).marks).toEqual([{ kind: 'merging', repo: 'webapp' }]);
+  expect(loopNode(s, early, T(1), 'spw').tone).toBe('working');
+  expect(loopNode(s, early, T(1), 'spw').marks).toEqual([{ kind: 'merging', repo: 'webapp' }]);
   // »Nur aktiv«: Der Merge ist eine laufende Phase (ui.md §2.18).
-  expect(ids(loopGraph(s, l, { activeOnly: true }))).toEqual([T(1)]);
+  expect(ids(loopGraph(s, l, { activeOnly: true, me: 'spw' }))).toEqual([T(1)]);
 });
 
 test('the tone tells working, waiting on the human, the human to act, failed and idle apart', () => {
   const s = snapshot(
     testIssue(1),
-    testIssue(2, { props: { kind: 'decision', 'backstube.workflow': 'direct' } }),
+    testIssue(2, { assignee: 'spw', props: { kind: 'decision', 'backstube.workflow': 'direct' } }),
     testIssue(3, { state: 'blocked', blocked_by: [T(2)] }),
     testIssue(4, { state: 'on_hold' }),
     testIssue(5, {
@@ -284,7 +284,7 @@ test('the tone tells working, waiting on the human, the human to act, failed and
       blocked_by: [T(11)],
       props: { 'backstube.phase': 'build', 'backstube.status': 'failed' },
     }),
-    testIssue(11, { props: { kind: 'decision' } }),
+    testIssue(11, { assignee: 'spw', props: { kind: 'decision' } }),
   );
   const l = loop({
     scope: [T(1), T(2), T(3), T(4), T(5), T(6), T(8), T(9), T(10), T(11)],
@@ -314,6 +314,41 @@ test('the tone tells working, waiting on the human, the human to act, failed and
   expect(tone(10)).toBe('waiting');
 });
 
+test('an open decision needs your answer only when it is assigned to you, others stay neutral', () => {
+  const s = snapshot(
+    testIssue(1, { assignee: 'spw', props: { kind: 'decision' } }),
+    testIssue(2, { assignee: 'alice', props: { kind: 'decision' } }),
+    testIssue(3, { props: { kind: 'decision' } }),
+    testIssue(4, { state: 'blocked', blocked_by: [T(2)] }),
+    testIssue(5, { state: 'blocked', blocked_by: [T(1), T(2)] }),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3), T(4), T(5)],
+    attention: [
+      { issue: T(4), kind: 'decision', reason: 'r', decision: T(2) },
+      { issue: T(5), kind: 'decision', reason: 'r', decision: T(1) },
+      { issue: T(5), kind: 'decision', reason: 'r', decision: T(2) },
+    ],
+  });
+  expect(loopNode(s, l, T(1), 'spw').tone).toBe('answer');
+  // Die Entscheidung eines anderen nennt ihren Assignee, ohne Bernstein (backstube.md §2.10.1).
+  expect(loopNode(s, l, T(2), 'spw')).toMatchObject({ tone: 'decision', assignee: 'alice' });
+  expect(loopNode(s, l, T(3), 'spw').tone).toBe('decision');
+  expect(loopNode(s, l, T(3), 'spw')).not.toHaveProperty('assignee');
+  // Ohne eigenes Handle ist keine Entscheidung »deine«.
+  expect(loopNode(s, l, T(1), null).tone).toBe('decision');
+  // »wartet auf deine Antwort« nur mit Entscheidungen an dich, und nur diese.
+  expect(loopNode(s, l, T(4), 'spw').tone).toBe('idle');
+  expect(loopNode(s, l, T(5), 'spw')).toMatchObject({ tone: 'waiting', waitsOn: [T(1)] });
+  expect(loopGraph(s, l, { activeOnly: false, me: 'alice' }).nodes.map((n) => n.tone)).toEqual([
+    'decision',
+    'answer',
+    'decision',
+    'waiting',
+    'waiting',
+  ]);
+});
+
 test('an issue waiting on open questions to the triage says »triage reviewing« with their ids', () => {
   const question = (n: number, over: Partial<ReturnType<typeof testIssue>> = {}) =>
     testIssue(n, { assignee: 'bs-triage', props: { kind: 'question' }, ...over });
@@ -330,16 +365,16 @@ test('an issue waiting on open questions to the triage says »triage reviewing«
     scope: [T(1), T(5)],
     slots: [{ handle: 'bs-triage', role: 'triage' }],
   });
-  const first = loopNode(s, triageLoop, T(1));
+  const first = loopNode(s, triageLoop, T(1), 'spw');
   expect(first.tone).toBe('triage');
   expect(first.waitsOn).toEqual([T(2)]);
-  expect(loopNode(s, triageLoop, T(5)).tone).toBe('idle');
+  expect(loopNode(s, triageLoop, T(5), 'spw').tone).toBe('idle');
   // Ohne Triage-Slot (`triage: null`) prüft keine Triage, auch nicht unter dem Default-Namen.
-  expect(loopNode(s, loop({ scope: [T(1), T(5)] }), T(1)).tone).toBe('idle');
+  expect(loopNode(s, loop({ scope: [T(1), T(5)] }), T(1), 'spw').tone).toBe('idle');
   const judged = loop({ scope: [T(1), T(5)], slots: [{ handle: 'bs-judge', role: 'triage' }] });
-  expect(loopNode(s, judged, T(5)).tone).toBe('triage');
-  expect(loopNode(s, judged, T(5)).waitsOn).toEqual([T(6)]);
-  expect(loopNode(s, judged, T(1)).tone).toBe('idle');
+  expect(loopNode(s, judged, T(5), 'spw').tone).toBe('triage');
+  expect(loopNode(s, judged, T(5), 'spw').waitsOn).toEqual([T(6)]);
+  expect(loopNode(s, judged, T(1), 'spw').tone).toBe('idle');
 });
 
 test('decided by the triage: answered or invalid, settled, without veto, last 7 days, newest first, at most 10', () => {
@@ -427,9 +462,9 @@ test('the list has the same issues as the graph, with and without filters', () =
   });
   for (const opts of [
     plain,
-    { activeOnly: true },
-    { order: 1, activeOnly: false },
-    { order: 1, activeOnly: true },
+    { activeOnly: true, me: 'spw' },
+    { order: 1, activeOnly: false, me: 'spw' },
+    { order: 1, activeOnly: true, me: 'spw' },
   ]) {
     expect(loopRows(s, l, opts).rows.map((r) => r.id)).toEqual(ids(loopGraph(s, l, opts)));
   }

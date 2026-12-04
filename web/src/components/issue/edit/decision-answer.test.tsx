@@ -110,6 +110,46 @@ test('the block is titled »your decision« in amber, the brief carries the same
   expect(document.getElementById('issue-description')).toBeTruthy();
 });
 
+test('a decision assigned to someone else is neutral and names its assignee, not »your decision«', async () => {
+  served.body = question;
+  view([testIssue(1, { state: 'todo', assignee: 'alice', props: { kind: 'decision' } })]);
+  await flush();
+  expect(screen.queryByRole('region', { name: m.answerTitle })).toBeNull();
+  const other = screen.getByRole('region', { name: m.decisionTitle });
+  // Bernstein heißt »du bist dran« (ui.md §2.13, §2.9.6).
+  expect(other.className).not.toContain('attention');
+  expect(other.innerHTML).not.toContain('attention');
+  expect(within(other).getByText('alice')).toBeTruthy();
+  expect(within(other).getByText(m.fieldAssignee)).toBeTruthy();
+  const brief = screen.getByRole('region', { name: m.description });
+  expect(brief.className).not.toContain('attention');
+  expect(within(brief).getByText(m.template)).toBeTruthy();
+  // Beantworten kann sie trotzdem, wer schreiben darf.
+  await userEvent.click(within(other).getByRole('button', { name: m.choose('1 · Roggen') }));
+  expect(call).toHaveBeenCalledTimes(1);
+});
+
+test('an unassigned decision is nobody’s: neutral, assignee »nobody«', async () => {
+  served.body = question;
+  view([testIssue(1, { state: 'todo', props: { kind: 'decision' } })]);
+  await flush();
+  const other = screen.getByRole('region', { name: m.decisionTitle });
+  expect(other.className).not.toContain('attention');
+  expect(within(other).getByText(m.assigneeNone)).toBeTruthy();
+});
+
+test('the block of a waited-on decision of someone else carries its id, neutrally', async () => {
+  served.body = question;
+  view([
+    testIssue(1, { state: 'blocked', paused_from: 'todo', blocked_by: [tid(2)] }),
+    testIssue(2, { title: 'Welches Mehl?', assignee: 'alice', props: { kind: 'decision' } }),
+  ]);
+  await flush();
+  const other = screen.getByRole('region', { name: m.decisionTitleFor(tid(2)) });
+  expect(other.className).not.toContain('attention');
+  expect(within(other).getByText('alice')).toBeTruthy();
+});
+
 test('an escalation of the Backstube without options offers continue and no free answer', async () => {
   served.body = 'The Backstube stopped working on bk-2.';
   view([
@@ -188,7 +228,8 @@ test('no block on a settled or rejected decision or on other issues', async () =
 
 test('without write access the block shows the options without buttons and fields', async () => {
   served.body = question;
-  view([testIssue(1, { state: 'todo', creator: 'bs-w1', props: { kind: 'decision' } })], {}, false);
+  const issue = testIssue(1, { state: 'todo', creator: 'bs-w1', assignee: 'spw' });
+  view([{ ...issue, props: { kind: 'decision' } }], {}, false);
   await flush();
   expect(cards()).toEqual(['1 · Roggen', '2 · Weizen']);
   expect(within(block()).queryByRole('button')).toBeNull();

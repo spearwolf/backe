@@ -15,6 +15,7 @@ import { Button } from '../components/ui/button.tsx';
 import type { LoopStore } from '../data/loop-store.ts';
 import { useStore } from '../data/store-context.tsx';
 import { useSignal } from '../data/use-signal.ts';
+import { useWrites } from '../data/write-context.tsx';
 import { readText, writeText } from '../lib/storage.ts';
 import { type Clock, systemClock, useNow } from '../lib/use-now.ts';
 import { m } from './loop.messages.ts';
@@ -114,9 +115,10 @@ function LoopMain(props: {
   // Ein Auftrag, den es nicht mehr gibt, filtert nicht mehr.
   const order = state?.orders.some((o) => o.id === chosen) === true ? chosen : undefined;
 
+  const { me } = useWrites();
   const opts = useMemo(
-    (): LoopScopeOpts => (order === undefined ? { activeOnly } : { order, activeOnly }),
-    [order, activeOnly],
+    (): LoopScopeOpts => (order === undefined ? { activeOnly, me } : { order, activeOnly, me }),
+    [order, activeOnly, me],
   );
   const graph = useMemo(
     () =>

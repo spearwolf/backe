@@ -52,6 +52,8 @@ export const m = catalog({
     attentionFor: 'for',
     toneWorking: 'working',
     toneAnswer: 'needs your answer',
+    toneDecision: (assignee?: string) =>
+      assignee === undefined ? 'decision, assigned to nobody' : `decision for ${assignee}`,
     toneNeedsYou: 'needs you',
     toneWaiting: (ids: string) => `waiting for your answer: ${ids}`,
     toneTriage: (ids: string) => `triage reviewing: ${ids}`,
@@ -190,6 +192,10 @@ export const m = catalog({
     attentionFor: 'für',
     toneWorking: 'arbeitet',
     toneAnswer: 'braucht deine Antwort',
+    toneDecision: (assignee?: string) =>
+      assignee === undefined
+        ? 'Entscheidung, niemandem zugewiesen'
+        : `Entscheidung für ${assignee}`,
     toneNeedsYou: 'braucht dich',
     toneWaiting: (ids: string) => `wartet auf deine Antwort: ${ids}`,
     toneTriage: (ids: string) => `Triage prüft: ${ids}`,

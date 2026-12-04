@@ -63,6 +63,7 @@ test('the side column holds fields, decision, relations and properties, the main
   view([
     testIssue(1, {
       parent: tid(2),
+      assignee: 'spw',
       props: { kind: 'decision', note: 'x' },
       depends_on: [tid(2)],
     }),

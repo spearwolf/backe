@@ -24,7 +24,7 @@ import {
   ShieldAlert,
   TriangleAlert,
 } from 'lucide-react';
-import type { LoopMark, LoopTone, StepperPhase } from '../../app/loop-model.ts';
+import type { LoopMark, LoopNode, LoopTone, StepperPhase } from '../../app/loop-model.ts';
 import { useReducedMotion } from '../../lib/use-reduced-motion.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -48,7 +48,11 @@ export const ATTENTION_KINDS: Record<AttentionKind, Badge> = {
 export const TONES: Partial<
   Record<
     LoopTone,
-    { icon: LucideIcon; label: (waitsOn: readonly string[]) => string; color: string }
+    {
+      icon: LucideIcon;
+      label: (node: Pick<LoopNode, 'waitsOn' | 'assignee'>) => string;
+      color: string;
+    }
   >
 > = {
   working: {
@@ -60,6 +64,12 @@ export const TONES: Partial<
     icon: MessageCircleReply,
     label: () => m.toneAnswer,
     color: 'border-l-attention [--tone:var(--attention)]',
+  },
+  // Ohne Akzent: Bernstein heißt »du bist dran« (ui.md §2.13); sie nennt, wer dran ist.
+  decision: {
+    icon: MessageCircleReply,
+    label: (n) => m.toneDecision(n.assignee),
+    color: 'border-l-muted-foreground [--tone:var(--foreground)]',
   },
   needs_you: {
     icon: TriangleAlert,
@@ -74,13 +84,13 @@ export const TONES: Partial<
   },
   waiting: {
     icon: Hourglass,
-    label: (ids) => m.toneWaiting(ids.join(', ')),
+    label: (n) => m.toneWaiting((n.waitsOn ?? []).join(', ')),
     color: 'border-l-attention/60 [--tone:var(--attention)]',
   },
   // Lila: An den Fragen arbeitet die Backstube selbst (backstube.md §2.10.3).
   triage: {
     icon: ScanSearch,
-    label: (ids) => m.toneTriage(ids.join(', ')),
+    label: (n) => m.toneTriage((n.waitsOn ?? []).join(', ')),
     color: 'border-l-brand [--tone:var(--brand)]',
   },
   failed: {

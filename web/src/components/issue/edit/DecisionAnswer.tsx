@@ -8,16 +8,25 @@ import { fetchIssue } from '../../../data/issue-api.ts';
 import { useStore } from '../../../data/store-context.tsx';
 import { useSignal } from '../../../data/use-signal.ts';
 import { useWrites } from '../../../data/write-context.tsx';
+import { cn } from '../../../lib/utils.ts';
 import { m } from '../../../views/issue.messages.ts';
 import { Badge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { Input } from '../../ui/input.tsx';
 import { ActionError } from '../../write/ActionError.tsx';
 import { useAction } from '../../write/use-action.ts';
+import { Author } from '../parts.tsx';
 
 /** Offen ist eine Entscheidung mit `kind: decision`, die nicht erledigt ist (backstube.md §2.10.1). */
 export const isOpenDecision = (issue: IssueJson | undefined): issue is IssueJson =>
   issue?.props?.kind === 'decision' && !isSettled(issue.state);
+
+/**
+ * »Deine« ist eine offene Entscheidung nur, wenn sie dir zugewiesen ist (backstube.md §2.10.1);
+ * ohne eigenes Handle ist keine deine. Nur dann tragen Block und Vorlage den Bernstein.
+ */
+export const isYourDecision = (issue: IssueJson | undefined, me: string | null): boolean =>
+  isOpenDecision(issue) && me !== null && issue.assignee === me;
 
 /** Eine Option, wie die Karte sie zeigt; `label` steht im Namen des Knopfs. */
 type Choice = { key: string; heading: string; detail: string; label: string };
@@ -66,7 +75,9 @@ function choicesOf(issue: IssueJson, body: string): { choices: Choice[]; recomme
  * Der Block »Deine Entscheidung« (ui.md §2.9.6): je Option eine Karte mit Schlüssel, Titel, Folge
  * und »Wählen«, der Vorschlag vorn. Rückfragen nehmen auch eine eigene Antwort, eine Begründung
  * geht immer. »Wählen« schreibt Kommentar, `decision.chosen` und `done` in einem Batch, die
- * Antwort aus backstube.md §2.10.1. Ohne Schreibrecht stehen die Optionen ohne Knöpfe da.
+ * Antwort aus backstube.md §2.10.1. Ohne Schreibrecht stehen die Optionen ohne Knöpfe da. Ist die
+ * Entscheidung nicht deine, heißt der Block »Entscheidung«, nennt ihren Assignee und bleibt ohne
+ * Bernstein.
  *
  * `foreign`: der Block einer anderen Entscheidung (aus `blocked_by` oder in der Schnellansicht des
  * Tabs Loop) mit ihrer ID und ihrem Titel; »Vorlage lesen« führt dann in ihren Issue-Tab.
@@ -77,7 +88,7 @@ export function DecisionAnswer(props: {
   foreign?: { backlog: string };
 }) {
   const { issue, body, foreign } = props;
-  const { canWrite, writes } = useWrites();
+  const { canWrite, me, writes } = useWrites();
   const { busy, error, run } = useAction();
   const strict = useSignal(useStore().config)?.workflow.strict ?? false;
   const go = useLinkClick();
@@ -100,16 +111,17 @@ export function DecisionAnswer(props: {
     foreign === undefined
       ? undefined
       : routeHref({ kind: 'issue', backlog: foreign.backlog, id: issue.id });
+  const yours = isYourDecision(issue, me);
 
   return (
     <section
       {...(foreign === undefined
         ? { 'aria-labelledby': headingId }
-        : { 'aria-label': m.answerTitleFor(issue.id) })}
-      className="space-y-2 rounded-md border border-l-4 border-attention p-3"
+        : { 'aria-label': (yours ? m.answerTitleFor : m.decisionTitleFor)(issue.id) })}
+      className={cn('space-y-2 rounded-md border p-3', yours && 'border-l-4 border-attention')}
     >
-      <h2 id={headingId} className="text-sm font-semibold text-attention">
-        {m.answerTitle}
+      <h2 id={headingId} className={cn('text-sm font-semibold', yours && 'text-attention')}>
+        {yours ? m.answerTitle : m.decisionTitle}
       </h2>
       {href !== undefined && (
         <a
@@ -121,7 +133,16 @@ export function DecisionAnswer(props: {
           {issue.title}
         </a>
       )}
-      {canWrite && <p className="text-xs text-muted-foreground">{m.answerHint}</p>}
+      {yours ? (
+        canWrite && <p className="text-xs text-muted-foreground">{m.answerHint}</p>
+      ) : (
+        <dl className="flex gap-1 text-xs">
+          <dt className="text-muted-foreground">{m.fieldAssignee}</dt>
+          <dd>
+            {issue.assignee === undefined ? m.assigneeNone : <Author handle={issue.assignee} />}
+          </dd>
+        </dl>
+      )}
       {body !== undefined && body !== '' && (
         <a
           href={href ?? '#issue-description'}
@@ -141,7 +162,7 @@ export function DecisionAnswer(props: {
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs break-all">{c.key}</span>
               {c.key === recommended && (
-                <Badge variant="outline" className="border-attention text-attention">
+                <Badge variant="outline" className={cn(yours && 'border-attention text-attention')}>
                   {m.recommended}
                 </Badge>
               )}

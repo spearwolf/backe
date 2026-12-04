@@ -299,10 +299,11 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
   const issue = useSignal(store.issues.get(id));
   const snapshot = useSignal(store.toSnapshot);
   const state = useSignal(loop.toJson);
+  const { me } = useWrites();
   const node = useMemo(
     () =>
-      snapshot === undefined || state === undefined ? undefined : loopNode(snapshot, state, id),
-    [snapshot, state, id],
+      snapshot === undefined || state === undefined ? undefined : loopNode(snapshot, state, id, me),
+    [snapshot, state, id, me],
   );
   const go = useLinkClick();
   const href = routeHref({ kind: 'issue', backlog, id });
@@ -351,7 +352,7 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
           )}
         >
           <tone.icon className="size-4 shrink-0 text-(--tone)" aria-hidden="true" />
-          {tone.label(node.waitsOn ?? [])}
+          {tone.label(node)}
         </p>
       )}
       <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">

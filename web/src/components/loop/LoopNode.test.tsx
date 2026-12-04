@@ -93,7 +93,7 @@ test('a node shows id, title, stepper, slot, runtime, round and marks as icon an
 
 test('a node names its tone in icon and text and carries it for the colour', async () => {
   const issues = scopeIssues();
-  issues[1] = testIssue(2, { title: 'Which flour?', props: { kind: 'decision' } });
+  issues[1] = testIssue(2, { title: 'Which flour?', assignee: 'spw', props: { kind: 'decision' } });
   issues[2] = testIssue(3, { title: 'Bake the bread', state: 'blocked', blocked_by: [T2] });
   view({
     issues,
@@ -326,13 +326,14 @@ test('every text on a toned node keeps AA contrast in both themes', async () => 
       },
     }),
     testIssue(8, { state: 'in_progress', props: { 'backstube.status': 'stalled' } }),
+    testIssue(9, { assignee: 'alice', props: { kind: 'decision' } }),
   ];
-  issues[1] = testIssue(2, { props: { kind: 'decision' } });
+  issues[1] = testIssue(2, { assignee: 'spw', props: { kind: 'decision' } });
   issues[2] = testIssue(3, { state: 'blocked', blocked_by: [T2] });
   view({
     issues,
     state: scopeState({
-      scope: [T1, T2, T3, tid(4), tid(5), tid(6), tid(7), tid(8)],
+      scope: [T1, T2, T3, tid(4), tid(5), tid(6), tid(7), tid(8), tid(9)],
       slots: [...scopeState().slots, { handle: 'bs-triage', role: 'triage' }],
       attention: [
         { issue: T3, kind: 'decision', reason: 'r', decision: T2 },
@@ -348,6 +349,10 @@ test('every text on a toned node keeps AA contrast in both themes', async () => 
   );
   // Jeder Ton steht im Bild, auch ein neuer.
   expect(new Set(toned.map((el) => el.dataset.tone))).toEqual(new Set(Object.keys(TONES)));
+  // Die Entscheidung eines anderen nennt, wer dran ist.
+  expect(node(tid(9)).querySelector('[data-tone-label]')?.textContent).toBe(
+    m.toneDecision('alice'),
+  );
   const below: string[] = [];
   for (const el of toned) {
     for (const [theme, t] of Object.entries(THEMES)) {
