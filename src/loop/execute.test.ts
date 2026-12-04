@@ -24,10 +24,14 @@ import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
 import type { Action } from './actions.ts';
 import {
+  approvalOptions,
   closeComment,
   closePartStoppedText,
   docsChangesText,
   docsWithoutPartsText,
+  escalationHeldText,
+  escalationOptions,
+  splitApprovalOptions,
 } from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
 import {
@@ -466,7 +470,12 @@ describe('start_phase', () => {
         assignee: f.cfg.human,
         creator: 'backstube',
         repos: ['webapp'],
-        props: { kind: 'decision', 'backstube.proposal': PROPOSAL },
+        props: {
+          kind: 'decision',
+          'backstube.proposal': PROPOSAL,
+          'decision.options': approvalOptions(id),
+          'decision.recommended': 'approve',
+        },
       });
       const comments = await listIssueComments(await f.as('backstube'), id);
       expect(comments.at(-1)?.body).toContain(approval.id);
@@ -1380,7 +1389,11 @@ describe('escalate', () => {
     expect(decision).toMatchObject({
       assignee: f.cfg.human,
       creator: 'backstube',
-      props: { kind: 'decision' },
+      props: {
+        kind: 'decision',
+        'decision.options': escalationOptions(id),
+        'decision.recommended': 'continue',
+      },
       projects: ['p1'],
       sprints: ['s1'],
     });
@@ -2810,6 +2823,31 @@ describe('resume', () => {
     expect(issue.state).toBe('in_progress');
     expect(issue.props).toMatchObject({ 'backstube.attempts': 0, 'backstube.round': 0 });
   });
+
+  test('with hold the answered escalation puts the issue on hold with reset counters', async () => {
+    const id = await blockedOnDone(['backstube.attempts:=2', 'backstube.status=failed']);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction(
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: true,
+        resetRound: false,
+        clearWaiting: false,
+        hold: 'bck-0000x',
+      },
+      deps(),
+    );
+
+    const issue = await seen('backstube', id);
+    expect(issue.state).toBe('on_hold');
+    expect(issue.blocked_by ?? []).toEqual([]);
+    expect(issue.props).toMatchObject({ 'backstube.attempts': 0 });
+    const comments = await listIssueComments(await f.as('backstube'), id);
+    expect(comments.at(-1)?.body.trim()).toBe(escalationHeldText('bck-0000x'));
+  });
 });
 
 describe('resume after waiting', () => {
@@ -3408,7 +3446,12 @@ describe('split (backstube.md §2.5.5)', () => {
     expect(decision).toMatchObject({
       title: `Split ${mf.id} into sub-issues?`,
       assignee: mf.b.handle,
-      props: { kind: 'decision', 'backstube.asked_by': mf.id },
+      props: {
+        kind: 'decision',
+        'backstube.asked_by': mf.id,
+        'decision.options': splitApprovalOptions(mf.id),
+        'decision.recommended': 'approve',
+      },
     });
     const { snapshot } = await openSnapshot(await mf.as('backstube'));
     const body = snapshot.issues.get(decision?.id as string)?.body ?? '';

@@ -1,12 +1,16 @@
 import { describe, expect, it, test } from 'vitest';
+import { DecisionOptionsSchema } from '../core/decision.ts';
 import {
   approvalBody,
+  approvalOptions,
   approvalTitle,
   closeComment,
   closePartStoppedText,
   docsChangesText,
   docsWithoutPartsText,
+  escalationOptions,
   holdText,
+  splitApprovalOptions,
 } from './backlog-texts.ts';
 
 describe('Abschluss eines aufgeteilten Issues', () => {
@@ -53,11 +57,32 @@ describe('Abschluss eines aufgeteilten Issues', () => {
 describe('approval of a draft proposal (backstube.md §2.5.7)', () => {
   const PATH = 'docs/proposals/loyalty.md';
 
-  test('the decision says what done does and how to leave the proposal unapproved', () => {
+  test('the decision asks, names the trigger and offers approve and decline with their consequence', () => {
     expect(approvalTitle(PATH)).toBe(`Approve proposal ${PATH}?`);
     expect(approvalBody('ab-1', PATH, 'entwurf')).toBe(
-      `ab-1 implements ${PATH}, which has status 'entwurf' in the target branch. Mark this decision done to approve it: the Backstube sets its Status line to 'spezifiziert' in the branch of ab-1 and starts; the merge brings it into the target branch. To leave the proposal unapproved, cancel this decision; ab-1 then waits on hold.`,
+      `**Question:** May ab-1 start on ${PATH}?\n\n**Trigger:** ${PATH} has status 'entwurf' in the target branch. A draft is not binding yet, so the Backstube asks before the first session of ab-1.`,
     );
+    expect(approvalOptions('ab-1')).toEqual([
+      {
+        key: 'approve',
+        title: 'Approve the proposal',
+        consequence:
+          "The Backstube sets the Status line to 'spezifiziert' in the branch of ab-1 and starts it; the merge brings the change into the target branch.",
+      },
+      {
+        key: 'decline',
+        title: 'Leave it unapproved',
+        consequence: 'ab-1 waits on hold; resuming it asks again.',
+      },
+    ]);
+    expect(DecisionOptionsSchema.safeParse(approvalOptions('ab-1')).success).toBe(true);
+  });
+
+  test('escalations offer continue and hold, split approvals approve, revise and cancel', () => {
+    expect(escalationOptions('ab-1').map((o) => o.key)).toEqual(['continue', 'hold']);
+    expect(splitApprovalOptions('ab-1').map((o) => o.key)).toEqual(['approve', 'revise', 'cancel']);
+    expect(DecisionOptionsSchema.safeParse(escalationOptions('ab-1')).success).toBe(true);
+    expect(DecisionOptionsSchema.safeParse(splitApprovalOptions('ab-1')).success).toBe(true);
   });
 
   test('the preview announces the approval, a declined one says how to ask again', () => {

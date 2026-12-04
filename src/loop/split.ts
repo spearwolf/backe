@@ -18,6 +18,7 @@ import type { Action } from './actions.ts';
 import {
   type SplitApprovalPart,
   splitApprovalBody,
+  splitApprovalOptions,
   splitApprovalTitle,
   splitComment,
   splitHeldText,
@@ -438,7 +439,12 @@ export async function askSplitApproval(
         title: splitApprovalTitle(issue),
         body: splitApprovalBody({ issue, source: m.source, parts }),
         assignee: deps.cfg.human,
-        props: { kind: 'decision', 'backstube.asked_by': issue },
+        props: {
+          kind: 'decision',
+          'backstube.asked_by': issue,
+          'decision.options': splitApprovalOptions(issue),
+          'decision.recommended': 'approve',
+        },
       };
       if ((current.projects ?? []).length > 0) decision.projects = current.projects;
       if ((current.sprints ?? []).length > 0) decision.sprints = current.sprints;

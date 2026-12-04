@@ -81,7 +81,8 @@ export function approvalOf(
       i.props['backstube.proposal'] === path &&
       (i.repos ?? []).includes(repo),
   );
-  const done = mine.find((i) => i.state === 'done');
+  // `done` mit `decline` lehnt ab wie ein Abbruch (`backstube.md §2.5.7`).
+  const done = mine.find((i) => i.state === 'done' && i.props?.['decision.chosen'] !== 'decline');
   if (done !== undefined) return { state: 'approved', id: done.id };
   const open = mine.find((i) => !isSettled(i.state));
   if (open !== undefined) return { state: 'open', id: open.id };

@@ -138,6 +138,13 @@ describe('approvalOf', () => {
     });
   });
 
+  test('done with the option decline declines like a cancelled decision', () => {
+    const declined = decision('done', {
+      props: { kind: 'decision', 'backstube.proposal': PATH, 'decision.chosen': 'decline' },
+    });
+    expect(approvalOf([declined], PATH, REPO)).toEqual({ state: 'declined', id: declined.id });
+  });
+
   test('otherwise an open decision is awaited, and a declined one is the last word', () => {
     const open = decision('todo');
     expect(approvalOf([decision('rejected'), open], PATH, REPO)).toEqual({

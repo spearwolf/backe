@@ -534,6 +534,23 @@ describe('2.5 unblocked', () => {
     ]);
   });
 
+  test('an escalation answered with hold puts the issue on hold with reset counters', () => {
+    const s = snapshot({
+      issues: [blocked({ status: 'failed', phase: 'build', attempts: 2 })],
+      unblockable: [A],
+      blockers: [
+        issue('bck-0000x', {
+          state: 'done',
+          creator: 'backstube',
+          props: { kind: 'decision', 'decision.chosen': 'hold' },
+        }),
+      ],
+    });
+    expect(forIssue(plan(s), A)).toMatchObject([
+      { kind: 'resume', resetAttempts: true, hold: 'bck-0000x' },
+    ]);
+  });
+
   test('a cancelled decision of the Backstube is no answer: no reset', () => {
     const s = snapshot({
       issues: [blocked({ status: 'failed', attempts: 2 })],

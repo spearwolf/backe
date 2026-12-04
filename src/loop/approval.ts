@@ -15,6 +15,7 @@ import {
   approvalBody,
   approvalComment,
   approvalCommit,
+  approvalOptions,
   approvalTitle,
   holdText,
 } from './backlog-texts.ts';
@@ -74,7 +75,12 @@ export async function approvalGate(
       body: approvalBody(t.issue, path, proposal.status),
       assignee: deps.cfg.human,
       repos: [repo],
-      props: { kind: 'decision', 'backstube.proposal': path },
+      props: {
+        kind: 'decision',
+        'backstube.proposal': path,
+        'decision.options': approvalOptions(t.issue),
+        'decision.recommended': 'approve',
+      },
     };
     if ((current.projects ?? []).length > 0) decision.projects = current.projects;
     if ((current.sprints ?? []).length > 0) decision.sprints = current.sprints;

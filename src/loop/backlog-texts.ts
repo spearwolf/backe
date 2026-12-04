@@ -1,3 +1,4 @@
+import type { DecisionOption } from '../core/decision.ts';
 import type { EscalationReason } from './actions.ts';
 import type { OrderReport } from './order-end.ts';
 import type { HoldReason } from './workflows.ts';
@@ -52,7 +53,23 @@ export function approvalTitle(path: string): string {
 
 /** Text der Freigabe: was `done` bewirkt und wie man sie verweigert. */
 export function approvalBody(issue: string, path: string, status: string): string {
-  return `${issue} implements ${path}, which has status '${status}' in the target branch. Mark this decision done to approve it: the Backstube sets its Status line to 'spezifiziert' in the branch of ${issue} and starts; the merge brings it into the target branch. To leave the proposal unapproved, cancel this decision; ${issue} then waits on hold.`;
+  return `**Question:** May ${issue} start on ${path}?\n\n**Trigger:** ${path} has status '${status}' in the target branch. A draft is not binding yet, so the Backstube asks before the first session of ${issue}.`;
+}
+
+/** Optionen der Freigabe (`backstube.md §2.5.7`, `backe.md §2.25`); `approve` ist der Vorschlag. */
+export function approvalOptions(issue: string): DecisionOption[] {
+  return [
+    {
+      key: 'approve',
+      title: 'Approve the proposal',
+      consequence: `The Backstube sets the Status line to 'spezifiziert' in the branch of ${issue} and starts it; the merge brings the change into the target branch.`,
+    },
+    {
+      key: 'decline',
+      title: 'Leave it unapproved',
+      consequence: `${issue} waits on hold; resuming it asks again.`,
+    },
+  ];
 }
 
 /** Kommentar am Arbeits-Issue, das auf die Freigabe wartet. */
@@ -96,7 +113,32 @@ export function escalationBody(issue: string, reason?: EscalationReason): string
     reason !== undefined && failureReason(reason)
       ? ' Continuing starts the integrate round for the failure that was escalated.'
       : '';
-  return `The Backstube stopped working on ${issue} and needs a decision. Mark this decision done to let it continue with reset counters; move ${issue} to cancelled or on_hold to stop.${integrate}`;
+  return `The Backstube stopped working on ${issue} and needs a decision. Choose continue or hold; to stop for good, move ${issue} to cancelled.${integrate}`;
+}
+
+/** Optionen der Eskalation (`backstube.md §2.7.4`); `continue` ist der Vorschlag. */
+export function escalationOptions(issue: string, reason?: EscalationReason): DecisionOption[] {
+  const integrate =
+    reason !== undefined && failureReason(reason)
+      ? ' It starts with the integrate round for the escalated failure.'
+      : '';
+  return [
+    {
+      key: 'continue',
+      title: 'Continue with reset counters',
+      consequence: `The Backstube resumes ${issue} in its slot and worktree.${integrate}`,
+    },
+    {
+      key: 'hold',
+      title: 'Put it on hold',
+      consequence: `${issue} goes on_hold with reset counters; resume it to continue later.`,
+    },
+  ];
+}
+
+/** Grund für `on_hold`: Der Mensch hat die Eskalation mit `hold` beantwortet (`backstube.md §2.7.4`). */
+export function escalationHeldText(decision: string): string {
+  return `On hold: decision ${decision} answered the escalation with hold. The counters are reset; resume this issue to continue.`;
 }
 
 /** Kommentar am Arbeits-Issue: Grund, Zähler bzw. Runde, Fingerprint und Anhänge der Eskalation. */
@@ -447,6 +489,28 @@ export function splitApprovalBody(a: {
     ].join('\n'),
     'Answer: set decision.chosen to approve, revise or cancel, then mark this decision done.',
   ].join('\n\n');
+}
+
+/** Optionen der Split-Freigabe (`backstube.md §2.5.5`); `approve` ist der Vorschlag. */
+export function splitApprovalOptions(issue: string): DecisionOption[] {
+  return [
+    {
+      key: 'approve',
+      title: 'Create the sub-issues',
+      consequence:
+        'The Backstube creates the sub-issues as listed; the approval covers the whole set.',
+    },
+    {
+      key: 'revise',
+      title: 'Send it back',
+      consequence: `Add your hint as a comment here; ${issue} returns to the phase that wrote the manifest.`,
+    },
+    {
+      key: 'cancel',
+      title: 'Split nothing',
+      consequence: `${issue} goes on_hold until you resume it.`,
+    },
+  ];
 }
 
 /** Kommentar bei `revise`: zurück auf die teilende Phase, der Hinweis steht an der Entscheidung. */

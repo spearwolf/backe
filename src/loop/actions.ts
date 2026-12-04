@@ -97,6 +97,8 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       resetRound: boolean;
       /** `backstube.status` stand auf `waiting`: derselbe Batch entfernt es (`backstube.md §2.9.3` Punkt 2.5). */
       clearWaiting: boolean;
+      /** Die Eskalation mit dieser ID wurde mit `hold` beantwortet: `on_hold` statt fortsetzen (`backstube.md §2.7.4`). */
+      hold?: string;
     }
   | {
       kind: 'stall';

@@ -13,7 +13,7 @@ import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import type { Issue } from '../core/schemas.ts';
 import { isSettled } from '../core/state.ts';
-import type { OpOf } from '../ops/operation.ts';
+import type { Operation, OpOf } from '../ops/operation.ts';
 import { type ClaimDeps, type ClaimOptions, claimIssue, nextClaim } from '../services/claim.ts';
 import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
@@ -26,6 +26,8 @@ import {
   closePartStoppedText,
   escalationBody,
   escalationComment,
+  escalationHeldText,
+  escalationOptions,
   escalationTitle,
   freshBaseErrorText,
   holdText,
@@ -348,7 +350,11 @@ async function escalate(
       title: escalationTitle(a.issue),
       body: escalationBody(a.issue, a.reason),
       assignee: human,
-      props: { kind: 'decision' },
+      props: {
+        kind: 'decision',
+        'decision.options': escalationOptions(a.issue, a.reason),
+        'decision.recommended': 'continue',
+      },
     };
     if ((issue.projects ?? []).length > 0) decision.projects = issue.projects;
     if ((issue.sprints ?? []).length > 0) decision.sprints = issue.sprints;
@@ -626,13 +632,20 @@ async function resume(
 ): Promise<undefined> {
   await writeIssue(deps, a, (issue) => {
     const resumeOp = { op: 'issue.resume', id: a.issue, from: issue.state } as OpOf<'issue.resume'>;
-    return [
+    const ops: Operation[] = [
       resumeOp,
       ...editProps(issue, {
         ...(a.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(a.resetRound ? { 'backstube.round': 0 } : {}),
         ...(a.clearWaiting ? { 'backstube.status': null } : {}),
       }),
+    ];
+    if (a.hold === undefined) return ops;
+    // `hold` (`backstube.md §2.7.4`): erst fortsetzen, damit `paused_from` der Arbeits-State bleibt.
+    return [
+      ...ops,
+      { op: 'issue.move', id: a.issue, from: issue.paused_from ?? 'todo', to: 'on_hold' },
+      { op: 'comment.add', id: a.issue, body: escalationHeldText(a.hold) },
     ];
   });
   return undefined;
