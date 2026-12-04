@@ -67,6 +67,8 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
 ## 5. Always escalate
 
 - There is no grounded proposal.
+- A source leaves it expressly open: an open decision of a proposal or of the roadmap, or a
+  question a source says the human decides.
 - Binding sources contradict each other, and the responsibilities and the precedence rule of the
   proposal index do not resolve it.
 - The answer would contradict a human decision, extend it, or change the scope of the asking
