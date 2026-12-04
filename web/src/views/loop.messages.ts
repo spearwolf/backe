@@ -110,6 +110,13 @@ export const m = catalog({
     qvState: 'State',
     qvAssignee: 'Assignee',
     qvWaitsOn: 'Waits on',
+    qvTodo: 'What you can do',
+    qvOnHold: 'On hold: the Backstube continues only after you resume it.',
+    qvResume: 'Resume',
+    qvAllowlist: (commands: string, harness: string) =>
+      `The allowlist rejected: ${commands}. Allow them in harnesses.${harness}.allow of the loop config and restart the Backstube; the phase then starts again.`,
+    qvStalled:
+      'The phase stalled. The Backstube restarts it while attempts are left; otherwise it escalates to you.',
     moreDetails: 'Runs, rounds and process questions',
     // Von der Triage entschieden
     triageDecided: 'Decided by the triage',
@@ -236,6 +243,13 @@ export const m = catalog({
     qvState: 'State',
     qvAssignee: 'Assignee',
     qvWaitsOn: 'Wartet auf',
+    qvTodo: 'Was du tun kannst',
+    qvOnHold: 'Zurückgestellt: Die Backstube macht erst weiter, wenn du es fortsetzt.',
+    qvResume: 'Fortsetzen',
+    qvAllowlist: (commands: string, harness: string) =>
+      `Die Allowlist hat abgelehnt: ${commands}. Erlaube die Kommandos in harnesses.${harness}.allow der Loop-Config und starte die Backstube neu; dann startet die Phase wieder.`,
+    qvStalled:
+      'Die Phase hing. Solange Versuche übrig sind, startet die Backstube sie neu; sonst eskaliert sie an dich.',
     moreDetails: 'Läufe, Runden und Prozessfragen',
     triageDecided: 'Von der Triage entschieden',
     nothingTriaged: 'Nichts in den letzten 7 Tagen',

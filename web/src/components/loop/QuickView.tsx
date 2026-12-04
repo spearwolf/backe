@@ -6,21 +6,27 @@
  */
 import { isSettled } from '@backe/core/state.ts';
 import type { FailureKind } from '@backe/loop/read-model-types.ts';
-import { type ReactNode, useId, useMemo, useRef } from 'react';
+import type { LoopJson } from '@backe/ui/api.ts';
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { loopNode } from '../../app/loop-model.ts';
 import { useLinkClick } from '../../app/router.ts';
 import { routeHref } from '../../app/routes.ts';
-import { attachmentUrl } from '../../data/issue-api.ts';
+import { attachmentUrl, fetchIssue } from '../../data/issue-api.ts';
 import type { LoopStore } from '../../data/loop-store.ts';
 import { useStore } from '../../data/store-context.tsx';
 import { useSignal } from '../../data/use-signal.ts';
+import { useWrites } from '../../data/write-context.tsx';
 import { formatDate } from '../../lib/format.ts';
 import { cn } from '../../lib/utils.ts';
+import { Markdown } from '../../markdown/index.tsx';
 import { m } from '../../views/loop.messages.ts';
 import { DecisionFor } from '../issue/edit/DecisionAnswer.tsx';
 import { Author } from '../issue/parts.tsx';
 import { StateIcon } from '../StateIcon.tsx';
+import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog.tsx';
+import { ActionError } from '../write/ActionError.tsx';
+import { useAction } from '../write/use-action.ts';
 import { IssueLink } from './IssueLink.tsx';
 import { MarkList, StatusLabel, Stepper, TONES } from './loop-badges.tsx';
 import { SessionRef } from './SlotsPanel.tsx';
@@ -183,6 +189,82 @@ function Choices({ value }: { value: unknown }) {
   );
 }
 
+/** Der Kommentar am jüngsten Wechsel nach `on_hold`; neu bei jeder Berührung des Issues. */
+function useHoldReason(backlog: string, id: string): string | undefined {
+  const touched = useSignal(useStore().touchCount(id));
+  const [got, setGot] = useState<{ id: string; text: string | undefined }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Jede Berührung (`touched`) lädt neu.
+  useEffect(() => {
+    let live = true;
+    const set = (text: string | undefined) => live && setGot({ id, text });
+    fetchIssue(backlog, id).then(
+      (d) => set((d.comments ?? []).filter((c) => c.to === 'on_hold').at(-1)?.body),
+      () => set(undefined),
+    );
+    return () => {
+      live = false;
+    };
+  }, [backlog, id, touched]);
+  return got?.id === id ? got.text : undefined;
+}
+
+function OnHold({ backlog, id }: { backlog: string; id: string }) {
+  const { canWrite, writes } = useWrites();
+  const { busy, error, run } = useAction();
+  const reason = useHoldReason(backlog, id);
+  return (
+    <>
+      <p>{m.qvOnHold}</p>
+      {reason !== undefined && reason.trim() !== '' && (
+        <div className="border-l-2 pl-2 text-muted-foreground">
+          <Markdown source={reason} backlog={backlog} />
+        </div>
+      )}
+      {canWrite && (
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy}
+          onClick={() => void run(() => writes.run('issue_resume', { id }))}
+        >
+          {m.qvResume}
+        </Button>
+      )}
+      <ActionError error={error} />
+    </>
+  );
+}
+
+/**
+ * Was der Mensch an einem Issue tun kann, das ihn braucht, ohne dass eine Entscheidung offen ist
+ * (ui.md §2.18): zurückgestellt fortsetzen, an der Allowlist erlauben, bei einer hängenden Phase
+ * nichts, denn die Backstube startet sie neu oder eskaliert.
+ */
+function NeedsYou({ backlog, id, loop }: { backlog: string; id: string; loop: LoopJson }) {
+  const headingId = useId();
+  const own = loop.attention.filter((a) => a.issue === id);
+  const onHold = own.some((a) => a.kind === 'on_hold');
+  const allowlist = own.find((a) => a.kind === 'allowlist');
+  const stalled = own.some((a) => a.kind === 'stalled');
+  if (!onHold && allowlist === undefined && !stalled) return null;
+  const harness = loop.runs.filter((r) => r.issue === id).at(-1)?.harness ?? '<harness>';
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="space-y-2 rounded-md border border-l-4 border-attention p-3 text-sm"
+    >
+      <h2 id={headingId} className="font-semibold text-attention">
+        {m.qvTodo}
+      </h2>
+      {onHold && <OnHold backlog={backlog} id={id} />}
+      {allowlist !== undefined && (
+        <p>{m.qvAllowlist((allowlist.commands ?? []).join(', '), harness)}</p>
+      )}
+      {stalled && <p>{m.qvStalled}</p>}
+    </section>
+  );
+}
+
 /**
  * Schnellansicht eines Issues im Tab Loop (ui.md §2.18), als Dialog: ID, Titel, State, Ton,
  * Phasen-Stepper, Slot und Assignee, worauf es wartet, »Im Issue-Tab öffnen« und für jede offene
@@ -312,6 +394,7 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
           </>
         )}
       </dl>
+      {state !== undefined && <NeedsYou backlog={backlog} id={id} loop={state} />}
       <a href={href} onClick={go(href)} className="text-sm underline underline-offset-2">
         {m.openIssue}
       </a>

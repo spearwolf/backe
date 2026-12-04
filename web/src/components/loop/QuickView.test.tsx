@@ -311,3 +311,66 @@ test('the quick view follows a new loop state live', async () => {
   const runs = sectionOf(dialog, m.runs);
   expect(within(runs).getByText(m.statusFailed)).toBeTruthy();
 });
+
+test('an issue on hold says why and resumes from the quick view', async () => {
+  vi.stubGlobal('fetch', async () => {
+    const { depends_on: _deps, ...issue } = testIssue(2, { state: 'on_hold' });
+    const detail: IssueDetailJson = {
+      ...issue,
+      comments_count: 2,
+      comments: [
+        {
+          file: 'a.md',
+          author: 'backstube',
+          created: '2026-12-04T10:00:00Z',
+          kind: 'transition',
+          from: 'todo',
+          to: 'on_hold',
+          body: 'Split cancelled; resume this issue to ask again.',
+        },
+        { file: 'b.md', author: 'spw', created: '2026-12-04T10:05:00Z', body: 'Later remark.' },
+      ],
+    };
+    return new Response(JSON.stringify(detail));
+  });
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { title: 'Knead the dough', state: 'on_hold' });
+  const state = scopeState({ attention: [{ issue: T2, kind: 'on_hold', reason: 'On hold' }] });
+  const { dialog, user } = await open(T2, { issues, state });
+  const todo = within(dialog).getByRole('region', { name: m.qvTodo });
+  expect(within(todo).getByText(m.qvOnHold)).toBeTruthy();
+  // Der Grund ist der Kommentar zum Wechsel nach on_hold, nicht der jüngste.
+  expect(
+    await within(todo).findByText('Split cancelled; resume this issue to ask again.'),
+  ).toBeTruthy();
+  expect(within(todo).queryByText('Later remark.')).toBeNull();
+  await user.click(within(todo).getByRole('button', { name: m.qvResume }));
+  expect(call).toHaveBeenCalledWith('issue_resume', { id: T2 });
+});
+
+test('without write access the quick view of an issue on hold offers no resume', async () => {
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { title: 'Knead the dough', state: 'on_hold' });
+  const state = scopeState({ attention: [{ issue: T2, kind: 'on_hold', reason: 'On hold' }] });
+  const { dialog } = await open(T2, { issues, state, canWrite: false });
+  const todo = within(dialog).getByRole('region', { name: m.qvTodo });
+  expect(within(todo).queryByRole('button', { name: m.qvResume })).toBeNull();
+});
+
+test('an issue at the allowlist names the rejected commands and the harness to allow them in', async () => {
+  const state = scopeState({
+    runs: [run('r1', T1), run('r2', T2, { harness: 'codex', status: 'failed' })],
+    attention: [{ issue: T2, kind: 'allowlist', reason: 'x', commands: ['npm test', 'curl'] }],
+  });
+  const { dialog } = await open(T2, { state });
+  const todo = within(dialog).getByRole('region', { name: m.qvTodo });
+  expect(within(todo).getByText(m.qvAllowlist('npm test, curl', 'codex'))).toBeTruthy();
+});
+
+test('a stalled phase says what the Backstube does next', async () => {
+  const state = scopeState({ attention: [{ issue: T2, kind: 'stalled', reason: 'x' }] });
+  const { dialog } = await open(T2, { state });
+  expect(
+    within(within(dialog).getByRole('region', { name: m.qvTodo })).getByText(m.qvStalled),
+  ).toBeTruthy();
+});
