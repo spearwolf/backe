@@ -1,5 +1,5 @@
-import { decisionView, takesContinue } from '@backe/core/decision.ts';
-import { isSettled, moveSteps } from '@backe/core/state.ts';
+import { decisionAnswerOps, decisionView, takesContinue } from '@backe/core/decision.ts';
+import { isSettled } from '@backe/core/state.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
 import { useEffect, useId, useState } from 'react';
 import { useLinkClick } from '../../../app/router.ts';
@@ -19,7 +19,7 @@ import { useAction } from '../../write/use-action.ts';
 export const isOpenDecision = (issue: IssueJson | undefined): issue is IssueJson =>
   issue?.props?.kind === 'decision' && !isSettled(issue.state);
 
-/** Eine Option, wie die Karte sie zeigt; `label` steht im Kommentar und im Namen des Knopfs. */
+/** Eine Option, wie die Karte sie zeigt; `label` steht im Namen des Knopfs. */
 type Choice = { key: string; heading: string; detail: string; label: string };
 
 type Option = { key: string; title: string; consequence: string };
@@ -27,7 +27,10 @@ type Option = { key: string; title: string; consequence: string };
 /** Überschrift einer Option: Zeilen `- <wert>: <Text>` haben keinen eigenen Titel, dann der Text. */
 const headingOf = (o: Option) => (o.title === o.key ? o.consequence : o.title);
 
-/** Schlüssel und Überschrift einer Option, wie Knopf, Antwortkommentar und Tab Loop sie nennen. */
+/**
+ * Schlüssel und Überschrift einer Option, wie Knopf und Tab Loop sie nennen. Den Antwortkommentar
+ * schreibt `decisionAnswerOps` wie das CLI.
+ */
 export function optionLabel(o: Option): string {
   const heading = headingOf(o);
   return heading === '' ? o.key : `${o.key} · ${heading.replace(/\.$/, '')}`;
@@ -86,29 +89,11 @@ export function DecisionAnswer(props: {
   if (!isOpenDecision(issue)) return null;
 
   const { choices, recommended } = choicesOf(issue, body ?? '');
-  const chosen = issue.props?.['decision.chosen'];
-  const answer = (value: string, label: string) =>
+  // Derselbe Batch wie `backe issue decide` (backe.md §2.25).
+  const answer = (input: { choice: string } | { own: string }) =>
     run(() =>
       writes.run('batch', {
-        ops: [
-          {
-            op: 'comment.add',
-            id: issue.id,
-            body: [m.answerComment(label), note.trim()].filter((t) => t !== '').join('\n\n'),
-          },
-          {
-            op: 'issue.edit',
-            id: issue.id,
-            props: { 'decision.chosen': { from: chosen ?? null, to: value } },
-          },
-          // Im strikten Backlog über die Nachbarn der Hauptlinie (backe.md §2.6).
-          ...moveSteps(issue.state, 'done', strict).map(([from, to]) => ({
-            op: 'issue.move',
-            id: issue.id,
-            from,
-            to,
-          })),
-        ],
+        ops: decisionAnswerOps(issue, body ?? '', { ...input, reason: note }, strict),
       }),
     );
   const href =
@@ -172,7 +157,7 @@ export function DecisionAnswer(props: {
                 variant={c.key === recommended ? 'default' : 'outline'}
                 aria-label={m.choose(c.label)}
                 disabled={busy}
-                onClick={() => void answer(c.key, c.label)}
+                onClick={() => void answer({ choice: c.key })}
               >
                 {m.chooseShort}
               </Button>
@@ -185,7 +170,7 @@ export function DecisionAnswer(props: {
           className="flex flex-wrap items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (own.trim() !== '') void answer(own.trim(), own.trim());
+            if (own.trim() !== '') void answer({ own });
           }}
         >
           <div className="grid min-w-40 flex-1 gap-1 text-xs">

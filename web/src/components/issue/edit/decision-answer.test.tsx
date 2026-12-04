@@ -1,3 +1,4 @@
+import { m as decisionText } from '@backe/core/decision.messages.ts';
 import { setLocale } from '@backe/i18n/locale.ts';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -37,7 +38,11 @@ test('an open decision answers with one click: comment, decision.chosen and done
   await userEvent.click(screen.getByRole('button', { name: m.choose('1 · Roggen') }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: `${m.answerComment('1 · Roggen')}\n\npasst zum Brot` },
+      {
+        op: 'comment.add',
+        id: ID,
+        body: `${decisionText.answerComment('1 · Roggen')}\n\npasst zum Brot`,
+      },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: '1' } } },
       { op: 'issue.move', id: ID, from: 'backlog', to: 'done' },
     ],
@@ -81,7 +86,7 @@ test('each option is a card with key, title, consequence and a choose button; th
   await userEvent.click(within(second).getByRole('button', { name: m.choose('rye · Rye') }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment('rye · Rye') },
+      { op: 'comment.add', id: ID, body: decisionText.answerComment('rye · Rye') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'rye' } } },
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
@@ -123,7 +128,7 @@ test('an escalation of the Backstube without options offers continue and no free
   );
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment(`continue · ${m.answerContinue}`) },
+      { op: 'comment.add', id: ID, body: decisionText.answerComment('continue') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'continue' } } },
       { op: 'issue.move', id: ID, from: 'in_progress', to: 'done' },
     ],
@@ -164,7 +169,7 @@ test('a question of a worker also takes an own answer', async () => {
   await userEvent.click(screen.getByRole('button', { name: m.answerSubmit }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment('erst morgen') },
+      { op: 'comment.add', id: ID, body: decisionText.answerComment('erst morgen') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'erst morgen' } } },
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
@@ -213,7 +218,7 @@ test('a split approval offers approve, revise and cancel as cards and no free an
   );
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: ID, body: m.answerComment('approve · create the sub-issues') },
+      { op: 'comment.add', id: ID, body: decisionText.answerComment('approve') },
       { op: 'issue.edit', id: ID, props: { 'decision.chosen': { from: null, to: 'approve' } } },
       { op: 'issue.move', id: ID, from: 'todo', to: 'done' },
     ],
@@ -240,7 +245,7 @@ test('an issue waiting for open decisions shows their blocks with id and title a
   await userEvent.click(within(only).getByRole('button', { name: m.choose('1 · Roggen') }));
   expectOneCall('batch', {
     ops: [
-      { op: 'comment.add', id: tid(2), body: m.answerComment('1 · Roggen') },
+      { op: 'comment.add', id: tid(2), body: decisionText.answerComment('1 · Roggen') },
       { op: 'issue.edit', id: tid(2), props: { 'decision.chosen': { from: null, to: '1' } } },
       { op: 'issue.move', id: tid(2), from: 'todo', to: 'done' },
     ],

@@ -1,3 +1,4 @@
+import { m as decisionText } from '@backe/core/decision.messages.ts';
 import type { IssueDetailJson } from '@backe/ui/api.ts';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -127,7 +128,7 @@ test('the quick view answers every open decision it is about and stays open with
   );
   expect(call).toHaveBeenCalledWith('batch', {
     ops: [
-      { op: 'comment.add', id: tid(10), body: issueText.answerComment('rye · Rye') },
+      { op: 'comment.add', id: tid(10), body: decisionText.answerComment('rye · Rye') },
       { op: 'issue.edit', id: tid(10), props: { 'decision.chosen': { from: null, to: 'rye' } } },
       { op: 'issue.move', id: tid(10), from: 'todo', to: 'done' },
     ],

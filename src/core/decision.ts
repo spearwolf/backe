@@ -4,7 +4,10 @@
  * dieselben Optionen.
  */
 import { z } from 'zod';
-import type { Issue } from './schemas.ts';
+import { m } from './decision.messages.ts';
+import { BackeError } from './errors.ts';
+import type { Issue, PropValue } from './schemas.ts';
+import { moveSteps, type State } from './state.ts';
 
 /** Schlüssel einer Option: der Wert, den die Antwort nach `decision.chosen` schreibt. */
 export const DECISION_KEY_RE = /^[A-Za-z0-9_-]{1,24}$/;
@@ -123,6 +126,90 @@ export function takesContinue(
     view.options.length === 0 &&
     issue.props?.['backstube.asked_by'] === undefined
   );
+}
+
+export type IssueDecideInput = { choice?: string; own?: string; reason?: string };
+
+const SETTLED_DECISION = new Set(['done', 'cancelled', 'rejected']);
+
+/** Wirft, wenn `issue` keine offene Entscheidung ist (`props.kind: decision`, nicht erledigt). */
+export function assertOpenDecision(issue: Pick<Issue, 'id' | 'state' | 'props'>): void {
+  if (issue.props?.kind !== 'decision') {
+    throw new BackeError('validation', m.notADecision(issue.id));
+  }
+  if (SETTLED_DECISION.has(issue.state)) {
+    throw new BackeError('validation', m.decisionSettled(issue.id, issue.state));
+  }
+}
+
+/** Die Operationen einer Antwort, im Format des Batches (`backe.md §2.16.6`). */
+export type DecisionAnswerOp =
+  | { op: 'comment.add'; id: string; body: string }
+  | {
+      op: 'issue.edit';
+      id: string;
+      props: Record<string, { from: PropValue | null; to: PropValue }>;
+    }
+  | { op: 'issue.move'; id: string; from: State; to: State };
+
+/**
+ * Die Antwort auf eine Entscheidung als Batch (`backe.md §2.25`): Kommentar mit Option und
+ * Begründung, `decision.chosen`, `done`. CLI (`backe issue decide`) und UI (`ui.md §2.9.6`)
+ * schreiben damit denselben Batch; der Kommentar steht in der Sprache des Aufrufers. Eine eigene
+ * Antwort nimmt eine Entscheidung der Backstube nicht an (`backstube.md §2.10.1`); eine
+ * Eskalation der Backstube ohne Optionen nimmt `continue`. Im strikten Backlog geht der Wechsel
+ * über die Nachbarn der Hauptlinie (`backe.md §2.6`).
+ */
+export function decisionAnswerOps(
+  issue: Pick<Issue, 'id' | 'state' | 'creator' | 'props'>,
+  body: string,
+  input: IssueDecideInput,
+  strict = false,
+): DecisionAnswerOp[] {
+  assertOpenDecision(issue);
+  if ((input.choice === undefined) === (input.own === undefined)) {
+    throw new BackeError('usage', m.decisionNeedsAnswer);
+  }
+  let value: string;
+  let label: string;
+  if (input.own !== undefined) {
+    if (issue.creator === 'backstube')
+      throw new BackeError('validation', m.decisionFixed(issue.id));
+    value = input.own.trim();
+    if (value === '') throw new BackeError('usage', m.decisionNeedsAnswer);
+    label = value;
+  } else {
+    const view = decisionView(issue.props, body);
+    const all = takesContinue(issue, view)
+      ? [{ key: 'continue', title: 'continue' }]
+      : view.options;
+    if (all.length === 0) throw new BackeError('validation', m.decisionNoOptions(issue.id));
+    const picked = all.find((o) => o.key === input.choice);
+    if (picked === undefined) {
+      const keys = all.map((o) => o.key).join(', ');
+      throw new BackeError('validation', m.decisionUnknownOption(String(input.choice), keys));
+    }
+    value = picked.key;
+    label = picked.title === picked.key ? picked.key : `${picked.key} · ${picked.title}`;
+  }
+  const reason = input.reason?.trim();
+  return [
+    {
+      op: 'comment.add',
+      id: issue.id,
+      body: [m.answerComment(label), reason]
+        .filter((t) => t !== undefined && t !== '')
+        .join('\n\n'),
+    },
+    {
+      op: 'issue.edit',
+      id: issue.id,
+      props: { 'decision.chosen': { from: issue.props?.['decision.chosen'] ?? null, to: value } },
+    },
+    ...moveSteps(issue.state, 'done', strict).map(
+      ([from, to]): DecisionAnswerOp => ({ op: 'issue.move', id: issue.id, from, to }),
+    ),
+  ];
 }
 
 /** Eine Frage, die die Triage selbst erledigt hat (`backstube.md §2.10.3`). */

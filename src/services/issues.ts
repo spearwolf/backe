@@ -8,11 +8,11 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { decisionView, takesContinue } from '../core/decision.ts';
+import { decisionAnswerOps, type IssueDecideInput } from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
 import { isGitArg, isGitRef, parseRepoRef } from '../core/names.ts';
 import type { Issue, PropValue } from '../core/schemas.ts';
-import { moveSteps, normalizeStateInput } from '../core/state.ts';
+import { normalizeStateInput } from '../core/state.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { bodyHash, type Operation, type OpOf } from '../ops/operation.ts';
 import { parsePropAssignment } from '../ops/props.ts';
@@ -300,99 +300,21 @@ export async function moveIssue(
   );
 }
 
-export type IssueDecideInput = { choice?: string; own?: string; reason?: string };
-
-const SETTLED_DECISION = new Set(['done', 'cancelled', 'rejected']);
-
-/** Wirft, wenn `issue` keine offene Entscheidung ist (`props.kind: decision`, nicht erledigt). */
-export function assertOpenDecision(issue: Issue): void {
-  if (issue.props?.kind !== 'decision') {
-    throw new BackeError('validation', m.notADecision(issue.id));
-  }
-  if (SETTLED_DECISION.has(issue.state)) {
-    throw new BackeError('validation', m.decisionSettled(issue.id, issue.state));
-  }
-}
-
 /**
- * Die Antwort auf eine Entscheidung als Batch (`backe.md §2.25`): Kommentar mit Option und
- * Begründung, `decision.chosen`, `done`. `answerText` formuliert die Zeile mit der gewählten
- * Option in der Sprache des Aufrufers. Eine eigene Antwort nimmt eine Entscheidung der Backstube
- * nicht an (`backstube.md §2.10.1`); eine Eskalation der Backstube ohne Optionen nimmt `continue`.
+ * Beantwortet eine Entscheidung als ein Commit (`backe issue decide`, `backe.md §2.25`), mit
+ * demselben Batch wie die UI (`decisionAnswerOps`).
  */
-export function decisionAnswerOps(
-  issue: Issue,
-  body: string,
-  input: IssueDecideInput,
-  answerText: (label: string) => string,
-  strict = false,
-): Operation[] {
-  assertOpenDecision(issue);
-  if ((input.choice === undefined) === (input.own === undefined)) {
-    throw new BackeError('usage', m.decisionNeedsAnswer);
-  }
-  const fixed = issue.creator === 'backstube';
-  let value: string;
-  let label: string;
-  if (input.own !== undefined) {
-    if (fixed) throw new BackeError('validation', m.decisionFixed(issue.id));
-    value = input.own.trim();
-    if (value === '') throw new BackeError('usage', m.decisionNeedsAnswer);
-    label = value;
-  } else {
-    const view = decisionView(issue.props, body);
-    const all = takesContinue(issue, view)
-      ? [{ key: 'continue', title: 'continue' }]
-      : view.options;
-    if (all.length === 0) throw new BackeError('validation', m.decisionNoOptions(issue.id));
-    const picked = all.find((o) => o.key === input.choice);
-    if (picked === undefined) {
-      const keys = all.map((o) => o.key).join(', ');
-      throw new BackeError('validation', m.decisionUnknownOption(String(input.choice), keys));
-    }
-    value = picked.key;
-    label = picked.title === picked.key ? picked.key : `${picked.key} · ${picked.title}`;
-  }
-  const reason = input.reason?.trim();
-  return [
-    {
-      op: 'comment.add',
-      id: issue.id,
-      body: [answerText(label), reason].filter((t) => t !== undefined && t !== '').join('\n\n'),
-    },
-    {
-      op: 'issue.edit',
-      id: issue.id,
-      props: { 'decision.chosen': { from: currentProp(issue, 'decision.chosen'), to: value } },
-    },
-    ...moveSteps(issue.state, 'done', strict).map(([from, to]) => ({
-      op: 'issue.move' as const,
-      id: issue.id,
-      from,
-      to,
-    })),
-  ];
-}
-
-/** Beantwortet eine Entscheidung als ein Commit (`backe issue decide`, `backe.md §2.25`). */
 export async function decideIssue(
   ctx: ResolvedContext,
   ref: string,
   input: IssueDecideInput,
-  answerText: (label: string) => string,
   deps?: WriteDeps,
 ): Promise<WriteOpsOutcome> {
   return writeOp(
     ctx,
     (s) => {
       const stored = storedIssue(s, ref);
-      return decisionAnswerOps(
-        stored.data,
-        stored.body,
-        input,
-        answerText,
-        s.config.workflow.strict,
-      );
+      return decisionAnswerOps(stored.data, stored.body, input, s.config.workflow.strict);
     },
     deps,
   );
