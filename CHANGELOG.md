@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/spearwolf/backe/compare/v0.8.0...v0.9.0) (2026-12-05)
+
+
+### Neu
+
+* **loop:** eigener Harness für die Triage, OpenCode als erster Kandidat ([40581f5](https://github.com/spearwolf/backe/commit/40581f5163d66fd878d80072f2459f69209317b2))
+
 ## [0.8.0](https://github.com/spearwolf/backe/compare/v0.7.0...v0.8.0) (2026-12-04)
 
 
