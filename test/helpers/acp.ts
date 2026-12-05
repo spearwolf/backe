@@ -64,6 +64,11 @@ export type FakeScript = {
    */
   prompts?: Record<string, FakeTurn[][]>;
   capabilities?: { additionalDirectories?: boolean };
+  /**
+   * Wie die Session ihre Modi anbietet: `modes` (Default, wie Claude Code) oder als Config-Option
+   * der Kategorie `mode` mit `build` und `plan`, aktiv `build` (wie OpenCode, `backstube.md §3.33`).
+   */
+  modesAs?: 'modes' | 'config_option';
 };
 
 export type RecordEntry = { method: string; params: unknown; result?: unknown };

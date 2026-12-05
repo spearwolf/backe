@@ -213,7 +213,10 @@ export type StartPlan = {
   workflowSource: 'issue' | 'proposal' | 'order' | 'config';
   phase: PhaseDef;
   harness: string;
-  /** `model` der Phase, nur solange `harness` der Harness der Phase ist (`backstube.md §2.5.1`). */
+  /**
+   * `model` der Phase, solange `harness` der Harness der Phase ist, sonst `harnesses.<h>.model`
+   * (`backstube.md §2.3.5`).
+   */
   model?: string;
   /** Skills der Phase samt gewähltem `skills_from`-Wert und `proposal_skills` (`backstube.md §2.5.6`). */
   skills: string[];
@@ -309,8 +312,11 @@ export function resolveStart(
     return { hold: { code: 'unknown_harness', detail: { harness } } };
   }
   const skills = phaseSkills(wf, phase, view, choices);
-  // Ein Modell gehört zum Harness der Phase; ein anderer Harness am Issue startet mit seinem Default.
-  const model = harness === (phase.harness ?? cfg.harness) ? phase.model : undefined;
+  // `model` der Phase gehört zu ihrem Harness; sonst gilt das Modell des Harness, mit dem die
+  // Session läuft, auch nach einem anderen Harness am Issue (`backstube.md §2.3.5`).
+  const model =
+    (harness === (phase.harness ?? cfg.harness) ? phase.model : undefined) ??
+    cfg.harnesses[harness]?.model;
   return {
     workflow,
     workflowSource,

@@ -14,8 +14,6 @@ Offene Entscheidungen in BS §4.1.
 
 Offen aus dem Betrieb: Worker im Modus `auto` mit der Sperrliste als Hook `backe loop guard` (BS §3.32, §2.11.2); gebaut ist der Modus `default` mit Allowlist.
 
-Eigener Harness für die Triage: `triage_harness`, `harnesses.<name>.model`, Modus als Config-Option, OpenCode als erster Kandidat samt Probe-Skript (BS §3.33, §2.3.5, §2.10.3, §2.11.2).
-
 ## Offene Entscheidungen
 
 | Frage                                        | Proposal      | Stand                             |

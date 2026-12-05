@@ -116,6 +116,7 @@ import {
   orphanQuestion,
   setTriageAttempts,
   startTriage,
+  triageHarness,
 } from './triage.ts';
 import { issueBranch, type Prepared, type Workdirs } from './workdirs.ts';
 import {
@@ -307,7 +308,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'order_active':
       return orderActive(a, deps);
     case 'start_triage':
-      return startTriage(a, deps, runtimeFor(deps, deps.cfg.harness));
+      return startTriage(a, deps, runtimeFor(deps, triageHarness(deps.cfg)));
     case 'end_triage':
       if (a.handle !== undefined) await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       closeRun(deps, a.run, a.runStatus);

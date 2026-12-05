@@ -123,6 +123,8 @@ test('a fresh backlog gets roles, properties, repos and harness in one config; n
   expect(await readFile(configFile(), 'utf8')).not.toMatch(/questions|remote-control/);
   expect(config.harnesses['claude-acp']).toEqual({ runtime: 'acp', command: ACP, mode: 'default' });
   expect(config.notify).toBeUndefined();
+  expect(config.triage_harness).toBeUndefined();
+  expect(Object.keys(config.harnesses)).toEqual(['claude-acp']);
   expect(config.repos.webapp).toMatchObject({
     verify: ['pnpm run lint', 'pnpm run test'],
     prepare: { run: ['pnpm install --frozen-lockfile'], when_changed: ['pnpm-lock.yaml'] },
@@ -135,6 +137,8 @@ test('a fresh backlog gets roles, properties, repos and harness in one config; n
     ['harness', 'done'],
     // Ein von Hand genanntes Kommando bringt kein Skill-Verzeichnis mit.
     ['skills', 'warn'],
+    // Ohne `opencode` auf dem PATH läuft die Triage auf `harness` (`backstube.md §2.3.2`).
+    ['triage', 'skipped'],
     ['notify', 'skipped'],
     ...ROLES.map(() => ['identities', 'done']),
     ['props', 'done'],
@@ -170,10 +174,11 @@ describe('skills', () => {
     expect(confirm).not.toHaveBeenCalled();
     for (const name of LOOP_SKILLS) expect(await skillStatus(skillsDir(), name)).toBe('ok');
     expect(byStep(steps, 'skills')).toEqual([expect.objectContaining({ status: 'done' })]);
-    // Die Skills kommen nach dem Harness und vor den Meldungen (backstube.md §2.3.2, Punkt 4).
+    // Skills und Triage kommen nach dem Harness und vor den Meldungen (backstube.md §2.3.2, Punkt 4).
     const order = steps.map((s) => s.step);
     expect(order.indexOf('skills')).toBe(order.indexOf('harness') + 1);
-    expect(order.indexOf('notify')).toBe(order.indexOf('skills') + 1);
+    expect(order.indexOf('triage')).toBe(order.indexOf('skills') + 1);
+    expect(order.indexOf('notify')).toBe(order.indexOf('triage') + 1);
   });
 
   test('a declined replacement changes nothing and the step warns with the doctor hint', async () => {
@@ -559,6 +564,48 @@ test('a desktop notifier on PATH becomes notify.command without a question (back
   const [program, ...args] = command as [string, ...string[]];
   execFileSync(program, args, { input: 'Zeile 1\n»Zeile« 2', env: { PATH: ctx.env.PATH } });
   expect(await readFile(out, 'utf8')).toBe('Backstube|Zeile 1\n»Zeile« 2|');
+});
+
+test('opencode on PATH becomes the triage harness without a question (backstube.md §2.3.2, §3.33)', async () => {
+  const bin = await tempDir();
+  await writeFile(join(bin, 'opencode'), '#!/bin/sh\n');
+  await chmod(join(bin, 'opencode'), 0o755);
+  ctx = { ...ctx, env: { ...ctx.env, PATH: bin } };
+  const ask = fakeAsk();
+
+  const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: [], ask });
+
+  expect(config.triage_harness).toBe('opencode-triage');
+  const harness = config.harnesses['opencode-triage'];
+  expect(harness).toMatchObject({
+    runtime: 'acp',
+    mode: 'plan',
+    model: 'openrouter/moonshotai/kimi-k3.1-pro',
+    skills_dir: '~/.claude/skills',
+  });
+  const [env, content, ...rest] = harness?.command ?? [];
+  expect([env, ...rest]).toEqual(['env', 'opencode', 'acp']);
+  const prefix = 'OPENCODE_CONFIG_CONTENT=';
+  expect(content?.startsWith(prefix)).toBe(true);
+  // Alles gesperrt außer Lesen, Suchen, Skills, dem Code-Tool für MCP und `backe`; die Shell fragt
+  // die Allowlist (`backstube.md §3.33`).
+  expect(JSON.parse(content?.slice(prefix.length) ?? '')).toEqual({
+    permission: {
+      '*': 'deny',
+      read: 'allow',
+      glob: 'allow',
+      grep: 'allow',
+      list: 'allow',
+      skill: 'allow',
+      execute: 'allow',
+      'backe_*': 'allow',
+      bash: 'ask',
+    },
+  });
+  expect(byStep(steps, 'triage')).toEqual([
+    expect.objectContaining({ status: 'done', detail: expect.stringContaining('opencode-triage') }),
+  ]);
+  expect(ask.confirm).not.toHaveBeenCalled();
 });
 
 test('an empty harness command is rejected before anything is written', async () => {

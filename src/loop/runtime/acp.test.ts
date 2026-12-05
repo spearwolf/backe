@@ -232,15 +232,31 @@ test.each([
     payload: { mode: { id: 'auto', state: 'active' }, additional_directories: 'none' },
   },
   {
+    name: 'mode offered as config option',
+    mode: 'plan',
+    modesAs: 'config_option' as const,
+    capability: false,
+    addDirs: [],
+    payload: { mode: { id: 'plan', state: 'set' }, additional_directories: 'none' },
+  },
+  {
+    name: 'mode active as config option',
+    mode: 'build',
+    modesAs: 'config_option' as const,
+    capability: false,
+    addDirs: [],
+    payload: { mode: { id: 'build', state: 'active' }, additional_directories: 'none' },
+  },
+  {
     name: 'no mode configured',
     mode: undefined,
     capability: false,
     addDirs: [],
     payload: { additional_directories: 'none' },
   },
-])('session event: $name', async ({ mode, capability, addDirs, payload }) => {
+])('session event: $name', async ({ mode, modesAs, capability, addDirs, payload }) => {
   const s = await setup(
-    { turns: [{}], capabilities: { additionalDirectories: capability } },
+    { turns: [{}], capabilities: { additionalDirectories: capability }, modesAs },
     { harness: mode === undefined ? {} : { mode } },
   );
   const handle = await s.spawn({ addDirs });
@@ -249,7 +265,10 @@ test.each([
   const created = rec.find((r) => r.method === 'session/new')?.params as Record<string, unknown>;
   expect('additionalDirectories' in created).toBe(capability);
   expect('_meta' in created).toBe(false);
-  expect(rec.some((r) => r.method === 'session/set_mode')).toBe(false);
+  const setMode = rec.filter((r) => r.method === 'session/set_mode').map((r) => r.params);
+  expect(setMode).toEqual(
+    payload.mode?.state === 'set' ? [{ sessionId: 'fake-session-1', modeId: mode }] : [],
+  );
   expect(s.events).toEqual([
     {
       run: 'run-1',

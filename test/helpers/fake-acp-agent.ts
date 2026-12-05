@@ -120,17 +120,37 @@ handle('initialize', () => ({
 handle('session/new', (params: { cwd?: string; mcpServers?: McpServerSpec[] }) => {
   mcpServers = params.mcpServers ?? [];
   if (params.cwd !== undefined) cwd = params.cwd;
+  const asOption = script.modesAs === 'config_option';
   return {
     sessionId: 'fake-session-1',
-    modes: {
-      currentModeId: 'auto',
-      availableModes: [
-        { id: 'default', name: 'Manual' },
-        { id: 'auto', name: 'Auto' },
-      ],
-    },
+    ...(asOption
+      ? {}
+      : {
+          modes: {
+            currentModeId: 'auto',
+            availableModes: [
+              { id: 'default', name: 'Manual' },
+              { id: 'auto', name: 'Auto' },
+            ],
+          },
+        }),
     // Wie der Adapter von Claude Code: das Modell als Config-Option der Kategorie `model`.
     configOptions: [
+      ...(asOption
+        ? [
+            {
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode',
+              type: 'select',
+              currentValue: 'build',
+              options: [
+                { value: 'build', name: 'Build' },
+                { value: 'plan', name: 'Plan' },
+              ],
+            },
+          ]
+        : []),
       {
         id: 'model',
         name: 'Model',

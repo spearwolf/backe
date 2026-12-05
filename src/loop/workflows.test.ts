@@ -228,6 +228,35 @@ describe('harness resolution', () => {
     expect('model' in plan(start(other, undefined, cfg))).toBe(false);
   });
 
+  test('without a phase model the harness model applies, also after an issue harness', () => {
+    const cfg = config({
+      workflows: phased,
+      harnesses: {
+        'claude-acp': { ...harness, model: 'sonnet' },
+        other: { ...harness, model: 'kimi' },
+        phased: { ...harness, model: 'haiku' },
+      },
+    });
+    expect(plan(start(issue(), undefined, cfg)).model).toBe('sonnet');
+    expect(plan(start(issue({ 'backstube.workflow': 'p' }), undefined, cfg)).model).toBe('haiku');
+    const other = issue({ 'backstube.workflow': 'p', 'backstube.harness': 'other' });
+    expect(plan(start(other, undefined, cfg)).model).toBe('kimi');
+  });
+
+  test('the phase model beats the harness model', () => {
+    const withModel: Record<string, WorkflowDef> = {
+      p: {
+        ...(phased.p as WorkflowDef),
+        phases: [{ ...(phased.p?.phases[0] as WorkflowDef['phases'][number]), model: 'opus' }],
+      },
+    };
+    const cfg = config({
+      workflows: withModel,
+      harnesses: { 'claude-acp': harness, other: harness, phased: { ...harness, model: 'haiku' } },
+    });
+    expect(plan(start(issue({ 'backstube.workflow': 'p' }), undefined, cfg)).model).toBe('opus');
+  });
+
   test('a harness missing from cfg.harnesses holds', () => {
     const h = hold(start(issue({ 'backstube.harness': 'ghost' })));
     expect(h).toEqual({ code: 'unknown_harness', detail: { harness: 'ghost' } });

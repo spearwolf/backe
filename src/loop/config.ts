@@ -62,6 +62,11 @@ const HarnessSchema = z.strictObject({
    * Gebrauch per `expandPath` auf.
    */
   skills_dir: z.string().min(1).optional(),
+  /**
+   * Default-Modell des Harness; `model` einer Phase mit diesem Harness geht vor
+   * (`backstube.md §2.3.5`). Ohne beides wählt der Harness selbst.
+   */
+  model: z.string().min(1).optional(),
 });
 
 const RepoSchema = z.strictObject({
@@ -111,6 +116,8 @@ export const LoopConfigSchema = z.strictObject({
   slots: z.array(z.string()).min(1).default(['bs-w1', 'bs-w2']),
   reviewer: z.string().default('bs-review'),
   triage: z.string().nullable().default('bs-triage'),
+  /** Harness der Triage; ohne ihn gilt `harness` (`backstube.md §2.10.3`, §3.33). */
+  triage_harness: z.string().optional(),
   triage_targets: z
     .strictObject({
       relief_min: z.number().default(0.3),
@@ -181,6 +188,14 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   const auto = Object.entries(result.data.harnesses).find(([, h]) => h.mode === 'auto');
   if (auto !== undefined) {
     throw new BackeError('validation', m.autoMode(path, auto[0]), { hint: m.autoModeHint });
+  }
+  // Die Triage hat kein Issue, an dem ein unbekannter Harness halten könnte; ohne Abweisung schiede
+  // jeder Start vor dem Run aus, ohne Fehlversuch, und keine Frage erreichte je den Menschen.
+  const triage = result.data.triage_harness;
+  if (triage !== undefined && !Object.hasOwn(result.data.harnesses, triage)) {
+    throw new BackeError('validation', m.unknownTriageHarness(path, triage), {
+      hint: m.unknownTriageHarnessHint(Object.keys(result.data.harnesses).join(', ')),
+    });
   }
   // Rückfrage-Sessions über Remote Control sind späterer Ausbau (`backstube.md §4.2`); bis dahin
   // gehen Rückfragen nur über das Backlog (`backstube.md §3.31`) und das Laden weist den Wert ab.

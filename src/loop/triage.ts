@@ -20,6 +20,7 @@ import {
   vetoFollowUpText,
 } from './backlog-texts.ts';
 import { editProps, type Props, writeBackstube } from './backlog-writes.ts';
+import type { LoopConfig } from './config.ts';
 import { insertRun, kvDelete, kvGet, kvSet, listRuns, updateRun } from './db/tables.ts';
 import { m } from './execute.messages.ts';
 import type { EngineDeps } from './execute.ts';
@@ -69,6 +70,11 @@ async function triageDir(
   return { cwd, mode: 'scratch' };
 }
 
+/** Harness der Triage: `triage_harness`, sonst der globale `harness` (`backstube.md §2.10.3`). */
+export function triageHarness(cfg: LoopConfig): string {
+  return cfg.triage_harness ?? cfg.harness;
+}
+
 /**
  * Regel 3.5: Run anlegen, Session mit dem Start-Prompt aus `backstube.md §2.10.3` starten, Handle
  * eintragen. Der Prompt nennt die Fragen des Bündels, die noch offen sind; ist die erste nicht
@@ -88,7 +94,8 @@ export async function startTriage(
   });
   if (!open.includes(a.issue)) return new Skipped('question_settled');
   const { cwd, mode } = await triageDir(deps, a);
-  const harness = deps.cfg.harness;
+  const harness = triageHarness(deps.cfg);
+  const model = deps.cfg.harnesses[harness]?.model;
   const stamp = deps.now().toISOString();
   const run = insertRun(deps.db, {
     issue_id: a.issue,
@@ -119,6 +126,7 @@ export async function startTriage(
       phase: TRIAGE_PHASE,
       slot,
       harness,
+      ...(model === undefined ? {} : { model }),
       prompt: triagePrompt({ questions: open, askedBy: a.askedBy, human: deps.cfg.human }),
       cwd,
       mode,

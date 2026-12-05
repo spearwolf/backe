@@ -43,6 +43,7 @@ sie nicht erkennt.
 
 ```sh
 node scripts/loop-acceptance/skill-contract.ts <leeres-verzeichnis>
+node scripts/loop-acceptance/skill-contract.ts <leeres-verzeichnis> --triage opencode
 ```
 
 Baut dieselbe Sandbox mit einem einzigen Issue »Abholzettel für Vorbestellungen« im Workflow
@@ -57,3 +58,8 @@ an den Menschen per `backe issue decide` mit dem Vorschlag. Am Ende steht eine T
 Echte Claude-Code-Sessions mit den Skills aus `~/.claude/skills`: Weicht `backe loop doctor` dort
 von der Paketfassung ab, prüft der Lauf die installierten Skills, nicht die des Repos. Manuell oder
 nightly, nie in der CI: teuer und nicht deterministisch; nach höchstens 90 Minuten bricht das Skript ab.
+
+Mit `--triage opencode` bekommt die Config zusätzlich den Harness `opencode-triage`, wie ihn die
+Einrichtung schreibt, und `triage_harness` darauf (`backstube.md` §3.33). Eine sechste Prüfung
+verlangt, dass jeder Triage-Run in der `state.db` auf diesem Harness lief. Braucht `opencode` auf
+dem `PATH` und eine Anmeldung bei OpenRouter.

@@ -166,25 +166,35 @@ export function signal(pgid: number, sig: NodeJS.Signals): void {
   }
 }
 
-/** Zustand des gewünschten Modus im Angebot von `session/new`. */
-function modeState(modes: unknown, id: string): 'set' | 'active' | 'not_offered' {
+/** Zustand des gewünschten Modus im Angebot von `session/new`: unter `modes` oder als Config-Option. */
+function modeState(
+  modes: unknown,
+  configOptions: unknown,
+  id: string,
+): 'set' | 'active' | 'not_offered' {
   const offer = isRecord(modes) ? modes : {};
-  const offered =
+  if (
     Array.isArray(offer.availableModes) &&
-    offer.availableModes.some((mode) => isRecord(mode) && mode.id === id);
-  if (!offered) return 'not_offered';
-  return offer.currentModeId === id ? 'active' : 'set';
+    offer.availableModes.some((mode) => isRecord(mode) && mode.id === id)
+  ) {
+    return offer.currentModeId === id ? 'active' : 'set';
+  }
+  // OpenCode bietet seine Modi nur als Config-Option an; `session/set_mode` wirkt dort ebenso.
+  const option = selectOffer(configOptions, 'mode');
+  if (option === undefined || !option.values.includes(id)) return 'not_offered';
+  return option.current === id ? 'active' : 'set';
 }
 
 /**
- * Die Modellwahl im Angebot von `session/new`: die Config-Option der Kategorie `model` (ACP Session
- * Config Options), ihre Werte flach, auch aus Gruppen.
+ * Die Config-Option einer Kategorie im Angebot von `session/new`, etwa `model` oder `mode` (ACP
+ * Session Config Options), ihre Werte flach, auch aus Gruppen.
  */
-function modelOffer(
+function selectOffer(
   configOptions: unknown,
+  category: string,
 ): { configId: string; current: unknown; values: string[] } | undefined {
   const option = (Array.isArray(configOptions) ? configOptions : []).find(
-    (o) => isRecord(o) && o.category === 'model' && o.type === 'select',
+    (o) => isRecord(o) && o.category === category && o.type === 'select',
   );
   if (!isRecord(option) || typeof option.id !== 'string') return undefined;
   const flat = (Array.isArray(option.options) ? option.options : []).flatMap((o: unknown) =>
@@ -467,14 +477,17 @@ export class AcpRuntime implements HarnessRuntime {
     const mode =
       harness.mode === undefined
         ? undefined
-        : { id: harness.mode, state: modeState(created.modes, harness.mode) };
+        : {
+            id: harness.mode,
+            state: modeState(created.modes, created.configOptions, harness.mode),
+          };
     if (mode?.state === 'set') {
       await peer.request('session/set_mode', { sessionId, modeId: mode.id });
     }
     // Ohne das Modell der Phase kein Prompt: Still auf dem Default zu laufen, verfehlte die Phase.
     let model: { id: string; state: 'set' | 'active' } | undefined;
     if (spec.model !== undefined) {
-      const offer = modelOffer(created.configOptions);
+      const offer = selectOffer(created.configOptions, 'model');
       if (offer === undefined || !offer.values.includes(spec.model)) {
         throw new Error(m.modelNotOffered(spec.model, offer?.values ?? []));
       }

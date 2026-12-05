@@ -30,13 +30,19 @@ export class Probe {
   readonly log: Event[] = [];
   readonly permissions: unknown[] = [];
   readonly unknown: string[] = [];
+  /** Tool-Calls und ihre Updates aus `session/update`, in Ankunftsreihenfolge. */
+  readonly toolCalls: unknown[] = [];
   text = '';
   private next = 1;
   private pending = new Map<number, (m: Msg) => void>();
   private child: ChildProcess;
 
-  constructor(cwd: string, env: NodeJS.ProcessEnv = process.env) {
-    this.child = spawn(ADAPTER[0] as string, ADAPTER.slice(1), {
+  constructor(
+    cwd: string,
+    env: NodeJS.ProcessEnv = process.env,
+    command: readonly string[] = ADAPTER,
+  ) {
+    this.child = spawn(command[0] as string, command.slice(1), {
       cwd,
       env,
       detached: true,
@@ -60,6 +66,9 @@ export class Probe {
           msg.params as { update?: { sessionUpdate?: string; content?: { text?: string } } }
         ).update;
         if (u?.sessionUpdate === 'agent_message_chunk') this.text += u.content?.text ?? '';
+        if (u?.sessionUpdate === 'tool_call' || u?.sessionUpdate === 'tool_call_update') {
+          this.toolCalls.push(u);
+        }
       } else if (msg.method === 'session/request_permission' && msg.id !== undefined) {
         this.permissions.push(msg.params);
         const options = (msg.params as { options: { optionId: string; kind: string }[] }).options;

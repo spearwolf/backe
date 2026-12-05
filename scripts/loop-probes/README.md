@@ -1,7 +1,7 @@
 # Vorab-Prüfungen der Backstube
 
 Reproduzierbare Prüfungen nach `docs/proposals/backstube.md` §5. Die Ausgabe ist eine Tabelle
-`prüfung | ergebnis | beleg`, kein Pass/Fail; das Ergebnis steht in §3.23, §3.24, §3.31 und §3.32.
+`prüfung | ergebnis | beleg`, kein Pass/Fail; das Ergebnis steht in §3.23, §3.24, §3.31, §3.32 und §3.33.
 
 Voraussetzungen: Claude Code ist angemeldet, `npm` liegt auf dem `PATH`. Der Adapter
 `@agentclientprotocol/claude-agent-acp` kommt per `npm exec` in den npx-Cache, nichts wird global
@@ -20,6 +20,10 @@ node scripts/loop-probes/trust.ts [modeId]
 # (d) Modus auto, Skills und MCP-Server des Hosts, Hook aus _meta
 node scripts/loop-probes/host-tools.ts [modeId]          # Default auto, `-` lässt den Modus des Hosts
 
+# (e) OpenCode für die Triage: Modus und Modell als Config-Option, Skill-Verzeichnis, Lesen
+#     außerhalb von cwd, Permission-Config der Triage
+node scripts/loop-probes/acp-opencode.ts [model]         # Default openrouter/moonshotai/kimi-k3.1-pro
+
 # (c) Remote Control aus einem Skript: interaktive Session in tmux `bs-ask-probe`
 node scripts/loop-probes/remote-control.ts
 node scripts/loop-probes/remote-control.ts --kill
@@ -33,3 +37,7 @@ wartet bis zu 120 s auf Echo-Aufruf und URL im Pane und liest daraus die Prüfun
 die tmux-Session stehen. Die letzten 60 Zeilen des Panes liegen als `pane.txt` im Temp-Verzeichnis,
 der Pfad steht in der Ausgabe. `--kill` beendet `bs-ask-probe` und löscht das Temp-Verzeichnis. Läuft
 `bs-ask-probe` schon, bricht das Skript ab, ohne sie anzufassen.
+
+(e) braucht `opencode` auf dem `PATH` und eine Anmeldung bei OpenRouter (`opencode auth login`).
+Zwei Sessions: die erste wie die Triage, die zweite mit `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`;
+findet nur die erste `backstube-triage`, stammen die Skills aus `~/.claude/skills`.

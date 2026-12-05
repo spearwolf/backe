@@ -35,6 +35,10 @@ export const m = catalog({
     skillsDeclined: (names: string) =>
       `Not installed: ${names}; backe loop doctor --fix installs them later`,
     skillsInstalled: (names: string, dir: string) => `Installed ${names} into ${dir}`,
+    triageFound: (harness: string, model: string) =>
+      `Triage via ${harness} with the model ${model}`,
+    triageNone: (harness: string) =>
+      `opencode not found: the triage runs on ${harness}; for a harness of its own set triage_harness in the config`,
     notifyFound: (bin: string) => `Notifications via ${bin}`,
     notifyNone:
       'No desktop notifier found: backe loop status and backe ui show what needs you; for notifications set notify.command in the config',
@@ -75,6 +79,10 @@ export const m = catalog({
     skillsDeclined: (names: string) =>
       `Nicht installiert: ${names}; backe loop doctor --fix installiert sie später`,
     skillsInstalled: (names: string, dir: string) => `${names} nach ${dir} installiert`,
+    triageFound: (harness: string, model: string) =>
+      `Triage über ${harness} mit dem Modell ${model}`,
+    triageNone: (harness: string) =>
+      `opencode nicht gefunden: Die Triage läuft auf ${harness}; für einen eigenen Harness triage_harness in der Config setzen`,
     notifyFound: (bin: string) => `Meldungen über ${bin}`,
     notifyNone:
       'Kein Desktop-Notifier gefunden: backe loop status und backe ui zeigen, was dich braucht; für Meldungen notify.command in der Config setzen',

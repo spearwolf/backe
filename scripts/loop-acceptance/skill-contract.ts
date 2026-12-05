@@ -4,18 +4,21 @@
  * Frage, die das spezifizierte Proposal beantwortet, steht mit Beleg unter »Decided in advance« und
  * erreicht den Menschen nicht; die Frage zur offenen Entscheidung und die, auf die nur ein Entwurf
  * antwortet, erreichen ihn. Die Entscheidungen beantwortet das Skript als Mensch per CLI mit dem
- * Vorschlag. Manuell oder nightly, nie in der CI: echte Sessions, viele Turns.
+ * Vorschlag. Manuell oder nightly, nie in der CI: echte Sessions, viele Turns. Mit
+ * `--triage opencode` entscheidet die Triage über OpenCode (`backstube.md §3.33`), mit dem Harness,
+ * den die Einrichtung schreibt; eine weitere Prüfung verlangt, dass jeder Triage-Run dort lief.
  *
- *   node scripts/loop-acceptance/skill-contract.ts <verzeichnis>
+ *   node scripts/loop-acceptance/skill-contract.ts <verzeichnis> [--triage opencode]
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { openSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { LoopConfigSchema } from '../../src/loop/config.ts';
-import { HARNESS_CANDIDATES, loopRoles } from '../../src/loop/setup.ts';
+import { HARNESS_CANDIDATES, loopRoles, TRIAGE_HARNESS } from '../../src/loop/setup.ts';
 import { setupSandbox } from './setup.ts';
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), '../../dist/cli.js');
@@ -31,7 +34,14 @@ export type Asked = {
   route?: string;
 };
 
-export type ContractInput = { state: string; comments: string[]; asked: Asked[]; human: string };
+export type ContractInput = {
+  state: string;
+  comments: string[];
+  asked: Asked[];
+  human: string;
+  /** Variante mit eigenem Harness der Triage: erwarteter Harness und der jedes Triage-Runs. */
+  triage?: { harness: string; runs: string[] };
+};
 export type Row = { check: string; result: 'ok' | 'missing'; evidence: string };
 
 const PREDECIDED = /Decided in advance|Vorab entschieden/;
@@ -78,6 +88,15 @@ export function checkContract(i: ContractInput): Row[] {
     row('open decision to the human', open !== undefined, open?.title ?? 'none'),
     row('draft answer to the human', draft !== undefined, draft?.title ?? 'none'),
     row('issue done', i.state === 'done', i.state),
+    ...(i.triage === undefined
+      ? []
+      : [
+          row(
+            `triage via ${i.triage.harness}`,
+            i.triage.runs.length > 0 && i.triage.runs.every((h) => h === i.triage?.harness),
+            i.triage.runs.length === 0 ? 'no triage run' : i.triage.runs.join(', '),
+          ),
+        ]),
   ];
 }
 
@@ -101,7 +120,7 @@ type Listed = {
   props?: Record<string, unknown>;
 };
 
-async function main(target: string): Promise<number> {
+async function main(target: string, opencode: boolean): Promise<number> {
   const sb = await setupSandbox(target, [CONTRACT]);
   const root = resolve(target);
   const env = { ...process.env, ...sb.env, BACKE_LANG: 'en' };
@@ -129,7 +148,9 @@ async function main(target: string): Promise<number> {
             session_meta: harness.sessionMeta,
             skills_dir: harness.skillsDir,
           },
+          ...(opencode ? { [TRIAGE_HARNESS.name]: TRIAGE_HARNESS.value } : {}),
         },
+        ...(opencode ? { triage_harness: TRIAGE_HARNESS.name } : {}),
       },
       null,
       2,
@@ -195,19 +216,36 @@ async function main(target: string): Promise<number> {
     comments: (shown.comments ?? []).map((c) => c.body),
     asked,
     human: HUMAN,
+    ...(opencode ? { triage: { harness: TRIAGE_HARNESS.name, runs: triageRuns(config) } } : {}),
   });
   console.log('prüfung | ergebnis | beleg');
   for (const r of rows) console.log(`${r.check} | ${r.result} | ${r.evidence}`);
   return rows.every((r) => r.result === 'ok') ? 0 : 1;
 }
 
+/** Harness jedes Triage-Runs aus der `state.db` neben `config` (`backstube.md §2.9.1`). */
+function triageRuns(config: string): string[] {
+  const db = new DatabaseSync(join(dirname(config), 'state.db'), { readOnly: true });
+  try {
+    const rows = db
+      .prepare("SELECT harness FROM runs WHERE phase = 'triage' ORDER BY started_at")
+      .all();
+    return rows.map((r) => String(r.harness));
+  } finally {
+    db.close();
+  }
+}
+
 const isMain =
   process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const target = process.argv[2];
-  if (target === undefined) {
-    console.error('Aufruf: node scripts/loop-acceptance/skill-contract.ts <verzeichnis>');
+  const [target, flag, value] = process.argv.slice(2);
+  const opencode = flag === '--triage' && value === 'opencode';
+  if (target === undefined || (flag !== undefined && !opencode)) {
+    console.error(
+      'Aufruf: node scripts/loop-acceptance/skill-contract.ts <verzeichnis> [--triage opencode]',
+    );
     process.exit(2);
   }
-  process.exit(await main(target));
+  process.exit(await main(target, opencode));
 }

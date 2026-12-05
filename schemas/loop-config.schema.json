@@ -259,6 +259,10 @@
           "skills_dir": {
             "type": "string",
             "minLength": 1
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
@@ -366,6 +370,9 @@
         "string",
         "null"
       ]
+    },
+    "triage_harness": {
+      "type": "string"
     },
     "triage_targets": {
       "default": {

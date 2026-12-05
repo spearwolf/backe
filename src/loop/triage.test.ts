@@ -13,6 +13,7 @@ import {
   triageGoneComment,
   vetoFollowUpText,
 } from './backlog-texts.ts';
+import { LoopConfigSchema } from './config.ts';
 import { insertRun, kvGet, kvSet, listRuns } from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
@@ -124,6 +125,45 @@ describe('start_triage', () => {
     const run = listRuns(f.db, { issues: [q1] })[0];
     expect(run).toMatchObject({ phase: 'triage', slot: 'bs-triage', status: 'running', cwd });
     expect(run?.handle).not.toBeNull();
+  });
+
+  test('triage_harness picks the harness of the session, with the model of that harness', async () => {
+    const [asker, q1] = await bundle();
+    const cfg = LoopConfigSchema.parse({
+      ...f.cfg,
+      harnesses: {
+        fake: { runtime: 'acp', command: ['fake'], model: 'opus' },
+        triager: { runtime: 'acp', command: ['triager'], model: 'kimi' },
+      },
+      triage_harness: 'triager',
+    });
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q1,
+      questions: [q1],
+      askedBy: asker,
+    };
+    await executeAction(a, deps({ cfg }));
+    expect(f.runtime.spawned[0]).toMatchObject({ harness: 'triager', model: 'kimi' });
+    expect(listRuns(f.db, { issues: [q1] })[0]?.harness).toBe('triager');
+  });
+
+  test('without triage_harness the triage runs on the global harness and its model', async () => {
+    const [asker, q1] = await bundle();
+    const cfg = LoopConfigSchema.parse({
+      ...f.cfg,
+      harnesses: { fake: { runtime: 'acp', command: ['fake'], model: 'opus' } },
+    });
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q1,
+      questions: [q1],
+      askedBy: asker,
+    };
+    await executeAction(a, deps({ cfg }));
+    expect(f.runtime.spawned[0]).toMatchObject({ harness: 'fake', model: 'opus' });
   });
 
   test('without a working directory of the asking issue it starts in scratch', async () => {

@@ -19,6 +19,10 @@ export const m = catalog({
     autoMode: (file: string, harness: string) =>
       `${file}: harnesses.${harness}.mode "auto" needs the blocklist hook, which is not available yet (backstube.md §3.32)`,
     autoModeHint: 'Remove mode or set it to "default"',
+    unknownTriageHarness: (file: string, harness: string) =>
+      `${file}: triage_harness »${harness}« is not in harnesses`,
+    unknownTriageHarnessHint: (known: string) =>
+      `Set triage_harness to one of: ${known}, or remove it to use harness`,
   },
   de: {
     syntax: (file: string, line: number, code: string) => `${file}:${line}: ${code}`,
@@ -39,5 +43,9 @@ export const m = catalog({
     autoMode: (file: string, harness: string) =>
       `${file}: harnesses.${harness}.mode "auto" braucht die Sperrliste als Hook, die es noch nicht gibt (backstube.md §3.32)`,
     autoModeHint: 'mode entfernen oder auf "default" setzen',
+    unknownTriageHarness: (file: string, harness: string) =>
+      `${file}: triage_harness »${harness}« steht nicht in harnesses`,
+    unknownTriageHarnessHint: (known: string) =>
+      `triage_harness auf einen von ${known} setzen oder entfernen, dann gilt harness`,
   },
 });

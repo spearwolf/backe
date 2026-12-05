@@ -104,3 +104,17 @@ test('a pickup format question whose body mentions cancelling counts as the form
   expect(r['predecided, not asked']).toBe('missing');
   expect(r['open decision to the human']).toBe('missing');
 });
+
+describe('variant with the triage on its own harness (backstube.md §3.33)', () => {
+  test('every triage run on the expected harness passes; none or another one is reported', () => {
+    const triage = (runs: string[]) =>
+      result({ ...ok, triage: { harness: 'opencode-triage', runs } })['triage via opencode-triage'];
+    expect(triage(['opencode-triage', 'opencode-triage'])).toBe('ok');
+    expect(triage([])).toBe('missing');
+    expect(triage(['opencode-triage', 'claude-acp'])).toBe('missing');
+  });
+
+  test('without the variant there is no triage check', () => {
+    expect(checkContract(ok)).toHaveLength(5);
+  });
+});

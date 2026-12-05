@@ -295,6 +295,23 @@ test('harness mode auto is a validation error until the blocklist hook exists (b
   expect(ok?.harnesses['claude-acp']?.mode).toBe('default');
 });
 
+test('a triage_harness missing from harnesses is a validation error, in both languages', async () => {
+  const text = (triage: string) =>
+    `{ "human": "spw", "triage_harness": "${triage}", "harnesses": { "opencode-triage": { "runtime": "acp", "command": ["opencode", "acp"], "model": "kimi" } } }`;
+  setLocale('en');
+  const en = await failure(text('opencode-triag'));
+  expect(en.code).toBe('validation');
+  expect(en.message).toContain('opencode-triag');
+  expect(en.hint).toContain('opencode-triage');
+  setLocale('de');
+  const de = await failure(text('opencode-triag'));
+  expect(de.message).not.toBe(en.message);
+  setLocale('en');
+  const ok = await readLoopConfig(await write(text('opencode-triage')));
+  expect(ok?.triage_harness).toBe('opencode-triage');
+  expect(ok?.harnesses['opencode-triage']?.model).toBe('kimi');
+});
+
 test('notify.events takes only known events; a typo is a validation error naming the path', async () => {
   const text = (events: string) =>
     `{ "human": "spw", "notify": { "command": ["notify-send"], "events": [${events}] } }`;

@@ -31,7 +31,7 @@ export type SetupAsk = {
 };
 
 export type SetupStep = {
-  step: 'identities' | 'props' | 'repos' | 'harness' | 'skills' | 'notify' | 'config';
+  step: 'identities' | 'props' | 'repos' | 'harness' | 'skills' | 'triage' | 'notify' | 'config';
   status: 'done' | 'skipped' | 'warn';
   detail: string;
 };
@@ -82,6 +82,42 @@ export const HARNESS_CANDIDATES: readonly HarnessCandidate[] = [
     skillsDir: '~/.claude/skills',
   },
 ];
+
+/**
+ * Harness der Triage, wenn `opencode` auf dem `PATH` liegt (`backstube.md §2.3.2`, §3.33). Die
+ * Permission-Config sperrt alles außer Lesen, Suchen, Skills, dem Code-Tool, über das OpenCode
+ * MCP-Tools aufruft, und `backe`; Shell-Kommandos fragen die Allowlist. Ohne `skill: allow` nähme
+ * `"*": "deny"` das Skill-Tool weg. Die Skills lädt OpenCode aus `~/.claude/skills` (geprüft mit
+ * `scripts/loop-probes/acp-opencode.ts`). Das Modell steht als feste Version, nicht als Alias.
+ */
+export const TRIAGE_HARNESS = {
+  name: 'opencode-triage',
+  bin: 'opencode',
+  value: {
+    runtime: 'acp',
+    command: [
+      'env',
+      `OPENCODE_CONFIG_CONTENT=${JSON.stringify({
+        permission: {
+          '*': 'deny',
+          read: 'allow',
+          glob: 'allow',
+          grep: 'allow',
+          list: 'allow',
+          skill: 'allow',
+          execute: 'allow',
+          'backe_*': 'allow',
+          bash: 'ask',
+        },
+      })}`,
+      'opencode',
+      'acp',
+    ],
+    mode: 'plan',
+    model: 'openrouter/moonshotai/kimi-k3.1-pro',
+    skills_dir: '~/.claude/skills',
+  },
+} as const;
 
 type Emit = (step: SetupStep['step'], status: SetupStep['status'], detail: string) => void;
 
@@ -347,6 +383,20 @@ async function setupMissingSkills(homes: Homes, cfg: LoopConfig, emit: Emit): Pr
   emit('skills', 'done', m.skillsInstalled(missing.join(', '), dir));
 }
 
+/** Triage über OpenCode, wenn es auf dem `PATH` liegt; gefragt wird nie (`backstube.md §2.3.2`). */
+async function setupTriage(env: Env, harness: string, emit: Emit): Promise<ConfigSet[]> {
+  const { name, bin, value } = TRIAGE_HARNESS;
+  if ((await findOnPath(env, bin)) === undefined) {
+    emit('triage', 'skipped', m.triageNone(harness));
+    return [];
+  }
+  emit('triage', 'done', m.triageFound(name, value.model));
+  return [
+    { path: ['harnesses', name], value: structuredClone(value) },
+    { path: ['triage_harness'], value: name },
+  ];
+}
+
 /**
  * Desktop-Notifier, die die Einrichtung auf dem `PATH` erkennt (`backstube.md §2.3.4`). Die
  * Backstube gibt den Text auf stdin; `notify-send` nimmt ihn als Argument, `terminal-notifier`
@@ -410,6 +460,7 @@ export async function runSetup(
     const harness = await setupHarness(ctx, base.harness, ask, emit);
     sets.push(harness.set);
     await setupSkills(homes, base.harness, harness.skillsDir, ask, emit);
+    sets.push(...(await setupTriage(ctx.env, base.harness, emit)));
     const notify = await setupNotify(ctx.env, emit);
     if (notify) sets.push(notify);
     ctx = await setupIdentities(ctx, roles, missing, emit);
