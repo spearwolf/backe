@@ -6,6 +6,7 @@
 
 import { BackeError } from '../core/errors.ts';
 import { defaultRandomBytes, generateIssueId } from '../core/ids.ts';
+import { parseRepoRef } from '../core/names.ts';
 import type { Comment } from '../core/schemas.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
 import { commentsDir } from '../store/layout.ts';
@@ -58,9 +59,16 @@ export function rewriteCollisions(
  * `<kind>:<subjekt>` je Subjekt einer Operation, die keine Issue-Operation ist: `project.mv` nennt
  * beide Pfade, `project.rm` mit `reassign` auch das Ziel. `repo.add` ohne Namen nennt den Namen,
  * den die Ableitung aus der URL ohne Kollision vergibt; aufgezeichnet trägt die Operation ihn ja.
+ * `repo.add` nennt außerdem seine kanonische URL (`repo-url:<kanonisch>`); `issue.link` mit `url`
+ * nennt nur diese, damit eine Verknüpfung über die URL der abgelegten Registrierung folgt. Alles,
+ * was ein Repo über den Nick nennt (`issue.link`/`unlink`, `repos` in `issue.create`/`issue.edit`),
+ * nennt `repo:<nick>`; so folgt es einer abgelegten `repo.add` (repos.md §2.6).
  * `props.declare` nennt je deklarierten Key `config:props.<key>`: Nur eine spätere Deklaration
  * desselben Keys folgt einer abgelegten, eine andere nicht (backe.md §2.24).
  */
+const repoUrlKey = (canonical: string) => `repo-url:${canonical}`;
+const repoKeyOf = (entry: string) => `repo:${parseRepoRef(entry).name}`;
+
 function entityKeysOf(op: Operation): string[] {
   switch (op.op) {
     case 'project.create':
@@ -75,10 +83,23 @@ function entityKeysOf(op: Operation): string[] {
     case 'sprint.create':
     case 'sprint.close':
       return [`sprint:${op.slug}`];
-    case 'repo.add':
-      return [`repo:${op.name ?? deriveRepoName(normalizeRepoUrl(op.url as string), new Set())}`];
+    case 'repo.add': {
+      const canonical = op.url === undefined ? undefined : normalizeRepoUrl(op.url);
+      const name = op.name ?? deriveRepoName(canonical as string, new Set());
+      return [`repo:${name}`, ...(canonical === undefined ? [] : [repoUrlKey(canonical)])];
+    }
     case 'repo.rm':
       return [`repo:${op.name}`];
+    case 'issue.link':
+      return op.repo === undefined
+        ? [repoUrlKey(normalizeRepoUrl(op.url as string))]
+        : [`repo:${op.repo}`];
+    case 'issue.unlink':
+      return [`repo:${op.repo}`];
+    case 'issue.create':
+      return (op.repos ?? []).map(repoKeyOf);
+    case 'issue.edit':
+      return [...(op.add?.repos ?? []), ...(op.remove?.repos ?? [])].map(repoKeyOf);
     case 'user.add':
     case 'user.revoke_key':
     case 'user.rm':

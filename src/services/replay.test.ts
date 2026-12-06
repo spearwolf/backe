@@ -799,4 +799,47 @@ describe('repo.add replay (repos.md §2.6)', () => {
     expect(r.conflicts[0]?.reason).toMatchObject({ code: 'conflict', reason: 'exists' });
     expect(await repoFiles(r.head)).toEqual(['x']);
   });
+
+  test('a later issue.link of another issue to the shelved nick follows it into the store', async () => {
+    const a = await sharedIssue('A');
+    const b = await sharedIssue('B');
+    await remote(op(add('x', 'gh:acme/x')));
+    await local(op(add('x', 'gh:acme/y')));
+    await local(op({ op: 'issue.link', id: b, repo: 'x' }));
+    const r = await replay();
+    expect(r.replayed).toBe(0);
+    expect(r.conflicts[0]?.units.flatMap((u) => u.ops.map((o) => o.op))).toEqual([
+      'repo.add',
+      'issue.link',
+    ]);
+    expect((await snapshotAt(r.head)).issues.get(a)?.data.repos).toBeUndefined();
+    expect((await snapshotAt(r.head)).issues.get(b)?.data.repos).toBeUndefined();
+  });
+
+  test('a later issue.create with the shelved nick in repos follows it', async () => {
+    await remote(op(add('x', 'gh:acme/x')));
+    await local(op(add('x', 'gh:acme/y')));
+    await local(op({ op: 'issue.create', title: 'T', repos: ['x@main'] }));
+    const r = await replay();
+    expect(r.replayed).toBe(0);
+    expect(r.conflicts[0]?.units.flatMap((u) => u.ops.map((o) => o.op))).toEqual([
+      'repo.add',
+      'issue.create',
+    ]);
+    expect((await snapshotAt(r.head)).issues.size).toBe(0);
+  });
+
+  test('a later issue.link by url follows the shelved repo.add that carried the url', async () => {
+    const id = await sharedIssue();
+    await remote(op(add('x', 'gh:acme/x')));
+    await local(op(add('y', 'https://github.com/acme/x')));
+    await local(op({ op: 'issue.link', id, url: 'git@github.com:acme/x.git' }));
+    const r = await replay();
+    expect(r.replayed).toBe(0);
+    expect(r.conflicts[0]?.units.flatMap((u) => u.ops.map((o) => o.op))).toEqual([
+      'repo.add',
+      'issue.link',
+    ]);
+    expect((await snapshotAt(r.head)).issues.get(id)?.data.repos).toBeUndefined();
+  });
 });

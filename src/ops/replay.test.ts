@@ -266,6 +266,7 @@ describe('taintKeys', () => {
       'user:claude-1',
       'project:web',
       'repo:webapp',
+      'repo-url:github.com/acme/webapp',
     ]);
   });
 
@@ -289,10 +290,35 @@ describe('taintKeys', () => {
   test('repo.add without a name taints the derived name', () => {
     expect(taintKeys([{ op: 'repo.add', url: 'https://github.com/acme/WebApp.git' }], [])).toEqual([
       'repo:webapp',
+      'repo-url:github.com/acme/webapp',
     ]);
     expect(
       taintKeys([{ op: 'repo.add', url: 'https://github.com/acme/webapp', name: 'web' }], []),
-    ).toEqual(['repo:web']);
+    ).toEqual(['repo:web', 'repo-url:github.com/acme/webapp']);
+  });
+
+  test('ops that name a repo taint its nick, issue.link by url its canonical url', () => {
+    expect(
+      taintKeys(
+        [
+          { op: 'issue.link', id: I(1), repo: 'x' },
+          { op: 'issue.link', id: I(1), url: 'git@github.com:acme/y.git' },
+          { op: 'issue.unlink', id: I(1), repo: 'z' },
+          { op: 'issue.create', title: 'T', repos: ['a@main'] },
+          { op: 'issue.edit', id: I(2), add: { repos: ['b'] }, remove: { repos: ['c@dev'] } },
+        ],
+        [],
+      ),
+    ).toEqual([
+      I(1),
+      I(2),
+      'repo:x',
+      'repo-url:github.com/acme/y',
+      'repo:z',
+      'repo:a',
+      'repo:b',
+      'repo:c',
+    ]);
   });
 
   test('props.declare taints each declared key, so another key is not dragged along', () => {
