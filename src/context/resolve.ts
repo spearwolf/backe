@@ -31,7 +31,8 @@ import { m } from './resolve.messages.ts';
 import { readUserConfig, userConfigPath } from './user-config.ts';
 
 export type ContextFlags = { backlog?: string; as?: string; project?: string; sprint?: string };
-export type ContextInput = { cwd: string; env: Env; flags: ContextFlags };
+/** `noRepo`: kein Project-Repo im Kontext, ohne es zu suchen (`backe ui`, repos.md §2.10). */
+export type ContextInput = { cwd: string; env: Env; flags: ContextFlags; noRepo?: true };
 export type SourceKind =
   | 'flag'
   | 'env'
@@ -585,7 +586,10 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
     user: { ...user, key },
     project: findScoped('project', input, userConfig, found.name, scoped),
     sprint: findScoped('sprint', input, userConfig, found.name, scoped),
-    repo: await findRepo(input.cwd, cwdClone, userConfig, homes, found.name, root, scoped),
+    repo:
+      input.noRepo === true
+        ? { value: undefined, source: NONE }
+        : await findRepo(input.cwd, cwdClone, userConfig, homes, found.name, root, scoped),
   };
 }
 

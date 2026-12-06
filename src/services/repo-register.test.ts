@@ -133,6 +133,20 @@ describe('registration on the first write (repos.md §2.6)', () => {
     expect(await bindings()).toEqual(new Map());
   });
 
+  test('an op failing in the ops layer after repo.add rolls back the whole batch', async () => {
+    const dir = await clone({ origin: URL });
+    const head = await revParse(b.root, 'HEAD');
+    const ctx = await b.context({}, dir);
+    // `derive` liefert [repo.add, issue.create]; das unbekannte Projekt scheitert erst beim Anwenden.
+    const err = await catchErrAsync(() =>
+      createIssue(ctx, { title: 'x', projects: ['gibtsnicht'] }),
+    );
+    expect(err.details).toMatchObject({ line: 2 });
+    expect(await revParse(b.root, 'HEAD')).toBe(head);
+    expect(await repoFiles()).toEqual([]);
+    expect(await bindings()).toEqual(new Map());
+  });
+
   test('a repo found by its remote and unbound here is bound without repo.add', async () => {
     const ctx0 = await b.context();
     await createIssue(ctx0, { title: 'vorher' });
@@ -230,6 +244,26 @@ describe('registration on the first write (repos.md §2.6)', () => {
     expect((await lastCommit()).ops.map((o) => o.op)).toEqual(['issue.create']);
     expect(next.notices).toMatchObject([{ code: 'repo_registered', repo: 'fresh', path: dir }]);
     expect(await bindings()).toEqual(new Map([['fresh', dir]]));
+  });
+
+  test('a programming error while binding propagates instead of becoming a warning', async () => {
+    const dir = await clone();
+    const bindRepo = async (): Promise<never> => {
+      throw new TypeError('boom');
+    };
+    const err = await createIssue(await b.context({}, dir), { title: 'x' }, { bindRepo }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(TypeError);
+  });
+
+  test('a system error while binding is a warning like a BackeError', async () => {
+    const dir = await clone();
+    const bindRepo = async (): Promise<never> => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    };
+    const out = await createIssue(await b.context({}, dir), { title: 'x' }, { bindRepo });
+    expect(out.warnings).toEqual([expect.stringContaining('EACCES: permission denied')]);
   });
 
   test('issue create with parent in a candidate clone registers nothing (review focus 3)', async () => {

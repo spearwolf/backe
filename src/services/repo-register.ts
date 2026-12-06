@@ -6,6 +6,7 @@ import { bindingOf, bindRepo } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { defaultBranch, gitRemotes } from '../git/query.ts';
+import { repoAddSatisfied } from '../ops/entity-ops.ts';
 import { canonicalOf } from '../ops/issue-ops.ts';
 import type { Notice } from '../ops/notice.ts';
 import type { Operation, OpOf } from '../ops/operation.ts';
@@ -37,9 +38,9 @@ export async function registrationOp(
 }
 
 /**
- * `op` mit `reg` davor als Batch. Steht der Nick im Snapshot schon mit derselben kanonischen URL
- * (oder beide ohne), ist `repo.add` erfüllt und entfällt, etwa beim zweiten Write mit demselben
- * Kontext; jeder andere Stand bleibt der Ops-Schicht (`exists`).
+ * `op` mit `reg` davor als Batch. Ist `repo.add` im Snapshot schon erfüllt (`repoAddSatisfied`),
+ * entfällt es, etwa beim zweiten Write mit demselben Kontext; jeder andere Stand bleibt der
+ * Ops-Schicht (`exists`).
  */
 export function withRegistration(
   s: BacklogSnapshot,
@@ -47,9 +48,7 @@ export function withRegistration(
   op: Operation,
 ): Operation | Operation[] {
   if (reg === undefined) return op;
-  const have = s.repos.get(reg.name as string);
-  if (have !== undefined && canonicalOf(have.data.url) === canonicalOf(reg.url)) return op;
-  return [reg, op];
+  return repoAddSatisfied(s.repos.get(reg.name as string)?.data, reg) ? op : [reg, op];
 }
 
 /** Ein Write, der das Project-Repo des Kontexts braucht, scheitert an einem Kandidaten ohne Nick. */
@@ -61,8 +60,9 @@ export function assertNamed(ctx: ResolvedContext): void {
 
 /**
  * Bindet nach dem Write die Wurzel des Clones an den Nick des Kontexts, wenn er als Kandidat
- * (`new`) oder über einen Remote gefunden wurde und hier ungebunden ist. Scheitert das Binden, ist
- * das eine Warnung: Der Write steht, und der nächste im Clone bindet. `deps.bind` ersetzt
+ * (`new`) oder über einen Remote gefunden wurde und hier ungebunden ist. Scheitert das Binden mit
+ * einem `BackeError` oder einem Systemfehler (`code` wie `EACCES`), ist das eine Warnung: Der Write
+ * steht, und der nächste im Clone bindet. Jeder andere Fehler geht weiter. `deps.bind` ersetzt
  * `bindRepo` in Tests.
  */
 export async function bindContextRepo(
@@ -88,7 +88,11 @@ export async function bindContextRepo(
     };
     return { notices: [notice], warnings: [] };
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    return { notices: [], warnings: [m.bindFailed(nick, root, reason)] };
+    // Nur ein Fehler der Sache (Config, Lock, Dateisystem) wird zur Warnung; ein Programmfehler nicht.
+    const system = typeof (err as NodeJS.ErrnoException | undefined)?.code === 'string';
+    if (err instanceof BackeError || (err instanceof Error && system)) {
+      return { notices: [], warnings: [m.bindFailed(nick, root, err.message)] };
+    }
+    throw err;
   }
 }

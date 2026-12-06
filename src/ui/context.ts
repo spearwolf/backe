@@ -20,7 +20,7 @@ export type StartInput = { cwd: string; env: Env; flags: { backlog?: string; as?
  */
 export async function resolveStart(input: StartInput): Promise<string | undefined> {
   try {
-    return (await resolveContext(input)).backlog.value;
+    return (await resolveContext({ ...input, noRepo: true })).backlog.value;
   } catch (err) {
     if (err instanceof BackeError && err.code === 'usage') {
       const cfg = await readUserConfig(resolveHomes(input.env, input.cwd).backeHome);
@@ -34,24 +34,15 @@ export async function resolveStart(input: StartInput): Promise<string | undefine
  * Kontext einer Anfrage: Für `start` die Start-Eingaben unverändert (so gilt ein per Pfad genannter
  * Clone je Handle unter `<BACKE_HOME>/backlogs/`, repos.md §2.3); löst das inzwischen einen anderen
  * Namen auf, oder ist `backlog` ein anderer, `{ backlog, as: input.flags.as }`. Ein Project-Repo
- * hat der Kontext nie: Das Arbeitsverzeichnis des Servers meint keins (repos.md §2.10).
+ * sucht der Kontext nie (`noRepo`): Das Arbeitsverzeichnis des Servers meint keins (repos.md §2.10).
  */
 export async function uiContext(
   input: StartInput,
   start: string | undefined,
   backlog: string,
 ): Promise<ResolvedContext> {
-  const ctx = await resolveFor(input, start, backlog);
-  return { ...ctx, repo: { value: undefined, source: { kind: 'none' } } };
-}
-
-async function resolveFor(
-  input: StartInput,
-  start: string | undefined,
-  backlog: string,
-): Promise<ResolvedContext> {
   if (backlog === start) {
-    const ctx = await resolveContext(input);
+    const ctx = await resolveContext({ ...input, noRepo: true });
     if (ctx.backlog.value === start) return ctx;
   }
   const { as } = input.flags;
@@ -59,6 +50,7 @@ async function resolveFor(
     cwd: input.cwd,
     env: input.env,
     flags: { backlog, ...(as === undefined ? {} : { as }) },
+    noRepo: true,
   });
 }
 

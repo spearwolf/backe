@@ -6,7 +6,7 @@
 
 import { isProjectPath, parseRepoRef, projectAncestors } from '../core/names.ts';
 import { sameValue } from '../core/same-value.ts';
-import type { Issue, Project, User } from '../core/schemas.ts';
+import type { Issue, Project, Repo, User } from '../core/schemas.ts';
 import { isSettled } from '../core/state.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
 import { canonicalBody } from '../store/frontmatter.ts';
@@ -179,12 +179,19 @@ export function sprintClose(d: Draft, op: OpOf<'sprint.close'>): OpOf<'sprint.cl
 
 // --- Repos ---------------------------------------------------------------------------------
 
+/**
+ * Ist `op` mit dem vorhandenen Eintrag seines Nicks schon erfüllt? Gleicher Nick mit gleicher
+ * kanonischer URL oder beide ohne (repos.md §2.6).
+ */
+export function repoAddSatisfied(existing: Repo | undefined, op: OpOf<'repo.add'>): boolean {
+  return existing !== undefined && canonicalOf(existing.url) === canonicalOf(op.url);
+}
+
 export function repoAdd(d: Draft, op: OpOf<'repo.add'>): OpOf<'repo.add'> {
   const canonical = op.url === undefined ? undefined : normalizeRepoUrl(op.url);
   if (op.name !== undefined) {
     const existing = d.findEntity('repo', op.name);
-    // Gleicher Nick mit gleicher kanonischer URL (oder beide ohne) ist erfüllt (repos.md §2.6).
-    if (existing !== undefined && canonicalOf(existing.data.url) === canonical) return op;
+    if (repoAddSatisfied(existing?.data, op)) return op;
     if (existing !== undefined) throw violation('exists', m.nickTaken(op.name), { ids: [op.name] });
   }
   if (canonical !== undefined) {

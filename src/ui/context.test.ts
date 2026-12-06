@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -201,4 +202,17 @@ test('a ui started in an unknown clone has no project repo and registers none (r
   expect((await logTrailers(t.root))[0]?.op).toContain('"issue.create"');
   const { stdout } = await git(['ls-tree', '--name-only', 'HEAD', 'repos/'], { cwd: t.root });
   expect(stdout).toBe('');
+});
+
+test('the ui context skips the project repo: an unknown nick outside a clone is no error (repos.md §2.10)', async () => {
+  const t = await testBacklog();
+  const dir = await tempDir();
+  await writeFile(join(dir, '.backlog.jsonc'), '{ "repo": "gibtsnicht" }\n');
+  const input: StartInput = { cwd: dir, env: t.env, flags: { as: 'spw' } };
+  const start = await resolveStart(input);
+  expect(start).toBe('acme');
+  expect((await uiContext(input, start, 'acme')).repo).toEqual({
+    value: undefined,
+    source: { kind: 'none' },
+  });
 });

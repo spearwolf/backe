@@ -958,4 +958,33 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
       }
     },
   );
+
+  test('noRepo resolves no project repo: no git and no error for an unknown nick', async () => {
+    const s = await repoSetup({ 'home/code/tp/.keep': '' });
+    await gitInit(s.at(TP), { origin: 'gh:acme/webapp' });
+    const spy = vi.spyOn(exec, 'git');
+    try {
+      const input = {
+        cwd: s.at(TP),
+        env: s.env,
+        flags: { backlog: 'acme' },
+        noRepo: true as const,
+      };
+      expect((await resolveContext(input)).repo).toEqual({
+        value: undefined,
+        source: { kind: 'none' },
+      });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    const unknown = await repoSetup({ 'home/x/.backlog.jsonc': '{ "repo": "gibtsnicht" }' });
+    const ctx = await resolveContext({
+      cwd: unknown.at('home/x'),
+      env: unknown.env,
+      flags: {},
+      noRepo: true,
+    });
+    expect(ctx.repo).toEqual({ value: undefined, source: { kind: 'none' } });
+  });
 });
