@@ -454,20 +454,28 @@ async function findRepo(
   backlogRoot: string | undefined,
   level: Level,
 ): Promise<RepoContext> {
-  const configured = levelRepo(level);
-  if (configured?.value === null) return configured;
-  const root = (await cwdClone())?.root;
-  const at = root === undefined ? {} : { root };
   // Die Registry wird erst geladen, wenn es einen Repo-Wert zu prüfen gibt.
   const registryOf = async () =>
     backlogRoot === undefined ? undefined : await loadRepoRegistry(backlogRoot);
+  const configured = levelRepo(level);
   if (configured !== undefined) {
+    if (configured.value === null) return configured;
+    // Einen bekannten Nick bindet kein Write (§2.6); er braucht weder Wurzel noch git.
     const registry = await registryOf();
-    if (registry === undefined || registry.has(configured.value)) return { ...configured, ...at };
-    // Ein Nick, den das Backlog nicht kennt, ist der Nick des Kandidaten.
+    if (registry === undefined || registry.has(configured.value)) return configured;
+    // Ein Nick, den das Backlog nicht kennt, ist der Nick des Kandidaten, aber nur in einem Clone.
+    const root = (await cwdClone())?.root;
+    if (root === undefined) {
+      throw new BackeError(
+        'not_found',
+        m.repoNotInBacklog(configured.value, describe(configured.source)),
+        { hint: 'backe repo list' },
+      );
+    }
     const source: Source = { kind: 'new', detail: configured.source.detail as string };
-    return { value: configured.value, source, ...at, isNew: true };
+    return { value: configured.value, source, root, isNew: true };
   }
+  const root = (await cwdClone())?.root;
   if (root === undefined) return { value: undefined, source: NONE };
   const bound = boundNick(cfg, homes, backlog, root);
   const registry = await registryOf();

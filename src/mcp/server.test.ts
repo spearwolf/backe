@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { gitInit } from '../../test/helpers/context.ts';
 import { revParse, setPullInterval, statusShort, testBacklog } from '../../test/helpers/git.ts';
 import { connectMcp, connectServer } from '../../test/helpers/mcp.ts';
 import { updateUserConfig, userConfigPath } from '../context/user-config.ts';
@@ -22,6 +23,23 @@ test('context_get returns the same object as backe context --json', async () => 
   try {
     const r = await m.call('context_get');
     expect(r).toEqual({ ok: contextJson(await contextInfo(await b.context())) });
+  } finally {
+    await m.close();
+  }
+});
+
+test('in a candidate clone context_get and issue_list mark the repo as new (repos.md §2.5)', async () => {
+  const b = await testBacklog();
+  const fresh = join(b.homes.home, 'code', 'fresh');
+  await gitInit(fresh);
+  const m = await connectMcp(b, { cwd: fresh });
+  try {
+    expect(await m.call('context_get')).toMatchObject({
+      ok: { repo: { value: 'fresh', source: { kind: 'new' }, new: true } },
+    });
+    expect(await m.call('issue_list')).toEqual({
+      ok: { context: { backlog: 'acme', repo: 'fresh', repo_new: true }, issues: [] },
+    });
   } finally {
     await m.close();
   }

@@ -467,10 +467,10 @@ test('repo from the project config, null switches it off', async () => {
   });
   const known = await withBacklog({ 'code/webapp/.backlog.jsonc': '{ "repo": "webapp" }' });
   await gitInit(known.at('code/webapp'));
+  // Ein bekannter Nick aus der Projekt-Config braucht keine Wurzel: gebunden wird er nicht.
   expect((await known.run({}, {}, known.at('code/webapp'))).repo).toEqual({
     value: 'webapp',
     source: { kind: 'project', detail: known.at('code/webapp/.backlog.jsonc') },
-    root: known.at('code/webapp'),
   });
 });
 test('a known repo name in the project config resolves with its source', async () => {
@@ -480,13 +480,10 @@ test('a known repo name in the project config resolves with its source', async (
     source: { kind: 'project-local', detail: s.at('work/.backlog.local.jsonc') },
   });
 });
-test('an unknown repo name in the project config is the nick of a candidate', async () => {
+test('an unknown repo name in the project config is a candidate only inside a clone', async () => {
   const s = await withBacklog({ 'work/.backlog.jsonc': '{ "repo": "nope" }' });
-  expect((await s.run()).repo).toEqual({
-    value: 'nope',
-    source: { kind: 'new', detail: s.at('work/.backlog.jsonc') },
-    isNew: true,
-  });
+  const err = await catchErrAsync(() => s.run());
+  expect([err.code, err.hint]).toEqual(['not_found', 'backe repo list']);
   const inClone = await withBacklog({ 'code/tp/.backlog.local.jsonc': '{ "repo": "mine" }' });
   await gitInit(inClone.at('code/tp'));
   expect((await inClone.run({}, {}, inClone.at('code/tp'))).repo).toEqual({
@@ -719,6 +716,31 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
       },
       'home/code/tp.git',
     ],
+    [
+      'a submodule at a path ending in .git (its work tree)',
+      async (s) => {
+        await gitInit(s.at('seed'));
+        await commit(s.at('seed'));
+        await gitInit(s.at('home/code/super'));
+        await git(
+          ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', s.at('seed'), 'tp.git'],
+          { cwd: s.at('home/code/super'), env: COMMITTER },
+        );
+        return s.at('home/code/super/tp.git');
+      },
+      'home/code/super/tp.git',
+    ],
+    [
+      'a clone with a separate git dir ending in .git (its work tree)',
+      async (s) => {
+        await mkdir(s.at('gitdirs'), { recursive: true });
+        await git(['init', '-q', `--separate-git-dir=${s.at('gitdirs/x.git')}`, s.at(TP)], {
+          cwd: s.at('gitdirs'),
+        });
+        return s.at(TP);
+      },
+      TP,
+    ],
   ])('the root of %s', async (_n, prepare, root) => {
     const s = await repoSetup();
     const cwd = await prepare(s);
@@ -822,6 +844,15 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
     ],
     ['an entry with url', { [`${WC}/repos/tp.md`]: '---\nurl: gh:acme/tp\n---\n' }, {}, 'code-tp'],
     [
+      'an entry with url, the parent-prefixed nick unbound without url',
+      {
+        [`${WC}/repos/tp.md`]: '---\nurl: gh:acme/tp\n---\n',
+        [`${WC}/repos/code-tp.md`]: '---\ndefault_ref: main\n---\n',
+      },
+      {},
+      'code-tp',
+    ],
+    [
       'both nicks taken',
       {
         [`${WC}/repos/tp.md`]: '---\nurl: gh:acme/tp\n---\n',
@@ -862,28 +893,36 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
     expect((await configured.run({}, {}, configured.at(TP))).backlog.source.kind).toBe('project');
   });
 
-  test.each<[string, Record<string, string>, Record<string, string>, string, SourceKind, number]>([
+  type SpawnCase = {
+    files?: Record<string, string>;
+    acme?: Record<string, string>;
+    flags?: ContextFlags;
+    origin?: string;
+    value: string;
+    kind: SourceKind;
+    spawns: number;
+  };
+  const known = { 'home/code/tp/.backlog.jsonc': '{ "repo": "webapp" }' };
+  test.each<[string, SpawnCase]>([
+    ['config', { files: known, value: 'webapp', kind: 'project', spawns: 1 }],
     [
-      'config',
-      { 'home/code/tp/.backlog.jsonc': '{ "repo": "webapp" }' },
-      {},
-      'webapp',
-      'project',
-      1,
+      'config with the backlog from a flag',
+      { files: known, flags: { backlog: 'acme' }, value: 'webapp', kind: 'project', spawns: 0 },
     ],
-    ['binding', {}, { tp: '~/code/tp' }, 'tp', 'binding', 1],
-    ['remote', {}, {}, 'webapp', 'remote', 2],
+    ['binding', { acme: { tp: '~/code/tp' }, value: 'tp', kind: 'binding', spawns: 1 }],
+    ['remote', { value: 'webapp', kind: 'remote', spawns: 2 }],
+    ['candidate', { origin: 'gh:acme/tp', value: 'tp', kind: 'new', spawns: 2 }],
   ])(
-    'the %s stage spawns git once for rev-parse, for the remotes only after config and binding',
-    async (_n, files, acme, value, kind, spawns) => {
-      const s = await repoSetup({ 'home/code/tp/.keep': '', ...files }, acme);
-      await gitInit(s.at(TP), { origin: 'gh:acme/webapp' });
+    'the %s stage: one rev-parse at most, the remotes only after config and binding',
+    async (_n, c) => {
+      const s = await repoSetup({ 'home/code/tp/.keep': '', ...c.files }, c.acme);
+      await gitInit(s.at(TP), { origin: c.origin ?? 'gh:acme/webapp' });
       const spy = vi.spyOn(exec, 'git');
       const top = vi.spyOn(query, 'gitToplevel');
       try {
-        const ctx = await s.run({}, {}, s.at(TP));
-        expect([ctx.repo.value, ctx.repo.source.kind]).toEqual([value, kind]);
-        expect(spy).toHaveBeenCalledTimes(spawns);
+        const ctx = await s.run(c.flags, {}, s.at(TP));
+        expect([ctx.repo.value, ctx.repo.source.kind]).toEqual([c.value, c.kind]);
+        expect(spy).toHaveBeenCalledTimes(c.spawns);
         expect(top).not.toHaveBeenCalled();
       } finally {
         spy.mockRestore();

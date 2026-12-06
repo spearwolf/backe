@@ -19,12 +19,24 @@ export async function gitToplevel(cwd: string): Promise<string | undefined> {
   return r.stdout.replace(/\n$/, '');
 }
 
+/** Ist das Repo mit dem gemeinsamen Git-Verzeichnis `common` bare (`core.bare` wie `git_config_bool`)? */
+function isBare(common: string): boolean {
+  // Ohne lesbare Config gilt das Repo als nicht bare; dann entscheidet der Name `.git`.
+  const text = readIfExists(join(common, 'config'));
+  const entries = text === undefined ? undefined : parseConfig(text);
+  const entry = entries && lastEntry(entries, 'core', undefined, 'bare');
+  return (
+    entry !== undefined &&
+    (entry.value === undefined || /^(?:true|yes|on|0*[1-9]\d*)$/i.test(entry.value))
+  );
+}
+
 /**
  * Toplevel und Clone-Wurzel von `cwd`, physisch, aus einem einzigen `rev-parse` (repos.md §2.5):
- * Die Wurzel ist das Elternverzeichnis des gemeinsamen Git-Verzeichnisses, wenn es `.git` heißt;
- * endet es auf `.git` (Bare-Repo), das Git-Verzeichnis selbst; sonst das Toplevel. In einem
- * verlinkten Worktree ist sie so die des Haupt-Clones. `undefined` außerhalb eines
- * Arbeitsverzeichnisses.
+ * Ist das Repo bare (`core.bare` in der Config des gemeinsamen Git-Verzeichnisses), ist die Wurzel
+ * das Git-Verzeichnis selbst; heißt es `.git`, sein Elternverzeichnis; sonst das Toplevel (etwa
+ * ein Submodul oder `--separate-git-dir`). In einem verlinkten Worktree ist sie so die des
+ * Haupt-Clones. `undefined` außerhalb eines Arbeitsverzeichnisses.
  */
 export async function cloneRoot(cwd: string): Promise<{ top: string; root: string } | undefined> {
   const r = await git(
@@ -38,8 +50,7 @@ export async function cloneRoot(cwd: string): Promise<{ top: string; root: strin
     });
   }
   const [top = '', common = ''] = r.stdout.split('\n');
-  const name = basename(common);
-  const root = name === '.git' ? dirname(common) : name.endsWith('.git') ? common : top;
+  const root = isBare(common) ? common : basename(common) === '.git' ? dirname(common) : top;
   return { top, root: await realpath(root) };
 }
 
