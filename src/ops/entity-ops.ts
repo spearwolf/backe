@@ -303,7 +303,7 @@ export function entityEdit(d: Draft, op: OpOf<'entity.edit'>): OpOf<'entity.edit
   d.putEntity(kind as 'project', key, next as Project, body);
 
   if (kind === 'repo' && next.url !== before.url) {
-    const canonical = canonicalOf(next.url as string);
+    const canonical = typeof next.url === 'string' ? canonicalOf(next.url) : undefined;
     for (const [name, repo] of d.snapshot.repos) {
       if (name !== key && canonical !== undefined && canonicalOf(repo.data.url) === canonical) {
         throw violation('exists', m.urlAlreadyRegistered(name), {

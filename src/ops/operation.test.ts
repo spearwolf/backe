@@ -364,6 +364,9 @@ describe('field rules', () => {
     expect(invalidOp({ op: 'repo.add', url: 'kein url' })).toBe('validation');
     expect(invalidOp({ op: 'repo.add', url: 'gh:a/b', name: 'A' })).toBe('validation');
     expect(invalidOp({ op: 'repo.rm', name: 'a@b' })).toBe('validation');
+    expect(catchErr(() => decodeOp('{"op":"repo.add"}')).message).toMatch(
+      /repo\.add braucht einen Namen oder eine URL/,
+    );
     expect(invalidOp({ op: 'user.add', handle: 'bob', name: 'Bob', kind: 'human', keys: [] })).toBe(
       'validation',
     );

@@ -209,13 +209,15 @@ export async function checkRepoResult(
   for (const [name, { data }] of s.repos) {
     const canonical = data.url === undefined ? undefined : normalizeRepoUrl(data.url);
     const findings: RepoFinding[] = [];
-    const twins = (canonicals.get(canonical ?? '') ?? []).filter((n) => n !== name);
-    if (canonical !== undefined && twins.length > 0) {
-      findings.push({
-        level: 'error',
-        kind: 'local',
-        message: m.canonicalUrlShared(canonical, twins),
-      });
+    if (canonical !== undefined) {
+      const twins = (canonicals.get(canonical) ?? []).filter((n) => n !== name);
+      if (twins.length > 0) {
+        findings.push({
+          level: 'error',
+          kind: 'local',
+          message: m.canonicalUrlShared(canonical, twins),
+        });
+      }
     }
     items.push({
       name,

@@ -220,15 +220,13 @@ describe('replay of repo.add', () => {
     expect([r.noop, r.snapshot.repos.size]).toEqual([true, 1]);
   });
 
-  test('the same nick with another url is an exists violation, with its follow-up link tainted', () => {
-    const sA = asAlice(snap({ issues: [{ id: I(1) }] }), add('x', 'gh:acme/x')).snapshot;
-    const unit: Operation[] = [add('x', 'gh:acme/y'), { op: 'issue.link', id: I(1), repo: 'x' }];
+  test('the same nick with another url is an exists violation', () => {
+    const sA = asAlice(snap(), add('x', 'gh:acme/x')).snapshot;
     const err = catchErr(() => asAgent(sA, add('x', 'gh:acme/y')));
-    expect([isViolation(err), reasonOf(() => asAgent(sA, add('x', 'gh:acme/y')))]).toEqual([
+    expect([isViolation(err), (err.details as { reason?: string }).reason]).toEqual([
       true,
       'exists',
     ]);
-    expect(taintKeys(unit, [])).toEqual([I(1), 'repo:x']);
   });
 
   test('the same url under another nick is an exists violation', () => {

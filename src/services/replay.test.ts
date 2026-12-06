@@ -758,3 +758,45 @@ describe('props.declare in the replay', () => {
     });
   });
 });
+
+describe('repo.add replay (repos.md §2.6)', () => {
+  const add = (name: string, url: string): Operation => ({ op: 'repo.add', name, url });
+  const repoFiles = async (rev: string) => [...(await snapshotAt(rev)).repos.keys()].sort();
+
+  test('the same registration on two hosts is fulfilled without a conflict file', async () => {
+    await remote(op(add('x', 'https://github.com/acme/x')));
+    await local(op(add('x', 'git@github.com:acme/x.git')));
+    const r = await replay();
+    expect(r.conflicts).toEqual([]);
+    expect(await repoFiles(r.head)).toEqual(['x']);
+    await writeConflicts(wc, r.conflicts);
+    expect(await listConflicts(wc)).toEqual([]);
+  });
+
+  test('the same nick with another url is shelved together with its issue.link', async () => {
+    const id = await sharedIssue();
+    await remote(op(add('x', 'gh:acme/x')));
+    const mine = await local({
+      kind: 'batch',
+      ops: [add('x', 'gh:acme/y'), { op: 'issue.link', id, repo: 'x' }],
+    });
+    const r = await replay();
+    expect(r.replayed).toBe(0);
+    expect(r.conflicts).toHaveLength(1);
+    expect(r.conflicts[0]?.reason).toMatchObject({ code: 'conflict', reason: 'exists' });
+    expect(r.conflicts[0]?.units.map((u) => u.sha)).toEqual([mine.commit]);
+    expect(r.conflicts[0]?.units[0]?.ops.map((o) => o.op)).toEqual(['repo.add', 'issue.link']);
+    const s = await snapshotAt(r.head);
+    expect([...s.repos.keys()]).toEqual(['x']);
+    expect(s.issues.get(id)?.data.repos).toBeUndefined();
+  });
+
+  test('the same url under another nick is shelved', async () => {
+    await remote(op(add('x', 'gh:acme/x')));
+    await local(op(add('y', 'https://github.com/acme/x')));
+    const r = await replay();
+    expect(r.conflicts).toHaveLength(1);
+    expect(r.conflicts[0]?.reason).toMatchObject({ code: 'conflict', reason: 'exists' });
+    expect(await repoFiles(r.head)).toEqual(['x']);
+  });
+});

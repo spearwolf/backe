@@ -421,3 +421,28 @@ test('aliases new, ls, show, mv match their long forms', async () => {
   expect(ok(await run(s, ['issue', 'move', long, 'todo']))).toBe(`issue move ${long} todo\n`);
   expect(ok(await run(s, ['mv', short, 'todo']))).toBe(`unverändert: issue move ${short} todo\n`);
 });
+
+test('repo add of the same registration reports unchanged with commit null in JSON; a repo without url lists without url', async () => {
+  const s = await setup();
+  ok(await run(s, ['repo', 'add', 'https://example.org/acme/web.git', '--name', 'web']));
+  const again = await run(s, [
+    'repo',
+    'add',
+    'https://example.org/acme/web',
+    '--name',
+    'web',
+    '--json',
+  ]);
+  expect(JSON.parse(ok(again))).toMatchObject({
+    commit: null,
+    op: { op: 'repo.add', name: 'web' },
+  });
+
+  await executeWrite(await s.b.context(), { kind: 'op', op: { op: 'repo.add', name: 'bare' } });
+  const list = JSON.parse(ok(await run(s, ['repo', 'list', '--json']))) as Record<
+    string,
+    unknown
+  >[];
+  const bare = list.find((r) => r.name === 'bare');
+  expect(bare).toEqual({ name: 'bare', issues: 0 });
+});
