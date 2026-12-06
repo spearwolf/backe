@@ -18,6 +18,16 @@ Bindung, Erkennung und automatischer Registrierung (RP §2.4–§2.7), Backstube
 
 Offene Entscheidungen in BS §4.1.
 
+### Rückfragen (RF)
+
+Zuerst die Prüfung aus RF §4.2: Probe-Skript `scripts/loop-probes/acp-ask.ts` gegen den Adapter
+0.113.0 für `session/cancel` bei offener Elicitation, `session/resume` danach und die Zuordnung
+des Tool-Calls zu `AskUserQuestion`; ihr Ergebnis entscheidet über den Umfang. Dann Fragen über
+ACP-Elicitation und als Issue (RF §2.2, §2.3), Live-Fenster, Parken und Fortsetzen derselben
+Session (RF §2.4, §2.5), aufbereitete Entscheidungen und Triage beim Eingang der Frage (RF §2.6,
+§2.7), Mehrfachauswahl in BK (RF §2.8), Worker-Vertrag und Skills (RF §2.9), Datenmodell und
+Config (RF §2.10).
+
 ## Offene Entscheidungen
 
 | Frage                                        | Proposal      | Stand                             |
@@ -31,6 +41,9 @@ Offene Entscheidungen in BS §4.1.
 | `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |
 | Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf       |
 | `--backlog <pfad>` für Clones je Handle      | RP §4.2       | Vorschlag: nur unter `BACKE_HOME` |
+| Parken und Fortsetzen über ACP tragfähig?    | RF §4.2       | Probe vor dem Bau                 |
+| Mehrere Triage-Sessions                      | RF §4.2       | Vorschlag: vorerst eine           |
+| Wert von `questions.live_wait_min`           | RF §4.2       | Default 120                       |
 
 ## Später — mit Bedingung
 
@@ -55,6 +68,7 @@ Offene Entscheidungen in BS §4.1.
 | Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §4.2       |
 | `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                                           | BS §4.2       |
 | `backe repo mv`: Nick umbenennen                            | ein automatisch vergebener Nick muss geändert werden, nachdem Issues ihn tragen                         | RP §4.3       |
+| Fragewerkzeug weiterer Harnesses über Elicitation           | ein Harness außer Claude Code läuft für Phasen mit Rückfragen                                           | RF §4.3       |
 
 ## Später — ohne Bedingung
 
