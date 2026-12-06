@@ -148,7 +148,7 @@ Ein Write, der das Project-Repo des Kontexts an ein Issue schreibt, trägt einen
 
 - **Ein Commit:** `repo.add` und die eigentliche Operation gehen als ein Batch (BK §2.16.6). Scheitert die Operation, ist auch das Project-Repo nicht eingetragen.
 - **Inhalt:** Nick wie in §2.5; `url` aus dem ersten Remote mit kanonischer Form (`origin` zuerst), ohne Remote keine; `default_ref` der Branch, auf den `refs/remotes/<remote>/HEAD` zeigt, sonst der ausgecheckte Branch, sonst keiner.
-- **Bindung:** Nach dem Commit trägt `backe` die Wurzel als Pfad des Nicks in die User-Config ein. Dasselbe geschieht ohne Commit, wenn ein Write ein Project-Repo nutzt, das über Stufe 3 aus §2.5 gefunden wurde und auf diesem Host ungebunden ist.
+- **Bindung:** Nach dem Commit trägt `backe` die Wurzel als Pfad des Nicks in die User-Config ein. Dasselbe geschieht ohne Commit, wenn ein Write ein Project-Repo nutzt, das über Stufe 3 aus §2.5 gefunden wurde und auf diesem Host ungebunden ist. Scheitert das Eintragen der Bindung, ist das eine Warnung und kein Fehler: Der Write steht, und der nächste Write im Clone bindet.
 - **Sichtbar:** Das Ergebnis trägt den Hinweis `repo_registered` mit Nick und Pfad (Text auf stderr, JSON in `notices`).
 - **Replay** (BK §2.16.4): Die Operation `repo.add` trägt Nick, `url` und `default_ref`. Gibt es den Nick beim Replay schon mit derselben kanonischen URL oder beide ohne, ist sie erfüllt. Trägt der Nick eine andere URL oder steht die URL unter einem anderen Nick, ist das ein Konflikt, und die Folgeoperationen gehen mit in die Ablage.
 - **Rechte:** Jedes Mitglied darf ein Project-Repo eintragen, auch ein Agent; `verify` kennt dafür keine Regel (BK §2.13).

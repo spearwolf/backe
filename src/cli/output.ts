@@ -171,8 +171,9 @@ export function renderError(err: unknown, format: Format): string {
  * Ergebnis eines Writes für stdout. Text: `issue create` nur die neue ID, sonst die Zusammenfassung
  * der Operation; ohne Commit `unverändert: <zusammenfassung>`. JSON:
  * `{"commit":<sha|null>,"op":<aufgezeichnet>,"id"?:…,"notices"?:[…],"warnings"?:[…]}`; liefert der
- * Write mehrere Operationen (`issue edit` per Editor), steht `ops` (Liste) statt `op`, und der Text
- * ist bei mehreren die Batch-Zusammenfassung (`batch: 1 edit, 1 move`).
+ * Write mehrere Operationen (`issue edit` per Editor, ein `repo.add` davor nach repos.md §2.6),
+ * steht `ops` (Liste) statt `op`, und der Text ist bei mehreren die Batch-Zusammenfassung
+ * (`batch: 1 edit, 1 move`); `issue create` druckt auch dann nur die neue ID.
  */
 export function renderOutcome(
   o: WriteOutcome | WriteOpsOutcome,

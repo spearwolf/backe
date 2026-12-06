@@ -76,6 +76,24 @@ export async function gitRemotes(cwd: string): Promise<{ name: string; url: stri
   return remotes.sort((a, b) => rank(a.name) - rank(b.name) || compareCodeUnits(a.name, b.name));
 }
 
+/** Kurzname des Branches, auf den die symbolische Ref `ref` zeigt; sonst `undefined`. */
+async function branchOf(cwd: string, ref: string): Promise<string | undefined> {
+  const r = await git(['symbolic-ref', '--short', '-q', ref], { cwd, okExitCodes: [1, 128] });
+  return r.exitCode === 0 ? r.stdout.trim() : undefined;
+}
+
+/**
+ * Default-Branch von `remote`, wie der Clone ihn kennt (`refs/remotes/<remote>/HEAD`), sonst der
+ * ausgecheckte Branch; ohne `remote` gleich dieser.
+ */
+export async function defaultBranch(cwd: string, remote?: string): Promise<string | undefined> {
+  const head =
+    remote === undefined ? undefined : await branchOf(cwd, `refs/remotes/${remote}/HEAD`);
+  return remote !== undefined && head?.startsWith(`${remote}/`)
+    ? head.slice(remote.length + 1)
+    : branchOf(cwd, 'HEAD');
+}
+
 /**
  * Einträge der Config des Repos selbst (`$GIT_DIR/config`, was `git config --local` liest), wenn
  * der Store das Repo bedient (backe.md §2.26); sonst `undefined`, und git muss gefragt werden.

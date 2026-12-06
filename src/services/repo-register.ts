@@ -1,0 +1,94 @@
+/**
+ * Automatische Registrierung des Project-Repos aus dem Kontext (repos.md §2.6): `repo.add` im
+ * Batch mit dem Write, der den Kandidaten an ein Issue schreibt, und danach die Bindung der Wurzel.
+ */
+import { bindingOf, bindRepo } from '../context/repo-bindings.ts';
+import type { ResolvedContext } from '../context/resolve.ts';
+import { BackeError } from '../core/errors.ts';
+import { defaultBranch, gitRemotes } from '../git/query.ts';
+import { canonicalOf } from '../ops/issue-ops.ts';
+import type { Notice } from '../ops/notice.ts';
+import type { Operation, OpOf } from '../ops/operation.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
+import { m } from './repo-register.messages.ts';
+
+/**
+ * Inhalt eines `repo.add` für den Clone mit der Wurzel `root`: `url` des ersten Remotes mit
+ * kanonischer Form (`origin` zuerst), `default_ref` der Branch, auf den dessen `HEAD` zeigt, sonst
+ * der ausgecheckte Branch.
+ */
+export async function repoAddFields(root: string): Promise<{ url?: string; default_ref?: string }> {
+  const remote = (await gitRemotes(root)).find((r) => canonicalOf(r.url) !== undefined);
+  const ref = await defaultBranch(root, remote?.name);
+  return {
+    ...(remote === undefined ? {} : { url: remote.url }),
+    ...(ref === undefined ? {} : { default_ref: ref }),
+  };
+}
+
+/** Das `repo.add` für `nick`, wenn er der noch nicht eingetragene Kandidat des Kontexts ist. */
+export async function registrationOp(
+  ctx: ResolvedContext,
+  nick: string,
+): Promise<OpOf<'repo.add'> | undefined> {
+  const { root } = ctx.repo;
+  if (ctx.repo.isNew !== true || ctx.repo.value !== nick || root === undefined) return undefined;
+  return { op: 'repo.add', name: nick, ...(await repoAddFields(root)) };
+}
+
+/**
+ * `op` mit `reg` davor als Batch. Steht der Nick im Snapshot schon mit derselben kanonischen URL
+ * (oder beide ohne), ist `repo.add` erfüllt und entfällt, etwa beim zweiten Write mit demselben
+ * Kontext; jeder andere Stand bleibt der Ops-Schicht (`exists`).
+ */
+export function withRegistration(
+  s: BacklogSnapshot,
+  reg: OpOf<'repo.add'> | undefined,
+  op: Operation,
+): Operation | Operation[] {
+  if (reg === undefined) return op;
+  const have = s.repos.get(reg.name as string);
+  if (have !== undefined && canonicalOf(have.data.url) === canonicalOf(reg.url)) return op;
+  return [reg, op];
+}
+
+/** Ein Write, der das Project-Repo des Kontexts braucht, scheitert an einem Kandidaten ohne Nick. */
+export function assertNamed(ctx: ResolvedContext): void {
+  if (ctx.repo.unnamed === true) {
+    throw new BackeError('conflict', m.unnamed, { hint: m.unnamedHint });
+  }
+}
+
+/**
+ * Bindet nach dem Write die Wurzel des Clones an den Nick des Kontexts, wenn er als Kandidat
+ * (`new`) oder über einen Remote gefunden wurde und hier ungebunden ist. Scheitert das Binden, ist
+ * das eine Warnung: Der Write steht, und der nächste im Clone bindet. `deps.bind` ersetzt
+ * `bindRepo` in Tests.
+ */
+export async function bindContextRepo(
+  ctx: ResolvedContext,
+  deps: { bind?: typeof bindRepo } = {},
+): Promise<{ notices: Notice[]; warnings: string[] }> {
+  const none = { notices: [], warnings: [] };
+  const { value: nick, root, source } = ctx.repo;
+  if (typeof nick !== 'string' || root === undefined) return none;
+  if (source.kind !== 'new' && source.kind !== 'remote') return none;
+  if ((await bindingOf(ctx.userConfig, ctx.homes, ctx.backlog.value, nick)) !== undefined) {
+    return none;
+  }
+  try {
+    const result = await (deps.bind ?? bindRepo)(ctx.homes, ctx.backlog.value, nick, root);
+    if (result === 'unchanged') return none;
+    const notice: Notice = {
+      code: 'repo_registered',
+      message: m.registered(nick, root),
+      ids: [],
+      repo: nick,
+      path: root,
+    };
+    return { notices: [notice], warnings: [] };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return { notices: [], warnings: [m.bindFailed(nick, root, reason)] };
+  }
+}

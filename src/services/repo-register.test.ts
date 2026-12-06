@@ -1,0 +1,306 @@
+import { mkdir, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
+import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { gitInit } from '../../test/helpers/context.ts';
+import { revParse, type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
+import { repoBindings } from '../context/repo-bindings.ts';
+import { readUserConfig, updateUserConfig } from '../context/user-config.ts';
+import { BackeError } from '../core/errors.ts';
+import { git } from '../git/exec.ts';
+import { parseCommitMessage } from '../git/message.ts';
+import { decodeBatchBody, decodeOp, type Operation } from '../ops/operation.ts';
+import { loadSnapshot } from '../store/snapshot.ts';
+import { listIssues } from './issue-list.ts';
+import { createIssue, linkIssue } from './issues.ts';
+import { bindContextRepo, repoAddFields } from './repo-register.ts';
+import { executeWrite } from './write.ts';
+
+const URL = 'https://example.com/acme/fresh.git';
+
+let b: TestBacklog;
+
+/** Ein Clone `fresh` unter einem neuen Temp-Verzeichnis, `HEAD` auf `trunk`. */
+async function clone(remotes: Record<string, string> = {}, name = 'fresh'): Promise<string> {
+  const dir = join(await realpath(await tempDir()), name);
+  await gitInit(dir, remotes);
+  await git(['symbolic-ref', 'HEAD', 'refs/heads/trunk'], { cwd: dir });
+  return dir;
+}
+
+/** Trailer `Backe-Op` und die Operationen des letzten Commits im Backlog. */
+async function lastCommit(): Promise<{ op: string | undefined; ops: Operation[] }> {
+  const { stdout } = await git(['log', '-1', '--format=%B'], { cwd: b.root });
+  const msg = parseCommitMessage(stdout);
+  const op = msg.trailers.get('Backe-Op')?.[0];
+  if (op === 'batch') return { op, ops: decodeBatchBody(msg.body ?? '') };
+  return { op, ops: op === undefined ? [] : [decodeOp(op)] };
+}
+
+/** Dateien unter `repos/` im HEAD des Backlogs. */
+async function repoFiles(rev = 'HEAD'): Promise<string[]> {
+  const { stdout } = await git(['ls-tree', '--name-only', rev, 'repos/'], { cwd: b.root });
+  return stdout.split('\n').filter((l) => l !== '');
+}
+
+async function changedFiles(): Promise<string[]> {
+  const { stdout } = await git(['show', '--name-only', '--format=', 'HEAD'], { cwd: b.root });
+  return stdout.split('\n').filter((l) => l !== '');
+}
+
+async function bindings(): Promise<Map<string, string>> {
+  return repoBindings(await readUserConfig(b.homes.backeHome), b.homes, b.name);
+}
+
+beforeEach(async () => {
+  b = await testBacklog();
+});
+
+describe('repoAddFields', () => {
+  test('url of the first canonical remote, origin first, and its default branch', async () => {
+    const dir = await clone({ upstream: 'https://example.com/acme/up.git', origin: URL });
+    await git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop'], {
+      cwd: dir,
+    });
+    expect(await repoAddFields(dir)).toEqual({ url: URL, default_ref: 'develop' });
+  });
+
+  test('a remote without canonical form is skipped, without remote HEAD the checked-out branch', async () => {
+    const dir = await clone({ origin: '../up', other: URL });
+    expect(await repoAddFields(dir)).toEqual({ url: URL, default_ref: 'trunk' });
+  });
+
+  test('without remote no url', async () => {
+    expect(await repoAddFields(await clone())).toEqual({ default_ref: 'trunk' });
+  });
+});
+
+describe('registration on the first write (repos.md §2.6)', () => {
+  test('issue create in a clone with remote registers in one batch, then binds', async () => {
+    const dir = await clone({ origin: URL });
+    const ctx = await b.context({}, dir);
+    const out = await createIssue(ctx, { title: 'Neu' });
+    expect(await lastCommit()).toEqual({
+      op: 'batch',
+      ops: [
+        { op: 'repo.add', name: 'fresh', url: URL, default_ref: 'trunk' },
+        expect.objectContaining({ op: 'issue.create', id: out.id, repos: ['fresh'] }),
+      ],
+    });
+    expect(out.notices).toEqual([
+      { code: 'repo_registered', message: expect.any(String), ids: [], repo: 'fresh', path: dir },
+    ]);
+    expect(out.warnings).toEqual([]);
+    expect(await bindings()).toEqual(new Map([['fresh', dir]]));
+    // Der nächste Aufruf findet das Repo über die Bindung.
+    expect((await b.context({}, dir)).repo).toMatchObject({
+      value: 'fresh',
+      source: { kind: 'binding' },
+    });
+  });
+
+  test('without remote the repo.add has no url', async () => {
+    const dir = await clone();
+    await createIssue(await b.context({}, dir), { title: 'Neu' });
+    expect((await lastCommit()).ops[0]).toEqual({
+      op: 'repo.add',
+      name: 'fresh',
+      default_ref: 'trunk',
+    });
+  });
+
+  test('issue create --repo with the candidate from a subdirectory registers too', async () => {
+    const dir = await clone();
+    const sub = join(dir, 'src', 'deep');
+    await mkdir(sub, { recursive: true });
+    await createIssue(await b.context({}, sub), { title: 'Neu', repos: ['fresh@trunk'] });
+    const { ops } = await lastCommit();
+    expect(ops.map((o) => o.op)).toEqual(['repo.add', 'issue.create']);
+    expect(ops[1]).toMatchObject({ repos: ['fresh@trunk'] });
+    expect(await bindings()).toEqual(new Map([['fresh', dir]]));
+  });
+
+  test('a failing operation leaves neither entity nor binding', async () => {
+    const dir = await clone({ origin: URL });
+    const head = await revParse(b.root, 'HEAD');
+    const ctx = await b.context({}, dir);
+    const err = await catchErrAsync(() =>
+      createIssue(ctx, { title: 'x', parent: 'bk-zzzzz', repos: ['fresh'] }),
+    );
+    expect(err.code).toBe('not_found');
+    expect(await revParse(b.root, 'HEAD')).toBe(head);
+    expect(await repoFiles()).toEqual([]);
+    expect(await bindings()).toEqual(new Map());
+  });
+
+  test('a repo found by its remote and unbound here is bound without repo.add', async () => {
+    const ctx0 = await b.context();
+    await createIssue(ctx0, { title: 'vorher' });
+    await executeWrite(ctx0, { kind: 'op', op: { op: 'repo.add', name: 'web', url: URL } });
+    const dir = await clone({ origin: URL });
+    const ctx = await b.context({}, dir);
+    expect(ctx.repo).toMatchObject({ value: 'web', source: { kind: 'remote' } });
+    const out = await createIssue(ctx, { title: 'Neu' });
+    expect(await lastCommit()).toEqual({
+      op: expect.stringContaining('"issue.create"'),
+      ops: [expect.objectContaining({ op: 'issue.create', repos: ['web'] })],
+    });
+    expect(out.notices).toMatchObject([{ code: 'repo_registered', repo: 'web', path: dir }]);
+    expect(await bindings()).toEqual(new Map([['web', dir]]));
+  });
+
+  test('issue link without target links the context repo in one batch', async () => {
+    const dir = await clone({ origin: URL });
+    const id = (await createIssue(await b.context(), { title: 'T' })).id as string;
+    const out = await linkIssue(await b.context({}, dir), id);
+    expect(await lastCommit()).toEqual({
+      op: 'batch',
+      ops: [
+        { op: 'repo.add', name: 'fresh', url: URL, default_ref: 'trunk' },
+        { op: 'issue.link', id, repo: 'fresh' },
+      ],
+    });
+    expect(out.id).toBe(id);
+    expect(await bindings()).toEqual(new Map([['fresh', dir]]));
+  });
+
+  test('issue link with the candidate nick as target counts as nick, not as url', async () => {
+    const dir = await clone();
+    const id = (await createIssue(await b.context(), { title: 'T' })).id as string;
+    await linkIssue(await b.context({}, dir), id, 'fresh@trunk');
+    expect((await lastCommit()).ops).toEqual([
+      { op: 'repo.add', name: 'fresh', default_ref: 'trunk' },
+      { op: 'issue.link', id, repo: 'fresh', ref: 'trunk' },
+    ]);
+  });
+
+  test('a url target starting with the candidate nick registers nothing', async () => {
+    const dir = await clone({}, 'git');
+    const id = (await createIssue(await b.context(), { title: 'T' })).id as string;
+    const out = await linkIssue(await b.context({}, dir), id, 'git@github.com:acme/api.git');
+    expect((await lastCommit()).ops).toEqual([
+      { op: 'issue.link', id, url: 'git@github.com:acme/api.git' },
+    ]);
+    expect(out.notices).toEqual([]);
+    expect(await bindings()).toEqual(new Map());
+  });
+
+  test('issue link without target outside a clone is usage', async () => {
+    const id = (await createIssue(await b.context(), { title: 'T' })).id as string;
+    const ctx = await b.context({}, await tempDir());
+    const err = await catchErrAsync(() => linkIssue(ctx, id));
+    expect([err.code, err.hint]).toEqual([
+      'usage',
+      'backe issue link <id> <repo>[@<ref>] oder <url>[@<ref>]',
+    ]);
+  });
+
+  test('two writes with one resolved context register once (review focus 1)', async () => {
+    const dir = await clone({ origin: URL });
+    const ctx = await b.context({}, dir);
+    await createIssue(ctx, { title: 'Erstes' });
+    const second = await createIssue(ctx, { title: 'Zweites' });
+    expect(await repoFiles()).toEqual(['repos/fresh.md']);
+    // Das erfüllte repo.add entfällt: ein gewöhnlicher Commit ohne Repo-Datei.
+    expect((await lastCommit()).ops).toEqual([
+      expect.objectContaining({ op: 'issue.create', repos: ['fresh'] }),
+    ]);
+    expect((await changedFiles()).some((f) => f.startsWith('repos/'))).toBe(false);
+    expect([second.notices, second.warnings]).toEqual([[], []]);
+    expect(await bindings()).toEqual(new Map([['fresh', dir]]));
+  });
+
+  test('a failed binding is a warning, the next write binds (review focus 2)', async () => {
+    const dir = await clone();
+    const bindRepo = async () => {
+      throw new BackeError('conflict', 'Lock hängt');
+    };
+    const first = await createIssue(await b.context({}, dir), { title: 'Erstes' }, { bindRepo });
+    expect(first.commit).toBeDefined();
+    expect(first.notices).toEqual([]);
+    expect(first.warnings).toEqual([
+      `Project-Repo »fresh« ließ sich nicht an ${dir} binden: Lock hängt; der nächste Write in diesem Clone bindet es`,
+    ]);
+    expect(await bindings()).toEqual(new Map());
+
+    // Der Nick steht jetzt ohne URL und ungebunden im Backlog: wieder der Kandidat.
+    const ctx = await b.context({}, dir);
+    expect(ctx.repo).toMatchObject({ value: 'fresh', source: { kind: 'new' }, isNew: true });
+    const next = await createIssue(ctx, { title: 'Zweites' });
+    expect((await lastCommit()).ops.map((o) => o.op)).toEqual(['issue.create']);
+    expect(next.notices).toMatchObject([{ code: 'repo_registered', repo: 'fresh', path: dir }]);
+    expect(await bindings()).toEqual(new Map([['fresh', dir]]));
+  });
+
+  test('issue create with parent in a candidate clone registers nothing (review focus 3)', async () => {
+    const parent = (await createIssue(await b.context(), { title: 'Eltern' })).id as string;
+    const dir = await clone({ origin: URL });
+    const out = await createIssue(await b.context({}, dir), { title: 'Kind', parent });
+    expect((await lastCommit()).ops).toEqual([
+      expect.objectContaining({ op: 'issue.create', parent, repos: [] }),
+    ]);
+    expect(out.notices).toEqual([]);
+    expect(await repoFiles()).toEqual([]);
+    expect(await bindings()).toEqual(new Map());
+  });
+
+  test('an unnamed candidate is a conflict for create, list runs unfiltered', async () => {
+    const ctx0 = await b.context();
+    await executeWrite(ctx0, {
+      kind: 'batch',
+      ops: [
+        { op: 'repo.add', name: 'fresh', url: 'https://example.com/a/one.git' },
+        { op: 'repo.add', name: 'x-fresh', url: 'https://example.com/a/two.git' },
+      ],
+    });
+    const parentDir = join(await realpath(await tempDir()), 'x');
+    const dir = join(parentDir, 'fresh');
+    await gitInit(dir);
+    const ctx = await b.context({}, dir);
+    expect(ctx.repo).toMatchObject({ unnamed: true });
+    const head = await revParse(b.root, 'HEAD');
+    const err = await catchErrAsync(() => createIssue(ctx, { title: 'Neu' }));
+    expect([err.code, err.hint]).toEqual(['conflict', 'backe repo add --name <nick>']);
+    const linkErr = await catchErrAsync(() => linkIssue(ctx, 'bk-zzzzz'));
+    expect(linkErr.code).toBe('conflict');
+    expect(await revParse(b.root, 'HEAD')).toBe(head);
+    const listed = await listIssues(ctx, {});
+    expect(listed.header).toEqual({ values: {} });
+  });
+});
+
+describe('bindContextRepo', () => {
+  test('only for source new or remote with root and value, and only when unbound', async () => {
+    const dir = await clone();
+    const ctx = await b.context({}, dir);
+    const bind = vi.fn(async () => 'bound' as const);
+    for (const repo of [
+      { ...ctx.repo, source: { kind: 'binding' as const } },
+      { ...ctx.repo, source: { kind: 'project' as const } },
+      { value: 'fresh', source: { kind: 'new' as const } },
+      { ...ctx.repo, value: undefined },
+    ]) {
+      expect(await bindContextRepo({ ...ctx, repo: repo }, { bind })).toEqual({
+        notices: [],
+        warnings: [],
+      });
+    }
+    expect(bind).not.toHaveBeenCalled();
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', b.name, 'repos', 'fresh'], value: dir },
+    ]);
+    const bound = await b.context({}, dir);
+    expect(await bindContextRepo({ ...bound, repo: ctx.repo }, { bind })).toEqual({
+      notices: [],
+      warnings: [],
+    });
+    expect(bind).not.toHaveBeenCalled();
+  });
+});
+
+test('the snapshot keeps the entity after registration', async () => {
+  const dir = await clone({ origin: URL });
+  await createIssue(await b.context({}, dir), { title: 'Neu' });
+  const s = await loadSnapshot(b.root);
+  expect(s.repos.get('fresh')?.data).toEqual({ url: URL, default_ref: 'trunk' });
+});

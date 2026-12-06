@@ -23,6 +23,7 @@ import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { m } from './issues.messages.ts';
 import { type WriteOpsOutcome, type WriteOutcome, writeOp } from './outcome.ts';
 import { openSnapshot, resolveHandle, resolveIssueRef } from './read.ts';
+import { assertNamed, bindContextRepo, registrationOp, withRegistration } from './repo-register.ts';
 import type { WriteDeps } from './write.ts';
 
 export type IssueCreateInput = {
@@ -67,12 +68,45 @@ function parseProps(exprs: readonly string[]): Record<string, PropValue> {
   return out;
 }
 
-export function createIssue(
+/** Der Nick des Project-Repos aus dem Kontext, wenn `repos` ihn nennt (mit oder ohne `@ref`). */
+function contextRepoIn(ctx: ResolvedContext, repos: readonly string[] | undefined) {
+  const nick = ctx.repo.value;
+  if (typeof nick !== 'string') return undefined;
+  return repos?.some((r) => r.split('@', 1)[0] === nick) ? nick : undefined;
+}
+
+/** Bindet nach dem Write das genutzte Project-Repo des Kontexts (repos.md §2.6). */
+async function withBinding<T extends WriteOutcome | WriteOpsOutcome>(
+  ctx: ResolvedContext,
+  out: T,
+  deps: WriteDeps | undefined,
+): Promise<T> {
+  const bind = deps?.bindRepo;
+  const r = await bindContextRepo(ctx, bind === undefined ? {} : { bind });
+  return {
+    ...out,
+    notices: [...out.notices, ...r.notices],
+    warnings: [...out.warnings, ...r.warnings],
+  };
+}
+
+/**
+ * `issue create` (backe.md §2.14). Nennt das Issue das Project-Repo des Kontexts, vorbelegt oder
+ * per `repos`, trägt ein Kandidat sich im selben Batch ein und wird danach gebunden (repos.md §2.6).
+ */
+export async function createIssue(
   ctx: ResolvedContext,
   input: IssueCreateInput,
   deps?: WriteDeps,
-): Promise<WriteOutcome> {
-  return writeOp(
+): Promise<WriteOutcome | WriteOpsOutcome> {
+  // Mit Parent erbt die Ops-Schicht, was die Eingabe nicht setzt; kein Kontext-Default.
+  const prefill = input.parent === undefined && input.repos === undefined;
+  if (prefill) assertNamed(ctx);
+  const own = typeof ctx.repo.value === 'string' ? [ctx.repo.value] : undefined;
+  const repos = prefill ? own : input.repos;
+  const nick = contextRepoIn(ctx, repos);
+  const reg = nick === undefined ? undefined : await registrationOp(ctx, nick);
+  const out = await writeOp(
     ctx,
     (s) => {
       const op: OpOf<'issue.create'> = { op: 'issue.create', title: input.title };
@@ -85,25 +119,21 @@ export function createIssue(
       if (input.props !== undefined && input.props.length > 0) op.props = parseProps(input.props);
 
       if (input.parent !== undefined) {
-        // Mit Parent erbt die Ops-Schicht, was die Eingabe nicht setzt; kein Kontext-Default.
         op.parent = resolveIssueRef(s, input.parent);
         if (input.projects !== undefined) op.projects = input.projects;
         if (input.sprints !== undefined) op.sprints = input.sprints;
-        if (input.repos !== undefined) op.repos = input.repos;
       } else {
         const project = input.projects ?? (ctx.project.value ? [ctx.project.value] : undefined);
         const sprint = input.sprints ?? (ctx.sprint.value ? [ctx.sprint.value] : undefined);
-        // Einen Kandidaten belegt der Kontext erst vor, wenn ein Write ihn einträgt (repos.md §2.6).
-        const known = ctx.repo.isNew === true ? undefined : ctx.repo.value;
-        const repo = input.repos ?? (known ? [known] : undefined);
         if (project !== undefined) op.projects = project;
         if (sprint !== undefined) op.sprints = sprint;
-        if (repo !== undefined) op.repos = repo;
       }
-      return op;
+      if (repos !== undefined) op.repos = repos;
+      return withRegistration(s, reg, op);
     },
     deps,
   );
+  return nick === undefined ? out : withBinding(ctx, out, deps);
 }
 
 const unique = <T>(list: readonly T[]): T[] => [...new Set(list)];
@@ -423,18 +453,20 @@ export async function rankIssue(
 }
 
 /**
- * Zerlegt das Ziel von `issue link` (backe.md §2.11): ein registrierter Repo-Name mit optionalem
- * `@ref`, sonst eine URL, deren Ref nach dem letzten `@` steht, wenn dahinter kein `:` folgt und
- * der Teil davor eine normalisierbare URL ungleich `git` ist (`git@host:pfad` bleibt ganz).
+ * Zerlegt das Ziel von `issue link` (backe.md §2.11): ein registrierter Repo-Name oder der Nick des
+ * Kandidaten `candidate` (repos.md §2.6) mit optionalem `@ref`, sonst eine URL, deren Ref nach dem
+ * letzten `@` steht, wenn dahinter kein `:` folgt und der Teil davor eine normalisierbare URL
+ * ungleich `git` ist (`git@host:pfad` bleibt ganz).
  */
 function parseLinkTarget(
   s: BacklogSnapshot,
   target: string,
+  candidate: string | undefined,
 ): { repo: string; ref?: string } | { url: string; ref?: string } {
   const first = target.split('@', 1)[0] ?? '';
   const at = target.lastIndexOf('@');
   // Ein `:` hinter dem letzten `@` macht aus dem Ziel nie Repo plus Ref (`git@host:pfad`).
-  if (s.repos.has(first) && !target.slice(at + 1).includes(':')) {
+  if ((s.repos.has(first) || first === candidate) && !target.slice(at + 1).includes(':')) {
     const { name, ref } = parseRepoRef(target);
     return ref === undefined ? { repo: name } : { repo: name, ref };
   }
@@ -461,21 +493,39 @@ function normalizable(url: string): boolean {
   }
 }
 
+/**
+ * `issue link` (repos.md §2.7), ohne `target` mit dem Project-Repo des Kontexts. Ist das Ziel
+ * dieses Repo, trägt ein Kandidat sich im selben Batch ein und wird danach gebunden (repos.md §2.6).
+ */
 export async function linkIssue(
   ctx: ResolvedContext,
   ref: string,
-  target: string,
+  target?: string,
   deps?: WriteDeps,
-): Promise<WriteOutcome> {
-  return writeOp(
+): Promise<WriteOutcome | WriteOpsOutcome> {
+  if (target === undefined) {
+    assertNamed(ctx);
+    if (typeof ctx.repo.value !== 'string') {
+      throw new BackeError('usage', m.noRepoContext, { hint: m.noRepoContextHint });
+    }
+  }
+  const goal = target ?? (ctx.repo.value as string);
+  const nick = contextRepoIn(ctx, [goal]);
+  const candidate = ctx.repo.isNew === true ? nick : undefined;
+  const reg = nick === undefined ? undefined : await registrationOp(ctx, nick);
+  let used = false;
+  const out = await writeOp(
     ctx,
-    (s) => ({
-      op: 'issue.link',
-      id: resolveIssueRef(s, ref),
-      ...parseLinkTarget(s, target),
-    }),
+    (s) => {
+      const link = parseLinkTarget(s, goal, candidate);
+      // `git@host:pfad` beginnt mit einem Nick `git`, nennt aber eine URL.
+      used = 'repo' in link && link.repo === nick;
+      const op: Operation = { op: 'issue.link', id: resolveIssueRef(s, ref), ...link };
+      return used ? withRegistration(s, reg, op) : op;
+    },
     deps,
   );
+  return used ? withBinding(ctx, out, deps) : out;
 }
 
 export async function unlinkIssue(

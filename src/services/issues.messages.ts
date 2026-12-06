@@ -12,6 +12,8 @@ export const m = catalog({
     issueNotFound: (id: string) => `Issue '${id}' not found`,
     reasonEmpty: 'Reason is empty',
     invalidRef: (tail: string) => `Invalid ref '${tail}'`,
+    noRepoContext: 'No project repo in the context to link',
+    noRepoContextHint: 'backe issue link <id> <repo>[@<ref>] or <url>[@<ref>]',
   },
   de: {
     propertyRepeated: (key: string) => `Property »${key}« mehrfach angegeben`,
@@ -24,5 +26,7 @@ export const m = catalog({
     issueNotFound: (id: string) => `Issue »${id}« nicht gefunden`,
     reasonEmpty: 'Begründung ist leer',
     invalidRef: (tail: string) => `Ungültiger Ref »${tail}«`,
+    noRepoContext: 'Kein Project-Repo im Kontext, das sich verknüpfen ließe',
+    noRepoContextHint: 'backe issue link <id> <repo>[@<ref>] oder <url>[@<ref>]',
   },
 });

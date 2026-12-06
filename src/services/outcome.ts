@@ -18,11 +18,16 @@ export type WriteOutcome = {
 /** Ergebnis von `writeOp`, wenn `derive` eine Liste liefert: `ops` statt `op`. */
 export type WriteOpsOutcome = Omit<WriteOutcome, 'op' | 'ops'> & { ops: Operation[] };
 
-/** Die gemeinsame Issue-ID aller Operationen, wenn es genau eine ist. */
+/**
+ * Die gemeinsame Issue-ID aller Operationen, die eine tragen, wenn es genau eine ist; ein
+ * `repo.add` vor dem Write (repos.md §2.6) zählt so nicht mit.
+ */
 function singleId(ops: readonly Operation[]): string | undefined {
-  const ids = new Set(ops.map((op) => ('id' in op && typeof op.id === 'string' ? op.id : '')));
+  const ids = new Set(
+    ops.flatMap((op) => ('id' in op && typeof op.id === 'string' ? [op.id] : [])),
+  );
   const [id] = ids;
-  return ids.size === 1 && id !== '' ? id : undefined;
+  return ids.size === 1 ? id : undefined;
 }
 
 /**

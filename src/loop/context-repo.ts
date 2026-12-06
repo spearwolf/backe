@@ -7,8 +7,7 @@ import { physicalPath } from '../context/paths.ts';
 import { repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
-import { git } from '../git/exec.ts';
-import { cloneRoot, gitRemotes } from '../git/query.ts';
+import { cloneRoot, defaultBranch, gitRemotes } from '../git/query.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 
 export type ContextRepo = {
@@ -25,18 +24,6 @@ export type ContextRepo = {
   /** Das Repo ist im Backlog des Kontexts nicht gebunden; die Einrichtung bindet `path`. */
   locate: boolean;
 };
-
-/** Kurzname des Branches, auf den die symbolische Ref `ref` zeigt; sonst `undefined`. */
-async function branchOf(cwd: string, ref: string): Promise<string | undefined> {
-  const r = await git(['symbolic-ref', '--short', '-q', ref], { cwd, okExitCodes: [1, 128] });
-  return r.exitCode === 0 ? r.stdout.trim() : undefined;
-}
-
-/** Default-Branch von `remote`, wie der Clone ihn kennt, sonst der ausgecheckte Branch. */
-async function defaultBranch(cwd: string, remote: string): Promise<string | undefined> {
-  const head = await branchOf(cwd, `refs/remotes/${remote}/HEAD`);
-  return head?.startsWith(`${remote}/`) ? head.slice(remote.length + 1) : branchOf(cwd, 'HEAD');
-}
 
 function canonicalOrUndefined(url: string): string | undefined {
   try {

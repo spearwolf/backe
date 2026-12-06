@@ -546,7 +546,7 @@ function defineSmallWrites(issue: Command, rt: Runtime): void {
   subcommand(issue, m.linkCommand, m.linkDescription).action(
     action(
       rt,
-      async (env, ref: string, target: string) => {
+      async (env, ref: string, target: string | undefined) => {
         emitOutcome(env, await linkIssue(await env.context(), ref, target), 'other');
       },
       { write: true },

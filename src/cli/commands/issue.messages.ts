@@ -117,8 +117,9 @@ export const m = catalog({
     bottomOption: 'To the very back',
     beforeOption: 'Before <id>',
     afterOption: 'After <id>',
-    linkCommand: 'link <id> <target>',
-    linkDescription: 'Link a repo: <repo>[@<ref>] or <url>[@<ref>]',
+    linkCommand: 'link <id> [target]',
+    linkDescription:
+      'Link a repo: <repo>[@<ref>] or <url>[@<ref>]; without target the project repo of the context',
     unlinkDescription: 'Remove a repo link',
     deleteDescription: 'Delete an issue (history stays in Git)',
     deleteForceOption: 'Even if other issues list it in blocked_by or depends_on',
@@ -242,8 +243,9 @@ export const m = catalog({
     bottomOption: 'ganz nach hinten',
     beforeOption: 'vor <id>',
     afterOption: 'hinter <id>',
-    linkCommand: 'link <id> <ziel>',
-    linkDescription: 'Repo verknüpfen: <repo>[@<ref>] oder <url>[@<ref>]',
+    linkCommand: 'link <id> [ziel]',
+    linkDescription:
+      'Repo verknüpfen: <repo>[@<ref>] oder <url>[@<ref>]; ohne Ziel das Project-Repo des Kontexts',
     unlinkDescription: 'Repo-Verknüpfung lösen',
     deleteDescription: 'Issue löschen (Historie bleibt in Git)',
     deleteForceOption: 'auch wenn andere Issues es in blocked_by oder depends_on führen',

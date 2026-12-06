@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { gitInit } from '../../test/helpers/context.ts';
 import {
   logTrailers,
   rawCommit,
@@ -29,10 +31,14 @@ import {
   resumeIssue,
   unlinkIssue,
 } from './issues.ts';
+import type { WriteOpsOutcome, WriteOutcome } from './outcome.ts';
 import { executeWrite } from './write.ts';
 
 let b: TestBacklog;
 let ctx: ResolvedContext;
+
+/** Die eine Operation eines Ergebnisses; `undefined` bei einem Batch. */
+const opOf = (o: WriteOutcome | WriteOpsOutcome) => ('op' in o ? o.op : undefined);
 
 async function fixtures(ops: Operation[]): Promise<Record<string, string>> {
   return (await executeWrite(ctx, { kind: 'batch', ops })).refs;
@@ -65,6 +71,26 @@ describe('createIssue', () => {
     expect(issue.projects).toEqual(['web']);
     expect(issue.sprints).toEqual(['s1']);
     expect(issue.repos).toEqual(['webrepo']);
+  });
+
+  test('create prefills a candidate and registers it in the same commit (repos.md §2.6)', async () => {
+    await setup();
+    const root = join(await tempDir(), 'neu');
+    await gitInit(root);
+    const candidate = {
+      value: 'neu',
+      source: { kind: 'new' as const },
+      root,
+      isNew: true as const,
+    };
+    const out = await createIssue({ ...ctx, repo: candidate }, { title: 'Neu' });
+    expect('op' in out ? [out.op.op] : out.ops.map((o) => o.op)).toEqual([
+      'repo.add',
+      'issue.create',
+    ]);
+    expect((await issueOf(out.id as string)).data.repos).toEqual(['neu']);
+    expect((await loadSnapshot(b.root)).repos.has('neu')).toBe(true);
+    expect((await logTrailers(b.root))[0]?.op).toBe('batch');
   });
 
   test('create does not prefill a field the input sets', async () => {
@@ -477,8 +503,8 @@ describe('linkIssue and unlinkIssue', () => {
     await fixtures([{ op: 'repo.add', url: 'https://example.com/webapp.git', name: 'webapp' }]);
     const id = await newIssue('T');
     const outcome = await linkIssue(ctx, id, target);
-    expect(outcome.op).toMatchObject({ op: 'issue.link', id, ...expected });
-    expect(outcome.op).not.toHaveProperty('repo' in expected ? 'url' : 'repo');
+    expect(opOf(outcome)).toMatchObject({ op: 'issue.link', id, ...expected });
+    expect(opOf(outcome)).not.toHaveProperty('repo' in expected ? 'url' : 'repo');
   });
 
   test('a ref with a colon never makes a registered repo named git', async () => {
@@ -486,8 +512,12 @@ describe('linkIssue and unlinkIssue', () => {
     await fixtures([{ op: 'repo.add', url: 'https://example.com/git.git', name: 'git' }]);
     const id = await newIssue('T');
     const outcome = await linkIssue(ctx, id, 'git@github.com:acme/api.git');
-    expect(outcome.op).toMatchObject({ op: 'issue.link', id, url: 'git@github.com:acme/api.git' });
-    expect(outcome.op).not.toHaveProperty('repo');
+    expect(opOf(outcome)).toMatchObject({
+      op: 'issue.link',
+      id,
+      url: 'git@github.com:acme/api.git',
+    });
+    expect(opOf(outcome)).not.toHaveProperty('repo');
   });
 
   test('link with an unknown name that is no URL is a validation error', async () => {

@@ -13,9 +13,17 @@ export type NoticeCode =
   | 'id_rewritten'
   | 'claim_local'
   | 'claim_lost'
-  | 'unknown_repo';
+  | 'unknown_repo'
+  | 'repo_registered';
 
-export type Notice = { code: NoticeCode; message: string; ids: string[] };
+/** `repo` und `path` trägt `repo_registered`: Nick und gebundener Pfad (repos.md §2.6). */
+export type Notice = {
+  code: NoticeCode;
+  message: string;
+  ids: string[];
+  repo?: string;
+  path?: string;
+};
 
 /** Hinweis auf abgebrochene oder abgelehnte `depends_on` eines Issues (backe.md §2.22). */
 export function settledDependencyNotice(s: BacklogSnapshot, issue: Issue): Notice | undefined {

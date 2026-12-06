@@ -195,6 +195,8 @@ export function noticeJson(n: Notice | string): {
   code?: Notice['code'];
   message: string;
   ids?: string[];
+  repo?: string;
+  path?: string;
 } {
   return typeof n === 'string' ? { message: n } : n;
 }

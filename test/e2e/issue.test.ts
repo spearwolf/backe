@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Env } from '../../src/context/paths.ts';
 import type { ResolvedContext } from '../../src/context/resolve.ts';
@@ -535,6 +535,25 @@ test('rank, link, unlink, assign, delete', async () => {
   expect(linked.repos).toContain('webapp@main');
   expect(ok(await run(s, ['issue', 'unlink', D, 'webapp']))).toBe(`issue unlink ${D}\n`);
 
+  // Ohne Ziel das Project-Repo des Kontexts; ein Kandidat trägt sich im selben Commit ein und wird
+  // gebunden (repos.md §2.6, §2.7).
+  expect(await run(s, ['issue', 'link', D])).toEqual({
+    stdout: '',
+    stderr:
+      'Fehler: Kein Project-Repo im Kontext, das sich verknüpfen ließe\n' +
+      'Hinweis: backe issue link <id> <repo>[@<ref>] oder <url>[@<ref>]\n',
+    code: 2,
+  });
+  const fresh = join(s.cwd, 'fresh');
+  await gitInit(fresh);
+  expect(await cli(['issue', 'link', D], { env: s.env, cwd: fresh })).toEqual({
+    stdout: 'batch: 1 repo.add, 1 link\n',
+    stderr: `Hinweis: Project-Repo »fresh« an ${await realpath(fresh)} gebunden\n`,
+    code: 0,
+  });
+  expect(JSON.parse(ok(await run(s, ['show', D, '--json']))).repos).toContain('fresh');
+  expect(ok(await run(s, ['issue', 'unlink', D, 'fresh']))).toBe(`issue unlink ${D}\n`);
+
   expect(ok(await run(s, ['issue', 'assign', D, 'me']))).toBe(`issue edit ${D}\n`);
   expect(ok(await run(s, ['show', D]))).toContain('assignee    spw\n');
   expect(ok(await run(s, ['issue', 'assign', D, 'none']))).toBe(`issue edit ${D}\n`);
@@ -708,6 +727,24 @@ test('list filters and create defaults from the context', async () => {
     sprints: ['2026-w47'],
   });
   expect(await ids(['ls'], env)).toContain(fromContext);
+
+  // Im Clone eines Kandidaten belegt der Kontext das Repo vor und trägt es ein (repos.md §2.6).
+  const clone = join(s.cwd, 'fresh');
+  await gitInit(clone);
+  const inClone = { env: s.env, cwd: clone };
+  const first = JSON.parse(ok(await cli(['new', '-t', 'Im Clone', '--json'], inClone)));
+  expect(first).toMatchObject({
+    ops: [
+      { op: 'repo.add', name: 'fresh' },
+      { op: 'issue.create', repos: ['fresh'] },
+    ],
+    notices: [{ code: 'repo_registered', repo: 'fresh', path: await realpath(clone) }],
+  });
+  const second = await cli(['new', '-t', 'Noch einer'], inClone);
+  expect([second.stderr, second.code]).toEqual(['', 0]);
+  expect((await ids(['ls', '--repo', 'fresh'])).sort()).toEqual(
+    [first.id, second.stdout.trim()].sort(),
+  );
 });
 
 test('ambiguous short id lists candidates with exit 2', async () => {

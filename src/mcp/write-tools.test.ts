@@ -1,4 +1,4 @@
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { revParse, testBacklog } from '../../test/helpers/git.ts';
@@ -72,6 +72,34 @@ test('issue_create returns the outcome of backe issue create --json', () =>
     expect(r.ok.op.op).toBe('issue.create');
     expect(r.ok.id).toMatch(/^bk-/);
   }));
+
+test('issue_create in a candidate clone registers the repo like the cli (repos.md §2.6)', async () => {
+  const b = await testBacklog();
+  const dir = join(await realpath(await tempDir()), 'fresh');
+  await mkdir(dir);
+  await git(['init', '-q'], { cwd: dir });
+  await withMcp(
+    async (m) => {
+      const r = await m.call('issue_create', { title: 'Neu' });
+      if (!('ok' in r)) throw new Error(JSON.stringify(r));
+      expect(r.ok.ops.map((o: { op: string }) => o.op)).toEqual(['repo.add', 'issue.create']);
+      expect(r.ok.id).toMatch(/^bk-/);
+      expect(r.ok.notices).toEqual([
+        {
+          code: 'repo_registered',
+          message: `Project repo 'fresh' bound to ${dir}`,
+          ids: [],
+          repo: 'fresh',
+          path: dir,
+        },
+      ]);
+    },
+    { cwd: dir },
+    b,
+  );
+  const { stdout } = await git(['ls-tree', '--name-only', 'HEAD', 'repos/'], { cwd: b.root });
+  expect(stdout).toBe('repos/fresh.md\n');
+});
 
 test('issue_update applies props as an object and null removes', () =>
   withMcp(async (m, b) => {

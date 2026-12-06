@@ -1,14 +1,17 @@
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
-import { testBacklog } from '../../test/helpers/git.ts';
+import { gitInit } from '../../test/helpers/context.ts';
+import { logTrailers, testBacklog } from '../../test/helpers/git.ts';
 import * as resolveModule from '../context/resolve.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { initBacklog } from '../services/init.ts';
 import * as writeModule from '../services/write.ts';
+import { invokeTool, TOOLS } from '../tools/catalog.ts';
 import { backlogsJson, resolveStart, type StartInput, uiContext } from './context.ts';
+import { UiTools } from './tools.ts';
 
 async function freshEnv() {
   const tmp = await tempDir();
@@ -177,4 +180,25 @@ test('an unreadable backlog config leaves the prefix empty, other errors propaga
   } finally {
     spy.mockRestore();
   }
+});
+
+test('a ui started in an unknown clone has no project repo and registers none (repos.md §2.10)', async () => {
+  const t = await testBacklog();
+  const clone = join(await tempDir(), 'fresh');
+  await gitInit(clone, { origin: 'https://example.com/acme/fresh.git' });
+  const input: StartInput = { cwd: clone, env: t.env, flags: { as: 'spw' } };
+  const start = await resolveStart(input);
+  expect((await uiContext(input, start, 'acme')).repo).toEqual({
+    value: undefined,
+    source: { kind: 'none' },
+  });
+  const create = TOOLS.find((d) => d.name === 'issue_create');
+  if (create === undefined) throw new Error('issue_create fehlt');
+  const out = (await invokeTool(create, new UiTools(input, start).envFor('acme'), {
+    title: 'Aus der UI',
+  })) as { op: { op: string; repos?: string[] } };
+  expect(out.op).toMatchObject({ op: 'issue.create', repos: [] });
+  expect((await logTrailers(t.root))[0]?.op).toContain('"issue.create"');
+  const { stdout } = await git(['ls-tree', '--name-only', 'HEAD', 'repos/'], { cwd: t.root });
+  expect(stdout).toBe('');
 });
