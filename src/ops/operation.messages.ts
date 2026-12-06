@@ -2,7 +2,7 @@ import { catalog } from '../i18n/catalog.ts';
 
 export const m = catalog({
   en: {
-    invalidRepoName: 'not a valid repo name',
+    invalidRepoName: 'not a valid project repo name',
     issueRefExpected: 'neither an issue ID nor a placeholder',
     invalidPlaceholder: 'not a valid placeholder',
     hashExpected: 'expected SHA-256 as 64 hex characters',
@@ -32,7 +32,7 @@ export const m = catalog({
     emptyLine: 'empty line',
   },
   de: {
-    invalidRepoName: 'kein gültiger Repo-Name',
+    invalidRepoName: 'kein gültiger Project-Repo-Name',
     issueRefExpected: 'keine Issue-ID und kein Platzhalter',
     invalidPlaceholder: 'kein gültiger Platzhalter',
     hashExpected: 'erwartet SHA-256 als 64 Hex-Zeichen',

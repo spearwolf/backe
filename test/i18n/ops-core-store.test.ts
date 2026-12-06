@@ -41,7 +41,7 @@ describe('core', () => {
 
   test('an invalid repo name has an English message and hint', () => {
     const err = thrown(() => parseRepoRef('Bad Name'));
-    expect(err.message).toBe("Invalid repo name: 'Bad Name'");
+    expect(err.message).toBe("Invalid project repo name: 'Bad Name'");
     expect(err.hint).toBe(
       "Use a-z, 0-9, '.', '_' and '-', starting with a letter or digit (max. 64 characters)",
     );

@@ -170,7 +170,7 @@ describe('checkRepos', () => {
     expect(byName(checks, 'badref').findings[0]).toMatchObject({ level: 'error', kind: 'local' });
     expect(byName(checks, 'Bad Name').findings[0]).toMatchObject({ level: 'error', kind: 'local' });
     expect(repoCheckExit(checks)?.code).toBe('validation');
-    expect(repoCheckExit(checks)?.message).toBe('repo check: 4 Fehler');
+    expect(repoCheckExit(checks)?.message).toBe('backe repo check: 4 Fehler');
     const only = await checkRepos(ctx, { names: ['badref'] }, { lsRemote: neverCalled });
     expect(only.map((c) => c.name)).toEqual(['badref']);
   });
@@ -199,7 +199,7 @@ describe('checkRepos', () => {
     expect(r.notices).toEqual([
       {
         code: 'unknown_repo',
-        message: `Issue »${id}« (${issueFile(id)}): Ref »a:b« ist ungültig, Repo »ghost« ist nicht registriert`,
+        message: `Issue »${id}« (${issueFile(id)}): Ref »a:b« ist ungültig, Project-Repo »ghost« ist nicht registriert`,
         ids: [id],
       },
     ]);
@@ -253,7 +253,7 @@ describe('checkRepos', () => {
     const exit = repoCheckExit(checks);
     expect(exit?.code).toBe('sync');
     expect(exit?.exitCode).toBe(6);
-    expect(exit?.message).toBe('repo check: 1 Fehler');
+    expect(exit?.message).toBe('backe repo check: 1 Fehler');
   });
 
   test('exit is clean for warnings and info only', async () => {

@@ -74,7 +74,7 @@ test('repo check on an unreachable repo exits 6', async () => {
   const r = await run(t, ['repo', 'check', '--remote']);
   expect(r.code).toBe(6);
   expect(r.stdout).toContain('gone  fehler');
-  expect(r.stderr).toMatch(/^Fehler: repo check: 1 Fehler/);
+  expect(r.stderr).toMatch(/^Fehler: backe repo check: 1 Fehler/);
   // Ohne --remote ist dasselbe Repo lokal in Ordnung.
   expect((await run(t, ['repo', 'check'])).code).toBe(0);
 });

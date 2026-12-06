@@ -9,7 +9,7 @@ export const m = catalog({
     current: (name: string) => `current: ${name}`,
     cloneDescription: 'Register a backlog and clone its working copy on this host',
     nameOption: 'Expected name of the backlog',
-    importDescription: 'Move an existing backlog repository into BACKE_HOME and register it',
+    importDescription: 'Move an existing backlog repo into BACKE_HOME and register it',
     removeDescription: 'Unregister a backlog',
     purgeOption: 'Delete managed clones (not without a remote or with unpushed commits)',
     forceOption: 'With --purge, also delete clones without a remote or with unpushed commits',

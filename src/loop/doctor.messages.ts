@@ -14,7 +14,7 @@ export const m = catalog({
       `merge worktree ${path} could not be re-created: ${error}`,
     checkedOutOk: (target: string) => `${target} is checked out nowhere`,
     checkedOutFail: (target: string, path: string) =>
-      `${target} is checked out in ${path} and the repo has no remote: auto-merge would update the branch under that checkout and is refused`,
+      `${target} is checked out in ${path} and the project repo has no remote: auto-merge would update the branch under that checkout and is refused`,
     checkedOutHint: (path: string, name: string) =>
       `Switch ${path} to another branch, or add a remote that matches repos.${name}`,
     pushOk: (remote: string, target: string) => `${remote} accepts a push to ${target} (dry run)`,
@@ -56,7 +56,7 @@ export const m = catalog({
     propsDifferHint: (keys: string) =>
       `A hand edit: an admin aligns the declaration of ${keys} in .backe/backlog.jsonc with the one of the Backstube; backe loop init leaves declared properties as they are`,
     skippedWithoutConfig:
-      'Without a valid config, identities, harnesses, repos and notify were not checked',
+      'Without a valid config, identities, harnesses, project repos and notify were not checked',
     dbMissing: 'state.db does not exist yet; it is created on start',
     dbOk: (version: number) => `schema version ${version}`,
     dbOlder: (found: number, current: number) =>
@@ -108,8 +108,8 @@ export const m = catalog({
     verifyFixedPortsHint: 'Derive ports from BACKE_LOOP_PORT_BASE (backstube.md §2.12)',
     contextOk: 'context files present or not required',
     contextMissing: (harness: string, files: string) =>
-      `${harness}: none of ${files} in the repo; sessions would run without project conventions`,
-    contextHint: 'Add one of the files to the repo; the backstube creates none',
+      `${harness}: none of ${files} in the project repo; sessions would run without project conventions`,
+    contextHint: 'Add one of the files to the project repo; the backstube creates none',
     notifyMissing: 'no notify command; what needs you shows only in backe loop status and backe ui',
     notifyMissingHint: 'Add notify.command to the config',
     notifyOk: (file: string) => file,
@@ -130,7 +130,7 @@ export const m = catalog({
       `Merge-Worktree ${path} ließ sich nicht neu anlegen: ${error}`,
     checkedOutOk: (target: string) => `${target} ist nirgends ausgecheckt`,
     checkedOutFail: (target: string, path: string) =>
-      `${target} ist in ${path} ausgecheckt und das Repo hat keinen Remote: Auto-Merge risse den Branch unter diesem Checkout weg und wird verweigert`,
+      `${target} ist in ${path} ausgecheckt und das Project-Repo hat keinen Remote: Auto-Merge risse den Branch unter diesem Checkout weg und wird verweigert`,
     checkedOutHint: (path: string, name: string) =>
       `${path} auf einen anderen Branch umschalten, oder einen Remote ergänzen, der zu repos.${name} passt`,
     pushOk: (remote: string, target: string) =>
@@ -175,7 +175,7 @@ export const m = catalog({
     propsDifferHint: (keys: string) =>
       `Ein Hand-Edit: Ein Admin gleicht die Deklaration von ${keys} in .backe/backlog.jsonc an die der Backstube an; backe loop init lässt deklarierte Properties, wie sie sind`,
     skippedWithoutConfig:
-      'Ohne gültige Config sind Identitäten, Harnesses, Repos und Meldungen nicht geprüft',
+      'Ohne gültige Config sind Identitäten, Harnesses, Project-Repos und Meldungen nicht geprüft',
     dbMissing: 'state.db fehlt noch; sie wird beim Start angelegt',
     dbOk: (version: number) => `Schema-Version ${version}`,
     dbOlder: (found: number, current: number) =>
@@ -231,8 +231,8 @@ export const m = catalog({
     verifyFixedPortsHint: 'Ports aus BACKE_LOOP_PORT_BASE ableiten (backstube.md §2.12)',
     contextOk: 'Kontextdateien vorhanden oder nicht verlangt',
     contextMissing: (harness: string, files: string) =>
-      `${harness}: keine von ${files} im Repo; Sessions liefen ohne Projektkonventionen`,
-    contextHint: 'Eine der Dateien im Repo anlegen; die Backstube erzeugt keine',
+      `${harness}: keine von ${files} im Project-Repo; Sessions liefen ohne Projektkonventionen`,
+    contextHint: 'Eine der Dateien im Project-Repo anlegen; die Backstube erzeugt keine',
     notifyMissing:
       'kein Kommando für Meldungen; was dich braucht, zeigen nur backe loop status und backe ui',
     notifyMissingHint: 'notify.command in der Config ergänzen',

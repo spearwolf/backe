@@ -23,7 +23,7 @@ export const m = catalog({
     repoNoVerify: (repo: string) =>
       `${repo}: no verify; auto-merge needs one, add repos.${repo}.verify to the config`,
     repoNotLocal: (repo: string, reason: string) => `${repo} gets no entry: ${reason}`,
-    noRepos: 'No repos needed',
+    noRepos: 'No project repos needed',
     harnessFound: (command: string) => `ACP adapter found on PATH: ${command}`,
     harnessGiven: (command: string) => `ACP adapter: ${command}`,
     harnessEmpty: 'No command for the ACP adapter given',
@@ -65,7 +65,7 @@ export const m = catalog({
     repoNoVerify: (repo: string) =>
       `${repo}: kein verify; Auto-Merge braucht eins, repos.${repo}.verify in der Config ergänzen`,
     repoNotLocal: (repo: string, reason: string) => `${repo} bekommt keinen Eintrag: ${reason}`,
-    noRepos: 'Keine Repos nötig',
+    noRepos: 'Keine Project-Repos nötig',
     harnessFound: (command: string) => `ACP-Adapter auf dem PATH gefunden: ${command}`,
     harnessGiven: (command: string) => `ACP-Adapter: ${command}`,
     harnessEmpty: 'Kein Kommando für den ACP-Adapter angegeben',

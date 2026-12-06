@@ -82,7 +82,7 @@ export const m = catalog({
     question: (id: string, title: string, decisions: string[]) =>
       `${id} »${title}« is waiting for your decision: ${decisions.join(', ')}`,
     pausedVerifyBase: (repo: string, r: PausedReason) =>
-      `The Backstube paused repository ${repo}: verify fails on ${r.target} itself (${r.sha.slice(0, 7)}), without the work of any issue. Nothing merges until that is fixed. Log: ${r.log}. Fix the branch, repos.${repo}.verify or prepare, or the host, then run: backe loop resume --repo ${repo}`,
+      `The Backstube paused project repo ${repo}: verify fails on ${r.target} itself (${r.sha.slice(0, 7)}), without the work of any issue. Nothing merges until that is fixed. Log: ${r.log}. Fix the branch, repos.${repo}.verify or prepare, or the host, then run: backe loop resume --repo ${repo}`,
     done: (r: OrderReport) => orderReportComment(r),
     stuck: (o: OrderName, hanging: readonly Hanging[]) =>
       `${ORDER_KIND_EN[o.kind]} ${o.ref} is stuck and waits for you:\n${hangingLines(hanging, (h) => h.reason)}`,
@@ -95,7 +95,7 @@ export const m = catalog({
     question: (id: string, title: string, decisions: string[]) =>
       `${id} »${title}« wartet auf deine Entscheidung: ${decisions.join(', ')}`,
     pausedVerifyBase: (repo: string, r: PausedReason) =>
-      `Die Backstube hat das Repository ${repo} angehalten: verify scheitert auf ${r.target} selbst (${r.sha.slice(0, 7)}), ohne die Arbeit eines Issues. Bis das behoben ist, wird nichts gemergt. Log: ${r.log}. Branch, repos.${repo}.verify bzw. prepare oder den Host in Ordnung bringen, dann: backe loop resume --repo ${repo}`,
+      `Die Backstube hat das Project-Repo ${repo} angehalten: verify scheitert auf ${r.target} selbst (${r.sha.slice(0, 7)}), ohne die Arbeit eines Issues. Bis das behoben ist, wird nichts gemergt. Log: ${r.log}. Branch, repos.${repo}.verify bzw. prepare oder den Host in Ordnung bringen, dann: backe loop resume --repo ${repo}`,
     done: (r: OrderReport) => doneDe(r),
     stuck: (o: OrderName, hanging: readonly Hanging[]) =>
       `${KIND_DE[o.kind]} ${o.ref} hängt und wartet auf dich:\n${hangingLines(hanging, reasonDe)}`,

@@ -387,7 +387,7 @@ test('pause --repo rejects an invalid name and, with repos in the config, an unk
   expect(bad.code).toBe(2);
   expect(JSON.parse(bad.stderr).error).toMatchObject({
     code: 'validation',
-    message: "Invalid repo name: 'Web App'",
+    message: "Invalid project repo name: 'Web App'",
   });
 
   const raw = JSON.parse(await readFile(s.paths.config, 'utf8'));
@@ -397,8 +397,8 @@ test('pause --repo rejects an invalid name and, with repos in the config, an unk
     env: { ...s.env, BACKE_LANG: 'de' },
   });
   expect(unknown.code).toBe(2);
-  expect(unknown.stderr).toContain('Die Backstube kennt das Repo other nicht');
-  expect(unknown.stderr).toContain('Repos in der Loop-Config: api, webapp');
+  expect(unknown.stderr).toContain('Die Backstube kennt das Project-Repo other nicht');
+  expect(unknown.stderr).toContain('Project-Repos in der Loop-Config: api, webapp');
   expect((await cli(['loop', 'pause', '--repo', 'webapp'], s)).stdout.trim()).toBe(
     'paused: webapp',
   );

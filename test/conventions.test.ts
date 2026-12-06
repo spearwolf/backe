@@ -476,3 +476,89 @@ test('web sources import only the pure closure from src', async () => {
   }
   expect(hits).toEqual([]);
 });
+
+/** Erlaubte Formen, in denen »repo« in einem Text vorkommt; sie werden vor der Suche entfernt. */
+const REPO_ALLOWED_FORMS = [
+  /backe repo [\w-]+/gi,
+  /--repo\b/gi,
+  /\brepo=/gi,
+  /\brepos:/gi,
+  /\brepo_\w+/gi,
+  /\bProject-Repos?\b/gi,
+  /\bproject repos?\b/gi,
+  /\bBacklog-Repos?\b/gi,
+  /\bbacklog repos?\b/gi,
+  /<nick>/gi,
+  // Bezeichner, keine Prosa: Config-Pfade (`repos.<x>.verify`), Operationen (`repo.add`), Schlüssel (`"repo"`), Pfade (`repos/<nick>.md`).
+  /\brepos?\.(?=[a-z<])/gi,
+  /["'`»]repos?["'`«]/gi,
+  /\brepos\//gi,
+];
+/** Verbotene Formen: »repo« allein, »Code-Repo« und »Repository« (repos.md §2.1, §5 »Sprache«). */
+const REPO_FORBIDDEN = [/\brepos?\b/i, /\bcode[- ]repos?\b/i, /\brepositor(?:y|ies)\b/i];
+
+/** Verstöße eines Textes gegen die Begriffsregel: der Text ohne die erlaubten Formen, falls er trifft. */
+function repoWordHits(text: string): string[] {
+  const rest = REPO_ALLOWED_FORMS.reduce((t, form) => t.replace(form, ' '), text);
+  return REPO_FORBIDDEN.some((forbidden) => forbidden.test(rest)) ? [text] : [];
+}
+
+test('the repo-term check catches every form it names', () => {
+  expect(repoWordHits('Unknown repo »x«')).toHaveLength(1);
+  expect(repoWordHits('no code repo here')).toHaveLength(1);
+  expect(repoWordHits('Code-Repository')).toHaveLength(1);
+  expect(repoWordHits('the repositories')).toHaveLength(1);
+  expect(repoWordHits('Project-Repo and project repos and Backlog-Repo and backlog repo')).toEqual(
+    [],
+  );
+  expect(repoWordHits('see backe repo add, --repo, repo=<nick>, repos: and repo_add')).toEqual([]);
+});
+
+/** Platzhalter für beliebige Argumente: jede Eigenschaft und jeder Aufruf liefert wieder einen, als Text ist er `<x>`. */
+function anything(): unknown {
+  return new Proxy(() => undefined, {
+    get: (_target, key) =>
+      key === Symbol.toPrimitive ? () => '<x>' : key === Symbol.iterator ? undefined : anything(),
+    apply: () => anything(),
+  });
+}
+
+/** Ruft eine Textfunktion mit Platzhaltern auf: erst Strings, dann Listen, dann beliebige Objekte. */
+function callWithPlaceholders(entry: (...args: never[]) => string): string {
+  for (const placeholder of ['<x>', ['<x>'], anything()]) {
+    try {
+      return String(
+        (entry as (...args: unknown[]) => string)(
+          ...Array.from({ length: entry.length }, () => placeholder),
+        ),
+      );
+    } catch {
+      // nächster Platzhalter
+    }
+  }
+  // Eine Funktion, die an Code außerhalb des Katalogs delegiert: nur ihre Literale zählen.
+  return entry
+    .toString()
+    .replace(/\$\{[^}]*\}/g, ' ')
+    .replace(/^[^`'"]*/, '');
+}
+
+test('repo in texts only ever means a Project-Repo', async () => {
+  const hits: string[] = [];
+  const files = [...(await sources(SRC)), ...(await webSources(WEB_SRC))];
+  for (const file of files.filter((f) => f.endsWith('.messages.ts'))) {
+    const rel = relative(join(SRC, '..'), file).split(sep).join('/');
+    const mod = (await import(file)) as { m?: Record<symbol, never> };
+    const texts = mod.m?.[CATALOG_TEXTS as symbol] as
+      | Record<'en' | 'de', Record<string, string | ((...args: never[]) => string)>>
+      | undefined;
+    if (texts === undefined) continue;
+    for (const locale of ['en', 'de'] as const) {
+      for (const [key, entry] of Object.entries(texts[locale])) {
+        const text = typeof entry === 'string' ? entry : callWithPlaceholders(entry);
+        for (const hit of repoWordHits(text)) hits.push(`${rel} ${locale} ${key}: ${hit}`);
+      }
+    }
+  }
+  expect(hits).toEqual([]);
+});

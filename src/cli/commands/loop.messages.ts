@@ -49,9 +49,9 @@ export const m = catalog({
     statusDescription: 'Show the state of the Backstube',
     logDescription: 'Show the journal of an issue, newest first',
     pauseDescription:
-      'Pause the merge queues and the dispatch of new work (emergency brake); with --repo only those of one repo',
+      'Pause the merge queues and the dispatch of new work (emergency brake); with --repo only those of one project repo',
     resumeDescription:
-      'Lift the pause of the merge queues and the dispatch; with --repo only that of one repo',
+      'Lift the pause of the merge queues and the dispatch; with --repo only that of one project repo',
     queueDescription:
       'Show the merge queues: running job with base and step, waiting jobs, last merge',
     workflowsDescription:
@@ -59,7 +59,7 @@ export const m = catalog({
     workflowSource: (source: 'builtin' | 'config'): string =>
       source === 'builtin' ? 'built-in' : 'config',
     workflowChoice: 'choice',
-    queueRepoOption: 'Only the queues of this repo',
+    queueRepoOption: 'Only the queues of this project repo',
     noQueues: 'No merge queues',
     queueStep: 'step',
     queueBase: 'base',
@@ -71,7 +71,7 @@ export const m = catalog({
       `Done issues depend on ${issue}: ${dependents}; nothing was queued`,
     revertCascadeHint: (issue: string) =>
       `Revert them too with \`backe loop revert ${issue} --cascade\``,
-    pauseRepoOption: 'Only the merge queue and dispatch of this repo',
+    pauseRepoOption: 'Only the merge queue and dispatch of this project repo',
     guardDescription:
       'Check a shell command against the fixed blocklist; the PreToolUse hook of worker sessions in mode auto (hook JSON on stdin, exit 2 blocks)',
     guardModeOption: 'Working directory mode of the session',
@@ -169,9 +169,9 @@ export const m = catalog({
     statusDescription: 'Den Zustand der Backstube zeigen',
     logDescription: 'Das Journal eines Issues zeigen, neueste zuerst',
     pauseDescription:
-      'Die Merge-Queues und den Dispatch neuer Arbeit pausieren (Notbremse); mit --repo nur die eines Repos',
+      'Die Merge-Queues und den Dispatch neuer Arbeit pausieren (Notbremse); mit --repo nur die eines Project-Repos',
     resumeDescription:
-      'Die Pause der Merge-Queues und des Dispatch aufheben; mit --repo nur die eines Repos',
+      'Die Pause der Merge-Queues und des Dispatch aufheben; mit --repo nur die eines Project-Repos',
     queueDescription:
       'Die Merge-Queues zeigen: laufender Job mit Basis und Schritt, wartende Jobs, letzter Merge',
     workflowsDescription:
@@ -179,7 +179,7 @@ export const m = catalog({
     workflowSource: (source: 'builtin' | 'config') =>
       source === 'builtin' ? 'eingebaut' : 'Config',
     workflowChoice: 'Prozessfrage',
-    queueRepoOption: 'Nur die Queues dieses Repos',
+    queueRepoOption: 'Nur die Queues dieses Project-Repos',
     noQueues: 'Keine Merge-Queues',
     queueStep: 'Schritt',
     queueBase: 'Basis',
@@ -193,7 +193,7 @@ export const m = catalog({
       `Erledigte Issues hängen an ${issue}: ${dependents}; nichts eingestellt`,
     revertCascadeHint: (issue: string) =>
       `Mit \`backe loop revert ${issue} --cascade\` auch sie rückgängig machen`,
-    pauseRepoOption: 'Nur Merge-Queue und Dispatch dieses Repos',
+    pauseRepoOption: 'Nur Merge-Queue und Dispatch dieses Project-Repos',
     guardDescription:
       'Ein Shell-Kommando gegen die feste Sperrliste prüfen; der PreToolUse-Hook der Worker-Sessions im Modus auto (Hook-JSON auf stdin, Exit 2 sperrt)',
     guardModeOption: 'Modus des Arbeitsverzeichnisses der Session',

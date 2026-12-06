@@ -18,7 +18,7 @@ export const m = catalog({
     invalidSprintSlug: (value: string, source: string) =>
       `Invalid sprint slug '${value}' (source: ${source})`,
     repoNotInBacklog: (repo: string, source: string) =>
-      `Repo '${repo}' is not in the backlog (source: ${source})`,
+      `Project repo '${repo}' is not in the backlog (source: ${source})`,
     workingCopyOfOtherBacklog: (root: string, actual: string, expected: string) =>
       `${root}: belongs to backlog '${actual}', expected '${expected}'`,
     noBacklogGiven: 'No backlog given',
@@ -48,7 +48,7 @@ export const m = catalog({
     invalidSprintSlug: (value: string, source: string) =>
       `Ungültiger Sprint-Slug »${value}« (Quelle: ${source})`,
     repoNotInBacklog: (repo: string, source: string) =>
-      `Repo »${repo}« steht nicht im Backlog (Quelle: ${source})`,
+      `Project-Repo »${repo}« steht nicht im Backlog (Quelle: ${source})`,
     workingCopyOfOtherBacklog: (root: string, actual: string, expected: string) =>
       `${root}: gehört zum Backlog »${actual}«, erwartet wurde »${expected}«`,
     noBacklogGiven: 'Kein Backlog angegeben',

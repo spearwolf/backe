@@ -20,10 +20,10 @@ export const m = catalog({
     projectStillReferencedHint: 'Reassign with --reassign <project> or detach with --detach.',
     sprintExists: (slug: string) => `Sprint ${slug} already exists`,
     sprintCarryOverToSelf: (slug: string) => `Sprint ${slug} cannot be carried over into itself`,
-    urlAlreadyRegistered: (name: string) => `The URL is already registered as repo ${name}`,
-    nickTaken: (name: string) => `Repo ${name} already exists with a different URL`,
+    urlAlreadyRegistered: (name: string) => `The URL is already registered as project repo ${name}`,
+    nickTaken: (name: string) => `Project repo ${name} already exists with a different URL`,
     repoStillReferenced: (name: string, list: string) =>
-      `Repo ${name} is still referenced by ${list}`,
+      `Project repo ${name} is still referenced by ${list}`,
     repoStillReferencedHint: 'Remove the links first (issue unlink).',
     userExists: (handle: string) => `User ${handle} already exists`,
     userLacksKey: (handle: string) => `User ${handle} does not have this key`,
@@ -54,10 +54,11 @@ export const m = catalog({
     sprintExists: (slug: string) => `Sprint ${slug} existiert bereits`,
     sprintCarryOverToSelf: (slug: string) =>
       `Sprint ${slug} kann nicht in sich selbst übernommen werden`,
-    urlAlreadyRegistered: (name: string) => `Die URL ist schon als Repo ${name} registriert`,
-    nickTaken: (name: string) => `Repo ${name} existiert bereits mit einer anderen URL`,
+    urlAlreadyRegistered: (name: string) =>
+      `Die URL ist schon als Project-Repo ${name} registriert`,
+    nickTaken: (name: string) => `Project-Repo ${name} existiert bereits mit einer anderen URL`,
     repoStillReferenced: (name: string, list: string) =>
-      `Repo ${name} wird noch referenziert von ${list}`,
+      `Project-Repo ${name} wird noch referenziert von ${list}`,
     repoStillReferencedHint: 'Erst die Verknüpfungen lösen (issue unlink).',
     userExists: (handle: string) => `User ${handle} existiert bereits`,
     userLacksKey: (handle: string) => `User ${handle} hat diesen Key nicht`,

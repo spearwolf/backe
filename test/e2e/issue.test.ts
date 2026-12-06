@@ -541,7 +541,7 @@ test('rank, link, unlink, assign, delete', async () => {
     stdout: '',
     stderr:
       'Fehler: Kein Project-Repo im Kontext, das sich verknüpfen ließe\n' +
-      'Hinweis: backe issue link <id> <repo>[@<ref>] oder <url>[@<ref>]\n',
+      'Hinweis: backe issue link <id> <nick>[@<ref>] oder <url>[@<ref>]\n',
     code: 2,
   });
   const fresh = join(s.cwd, 'fresh');

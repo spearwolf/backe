@@ -5,7 +5,7 @@ export const m = catalog({
     labelHandle: 'handle',
     labelProjectPath: 'project path',
     labelSprintSlug: 'sprint slug',
-    labelRepoName: 'repo name',
+    labelRepoName: 'project repo name',
     fileVanished: (path: string) => `File '${path}' vanished between listing and reading`,
     invalidName: (path: string, label: string, name: string) =>
       `${path}: invalid ${label} '${name}'`,
@@ -27,7 +27,7 @@ export const m = catalog({
     labelHandle: 'Handle',
     labelProjectPath: 'Projekt-Pfad',
     labelSprintSlug: 'Sprint-Slug',
-    labelRepoName: 'Repo-Name',
+    labelRepoName: 'Project-Repo-Name',
     fileVanished: (path: string) => `Datei »${path}« verschwand zwischen Auflisten und Lesen`,
     invalidName: (path: string, label: string, name: string) =>
       `${path}: ungültiger ${label} »${name}«`,

@@ -94,7 +94,7 @@ test('project and repo help end with an English guide', async () => {
   expect(project.stdout).toContain('How projects work:');
   expect(project.stdout).toContain('backe issue edit <id> --add-project api --rm-project web');
   const repo = await backe(['repo', '--help']);
-  expect(repo.stdout).toContain('How repos work:');
+  expect(repo.stdout).toContain('How project repos work:');
   expect(repo.stdout).toContain('compares the git');
 });
 

@@ -6,7 +6,7 @@ export const m = catalog({
     labelUser: 'User',
     labelProject: 'Project',
     labelSprint: 'Sprint',
-    labelRepo: 'Repo',
+    labelRepo: 'Project-Repo',
     notFound: (label: string, key: string) => `${label} ${key} not found`,
     idMismatch: (file: string, expected: string, got: string) =>
       `${file}: id: expected ${expected}, got ${got}`,
@@ -27,7 +27,7 @@ export const m = catalog({
     labelUser: 'User',
     labelProject: 'Projekt',
     labelSprint: 'Sprint',
-    labelRepo: 'Repo',
+    labelRepo: 'Project-Repo',
     notFound: (label: string, key: string) => `${label} ${key} nicht gefunden`,
     idMismatch: (file: string, expected: string, got: string) =>
       `${file}: id: erwartet ${expected}, bekam ${got}`,

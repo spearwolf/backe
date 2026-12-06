@@ -57,6 +57,8 @@ export default defineConfig({
     projects: [
       {
         extends: true,
+        // Die Konventionstests laden auch die Kataloge unter `web/src/`, die `@backe/…` importieren.
+        resolve: { alias },
         // Die Browser-E2E unter `test/browser/` laufen mit Playwright (`pnpm run test:e2e`).
         // Worktrees unter `.claude/` sind eigene Checkouts mit eigenen Tests, nicht Teil dieses Laufs.
         test: {

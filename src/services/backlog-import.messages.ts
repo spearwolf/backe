@@ -3,7 +3,7 @@ import { catalog } from '../i18n/catalog.ts';
 export const m = catalog({
   en: {
     notABacklogRepo: (path: string, file: string) =>
-      `${path} is not a backlog repository: ${file} is missing`,
+      `${path} is not a backlog repo: ${file} is missing`,
     notRepoRoot: (path: string) => `${path} is not the root of a git working directory`,
     linkedWorktree: (path: string) => `${path} is a linked worktree and cannot be moved`,
     targetExists: (target: string) => `${target} already exists`,

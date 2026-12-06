@@ -196,7 +196,7 @@ describe('registration on the first write (repos.md §2.6)', () => {
     const err = await catchErrAsync(() => linkIssue(ctx, id));
     expect([err.code, err.hint]).toEqual([
       'usage',
-      'backe issue link <id> <repo>[@<ref>] oder <url>[@<ref>]',
+      'backe issue link <id> <nick>[@<ref>] oder <url>[@<ref>]',
     ]);
   });
 

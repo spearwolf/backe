@@ -2,8 +2,8 @@ import { catalog } from '../i18n/catalog.ts';
 
 export const m = catalog({
   en: {
-    repoNotFound: (name: string) => `Repo '${name}' not found`,
-    repoNotFoundHint: 'backe repo list shows the registered repos',
+    repoNotFound: (name: string) => `Project repo '${name}' not found`,
+    repoNotFoundHint: 'backe repo list shows the registered project repos',
     noLocalPath: (name: string) => `No local path for '${name}'`,
     addHint: (name: string) => `backe repo add <path> --name ${name}`,
     scanOrAddHint: (name: string) =>
@@ -12,8 +12,8 @@ export const m = catalog({
     notSearchable: (path: string, code: string) => `${path} cannot be searched (${code})`,
   },
   de: {
-    repoNotFound: (name: string) => `Repo »${name}« nicht gefunden`,
-    repoNotFoundHint: 'backe repo list zeigt die registrierten Repos',
+    repoNotFound: (name: string) => `Project-Repo »${name}« nicht gefunden`,
+    repoNotFoundHint: 'backe repo list zeigt die registrierten Project-Repos',
     noLocalPath: (name: string) => `Kein lokaler Pfad für »${name}«`,
     addHint: (name: string) => `backe repo add <pfad> --name ${name}`,
     scanOrAddHint: (name: string) =>
