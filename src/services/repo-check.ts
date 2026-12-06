@@ -3,12 +3,12 @@
  * Refs und GitHub-Status.
  */
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { type Env, findOnPath } from '../context/paths.ts';
-import { repoBindings } from '../context/repo-bindings.ts';
+import { bindingTarget, repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError, isSystemError } from '../core/errors.ts';
@@ -17,7 +17,7 @@ import { normalizeRepoUrl } from '../core/url.ts';
 import { git, transportEnv } from '../git/exec.ts';
 import { cloneRoot } from '../git/query.ts';
 import type { Notice } from '../ops/notice.ts';
-import { isMissing, writeFileAtomic } from '../store/files.ts';
+import { writeFileAtomic } from '../store/files.ts';
 import { parseEntityFile } from '../store/frontmatter.ts';
 import type { Problem } from '../store/snapshot.ts';
 import { openSnapshot } from './read.ts';
@@ -308,27 +308,19 @@ async function checkBindings(
   for (const item of items) {
     const path = bindings.get(item.name);
     if (path === undefined) continue;
-    let physical: string;
-    try {
-      await stat(path);
-      physical = await realpath(path);
-    } catch (error) {
-      // Nur ein fehlender Pfad zählt als ungebunden; einer, der sich nicht prüfen lässt, ist ein Fehler.
-      const finding: RepoFinding = isMissing(error)
-        ? { level: 'warning', kind: 'local', message: m.bindingMissing(path) }
-        : {
-            level: 'error',
-            kind: 'local',
-            message: m.bindingUnreadable(
-              path,
-              (error as NodeJS.ErrnoException).code ?? String(error),
-            ),
-          };
-      item.findings.push(finding);
+    // Nur ein fehlender Pfad zählt als ungebunden; einer ohne Zugriff ist ein Fehler.
+    const target = bindingTarget(path);
+    if (target.kind === 'missing') {
+      item.findings.push({ level: 'warning', kind: 'local', message: m.bindingMissing(path) });
+      continue;
+    }
+    if (target.kind === 'unreadable') {
+      const message = m.bindingNoAccess(path, target.code);
+      item.findings.push({ level: 'error', kind: 'local', message });
       continue;
     }
     try {
-      if ((await detect(path))?.root !== physical) {
+      if ((await detect(path))?.root !== target.physical) {
         item.findings.push({ level: 'error', kind: 'local', message: m.bindingNotRoot(path) });
       }
     } catch (error) {

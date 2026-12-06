@@ -87,6 +87,26 @@ test.skipIf(process.getuid?.() === 0)(
   },
 );
 
+test.skipIf(process.getuid?.() === 0)(
+  'a nick bound to a path that cannot be searched is not rebound without force',
+  async () => {
+    const locked = await dir('locked');
+    const old = await dir('locked', 'webapp');
+    const here = await dir('here');
+    await bindRepo(homes, 'default', 'webapp', old);
+    await chmod(locked, 0o000);
+    try {
+      const err = await catchErrAsync(() => bindRepo(homes, 'default', 'webapp', here));
+      expect(err.code).toBe('conflict');
+      expect(await stored()).toEqual({ webapp: old });
+      expect(await bindRepo(homes, 'default', 'webapp', here, { force: true })).toBe('rebound');
+      expect(await stored()).toEqual({ webapp: here });
+    } finally {
+      await chmod(locked, 0o755);
+    }
+  },
+);
+
 test('a second nick on the same root is a conflict, even with force', async () => {
   const clone = await dir('clone');
   await bindRepo(homes, 'default', 'webapp', clone);

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -233,6 +233,36 @@ describe('scanRepos', () => {
       { name: 'webapp', path: a, status: 'differs', previous: other },
     ]);
     expect((await b.context()).userConfig.backlogs?.[b.name]?.repos).toEqual({ webapp: other });
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    'scan treats a binding it cannot search as bound: differs, not new',
+    async () => {
+      const locked = await tempDir();
+      const old = join(locked, 'old');
+      await mkdir(old);
+      await setPath('webapp', old);
+      await gitInit(join(dir, 'a'), { origin: 'https://github.com/acme/webapp' });
+      const a = await realpath(join(dir, 'a'));
+      await chmod(locked, 0o000);
+      try {
+        expect(await scanRepos(ctx, dir, {})).toEqual([
+          { name: 'webapp', path: a, status: 'differs', previous: old },
+        ]);
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    },
+  );
+
+  test('scan without anything to write takes no config lock and creates no BACKE_HOME', async () => {
+    await gitInit(join(dir, 'b'), { origin: 'https://github.com/other/thing' });
+    const beforeLock = vi.fn(async () => {});
+    const backeHome = join(await tempDir(), 'nohome');
+    const homeless = { ...ctx, homes: { ...ctx.homes, backeHome } };
+    expect(await scanRepos(homeless, dir, {}, { beforeLock })).toEqual([]);
+    expect(beforeLock).not.toHaveBeenCalled();
+    await expect(stat(backeHome)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   test('scan skips broken repos and rejects a missing directory', async () => {

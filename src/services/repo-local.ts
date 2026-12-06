@@ -1,9 +1,9 @@
 /** Lokale Pfade der Project-Repos (repos.md §2.4, §2.7): `repo where` und `repo scan`. */
 import type { Dirent } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { physicalPath } from '../context/paths.ts';
-import { repoBindings } from '../context/repo-bindings.ts';
+import { bindingTarget, repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { type ConfigEdit, updateUserConfig } from '../context/user-config.ts';
 import { compareCodeUnits } from '../core/compare.ts';
@@ -11,7 +11,6 @@ import { BackeError } from '../core/errors.ts';
 import type { UserConfig } from '../core/schemas.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { gitRemotes } from '../git/query.ts';
-import { isMissing } from '../store/files.ts';
 import { openSnapshot } from './read.ts';
 import { m } from './repo-local.messages.ts';
 
@@ -68,14 +67,11 @@ export async function locateRepo(ctx: ResolvedContext, name: string): Promise<Lo
  * Suchrecht im Elternverzeichnis), ist die Bindung unbrauchbar: `validation` wie bei `repo scan`.
  */
 async function present(path: string, hint: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    if (isMissing(error)) return false;
-    const code = (error as NodeJS.ErrnoException).code ?? String(error);
-    throw new BackeError('validation', m.notSearchable(path, code), { hint });
+  const target = bindingTarget(path);
+  if (target.kind === 'unreadable') {
+    throw new BackeError('validation', m.notSearchable(path, target.code), { hint });
   }
+  return target.kind === 'present';
 }
 
 /**
@@ -145,16 +141,6 @@ async function canonicalRemotes(path: string): Promise<Set<string>> {
   return out;
 }
 
-/** Physischer Pfad, oder `undefined`, wenn es ihn nicht gibt. */
-async function existing(path: string): Promise<string | undefined> {
-  try {
-    await stat(path);
-    return await physicalPath(path);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Sucht Clones der Project-Repos des aktiven Backlogs unter `dir` (Remote passt zu `url`) und
  * bindet sie (repos.md §2.7, eine Änderung der User-Config je Lauf). Eine Bindung auf einen anderen
@@ -189,7 +175,9 @@ export async function scanRepos(
   matches.sort((a, b) => compareCodeUnits(a.name, b.name) || compareCodeUnits(a.path, b.path));
 
   const force = input.force === true;
-  if (input.dryRun === true) return (await scanPlan(ctx, ctx.userConfig, matches, force)).entries;
+  const draft = await scanPlan(ctx, ctx.userConfig, matches, force);
+  // Gibt es nichts zu schreiben, braucht es weder Lock noch `BACKE_HOME`.
+  if (input.dryRun === true || draft.edits.length === 0) return draft.entries;
   // Entschieden wird unter dem Config-Lock auf dem frischen Stand, wie bei `bindRepo`.
   let entries: ScanEntry[] = [];
   await hooks.beforeLock?.();
@@ -211,9 +199,12 @@ async function scanPlan(
   const backlog = ctx.backlog.value;
   // Nick → physischer Pfad der Bindung, soweit es ihn gibt.
   const current = new Map<string, string>();
+  // Eine Bindung, die sich nicht prüfen lässt, zählt als vorhanden, mit ihrem Pfad wie notiert.
   for (const [nick, path] of repoBindings(cfg, ctx.homes, backlog)) {
-    const target = await existing(path);
-    if (target !== undefined) current.set(nick, target);
+    const target = bindingTarget(path);
+    if (target.kind !== 'missing') {
+      current.set(nick, target.kind === 'present' ? target.physical : path);
+    }
   }
   const chosen = new Set<string>();
   const entries: ScanEntry[] = [];

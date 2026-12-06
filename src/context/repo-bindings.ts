@@ -4,7 +4,6 @@
  * Pfad und ein Pfad höchstens einen Nick; eine Bindung auf einen fehlenden Pfad zählt als ungebunden.
  */
 import { realpathSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
 import { BackeError } from '../core/errors.ts';
 import type { UserConfig } from '../core/schemas.ts';
 import { isMissing } from '../store/files.ts';
@@ -23,13 +22,30 @@ export function repoBindings(cfg: UserConfig, homes: Homes, backlog: string): Ma
   );
 }
 
-/** Physischer Pfad, oder `undefined`, wenn es ihn nicht gibt oder er sich nicht auflösen lässt. */
-function real(path: string): string | undefined {
+/**
+ * Wie es um den Pfad einer Bindung steht (repos.md §2.4), eine Regel für alle Stellen: `missing`
+ * nur, wenn es ihn nicht gibt (`ENOENT`, `ENOTDIR`); dann zählt der Nick als ungebunden. Lässt er
+ * sich nicht prüfen (etwa `EACCES`), ist er `unreadable` mit dem Code und zählt als vorhanden;
+ * sonst `present` mit dem physischen Pfad.
+ */
+export type BindingTarget =
+  | { kind: 'present'; physical: string }
+  | { kind: 'missing' }
+  | { kind: 'unreadable'; code: string };
+
+export function bindingTarget(path: string): BindingTarget {
   try {
-    return realpathSync(path);
-  } catch {
-    return undefined;
+    return { kind: 'present', physical: realpathSync(path) };
+  } catch (error) {
+    if (isMissing(error)) return { kind: 'missing' };
+    return { kind: 'unreadable', code: (error as NodeJS.ErrnoException).code ?? String(error) };
   }
+}
+
+/** Physischer Pfad, oder `undefined`, wenn er sich nicht auflösen lässt. */
+function real(path: string): string | undefined {
+  const target = bindingTarget(path);
+  return target.kind === 'present' ? target.physical : undefined;
 }
 
 /** Der Nick, dessen Bindung physisch auf `root` zeigt. */
@@ -47,9 +63,8 @@ export function boundNick(
 }
 
 /**
- * Der gebundene Pfad von `nick`, außer es gibt ihn nicht (`ENOENT`, `ENOTDIR`): Nur dann zählt der
- * Nick als ungebunden (repos.md §2.4). Lässt sich der Pfad nur nicht durchsuchen (etwa `EACCES`),
- * bleibt er gebunden; `repo where` meldet ihn als `validation`, `repo check` als Fehler.
+ * Der gebundene Pfad von `nick`, außer er fehlt (`bindingTarget`): Lässt er sich nur nicht
+ * prüfen, bleibt er gebunden; `repo where` meldet ihn als `validation`, `repo check` als Fehler.
  */
 export async function bindingOf(
   cfg: UserConfig,
@@ -58,13 +73,7 @@ export async function bindingOf(
   nick: string,
 ): Promise<string | undefined> {
   const path = repoBindings(cfg, homes, backlog).get(nick);
-  if (path === undefined) return undefined;
-  try {
-    await stat(path);
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-  }
-  return path;
+  return path === undefined || bindingTarget(path).kind === 'missing' ? undefined : path;
 }
 
 /**
@@ -91,10 +100,11 @@ export function planBinding(
     });
   }
   const current = repoBindings(cfg, homes, backlog).get(nick);
-  // Eine Bindung auf einen fehlenden Pfad zählt als ungebunden (repos.md §2.4).
-  const target = current === undefined ? undefined : real(current);
-  if (current === undefined || target === undefined) return 'bound';
-  if (target === path) return 'unchanged';
+  // Nur eine Bindung auf einen fehlenden Pfad zählt als ungebunden (repos.md §2.4); eine, die
+  // sich nicht prüfen lässt, ist vorhanden und gleich nur, wenn sie wörtlich `path` nennt.
+  const target = current === undefined ? undefined : bindingTarget(current);
+  if (current === undefined || target?.kind === 'missing') return 'bound';
+  if ((target?.kind === 'present' ? target.physical : current) === path) return 'unchanged';
   if (!force) {
     throw new BackeError('conflict', m.nickBoundElsewhere(nick, current), {
       hint: m.setHint(backlog, nick),

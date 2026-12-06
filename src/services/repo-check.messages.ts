@@ -21,6 +21,8 @@ export const m = catalog({
     bindingUnreadable: (path: string, reason: string) =>
       `Binding ${path} could not be checked: ${reason}`,
     bindingNotRoot: (path: string) => `Binding ${path} is not the root of a git clone`,
+    bindingNoAccess: (path: string, code: string) =>
+      `Binding ${path} cannot be accessed (${code}); the project repo stays bound`,
     bindingMissing: (path: string) =>
       `Binding ${path} does not exist, so the project repo counts as unbound`,
     bindingWithoutEntry: (path: string, nick: string, backlog: string) =>
@@ -47,6 +49,8 @@ export const m = catalog({
     bindingUnreadable: (path: string, reason: string) =>
       `Bindung ${path} ließ sich nicht prüfen: ${reason}`,
     bindingNotRoot: (path: string) => `Bindung ${path} ist nicht die Wurzel eines Git-Clones`,
+    bindingNoAccess: (path: string, code: string) =>
+      `Auf Bindung ${path} besteht kein Zugriff (${code}); das Project-Repo bleibt gebunden`,
     bindingMissing: (path: string) =>
       `Bindung ${path} existiert nicht, das Project-Repo gilt als ungebunden`,
     bindingWithoutEntry: (path: string, nick: string, backlog: string) =>

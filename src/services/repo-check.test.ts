@@ -147,7 +147,7 @@ describe('checkRepos', () => {
           {
             level: 'error',
             kind: 'local',
-            message: `Bindung ${dir} ließ sich nicht prüfen: EACCES`,
+            message: `Auf Bindung ${dir} besteht kein Zugriff (EACCES); das Project-Repo bleibt gebunden`,
           },
         ]);
       } finally {
