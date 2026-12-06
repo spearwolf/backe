@@ -223,7 +223,7 @@ test('previewLines shows target, one row per issue and the obstacle in plain Eng
   expect(out[1]).toMatch(/^bck-a {2}todo {2}ready {2,}task \(config\) {2}app/);
   expect(out[2]).toContain('bck-b  todo  waiting  task (issue)');
   expect(out[2]).toContain('bck-a');
-  expect(out[2]).toContain('The workflow needs a repository');
+  expect(out[2]).toContain('The workflow needs a project repo');
   expect(out[2]).toContain('or run backe loop start in its clone');
   expect(out.at(-1)).toBe('1 on hold');
   expect(out.join('\n')).not.toContain('Dispatch paused');

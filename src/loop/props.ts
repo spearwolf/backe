@@ -38,16 +38,16 @@ export const BACKSTUBE_PROPS = frozen({
       'Answers to process questions, one value per question, for example {"execution": "subagent"}',
   },
   'backstube.plan': str(
-    'Repo-relative path of the plan this issue implements; if unset, the session looks for the plan in the branch',
+    'Path of the plan this issue implements, relative to the project repo; if unset, the session looks for the plan in the branch',
   ),
   'backstube.proposal': str(
-    'Repo-relative path of the proposal this issue implements; on an approval of the Backstube, the proposal it approves',
+    'Path of the proposal this issue implements, relative to the project repo; on an approval of the Backstube, the proposal it approves',
   ),
   'backstube.repo': str(
-    'Main repo when the config lists several repos; otherwise the first one applies',
+    'Main project repo when the config lists several; otherwise the first one applies',
   ),
   'backstube.dir': str(
-    'Subdirectory of the repo used as working directory, such as a package in a monorepo',
+    'Subdirectory of the project repo used as working directory, such as a package in a monorepo',
   ),
   'backstube.status': oneOf('State of the current phase', [
     'running',

@@ -495,10 +495,10 @@ describe('repoObstacle', () => {
 
 describe('holdText of repo obstacles', () => {
   it.each([
-    [{ code: 'repo_missing', detail: {} }, 'needs a repository'],
+    [{ code: 'repo_missing', detail: {} }, 'needs a project repo'],
     [{ code: 'repo_missing', detail: {} }, 'or run backe loop start in its clone'],
-    [{ code: 'repo_not_local', detail: { repo: 'web' } }, "Repository 'web' has no local path"],
-    [{ code: 'verify_missing', detail: { repo: 'web' } }, "Repository 'web' has no verify"],
+    [{ code: 'repo_not_local', detail: { repo: 'web' } }, "Project repo 'web' has no local path"],
+    [{ code: 'verify_missing', detail: { repo: 'web' } }, "Project repo 'web' has no verify"],
   ] as const)('%j', (reason, text) => {
     expect(holdText({ code: reason.code, detail: { ...reason.detail } })).toContain(text);
   });
@@ -512,7 +512,7 @@ describe('holdText of repo obstacles', () => {
       const reason: HoldReason = { code: 'repo_not_local', detail: { repo: 'web', ...extra } };
       const { en, de } = repoLocal[CATALOG_TEXTS];
       expect(holdText(reason)).toBe(
-        `Repository 'web' has no local path on this host; ${en[key]('web')}`,
+        `Project repo 'web' has no local path on this host; ${en[key]('web')}`,
       );
       expect(previewHold(reason)).toBe(
         `Repository »web« hat auf diesem Host keinen lokalen Pfad; ${de[key]('web')}`,

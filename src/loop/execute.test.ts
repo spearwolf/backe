@@ -419,7 +419,7 @@ describe('start_phase', () => {
     const comments = await listIssueComments(await f.as('backstube'), id);
     // Der Grund steht am Wechsel nach on_hold, wie bei einem Menschen, der zurückstellt.
     expect(comments.at(-1)).toMatchObject({ to: 'on_hold' });
-    expect(comments.at(-1)?.body).toContain("Repository 'webapp' has no local path");
+    expect(comments.at(-1)?.body).toContain("Project repo 'webapp' has no local path");
   });
 
   describe('proposal reference (backstube.md §2.5.7)', () => {
@@ -632,7 +632,7 @@ describe('start_phase', () => {
 
       expect((await seen('backstube', id)).state).toBe('on_hold');
       const comments = await listIssueComments(await f.as('backstube'), id);
-      expect(comments.at(-1)?.body).toContain("Repository 'webapp' has no local path");
+      expect(comments.at(-1)?.body).toContain("Project repo 'webapp' has no local path");
     });
   });
 

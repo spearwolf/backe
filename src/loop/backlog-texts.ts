@@ -14,24 +14,24 @@ export function holdText(r: HoldReason): string {
     case 'unknown_harness':
       return `Unknown harness '${d.harness}'; it is not defined in harnesses`;
     case 'repo_missing':
-      return 'The workflow needs a repository; set repos or backstube.repo, or run backe loop start in its clone';
+      return 'The workflow needs a project repo; set the key "repos" or backstube.repo, or run backe loop start in its clone';
     case 'repo_not_local':
       // Der Hinweis von `backe repo where` (`repo-local.messages.ts`): `repo scan` nur mit `url`.
-      return `Repository '${d.repo}' has no local path on this host; ${d.url === undefined ? '' : 'backe repo scan <directory> or '}backe repo add <path> --name ${d.repo}`;
+      return `Project repo '${d.repo}' has no local path on this host; ${d.url === undefined ? '' : 'backe repo scan <directory> or '}backe repo add <path> --name ${d.repo}`;
     case 'verify_missing':
-      return `Repository '${d.repo}' has no verify commands; the merge phase needs them`;
+      return `Project repo '${d.repo}' has no verify commands; the merge phase needs them`;
     case 'target_missing':
-      return `Repository '${d.repo}' has no default_ref; a worktree branches from the target branch`;
+      return `Project repo '${d.repo}' has no default_ref; a worktree branches from the target branch`;
     case 'target_sprint':
       return "backstube.target 'sprint' is not available yet (backstube.md §2.6.1); remove it or set 'default'";
     case 'worktree_failed':
-      return `The worktree for repository '${d.repo}' could not be created: ${d.message}`;
+      return `The worktree for project repo '${d.repo}' could not be created: ${d.message}`;
     case 'dir_outside':
-      return `backstube.dir '${d.dir}' leads out of repository '${d.repo}'; use a path inside it`;
+      return `backstube.dir '${d.dir}' leads out of project repo '${d.repo}'; use a path inside it`;
     case 'dir_missing':
-      return `backstube.dir '${d.dir}' does not exist in repository '${d.repo}'`;
+      return `backstube.dir '${d.dir}' does not exist in project repo '${d.repo}'`;
     case 'local_file_outside':
-      return `local_files entry '${d.file}' of repository '${d.repo}' leads out of the worktree`;
+      return `local_files entry '${d.file}' of project repo '${d.repo}' leads out of the worktree`;
     case 'prepare_failed':
       return `Preparing the working directory failed ${d.attempts} times in a row; last error: ${d.message}`;
     case 'proposal_not_specified':
@@ -167,12 +167,12 @@ export function escalationComment(e: EscalationText): string {
 
 /** Grund für `on_hold`: `integrate` braucht einen Worktree des Haupt-Repos (`backstube.md §2.6.4`). */
 export function integrateWithoutWorktreeText(workflow: string): string {
-  return `Phase 'integrate' needs a worktree of the issue's repository; workflow '${workflow}' has none`;
+  return `Phase 'integrate' needs a worktree of the issue's project repo; workflow '${workflow}' has none`;
 }
 
-/** Grund für `on_hold`, wenn die Merge-Phase kein Repo findet. */
+/** Grund für `on_hold`, wenn die Merge-Phase kein Project-Repo findet. */
 export function mergeWithoutRepoText(): string {
-  return "Phase 'merge' needs a repository; set repos or backstube.repo";
+  return `Phase 'merge' needs a project repo; set the key "repos" or backstube.repo`;
 }
 
 /** Abschluss ohne Commit: Der Branch bringt nichts mit, und ein Review hat das freigegeben. */
@@ -235,7 +235,7 @@ export function docsChangesText(phase: string): string {
 
 /** Grund für `on_hold`: ohne Remote ist der Ziel-Branch im Clone ausgecheckt (`backstube.md §2.6.3`). */
 export function mergeCheckedOutText(target: string, path: string): string {
-  return `Auto-merge refused: the repository has no remote and the target ${target} is checked out in ${path}. Check out another branch there, then resume the issue.`;
+  return `Auto-merge refused: the project repo has no remote and the target ${target} is checked out in ${path}. Check out another branch there, then resume the issue.`;
 }
 
 /** Grund für `on_hold` nach `limits.push_retries` abgelehnten Veröffentlichungen (`backstube.md §2.6.3`). */
@@ -384,7 +384,7 @@ export function revertEmptyReason(): string {
 }
 
 export function revertCheckedOutReason(target: string, path: string): string {
-  return `the repository has no remote and the target ${target} is checked out in ${path}`;
+  return `the project repo has no remote and the target ${target} is checked out in ${path}`;
 }
 
 export function revertPushRejectedReason(attempts: number): string {

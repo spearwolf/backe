@@ -3,6 +3,9 @@ import { builtinModules } from 'node:module';
 import { join, posix, relative, sep } from 'node:path';
 import { z } from 'zod';
 import { CATALOG_TEXTS } from '../src/i18n/catalog.ts';
+import * as backlogTexts from '../src/loop/backlog-texts.ts';
+import type { OrderReport } from '../src/loop/order-end.ts';
+import type { HoldReason } from '../src/loop/workflows.ts';
 import { TOOLS } from '../src/tools/catalog.ts';
 import { findGermanLiterals, germanVocabulary } from './helpers/german-literals.ts';
 import {
@@ -485,7 +488,7 @@ test('web sources import only the pure closure from src', async () => {
  * ist ein Bezeichner, keine Prosa.
  */
 const REPO_ALLOWED_FORMS = [
-  /backe repo [\w-]+/g,
+  /backe repo (?:add|list|rm|check|where|scan)\b/g,
   /--repo\b/g,
   /\brepo=/g,
   /`repos:`/g,
@@ -499,10 +502,14 @@ const REPO_ALLOWED_FORMS = [
   /<nick>/g,
   // Config-Pfade: `repos.<x>.verify`, `backlogs.<x>.repos.<x>`.
   /\brepos\.<[^>]*>/g,
+  // Config-Schlüssel der Backstube.
+  /\bbackstube\.repo\b/g,
   // Operationen: `repo.add`, `repo.rm`.
   /\brepo\.(?:add|rm)\b/g,
   // Schlüssel in JSON: `"repo"`, `"repos"`.
-  /"repos?"/g,
+  /"repos?":/g,
+  // Erwähnung des Schlüssels: `Feld "repos"`, `in "repos"`.
+  /\b(?:field|key|in|Feld|Schlüssel) "repos?"/g,
   // Die Werte von `backe loop guard --mode`.
   /worktree, repo, scratch/g,
 ];
@@ -524,9 +531,13 @@ test('the repo-term check catches every form it names', () => {
     [],
   );
   expect(
-    repoWordHits('see backe repo add, --repo, repo=<nick>, `repos:` and repo_add, "repo", "repos"'),
+    repoWordHits(
+      'see backe repo add, --repo, repo=<nick>, `repos:` and repo_add, "repo": null, field "repos", in "repos"',
+    ),
   ).toEqual([]);
-  expect(repoWordHits('repos.<x>.verify, repo.add, repo.rm, repos/<nick>.md')).toEqual([]);
+  expect(
+    repoWordHits('backstube.repo, repos.<x>.verify, repo.add, repo.rm, repos/<nick>.md'),
+  ).toEqual([]);
   // Die Ausnahmen sind eng: Prosa, die nur so aussieht, bleibt ein Treffer.
   for (const prose of [
     'the repo.The',
@@ -536,6 +547,9 @@ test('the repo-term check catches every form it names', () => {
     "'repo' is missing",
     'Repo is archived',
     'Project REPO',
+    'the "repo" is missing',
+    'Known "repos" a',
+    'backe repo is missing',
   ]) {
     expect(repoWordHits(prose), prose).toHaveLength(1);
   }
@@ -651,5 +665,66 @@ test('repo in tool descriptions only ever means a Project-Repo', () => {
       for (const hit of repoWordHits(text)) hits.push(`${tool.name} ${at}: ${hit}`);
     }
   }
+  expect(hits).toEqual([]);
+});
+
+/** Jeder Code eines Hold-Grundes; `satisfies` lässt den Typcheck scheitern, wenn einer fehlt. */
+const HOLD_CODES = {
+  unknown_workflow: true,
+  unknown_choice: true,
+  unknown_harness: true,
+  repo_missing: true,
+  repo_not_local: true,
+  verify_missing: true,
+  target_missing: true,
+  target_sprint: true,
+  worktree_failed: true,
+  dir_outside: true,
+  dir_missing: true,
+  local_file_outside: true,
+  prepare_failed: true,
+  proposal_not_specified: true,
+  proposal_declined: true,
+  proposal_built: true,
+  proposal_rejected: true,
+  proposal_missing: true,
+  proposal_unreadable: true,
+} satisfies Record<HoldReason['code'], true>;
+
+/** Texte, die ein Mensch im Backlog liest, aber nicht im Katalog stehen: `loop/backlog-texts.ts`. */
+test('repo in the backlog texts of the Backstube only ever means a Project-Repo', () => {
+  const hits: string[] = [];
+  const fellBack: string[] = [];
+  for (const code of Object.keys(HOLD_CODES)) {
+    // `detail` ist gefüllt: jedes Feld liefert den Platzhalter, auch `url`.
+    const reason = { code, detail: anything() } as unknown as HoldReason;
+    for (const hit of repoWordHits(backlogTexts.holdText(reason)))
+      hits.push(`holdText ${code}: ${hit}`);
+  }
+  for (const [name, fn] of Object.entries(backlogTexts)) {
+    if (typeof fn !== 'function' || name === 'holdText' || name === 'orderReportComment') continue;
+    const called = callWithPlaceholders(fn as (...args: never[]) => string);
+    if (called.fellBack) fellBack.push(name);
+    for (const hit of repoWordHits(called.text)) hits.push(`${name}: ${hit}`);
+  }
+  const report: OrderReport = {
+    order: 1,
+    kind: 'issue',
+    ref: 'bk-1',
+    repos: [{ repo: 'api', issues: [{ issue: 'bk-1', title: 'T', commit: 'abcdef0123' }] }],
+    without_commit: [{ issue: 'bk-2', title: 'T' }],
+    dropped: [{ issue: 'bk-3', title: 'T', state: 'cancelled' }],
+    questions: 2,
+    triaged: 1,
+    predecided: 0,
+    duration_s: 60,
+    sprint_closed: true,
+  };
+  for (const hit of repoWordHits(backlogTexts.orderReportComment(report))) {
+    hits.push(`orderReportComment: ${hit}`);
+  }
+  // Textfunktionen, die der Test nur aus dem Quelltext lesen kann: zurzeit keine;
+  // `orderReportComment` bekommt oben einen echten Bericht.
+  expect(fellBack).toEqual([]);
   expect(hits).toEqual([]);
 });
