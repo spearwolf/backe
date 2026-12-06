@@ -81,7 +81,8 @@ export async function findContextRepo(
   if (name === null) return undefined;
   if (name !== undefined) {
     const entry = snapshot.repos.get(name)?.data;
-    if (entry === undefined) return undefined;
+    // Ohne Remote gibt es keinen Clone, den die Einrichtung finden oder eintragen könnte.
+    if (entry?.url === undefined) return undefined;
     const canonical = normalizeRepoUrl(entry.url);
     const known = {
       name,

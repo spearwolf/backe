@@ -28,6 +28,7 @@ export async function locateRepo(
     });
   }
   const { url, default_ref: defaultRef } = repo.data;
+  if (url === undefined) throw new BackeError('not_found', m.noLocalPath(name));
   const canonical = normalizeRepoUrl(url);
   const configured = ctx.userConfig.repos?.[canonical];
   if (configured === undefined) {
@@ -139,6 +140,7 @@ export async function scanRepos(
   for (const [name, { data }] of [...s.repos.entries()].sort(([a], [b]) =>
     compareCodeUnits(a, b),
   )) {
+    if (data.url === undefined) continue;
     const canonical = normalizeRepoUrl(data.url);
     if (!registered.has(canonical)) registered.set(canonical, name);
   }

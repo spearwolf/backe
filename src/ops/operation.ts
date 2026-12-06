@@ -318,13 +318,17 @@ const SprintClose = z.strictObject({
   carry_over: SprintSlug.optional(),
 });
 
-const RepoAdd = z.strictObject({
-  op: z.literal('repo.add'),
-  url: RepoUrl,
-  name: RepoName.optional(),
-  default_ref: GitArg.optional(),
-  body: z.string().optional(),
-});
+const RepoAdd = z
+  .strictObject({
+    op: z.literal('repo.add'),
+    name: RepoName.optional(),
+    url: RepoUrl.optional(),
+    default_ref: GitArg.optional(),
+    body: z.string().optional(),
+  })
+  .refine((o) => o.name !== undefined || o.url !== undefined, {
+    error: () => m.repoAddNeedsNameOrUrl,
+  });
 
 const RepoRm = z.strictObject({ op: z.literal('repo.rm'), name: RepoName });
 
@@ -578,7 +582,7 @@ function subjectOf(op: Operation): string | undefined {
     case 'sprint.close':
       return op.slug;
     case 'repo.add':
-      return op.name ?? op.url;
+      return (op.name ?? op.url) as string;
     case 'repo.rm':
       return op.name;
     case 'user.add':

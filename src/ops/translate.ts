@@ -324,8 +324,8 @@ function createEntity(kind: NamedKind, key: string, after: Side<object>): Operat
       return ops;
     }
     case 'repo': {
-      const { url, default_ref } = after.data as { url: string; default_ref?: string };
-      return [defined({ op: 'repo.add', url, name: key, default_ref, ...body })];
+      const { url, default_ref } = after.data as { url?: string; default_ref?: string };
+      return [defined({ op: 'repo.add', name: key, url, default_ref, ...body })];
     }
   }
 }

@@ -342,7 +342,8 @@ function levelRepo(level: Level): Resolved<string | null> | undefined {
 }
 
 /** Kanonische URL oder `undefined`, wenn `raw` keine erkennbare Repo-URL ist. */
-function canonicalOrUndefined(raw: string): string | undefined {
+function canonicalOrUndefined(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
   try {
     return normalizeRepoUrl(raw);
   } catch {

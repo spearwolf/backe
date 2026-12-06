@@ -325,17 +325,20 @@ export const SprintSchema = z
   });
 
 export const RepoSchema = z.object({
-  url: z.string().refine(
-    (s) => {
-      try {
-        normalizeRepoUrl(s);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    { error: () => m.invalidRepoUrl },
-  ),
+  url: z
+    .string()
+    .refine(
+      (s) => {
+        try {
+          normalizeRepoUrl(s);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { error: () => m.invalidRepoUrl },
+    )
+    .optional(),
   default_ref: GitArg.refine(isGitRef, { error: () => m.invalidGitRef }).optional(),
 });
 

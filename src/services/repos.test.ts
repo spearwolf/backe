@@ -35,6 +35,24 @@ describe('repos', () => {
     ]);
   });
 
+  test('repo add without url lists without url, a repeat of the same registration is a no-op', async () => {
+    await addRepo(ctx, { name: 'bare' });
+    const again = await addRepo(ctx, { name: 'bare' });
+    expect(again.commit).toBeUndefined();
+    await addRepo(ctx, { url: 'gh:acme/widgets' });
+    const same = await addRepo(ctx, { url: 'https://github.com/acme/widgets' });
+    expect(same.commit).toBeUndefined();
+    expect(await listRepos(ctx)).toEqual([
+      { name: 'bare', issues: 0 },
+      {
+        name: 'widgets',
+        url: 'gh:acme/widgets',
+        canonical: 'github.com/acme/widgets',
+        issues: 0,
+      },
+    ]);
+  });
+
   test('repo rm removes an unreferenced repo and rejects a referenced one', async () => {
     await addRepo(ctx, { url: 'gh:acme/widgets' });
     const issue = await createIssue(ctx, { title: 'a' });

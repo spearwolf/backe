@@ -76,7 +76,7 @@ function entityKeysOf(op: Operation): string[] {
     case 'sprint.close':
       return [`sprint:${op.slug}`];
     case 'repo.add':
-      return [`repo:${op.name ?? deriveRepoName(normalizeRepoUrl(op.url), new Set())}`];
+      return [`repo:${op.name ?? deriveRepoName(normalizeRepoUrl(op.url as string), new Set())}`];
     case 'repo.rm':
       return [`repo:${op.name}`];
     case 'user.add':

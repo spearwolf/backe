@@ -27,7 +27,7 @@ export type RepoFinding = {
 
 export type RepoCheck = {
   name: string;
-  url: string;
+  url?: string;
   canonical?: string;
   findings: RepoFinding[];
   github?: { visibility: string; archived: boolean };
@@ -166,7 +166,7 @@ function defaultGithub(env: Env): NonNullable<RepoCheckDeps['github']> {
 
 type RepoItem = {
   name: string;
-  url: string;
+  url?: string;
   canonical?: string;
   defaultRef?: string;
   refs: string[];
@@ -200,16 +200,17 @@ export async function checkRepoResult(
 
   const canonicals = new Map<string, string[]>();
   for (const [name, { data }] of s.repos) {
+    if (data.url === undefined) continue; // ohne Remote gibt es nichts, was sich teilen ließe
     const canonical = normalizeRepoUrl(data.url);
     canonicals.set(canonical, [...(canonicals.get(canonical) ?? []), name]);
   }
 
   const items: RepoItem[] = [];
   for (const [name, { data }] of s.repos) {
-    const canonical = normalizeRepoUrl(data.url);
+    const canonical = data.url === undefined ? undefined : normalizeRepoUrl(data.url);
     const findings: RepoFinding[] = [];
-    const twins = (canonicals.get(canonical) ?? []).filter((n) => n !== name);
-    if (twins.length > 0) {
+    const twins = (canonicals.get(canonical ?? '') ?? []).filter((n) => n !== name);
+    if (canonical !== undefined && twins.length > 0) {
       findings.push({
         level: 'error',
         kind: 'local',
@@ -218,8 +219,8 @@ export async function checkRepoResult(
     }
     items.push({
       name,
-      url: data.url,
-      canonical,
+      ...(data.url === undefined ? {} : { url: data.url }),
+      ...(canonical === undefined ? {} : { canonical }),
       ...(data.default_ref === undefined ? {} : { defaultRef: data.default_ref }),
       refs: [...(refsOf.get(name) ?? [])].sort(compareCodeUnits),
       findings,
@@ -255,7 +256,7 @@ export async function checkRepoResult(
 
   const repos = selected.map((i) => ({
     name: i.name,
-    url: i.url,
+    ...(i.url === undefined ? {} : { url: i.url }),
     ...(i.canonical === undefined ? {} : { canonical: i.canonical }),
     findings: i.findings,
     ...(i.github === undefined ? {} : { github: i.github }),
@@ -336,7 +337,7 @@ async function checkRemote(
       refs = hit.result.refs;
       checked = hit.checked;
     } else {
-      const r = await lsRemote(gitUrl(item.url, canonical));
+      const r = await lsRemote(gitUrl(item.url as string, canonical));
       if (!r.ok) return r.message;
       refs = r.refs;
     }

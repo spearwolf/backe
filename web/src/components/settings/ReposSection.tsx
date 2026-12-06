@@ -174,7 +174,7 @@ function RepoRow({
         >
           {name}
         </a>
-        <span className="min-w-0 break-all text-sm text-muted-foreground">{repo.url}</span>
+        <span className="min-w-0 break-all text-sm text-muted-foreground">{repo.url ?? '—'}</span>
         {repo.default_ref !== undefined && (
           <code className="font-mono text-xs">{repo.default_ref}</code>
         )}

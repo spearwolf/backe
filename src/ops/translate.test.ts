@@ -703,6 +703,11 @@ describe('translateEdits', () => {
     const key =
       'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJvYgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA bob';
 
+    test('a hand-written repo file without url becomes repo.add with the name only', () => {
+      const r = translateEdits(s, [added(repoFile('x'), '---\n---\n')], asSpw);
+      expect(r.ops).toEqual([{ op: 'repo.add', name: 'x' }]);
+    });
+
     test('new entities become their create operations', () => {
       const r = translateEdits(
         s,

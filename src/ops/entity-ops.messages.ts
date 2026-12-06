@@ -21,7 +21,7 @@ export const m = catalog({
     sprintExists: (slug: string) => `Sprint ${slug} already exists`,
     sprintCarryOverToSelf: (slug: string) => `Sprint ${slug} cannot be carried over into itself`,
     urlAlreadyRegistered: (name: string) => `The URL is already registered as repo ${name}`,
-    repoExists: (name: string) => `Repo ${name} already exists`,
+    nickTaken: (name: string) => `Repo ${name} already exists with a different URL`,
     repoStillReferenced: (name: string, list: string) =>
       `Repo ${name} is still referenced by ${list}`,
     repoStillReferencedHint: 'Remove the links first (issue unlink).',
@@ -55,7 +55,7 @@ export const m = catalog({
     sprintCarryOverToSelf: (slug: string) =>
       `Sprint ${slug} kann nicht in sich selbst übernommen werden`,
     urlAlreadyRegistered: (name: string) => `Die URL ist schon als Repo ${name} registriert`,
-    repoExists: (name: string) => `Repo ${name} existiert bereits`,
+    nickTaken: (name: string) => `Repo ${name} existiert bereits mit einer anderen URL`,
     repoStillReferenced: (name: string, list: string) =>
       `Repo ${name} wird noch referenziert von ${list}`,
     repoStillReferencedHint: 'Erst die Verknüpfungen lösen (issue unlink).',

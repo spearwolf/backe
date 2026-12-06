@@ -222,7 +222,8 @@ export function issueRank(d: Draft, op: OpOf<'issue.rank'>): OpOf<'issue.rank'> 
 }
 
 /** Kanonische URL eines registrierten Repos; eine nicht normalisierbare gilt als kein Treffer. */
-export function canonicalOf(url: string): string | undefined {
+export function canonicalOf(url: string | undefined): string | undefined {
+  if (url === undefined) return undefined;
   try {
     return normalizeRepoUrl(url);
   } catch (err) {

@@ -211,6 +211,32 @@ describe('rewriteCollisions', () => {
   });
 });
 
+describe('replay of repo.add', () => {
+  const add = (name: string, url?: string): Operation => ({ op: 'repo.add', name, url });
+
+  test('the same registration from two hosts is fulfilled', () => {
+    const sA = asAlice(snap(), add('x', 'https://github.com/acme/x')).snapshot;
+    const r = asAgent(sA, add('x', 'git@github.com:acme/x.git'));
+    expect([r.noop, r.snapshot.repos.size]).toEqual([true, 1]);
+  });
+
+  test('the same nick with another url is an exists violation, with its follow-up link tainted', () => {
+    const sA = asAlice(snap({ issues: [{ id: I(1) }] }), add('x', 'gh:acme/x')).snapshot;
+    const unit: Operation[] = [add('x', 'gh:acme/y'), { op: 'issue.link', id: I(1), repo: 'x' }];
+    const err = catchErr(() => asAgent(sA, add('x', 'gh:acme/y')));
+    expect([isViolation(err), reasonOf(() => asAgent(sA, add('x', 'gh:acme/y')))]).toEqual([
+      true,
+      'exists',
+    ]);
+    expect(taintKeys(unit, [])).toEqual([I(1), 'repo:x']);
+  });
+
+  test('the same url under another nick is an exists violation', () => {
+    const sA = asAlice(snap(), add('x', 'gh:acme/x')).snapshot;
+    expect(reasonOf(() => asAgent(sA, add('y', 'gh:acme/x')))).toBe('exists');
+  });
+});
+
 describe('taintKeys', () => {
   test('names issue ids, created ids and entity subjects', () => {
     expect(

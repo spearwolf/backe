@@ -59,7 +59,9 @@ export function repoCommands(program: Command, rt: Runtime): void {
           issues: r.issues,
         }));
         emit(env, out, () =>
-          lines(columns(rows.map((r) => [r.name, r.url, r.defaultRef ?? '-', String(r.issues)]))),
+          lines(
+            columns(rows.map((r) => [r.name, r.url ?? '-', r.defaultRef ?? '-', String(r.issues)])),
+          ),
         );
       },
       { read: true },

@@ -300,8 +300,12 @@ test('repo add, list, rm', async () => {
     ]),
   ).toMatchFileSnapshot('golden/repo-list.txt');
 
-  // Gleiche kanonische URL ist ein Konflikt, ein referenziertes Repo bleibt.
-  await fails(s, ['repo', 'add', 'https://github.com/acme/api'], 4, 'conflict');
+  // Dieselbe Registrierung ist erfüllt; die URL unter anderem Namen ist ein Konflikt, ein
+  // referenziertes Repo bleibt.
+  expect(
+    ok(await run(s, ['repo', 'add', 'https://github.com/acme/api', '--name', 'backend'])),
+  ).toBe('unverändert: repo add backend\n');
+  await fails(s, ['repo', 'add', 'https://github.com/acme/api', '--name', 'other'], 4, 'conflict');
   expect((await fails(s, ['repo', 'rm', 'webapp'], 4, 'conflict')).details).toMatchObject({
     reason: 'references',
   });

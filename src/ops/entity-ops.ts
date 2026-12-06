@@ -180,20 +180,25 @@ export function sprintClose(d: Draft, op: OpOf<'sprint.close'>): OpOf<'sprint.cl
 // --- Repos ---------------------------------------------------------------------------------
 
 export function repoAdd(d: Draft, op: OpOf<'repo.add'>): OpOf<'repo.add'> {
-  const canonical = normalizeRepoUrl(op.url);
-  for (const [name, repo] of d.snapshot.repos) {
-    if (canonicalOf(repo.data.url) === canonical) {
-      throw violation('exists', m.urlAlreadyRegistered(name), { ids: [name] });
-    }
+  const canonical = op.url === undefined ? undefined : normalizeRepoUrl(op.url);
+  if (op.name !== undefined) {
+    const existing = d.findEntity('repo', op.name);
+    // Gleicher Nick mit gleicher kanonischer URL (oder beide ohne) ist erfüllt (repos.md §2.6).
+    if (existing !== undefined && canonicalOf(existing.data.url) === canonical) return op;
+    if (existing !== undefined) throw violation('exists', m.nickTaken(op.name), { ids: [op.name] });
   }
-  if (op.name !== undefined && d.findEntity('repo', op.name) !== undefined) {
-    throw violation('exists', m.repoExists(op.name), { ids: [op.name] });
+  if (canonical !== undefined) {
+    for (const [name, repo] of d.snapshot.repos) {
+      if (canonicalOf(repo.data.url) === canonical) {
+        throw violation('exists', m.urlAlreadyRegistered(name), { ids: [name] });
+      }
+    }
   }
   // Ein abgeleiteter Name meidet auch Repos, deren Datei nicht ladbar war.
   const taken = new Set(d.snapshot.repos.keys());
   for (const p of d.snapshot.problems)
     if (p.kind === 'repo' && p.key !== undefined) taken.add(p.key);
-  const name = op.name ?? deriveRepoName(canonical, taken);
+  const name = op.name ?? deriveRepoName(canonical as string, taken);
   d.putEntity('repo', name, { url: op.url, default_ref: op.default_ref }, op.body ?? '');
   return { ...op, name };
 }

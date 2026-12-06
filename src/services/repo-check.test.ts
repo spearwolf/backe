@@ -71,6 +71,12 @@ describe('checkRepos', () => {
     expect(byName(checks, 'gh').canonical).toBe('github.com/acme/tool');
   });
 
+  test('an entry without url passes the local checks', async () => {
+    await addRepo(ctx, { name: 'bare' });
+    const checks = await checkRepos(ctx, {}, { lsRemote: neverCalled, github: neverCalled });
+    expect(byName(checks, 'bare')).toEqual({ name: 'bare', findings: [] });
+  });
+
   test('an unknown name is not_found', async () => {
     const err = await catchErrAsync(() => checkRepos(ctx, { names: ['nope'] }));
     expect(err.code).toBe('not_found');

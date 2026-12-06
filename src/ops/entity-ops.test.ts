@@ -398,10 +398,50 @@ describe('repo.add', () => {
     expect(r.recorded).toMatchObject({ name: 'webapp' });
   });
 
-  test('rejects a taken name', () => {
+  test('rejects a taken name with another url', () => {
     const s = snap({ repos: { webapp: 'gh:acme/webapp' } });
     const err = fail(s, { op: 'repo.add', url: 'gh:acme/other', name: 'webapp' });
     expect(reasonOf(err)).toBe('exists');
+  });
+
+  test('repo.add without url creates an entry', () => {
+    const r = run(snap(), { op: 'repo.add', name: 'x' });
+    expect(r.recorded).toMatchObject({ op: 'repo.add', name: 'x' });
+    expect(r.snapshot.repos.get('x')?.data).toEqual({});
+  });
+
+  test('same nick and same canonical url is a no-op keeping default_ref and body', () => {
+    const s = snap({ repos: { webapp: 'https://github.com/acme/webapp' } });
+    const r = run(s, {
+      op: 'repo.add',
+      name: 'webapp',
+      url: 'git@github.com:acme/webapp.git',
+      default_ref: 'other',
+      body: 'neu',
+    });
+    expect([r.noop, r.changes]).toEqual([true, []]);
+  });
+
+  test('same nick, both without url is a no-op', () => {
+    const first = run(snap(), { op: 'repo.add', name: 'x' });
+    const r = run(first.snapshot, { op: 'repo.add', name: 'x' });
+    expect([r.noop, r.changes]).toEqual([true, []]);
+  });
+
+  test('same nick with another url is exists', () => {
+    const first = run(snap(), { op: 'repo.add', name: 'x' });
+    expect(reasonOf(fail(first.snapshot, { op: 'repo.add', name: 'x', url: 'gh:acme/x' }))).toBe(
+      'exists',
+    );
+    const s = snap({ repos: { x: 'gh:acme/x' } });
+    expect(reasonOf(fail(s, { op: 'repo.add', name: 'x' }))).toBe('exists');
+  });
+
+  test('a url registered under another nick is exists', () => {
+    const s = snap({ repos: { webapp: 'gh:acme/webapp' } });
+    const err = fail(s, { op: 'repo.add', name: 'shop', url: 'gh:acme/webapp' });
+    expect(reasonOf(err)).toBe('exists');
+    expect(err.details).toMatchObject({ ids: ['webapp'] });
   });
 });
 
