@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/spearwolf/backe/compare/v0.9.0...v0.10.0) (2026-12-06)
+
+
+### Neu
+
+* **loop:** start erkennt das Repo des Clones und verknüpft Issues ohne Repo damit ([797f014](https://github.com/spearwolf/backe/commit/797f01443ed9d743adde5666d6a6a18e8f25a486))
+* **loop:** Worker im Modus auto mit Sperrliste als Hook, rotes verify prüft erst die Basis ([a842f84](https://github.com/spearwolf/backe/commit/a842f84bbc291354a80e9959ee4924e02771fb9f))
+
 ## [0.9.0](https://github.com/spearwolf/backe/compare/v0.8.0...v0.9.0) (2026-12-05)
 
 
