@@ -18,6 +18,7 @@ import { physicalPath } from '../context/paths.ts';
 import { setIdentity } from '../context/registry.ts';
 import { bindRepo, unbindRepo } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { gitDirs } from '../git/query.ts';
 import { openStateDb } from '../loop/db/open.ts';
@@ -34,7 +35,7 @@ import { atomicTempPath, writeFileAtomic } from '../store/files.ts';
 import { BACKLOG_CONFIG, commentsDir, issueFile } from '../store/layout.ts';
 import * as snapshotModule from '../store/snapshot.ts';
 import * as actorsModule from './actors.ts';
-import type { LoopJson } from './api.ts';
+import type { LoopJson, PatchJson } from './api.ts';
 import { LIVE_TIMING, LiveBacklog, LiveHub, type LiveStartOptions, parseEventId } from './live.ts';
 import * as stateModule from './state.ts';
 import { stateJson, uiBindings } from './state.ts';
@@ -846,4 +847,55 @@ test('a live view without write access never carries a path', async () => {
   const repos = c.patches().flatMap((p) => p.upsert.repos ?? []);
   expect(repos.map((r) => r.name)).toEqual(['api']);
   expect(repos.some((r) => 'path' in r)).toBe(false);
+});
+
+describe('an unreadable user config', () => {
+  const broken = () => {
+    throw new BackeError('validation', 'config.jsonc is broken');
+  };
+
+  test('start survives it and shows no path', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await writeOp(ctx, { op: 'repo.add', name: 'web' });
+    const live = await start({ bindings: async () => broken() });
+    expect(live.snapshot.repos.has('web')).toBe(true);
+    stderr.mockRestore();
+  });
+
+  test('a round keeps the old paths, resets its flags and does not spin', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await writeOp(ctx, { op: 'repo.add', name: 'web' });
+    await bindRepo(b.homes, b.name, 'web', await mkdtemp(join(tmpdir(), 'backe-clone-')));
+    let down = false;
+    const calls = vi.fn(async () => (down ? broken() : freshBindings()));
+    const live = await start({ bindings: calls });
+    const c = collect(live);
+    down = true;
+    calls.mockClear();
+    await create('Während der Config kaputt ist');
+    await tick(live);
+    // Die Ereignisse des Writes ergeben wenige Runden; ohne Wiederholen, solange die Config kaputt bleibt.
+    const afterWrite = calls.mock.calls.length;
+    expect(afterWrite).toBeLessThanOrEqual(3);
+    const patch = c.patches().at(-1) as PatchJson;
+    expect(patch.upsert.issues).toHaveLength(1);
+    expect(patch.upsert.repos).toBeUndefined();
+    await safetyNet(live);
+    expect(calls.mock.calls.length - afterWrite).toBeLessThanOrEqual(1);
+    // Nur einmal gemeldet, nicht je Runde.
+    expect(stderr).toHaveBeenCalledTimes(1);
+    stderr.mockRestore();
+  });
+
+  test('anything but a backe or system error still fails the round', async () => {
+    const live = await start({ bindings: freshBindings });
+    expect(live).toBeDefined();
+    await expect(
+      start({
+        bindings: async () => {
+          throw new TypeError('bug');
+        },
+      }),
+    ).rejects.toThrow('bug');
+  });
 });

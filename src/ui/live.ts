@@ -11,6 +11,7 @@ import { basename, dirname, join } from 'node:path';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { compareCodeUnits } from '../core/compare.ts';
+import { BackeError, isSystemError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { resolveCommit, treeChanges } from '../git/history.ts';
 import { stateDir } from '../git/local-state.ts';
@@ -41,6 +42,7 @@ import {
   touchedIssue,
   watchedPath,
 } from './delta.ts';
+import { m } from './live.messages.ts';
 import { hasLoopConfig, LOOP_DEBOUNCE_MS, LoopWatch } from './live-loop.ts';
 import { hasOwnCopy, syncJson, uiBindings } from './state.ts';
 
@@ -149,6 +151,9 @@ export type LiveStartOptions = {
 export class LiveBacklog {
   readonly #ctx: ResolvedContext;
   #bindingsDirty = false;
+  #bindingsError: string | undefined;
+  /** Die Bindungen des letzten Vergleichs; bei unlesbarer Config bleiben sie stehen. */
+  #shown: Map<string, string> | undefined;
   #configWatch: { close(): void } | undefined;
   readonly #bindingsOf: () => Promise<Map<string, string> | undefined>;
   readonly #root: string;
@@ -277,7 +282,7 @@ export class LiveBacklog {
     this.#head = await resolveCommit(this.#root, 'HEAD');
     this.#dirtySigs = await this.#dirtyFiles();
     this.#snapshot = await loadSnapshot(this.#root);
-    this.#table = entityTable(this.#snapshot, { bindings: await this.#bindingsOf() });
+    this.#table = entityTable(this.#snapshot, { bindings: await this.#resolveBindings() });
     if (ownCopy) await this.#openSync(deps);
     this.#loopTick();
     await this.#loopStarting;
@@ -534,6 +539,28 @@ export class LiveBacklog {
     return false;
   }
 
+  /**
+   * Die Bindungen dieser Runde. Ist die User-Config nicht lesbar (etwa mitten in einem Hand-Edit),
+   * bleiben die zuletzt gezeigten Pfade stehen und die Runde läuft weiter; sonst käme sie nie zum
+   * Zurücksetzen ihrer Flags und liefe in einer Schleife. Der Fehler geht je neuer Meldung einmal
+   * auf stderr. Jeder andere Fehler ist ein Programmfehler und geht weiter.
+   */
+  async #resolveBindings(): Promise<Map<string, string> | undefined> {
+    try {
+      const bindings = await this.#bindingsOf();
+      this.#bindingsError = undefined;
+      this.#shown = bindings;
+      return bindings;
+    } catch (err) {
+      if (!(err instanceof BackeError) && !isSystemError(err)) throw err;
+      if (this.#bindingsError !== err.message) {
+        this.#bindingsError = err.message;
+        process.stderr.write(`${m.bindingsUnreadable(err.message)}\n`);
+      }
+      return this.#shown;
+    }
+  }
+
   async #round(): Promise<void> {
     const scanned = this.#scanDue;
     if (scanned) {
@@ -542,7 +569,7 @@ export class LiveBacklog {
     }
     const tree = this.#refDirty || this.#treeReady;
     this.#bindingsDirty = false;
-    const bindings = await this.#bindingsOf();
+    const bindings = await this.#resolveBindings();
     this.#refDirty = false;
     this.#treeReady = false;
     let syncDue = this.#syncDirty;
