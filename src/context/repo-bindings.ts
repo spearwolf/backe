@@ -63,6 +63,41 @@ export async function bindingOf(
 }
 
 /**
+ * Was `bindRepo` täte, nur lesend: Ergebnis oder der `BackeError` des Konflikts. `path` ist der
+ * physische Pfad der Wurzel. So lässt sich vor einem Commit prüfen, was danach nicht mehr scheitern soll.
+ */
+export function planBinding(
+  cfg: UserConfig,
+  homes: Homes,
+  backlog: string,
+  nick: string,
+  path: string,
+  force: boolean,
+): 'bound' | 'unchanged' | 'rebound' {
+  if (cfg.backlogs?.[backlog] === undefined) {
+    throw new BackeError('not_found', m.backlogNotRegistered(backlog), {
+      hint: 'backe backlog list',
+    });
+  }
+  const other = boundNick(cfg, homes, backlog, path);
+  if (other !== undefined && other !== nick) {
+    throw new BackeError('conflict', m.pathBoundToOther(path, other), {
+      hint: m.unsetHint(backlog, other),
+    });
+  }
+  const current = repoBindings(cfg, homes, backlog).get(nick);
+  if (current === undefined) return 'bound';
+  const target = real(current);
+  if (target === path) return 'unchanged';
+  if (target !== undefined && !force) {
+    throw new BackeError('conflict', m.nickBoundElsewhere(nick, current), {
+      hint: m.setHint(backlog, nick),
+    });
+  }
+  return 'rebound';
+}
+
+/**
  * Bindet `nick` an `root`, geschrieben als absoluter physischer Pfad. Ist ein anderer Nick an
  * `root` gebunden, ist das `conflict`; bindet `nick` schon einen anderen existierenden Pfad, ohne
  * `force` ebenso. Eine Bindung auf einen fehlenden Pfad wird ohne `force` ersetzt.
@@ -77,32 +112,10 @@ export async function bindRepo(
   const path = await physicalPath(root);
   let result: 'bound' | 'unchanged' | 'rebound' = 'bound';
   await updateUserConfig(homes.backeHome, (cfg) => {
-    if (cfg.backlogs?.[backlog] === undefined) {
-      throw new BackeError('not_found', m.backlogNotRegistered(backlog), {
-        hint: 'backe backlog list',
-      });
-    }
-    const other = boundNick(cfg, homes, backlog, path);
-    if (other !== undefined && other !== nick) {
-      throw new BackeError('conflict', m.pathBoundToOther(path, other), {
-        hint: m.unsetHint(backlog, other),
-      });
-    }
-    const current = repoBindings(cfg, homes, backlog).get(nick);
-    if (current !== undefined) {
-      const target = real(current);
-      if (target === path) {
-        result = 'unchanged';
-        return [];
-      }
-      if (target !== undefined && opts.force !== true) {
-        throw new BackeError('conflict', m.nickBoundElsewhere(nick, current), {
-          hint: m.setHint(backlog, nick),
-        });
-      }
-      result = 'rebound';
-    }
-    return [{ path: ['backlogs', backlog, 'repos', nick], value: path }];
+    result = planBinding(cfg, homes, backlog, nick, path, opts.force === true);
+    return result === 'unchanged'
+      ? []
+      : [{ path: ['backlogs', backlog, 'repos', nick], value: path }];
   });
   return result;
 }

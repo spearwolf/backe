@@ -1,9 +1,11 @@
-import { writeFile } from 'node:fs/promises';
+import { realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Env } from '../../src/context/paths.ts';
+import { readUserConfig } from '../../src/context/user-config.ts';
 import { sshFingerprint } from '../../src/core/fingerprint.ts';
 import { executeWrite, type WriteDeps } from '../../src/services/write.ts';
 import { tempDir } from '../helpers/backlog.ts';
+import { gitInit } from '../helpers/context.ts';
 import { type TestBacklog, testBacklog, testKey } from '../helpers/git.ts';
 import { seqBytes } from '../helpers/snapshot.ts';
 import { type CliResult, cli, normalize, transcript } from './cli.ts';
@@ -53,7 +55,11 @@ const ok = (r: CliResult) => {
 };
 
 const errorOf = (r: CliResult) =>
-  (JSON.parse(r.stderr) as { error: { code: string; message: string; details?: unknown } }).error;
+  (
+    JSON.parse(r.stderr) as {
+      error: { code: string; message: string; details?: unknown; hint?: string };
+    }
+  ).error;
 
 /** Fehler im JSON-Modus: Exit-Code, Fehlercode, stdout leer. */
 async function fails(s: Setup, args: string[], code: number, errorCode: string) {
@@ -278,6 +284,7 @@ test('repo add, list, rm', async () => {
       await run(s, [
         'repo',
         'add',
+        '--url',
         'https://example.com/acme/webapp.git',
         '--ref',
         'main',
@@ -287,9 +294,9 @@ test('repo add, list, rm', async () => {
     ),
   ).toBe('repo add webapp\n');
   expect(
-    ok(await run(s, ['repo', 'add', 'git@github.com:acme/api.git', '--name', 'backend'])),
+    ok(await run(s, ['repo', 'add', '--url', 'git@github.com:acme/api.git', '--name', 'backend'])),
   ).toBe('repo add backend\n');
-  ok(await run(s, ['repo', 'add', 'gh:acme/docs', '-d', '-'], { input: 'Doku.\n' }));
+  ok(await run(s, ['repo', 'add', '--url', 'gh:acme/docs', '-d', '-'], { input: 'Doku.\n' }));
   ok(await run(s, ['new', '-t', 'Login', '--repo', 'webapp@feat/sso']));
   ok(await run(s, ['new', '-t', 'Logout', '--repo', 'webapp']));
 
@@ -303,9 +310,14 @@ test('repo add, list, rm', async () => {
   // Dieselbe Registrierung ist erfüllt; die URL unter anderem Namen ist ein Konflikt, ein
   // referenziertes Repo bleibt.
   expect(
-    ok(await run(s, ['repo', 'add', 'https://github.com/acme/api', '--name', 'backend'])),
+    ok(await run(s, ['repo', 'add', '--url', 'https://github.com/acme/api', '--name', 'backend'])),
   ).toBe('unverändert: repo add backend\n');
-  await fails(s, ['repo', 'add', 'https://github.com/acme/api', '--name', 'other'], 4, 'conflict');
+  await fails(
+    s,
+    ['repo', 'add', '--url', 'https://github.com/acme/api', '--name', 'other'],
+    4,
+    'conflict',
+  );
   expect((await fails(s, ['repo', 'rm', 'webapp'], 4, 'conflict')).details).toMatchObject({
     reason: 'references',
   });
@@ -315,6 +327,47 @@ test('repo add, list, rm', async () => {
     JSON.parse(ok(await run(s, ['repo', 'list', '--json']))) as { name: string }[]
   ).map((r) => r.name);
   expect(names).toEqual(['docs', 'webapp']);
+});
+
+test('repo add binds a clone, follows the repo where hint, list shows the path, rm drops the binding', async () => {
+  const s = await setup();
+  const clone = join(await realpath(await tempDir()), 'web');
+  await gitInit(clone, { origin: 'https://example.com/acme/web.git' });
+  s.names[clone] = '<clone>';
+  ok(await run(s, ['repo', 'add', '--url', 'https://example.com/acme/web.git']));
+
+  // Der Hinweis von `repo where` führt zum Ziel.
+  const where = await run(s, ['repo', 'where', 'web', '--json']);
+  expect(where.code).toBe(3);
+  expect(errorOf(where).hint).toContain('backe repo add <pfad> --name web');
+  expect(ok(await run(s, ['repo', 'add', clone, '--name', 'web']))).toBe(
+    `gebunden: repo add web  ${clone}\n`,
+  );
+  expect(ok(await run(s, ['repo', 'where', 'web']))).toBe(`${clone}\n`);
+  expect(ok(await run(s, ['repo', 'add', clone, '--name', 'web']))).toBe(
+    `unverändert: repo add web  ${clone}\n`,
+  );
+
+  await expect(
+    await session(s, [
+      ['repo', 'list'],
+      ['repo', 'list', '--json'],
+    ]),
+  ).toMatchFileSnapshot('golden/repo-list-bound.txt');
+
+  // Ohne Pfad im Clone, ohne Clone und ohne --url: usage.
+  const inClone = await cli(['repo', 'add', '--json'], { env: s.env, cwd: clone });
+  expect(JSON.parse(ok(inClone))).toEqual({
+    status: 'unchanged',
+    name: 'web',
+    path: clone,
+    commit: null,
+  });
+  await fails(s, ['repo', 'add'], 2, 'usage');
+
+  expect(ok(await run(s, ['repo', 'rm', 'web']))).toBe('repo rm web\n');
+  const cfg = await readUserConfig(s.b.homes.backeHome);
+  expect(cfg.backlogs?.acme?.repos?.web).toBeUndefined();
 });
 
 test('user add, list, show, revoke-key, rm', async () => {
@@ -424,19 +477,17 @@ test('aliases new, ls, show, mv match their long forms', async () => {
 
 test('repo add of the same registration reports unchanged with commit null in JSON; a repo without url lists without url', async () => {
   const s = await setup();
-  ok(await run(s, ['repo', 'add', 'https://example.org/acme/web.git', '--name', 'web']));
+  ok(await run(s, ['repo', 'add', '--url', 'https://example.org/acme/web.git', '--name', 'web']));
   const again = await run(s, [
     'repo',
     'add',
+    '--url',
     'https://example.org/acme/web',
     '--name',
     'web',
     '--json',
   ]);
-  expect(JSON.parse(ok(again))).toMatchObject({
-    commit: null,
-    op: { op: 'repo.add', name: 'web' },
-  });
+  expect(JSON.parse(ok(again))).toEqual({ status: 'unchanged', name: 'web', commit: null });
 
   await executeWrite(await s.b.context(), { kind: 'op', op: { op: 'repo.add', name: 'bare' } });
   const list = JSON.parse(ok(await run(s, ['repo', 'list', '--json']))) as Record<

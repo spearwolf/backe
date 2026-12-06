@@ -1,0 +1,11 @@
+$ backe repo list
+[exit 0]
+[stdout]
+web  <clone>  https://example.com/acme/web.git  -  0
+[stderr]
+
+$ backe repo list --json
+[exit 0]
+[stdout]
+[{"name":"web","path":"<clone>","url":"https://example.com/acme/web.git","canonical":"example.com/acme/web","issues":0}]
+[stderr]

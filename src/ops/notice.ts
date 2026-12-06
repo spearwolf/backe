@@ -14,7 +14,8 @@ export type NoticeCode =
   | 'claim_local'
   | 'claim_lost'
   | 'unknown_repo'
-  | 'repo_registered';
+  | 'repo_registered'
+  | 'repo_without_url';
 
 /** `repo` und `path` trägt `repo_registered`: Nick und gebundener Pfad (repos.md §2.6). */
 export type Notice = {

@@ -1,9 +1,9 @@
 $ backe repo list
 [exit 0]
 [stdout]
-backend  git@github.com:acme/api.git          -     0
-docs     gh:acme/docs                         -     0
-webapp   https://example.com/acme/webapp.git  main  2
+backend  -  git@github.com:acme/api.git          -     0
+docs     -  gh:acme/docs                         -     0
+webapp   -  https://example.com/acme/webapp.git  main  2
 [stderr]
 
 $ backe repo list --json

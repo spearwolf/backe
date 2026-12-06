@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { gitInit } from '../../test/helpers/context.ts';
 import { type TestBacklog, testBacklog, testKey } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { setLocale } from '../i18n/locale.ts';
@@ -11,10 +13,10 @@ import { addComment, deleteComment, editComment, listIssueComments } from '../se
 import { createIssue, linkIssue, unlinkIssue } from '../services/issues.ts';
 import { createProject, moveProject, removeProject } from '../services/projects.ts';
 import { checkRepoResult } from '../services/repo-check.ts';
-import { addRepo, removeRepo } from '../services/repos.ts';
+import { addRepo, addRepoAt, removeRepo } from '../services/repos.ts';
 import { closeSprint, createSprint } from '../services/sprints.ts';
 import { addUser, removeUser, revokeKey, showUser } from '../services/users.ts';
-import { outcomeJson, repoCheckJson } from '../services/views.ts';
+import { outcomeJson, repoAddJson, repoCheckJson } from '../services/views.ts';
 import { ADMIN_TOOLS } from './admin.ts';
 import { invokeTool } from './catalog.ts';
 import { pendingStarts, type ToolEnv, writeQueue } from './run.ts';
@@ -218,11 +220,32 @@ test('unknown parameters are rejected by the schema', () => {
 
 test('repo_add and repo_rm match the cli', async () => {
   const t = await twin();
-  const add = { url: 'https://example.com/acme/web.git', name: 'web', ref: 'main', body: 'Doku' };
-  await parity(t, 'repo_add', add, () =>
-    addRepo(t.ctx, { url: add.url, name: 'web', defaultRef: 'main', body: 'Doku' }),
+  const add = {
+    url: 'https://example.com/acme/web.git',
+    name: 'web',
+    ref: 'main',
+    description: 'Doku',
+  };
+  const viaTool = await invokeTool(defOf('repo_add'), t.env, add);
+  const viaService = repoAddJson(
+    await addRepoAt(t.ctx, { url: add.url, name: 'web', defaultRef: 'main', body: 'Doku' }),
   );
+  expect({ ...(viaTool as object), commit: null }).toEqual({ ...viaService, commit: null });
+  expect(viaTool).toMatchObject({ status: 'added', name: 'web' });
   await parity(t, 'repo_rm', { name: 'web' }, () => removeRepo(t.ctx, 'web'));
+});
+
+test('repo_add binds the clone under path, without path and url it is usage', async () => {
+  const t = await twin();
+  const dir = join(await realpath(await tempDir()), 'notes');
+  await gitInit(dir);
+  expect(await invokeTool(defOf('repo_add'), t.env, { path: dir, force: true })).toMatchObject({
+    status: 'added',
+    name: 'notes',
+    path: dir,
+  });
+  const err = await catchErrAsync(() => invokeTool(defOf('repo_add'), t.env, { name: 'x' }));
+  expect(err.code).toBe('usage');
 });
 
 test('repo_check reports errors without failing', async () => {

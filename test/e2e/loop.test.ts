@@ -841,7 +841,9 @@ async function codeRepo(s: Setup): Promise<string> {
   const remote = await bareRemote();
   await g('remote', 'add', 'origin', remote);
   await g('push', '-q', 'origin', 'main');
-  expect((await cli(['repo', 'add', remote, '--name', 'app', '--ref', 'main'], s)).code).toBe(0);
+  expect(
+    (await cli(['repo', 'add', '--url', remote, '--name', 'app', '--ref', 'main'], s)).code,
+  ).toBe(0);
   expect((await cli(['config', 'set', `backlogs.${s.b.name}.repos.app`, clone], s)).code).toBe(0);
   return remote;
 }

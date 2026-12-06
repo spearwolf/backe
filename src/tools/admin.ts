@@ -5,17 +5,19 @@
  * bietet sie nicht an.
  */
 import { z } from 'zod';
+import { BackeError } from '../core/errors.ts';
 import { createAgent } from '../services/agent.ts';
 import { removeAttachment } from '../services/attachments.ts';
 import { deleteComment, editComment } from '../services/comments.ts';
 import { linkIssue, unlinkIssue } from '../services/issues.ts';
 import { createProject, moveProject, removeProject } from '../services/projects.ts';
 import { checkRepoResult } from '../services/repo-check.ts';
-import { addRepo, removeRepo } from '../services/repos.ts';
+import { addRepoAt, removeRepo } from '../services/repos.ts';
 import { closeSprint, createSprint } from '../services/sprints.ts';
 import { addUser, removeUser, revokeKey } from '../services/users.ts';
-import { outcomeJson, repoCheckJson } from '../services/views.ts';
+import { outcomeJson, repoAddJson, repoCheckJson } from '../services/views.ts';
 import { type ToolDef, tool } from './define.ts';
+import { m } from './tools.messages.ts';
 
 const UI_ONLY = ['ui'] as const;
 
@@ -148,21 +150,30 @@ export const ADMIN_TOOLS: readonly ToolDef[] = [
   tool({
     name: 'repo_add',
     description:
-      'Register a repo (like backe repo add); ref is its default ref, body its description',
+      'Register a project repo (like backe repo add): path is a directory in a clone, which also binds it on this host; without a clone url registers only the entry. ref is the default ref, description the text. Needs path or url',
     input: z.strictObject({
-      url: z.string(),
+      path: z.string().optional(),
       name: z.string().optional(),
+      url: z.string().optional(),
       ref: z.string().optional(),
-      body: z.string().optional(),
+      description: z.string().optional(),
+      force: z.boolean().optional(),
     }),
     kind: 'write',
     surfaces: UI_ONLY,
     run: async (ctx, a, env) => {
-      const input: Parameters<typeof addRepo>[1] = { url: a.url };
+      // Der Server hat kein Arbeitsverzeichnis, das ein Project-Repo meinte (repos.md §2.10).
+      if (a.path === undefined && a.url === undefined) {
+        throw new BackeError('usage', m.repoAddNeedsPathOrUrl);
+      }
+      const input: Parameters<typeof addRepoAt>[1] = {};
+      if (a.path !== undefined) input.path = a.path;
       if (a.name !== undefined) input.name = a.name;
+      if (a.url !== undefined) input.url = a.url;
       if (a.ref !== undefined) input.defaultRef = a.ref;
-      if (a.body !== undefined) input.body = a.body;
-      return outcomeJson(await addRepo(ctx, input, env.deps?.write));
+      if (a.description !== undefined) input.body = a.description;
+      if (a.force === true) input.force = true;
+      return repoAddJson(await addRepoAt(ctx, input, env.deps?.write));
     },
   }),
   tool({

@@ -14,6 +14,7 @@ export const m = catalog({
     pathNotAvailable: "Parameter 'path' is not available here",
     pathNotAvailableHint: 'pass the content via text or json',
     batchEmpty: 'batch needs at least one operation',
+    repoAddNeedsPathOrUrl: 'repo_add needs a path or a url',
     opNotAvailable: (line: number, op: string, surface: ToolSurface) =>
       `line ${line}: '${op}' is not available in ${surface === 'mcp' ? 'MCP mode' : 'backe ui'}`,
   },
@@ -29,6 +30,7 @@ export const m = catalog({
     pathNotAvailable: "Der Parameter 'path' ist hier nicht verfügbar",
     pathNotAvailableHint: 'den Inhalt über text oder json übergeben',
     batchEmpty: 'batch braucht mindestens eine Operation',
+    repoAddNeedsPathOrUrl: 'repo_add braucht path oder url',
     opNotAvailable: (line: number, op: string, surface: ToolSurface) =>
       `Zeile ${line}: '${op}' ist ${surface === 'mcp' ? 'im MCP-Modus' : 'in backe ui'} nicht verfügbar`,
   },

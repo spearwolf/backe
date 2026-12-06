@@ -64,7 +64,7 @@ $ backe repo where webapp
 <clone>
 [stderr]
 
-$ backe repo add https://example.org/team/mine --name mine
+$ backe repo add --url https://example.org/team/mine --name mine
 [exit 0]
 [stdout]
 repo add mine

@@ -16,6 +16,7 @@ import type { WriteOpsOutcome, WriteOutcome } from './outcome.ts';
 import type { ListHeader } from './read.ts';
 import type { RepoCheck } from './repo-check.ts';
 import type { LocalRepo } from './repo-local.ts';
+import type { RepoAddResult } from './repos.ts';
 import type { showSprint } from './sprints.ts';
 import type { SyncOutcome } from './sync.ts';
 import type { ConflictEntry } from './sync-state.ts';
@@ -313,6 +314,11 @@ export function attachmentJson(
 ): Record<string, unknown> {
   if ('url' in a) return { name: a.name, url: a.url };
   return { name: a.name, file: a.file, size: a.size, path: path ?? a.path };
+}
+
+/** `repo add --format json`: Stand, Nick, Pfad der Bindung (fehlt ohne Clone) und Commit (`null` ohne). */
+export function repoAddJson(r: RepoAddResult): Record<string, unknown> {
+  return { status: r.status, name: r.name, path: r.path, commit: r.commit };
 }
 
 /** `repo check --format json`: je Repo Name, URL, Befunde und GitHub-Stand; `notices` nur, wenn es welche gibt. */

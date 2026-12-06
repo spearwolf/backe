@@ -241,7 +241,14 @@ export type ToolArgs = {
   project_rm: { path: string; reassign?: string; detach?: boolean };
   sprint_create: { slug: string; title?: string; start?: string; end?: string; body?: string };
   sprint_close: { slug: string; carry_over?: string };
-  repo_add: { url: string; name?: string; ref?: string; body?: string };
+  repo_add: {
+    path?: string;
+    name?: string;
+    url?: string;
+    ref?: string;
+    description?: string;
+    force?: boolean;
+  };
   repo_rm: { name: string };
   repo_check: { names?: string[]; remote?: boolean; fresh?: boolean };
   user_add: { handle: string; key: string; name?: string; agent?: boolean; operator?: string };

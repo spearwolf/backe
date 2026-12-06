@@ -1,9 +1,11 @@
-import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
+import { gitInit } from '../../test/helpers/context.ts';
 import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { updateUserConfig } from '../context/user-config.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { git } from '../git/exec.ts';
 import { issueFile } from '../store/layout.ts';
@@ -15,7 +17,7 @@ import {
   repoCheckCachePath,
   repoCheckExit,
 } from './repo-check.ts';
-import { addRepo } from './repos.ts';
+import { addRepo, addRepoAt } from './repos.ts';
 
 const IDENT = ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false'];
 
@@ -75,6 +77,48 @@ describe('checkRepos', () => {
     await addRepo(ctx, { name: 'bare' });
     const checks = await checkRepos(ctx, {}, { lsRemote: neverCalled, github: neverCalled });
     expect(byName(checks, 'bare')).toEqual({ name: 'bare', findings: [] });
+  });
+
+  test('a binding on a subdirectory, a non-clone or a missing path is a local finding', async () => {
+    const dir = join(await realpath(await tempDir()), 'notes');
+    await gitInit(dir);
+    await mkdir(join(dir, 'src'));
+    await addRepoAt(await b.context(), { path: dir });
+    const bind = async (nick: string, path: string) => {
+      await addRepo(await b.context(), { name: nick });
+      await updateUserConfig(b.homes.backeHome, () => [
+        { path: ['backlogs', b.name, 'repos', nick], value: path },
+      ]);
+    };
+    await bind('sub', join(dir, 'src'));
+    await bind('plain', await tempDir());
+    await bind('vanished', join(dir, 'missing'));
+    const checks = await checkRepos(await b.context(), {}, {});
+    expect(byName(checks, 'notes').findings).toEqual([]);
+    for (const nick of ['sub', 'plain'])
+      expect(byName(checks, nick).findings).toEqual([
+        expect.objectContaining({ level: 'error', kind: 'local' }),
+      ]);
+    expect(byName(checks, 'vanished').findings).toEqual([
+      expect.objectContaining({ level: 'warning', kind: 'local' }),
+    ]);
+    expect(byName(checks, 'vanished').findings[0]?.message).toContain('ungebunden');
+    await rm(dir, { recursive: true });
+  });
+
+  test('--remote skips an entry without url with a notice', async () => {
+    await addRepo(ctx, { name: 'bare' });
+    const r = await checkRepoResult(
+      ctx,
+      { names: ['bare'], remote: true },
+      { lsRemote: neverCalled, github: neverCalled },
+    );
+    expect(r.repos).toEqual([{ name: 'bare', findings: [] }]);
+    expect(r.notices).toEqual([
+      expect.objectContaining({ code: 'repo_without_url', ids: ['bare'] }),
+    ]);
+    const local = await checkRepoResult(ctx, { names: ['bare'] });
+    expect(local.notices).toEqual([]);
   });
 
   test('an unknown name is not_found', async () => {

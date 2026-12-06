@@ -37,7 +37,7 @@ const session = async (t: Tools, calls: string[][]): Promise<string> => {
 test('repo check local and remote against a bare repo', async () => {
   const t = await setupTools();
   const { bare } = await remoteWithClone(t);
-  ok(await run(t, ['repo', 'add', bare, '--name', 'webapp', '--ref', 'main']));
+  ok(await run(t, ['repo', 'add', '--url', bare, '--name', 'webapp', '--ref', 'main']));
   ok(await run(t, ['new', '-t', 'Tag', '--repo', 'webapp@v1']));
   const local = await run(t, ['repo', 'check']);
   expect(local.code).toBe(0);
@@ -70,7 +70,7 @@ test('repo check local and remote against a bare repo', async () => {
 test('repo check on an unreachable repo exits 6', async () => {
   const t = await setupTools();
   const gone = join(await tempDir(), 'missing', 'gone.git');
-  ok(await run(t, ['repo', 'add', gone, '--name', 'gone']));
+  ok(await run(t, ['repo', 'add', '--url', gone, '--name', 'gone']));
   const r = await run(t, ['repo', 'check', '--remote']);
   expect(r.code).toBe(6);
   expect(r.stdout).toContain('gone  fehler');
@@ -82,7 +82,7 @@ test('repo check on an unreachable repo exits 6', async () => {
 test('repo where prints the path; without path exits 3 with hint', async () => {
   const t = await setupTools();
   const { bare, clone } = await remoteWithClone(t);
-  ok(await run(t, ['repo', 'add', bare, '--name', 'webapp']));
+  ok(await run(t, ['repo', 'add', '--url', bare, '--name', 'webapp']));
   const none = await run(t, ['repo', 'where', 'webapp', '--json']);
   expect(none.code).toBe(3);
   expect(errorOf(none).hint).toBe(
@@ -102,7 +102,7 @@ test('repo where prints the path; without path exits 3 with hint', async () => {
 test('repo scan registers a clone and repo where finds it', async () => {
   const t = await setupTools();
   const { bare, clone, dir } = await remoteWithClone(t);
-  ok(await run(t, ['repo', 'add', bare, '--name', 'webapp']));
+  ok(await run(t, ['repo', 'add', '--url', bare, '--name', 'webapp']));
   const src = join(dir, 'src');
   t.names[src] = '<src>';
   const elsewhere = join(dir, 'anderswo');
@@ -121,7 +121,7 @@ test('repo scan registers a clone and repo where finds it', async () => {
       ['repo', 'where', 'webapp'],
       ['repo', 'scan', src, '--force'],
       ['repo', 'where', 'webapp'],
-      ['repo', 'add', 'https://example.org/team/mine', '--name', 'mine'],
+      ['repo', 'add', '--url', 'https://example.org/team/mine', '--name', 'mine'],
       ['config', 'set', 'backlogs.acme.repos.webapp', '--unset'],
       ['config', 'set', 'backlogs.acme.repos.mine', clone],
       ['repo', 'scan', src],
@@ -134,8 +134,8 @@ test('repo scan registers a clone and repo where finds it', async () => {
 test('the first call moves old repos paths into the bindings and names what was dropped', async () => {
   const t = await setupTools();
   const { bare, clone } = await remoteWithClone(t);
-  ok(await run(t, ['repo', 'add', bare, '--name', 'webapp']));
-  ok(await run(t, ['repo', 'add', 'https://example.org/team/api', '--name', 'api']));
+  ok(await run(t, ['repo', 'add', '--url', bare, '--name', 'webapp']));
+  ok(await run(t, ['repo', 'add', '--url', 'https://example.org/team/api', '--name', 'api']));
   const file = join(t.b.homes.backeHome, 'config.jsonc');
   const old = JSON.stringify({
     [normalizeRepoUrl(bare)]: clone,

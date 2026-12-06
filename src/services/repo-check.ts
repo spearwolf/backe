@@ -1,16 +1,18 @@
 /** `repo check` (backe.md §2.11): lokale Prüfung, mit `remote` Erreichbarkeit, Refs und GitHub-Status. */
 import { execFile } from 'node:child_process';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { type Env, findOnPath } from '../context/paths.ts';
+import { repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { isGitArg, isGitRef, parseRepoRef } from '../core/names.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { git, transportEnv } from '../git/exec.ts';
+import { cloneRoot } from '../git/query.ts';
 import type { Notice } from '../ops/notice.ts';
 import { writeFileAtomic } from '../store/files.ts';
 import { parseEntityFile } from '../store/frontmatter.ts';
@@ -254,7 +256,20 @@ export async function checkRepoResult(
     selected = items.filter((i) => wanted.has(i.name));
   }
 
-  if (input.remote === true) await checkRemote(ctx, selected, input.fresh === true, deps);
+  const registered = selected.filter((i) => s.repos.has(i.name));
+  await checkBindings(ctx, registered);
+  if (input.remote === true) {
+    for (const i of registered) {
+      if (i.canonical === undefined) {
+        notices.push({
+          code: 'repo_without_url',
+          message: m.skippedWithoutUrl(i.name),
+          ids: [i.name],
+        });
+      }
+    }
+    await checkRemote(ctx, selected, input.fresh === true, deps);
+  }
 
   const repos = selected.map((i) => ({
     name: i.name,
@@ -265,6 +280,30 @@ export async function checkRepoResult(
     ...(i.cached === undefined ? {} : { cached: i.cached }),
   }));
   return { repos, notices };
+}
+
+/**
+ * Bindungen (repos.md §2.4, §2.7): eine auf die Wurzel eines Git-Clones ist in Ordnung; eine auf
+ * ein Unterverzeichnis oder ein Verzeichnis ohne Clone ist ein Fehler, eine auf einen fehlenden
+ * Pfad eine Warnung, denn das Repo zählt dann als ungebunden.
+ */
+async function checkBindings(ctx: ResolvedContext, items: readonly RepoItem[]): Promise<void> {
+  const bindings = repoBindings(ctx.userConfig, ctx.homes, ctx.backlog.value);
+  for (const item of items) {
+    const path = bindings.get(item.name);
+    if (path === undefined) continue;
+    let physical: string;
+    try {
+      await stat(path);
+      physical = await realpath(path);
+    } catch {
+      item.findings.push({ level: 'warning', kind: 'local', message: m.bindingMissing(path) });
+      continue;
+    }
+    if ((await cloneRoot(path))?.root !== physical) {
+      item.findings.push({ level: 'error', kind: 'local', message: m.bindingNotRoot(path) });
+    }
+  }
 }
 
 /**

@@ -18,6 +18,10 @@ export const m = catalog({
     missingOnRemote: (label: string, ref: string, stale: string) =>
       `${label} '${ref}' does not exist on the remote${stale}`,
     errorCount: (count: number) => `repo check: ${count} ${count === 1 ? 'error' : 'errors'}`,
+    bindingNotRoot: (path: string) => `Binding ${path} is not the root of a git clone`,
+    bindingMissing: (path: string) =>
+      `Binding ${path} does not exist, so the repo counts as unbound`,
+    skippedWithoutUrl: (name: string) => `Repo '${name}' has no url; --remote skips it`,
   },
   de: {
     canonicalUrlShared: (canonical: string, others: readonly string[]) =>
@@ -36,5 +40,9 @@ export const m = catalog({
     missingOnRemote: (label: string, ref: string, stale: string) =>
       `${label} »${ref}« existiert im Remote nicht${stale}`,
     errorCount: (count: number) => `repo check: ${count} Fehler`,
+    bindingNotRoot: (path: string) => `Bindung ${path} ist nicht die Wurzel eines Git-Clones`,
+    bindingMissing: (path: string) =>
+      `Bindung ${path} existiert nicht, das Repo gilt als ungebunden`,
+    skippedWithoutUrl: (name: string) => `Repo »${name}« hat keine url; --remote überspringt es`,
   },
 });

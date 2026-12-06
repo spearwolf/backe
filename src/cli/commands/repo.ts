@@ -2,8 +2,8 @@
 import type { Command } from 'commander';
 import { checkRepoResult, type RepoCheck, repoCheckExit } from '../../services/repo-check.ts';
 import { locateRepo, type ScanEntry, scanRepos } from '../../services/repo-local.ts';
-import { addRepo, listRepos, removeRepo } from '../../services/repos.ts';
-import { repoCheckJson, repoLocateJson } from '../../services/views.ts';
+import { addRepoAt, listRepos, type RepoAddResult, removeRepo } from '../../services/repos.ts';
+import { repoAddJson, repoCheckJson, repoLocateJson } from '../../services/views.ts';
 import {
   absPath,
   action,
@@ -18,28 +18,39 @@ import {
 import { columns, lines, safeText } from '../output.ts';
 import { m } from './repo.messages.ts';
 
-type AddOpts = { name?: string; ref?: string; description?: string };
+type AddOpts = {
+  name?: string;
+  url?: string;
+  ref?: string;
+  description?: string;
+  force?: boolean;
+};
 
 export function repoCommands(program: Command, rt: Runtime): void {
   const repo = subcommand(program, 'repo', m.description);
   repo.addHelpText('after', () => m.guide);
 
-  subcommand(repo, 'add <url>', m.addDescription)
+  subcommand(repo, 'add [path]', m.addDescription)
     .option('--name <name>', m.nameOption)
+    .option('--url <url>', m.urlOption)
     .option('--ref <ref>', m.refOption)
     .option('-d, --description <md|->', m.descriptionOption)
+    .option('--force', m.rebindOption)
     .action(
       action(
         rt,
-        async (env, url: string, opts: AddOpts) => {
+        async (env, path: string | undefined, opts: AddOpts) => {
           const body = await bodyArg(env, opts);
-          const r = await addRepo(await env.context(), {
-            url,
+          const r = await addRepoAt(await env.context(), {
+            path: absPath(path ?? '.', env.io),
             ...(opts.name === undefined ? {} : { name: opts.name }),
+            ...(opts.url === undefined ? {} : { url: opts.url }),
             ...(opts.ref === undefined ? {} : { defaultRef: opts.ref }),
             ...(body === undefined ? {} : { body }),
+            ...(opts.force === true ? { force: true } : {}),
           });
-          emitOutcome(env, r, 'other');
+          emit(env, repoAddJson(r), () => `${addLine(r)}\n`);
+          env.committed(r.commit ?? undefined);
         },
         { write: true },
       ),
@@ -53,6 +64,7 @@ export function repoCommands(program: Command, rt: Runtime): void {
         // JSON mit den Feldnamen der Repo-Datei (`default_ref`).
         const out = rows.map(({ defaultRef, ...r }) => ({
           name: r.name,
+          path: r.path,
           url: r.url,
           canonical: r.canonical,
           default_ref: defaultRef,
@@ -60,7 +72,15 @@ export function repoCommands(program: Command, rt: Runtime): void {
         }));
         emit(env, out, () =>
           lines(
-            columns(rows.map((r) => [r.name, r.url ?? '-', r.defaultRef ?? '-', String(r.issues)])),
+            columns(
+              rows.map((r) => [
+                r.name,
+                r.path ?? '-',
+                r.url ?? '-',
+                r.defaultRef ?? '-',
+                String(r.issues),
+              ]),
+            ),
           ),
         );
       },
@@ -130,6 +150,12 @@ export function repoCommands(program: Command, rt: Runtime): void {
     );
 }
 
+/** `repo add webapp  /pfad`; außer bei `added` mit dem Stand davor (`unverändert: …`). */
+function addLine(r: RepoAddResult): string {
+  const text = `repo add ${r.name}${r.path === undefined ? '' : `  ${r.path}`}`;
+  return safeText(r.status === 'added' ? text : `${m.addStatus(r.status)}: ${text}`);
+}
+
 function scanLine(e: ScanEntry): string {
   const status =
     e.status === 'taken'
@@ -146,7 +172,7 @@ function checkLines(c: RepoCheck): string[] {
     : c.findings.some((f) => f.level === 'warning')
       ? m.stateWarning
       : 'ok';
-  const out = [`${c.name}  ${state}  ${c.url}`];
+  const out = [`${c.name}  ${state}  ${c.url ?? '-'}`];
   for (const f of c.findings) out.push(`  ${f.level}: ${f.message}`);
   if (c.github !== undefined) {
     out.push(`  github: ${c.github.visibility}${c.github.archived ? m.archived : ''}`);
