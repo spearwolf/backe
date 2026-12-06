@@ -237,14 +237,23 @@ function RepoRow({
 /** Hinweise und Warnungen des letzten Hinzufügens, wie der Server sie meldet (Tool-Texte, englisch). */
 function AddMessages({ result }: { result: WriteResultJson | undefined }) {
   const texts = [...(result?.notices ?? []).map((n) => n.message), ...(result?.warnings ?? [])];
-  if (texts.length === 0) return null;
+  // Die Live-Region steht immer da: Erst eingefügte Regionen lesen Screenreader oft nicht vor.
   return (
-    <ul className="list-disc pl-5 text-sm text-muted-foreground">
-      {texts.map((text, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: feste Liste einer Antwort, nie umsortiert; Texte können sich wiederholen
-        <li key={i}>{text}</li>
-      ))}
-    </ul>
+    <div
+      role="log"
+      aria-live="polite"
+      aria-label={m.addResults}
+      className="text-sm text-muted-foreground"
+    >
+      {texts.length > 0 && (
+        <ul className="list-disc pl-5">
+          {texts.map((text, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: feste Liste einer Antwort, nie umsortiert; Texte können sich wiederholen
+            <li key={i}>{text}</li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -369,6 +378,8 @@ export function ReposSection({ id, title, folded, onToggle }: SectionFrame) {
         size="sm"
         onClick={(e) => {
           focus.opened(e.currentTarget);
+          // Hinweise des letzten Hinzufügens gelten nicht für das nächste.
+          setAdded(undefined);
           setAdding(true);
         }}
       >

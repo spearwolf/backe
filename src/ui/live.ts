@@ -7,15 +7,22 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { userConfigPath } from '../context/user-config.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { git } from '../git/exec.ts';
 import { resolveCommit, treeChanges } from '../git/history.ts';
 import { stateDir } from '../git/local-state.ts';
 import { requireRoot } from '../services/read.ts';
 import type { SyncDeps } from '../services/sync.ts';
-import { type Watched, type WatchFn, watchWorkingCopy } from '../services/watch.ts';
+import {
+  fsWatch,
+  unnamedSelf,
+  type Watched,
+  type WatchFn,
+  watchWorkingCopy,
+} from '../services/watch.ts';
 import {
   type BacklogSnapshot,
   loadSnapshot,
@@ -127,6 +134,12 @@ export type LiveStartOptions = {
   rev: number;
   deps?: LiveDeps;
   /**
+   * Löst die Bindungen der Project-Repos (Nick → Pfad, nur mit Schreibrecht) frisch auf; jede Runde
+   * ruft es neu, damit `path` im Patch dem Stand der User-Config folgt (repos.md §2.10). Ohne
+   * Angabe gilt der Kontext, mit dem der Watcher startete.
+   */
+  bindings?: () => Promise<Map<string, string> | undefined>;
+  /**
    * Synchron, sobald der Watcher endet (ohne Abonnenten nach `lingerMs`, oder per `stop`), mit dem
    * letzten `rev`: Danach entsteht kein Patch mehr.
    */
@@ -135,7 +148,9 @@ export type LiveStartOptions = {
 
 export class LiveBacklog {
   readonly #ctx: ResolvedContext;
-  #bindings: Map<string, string> | undefined;
+  #bindingsDirty = false;
+  #configWatch: { close(): void } | undefined;
+  readonly #bindingsOf: () => Promise<Map<string, string> | undefined>;
   readonly #root: string;
   readonly #boot: string;
   readonly #onStop: (rev: number) => void;
@@ -180,6 +195,7 @@ export class LiveBacklog {
 
   private constructor(ctx: ResolvedContext, root: string, opts: LiveStartOptions) {
     this.#ctx = ctx;
+    this.#bindingsOf = opts.bindings ?? (() => uiBindings(ctx));
     this.#root = root;
     this.#boot = opts.boot;
     this.#rev = opts.rev;
@@ -237,6 +253,19 @@ export class LiveBacklog {
         },
       },
     );
+    // Die User-Config (`config.jsonc` in `BACKE_HOME`) trägt die Bindungen; ihr Verzeichnis wird nur
+    // flach beobachtet. Geschrieben wird sie über Temp-Datei und Umbenennen, das Ereignis trägt den
+    // echten Namen. Verlorene Ereignisse fängt das Sicherheitsnetz: Jede Runde löst neu auf.
+    const config = userConfigPath(this.#ctx.homes.backeHome);
+    this.#configWatch = unnamedSelf(deps.watch ?? fsWatch)(
+      dirname(config),
+      { recursive: false },
+      (name) => {
+        if (name !== null && name !== basename(config)) return;
+        this.#bindingsDirty = true;
+        this.#kick();
+      },
+    );
     // Sicherheitsnetz: `fs.watch` kann Ereignisse verlieren. Regelmäßig werden `HEAD` und die im
     // Arbeitsbaum geänderten Dateien mit dem letzten Blick verglichen.
     this.#safety = setInterval(() => {
@@ -248,8 +277,7 @@ export class LiveBacklog {
     this.#head = await resolveCommit(this.#root, 'HEAD');
     this.#dirtySigs = await this.#dirtyFiles();
     this.#snapshot = await loadSnapshot(this.#root);
-    this.#bindings = await uiBindings(this.#ctx);
-    this.#table = entityTable(this.#snapshot, { bindings: this.#bindings });
+    this.#table = entityTable(this.#snapshot, { bindings: await this.#bindingsOf() });
     if (ownCopy) await this.#openSync(deps);
     this.#loopTick();
     await this.#loopStarting;
@@ -320,6 +348,7 @@ export class LiveBacklog {
     clearTimeout(this.#lingerTimer);
     clearInterval(this.#safety);
     this.#watched?.close();
+    this.#configWatch?.close();
     this.#stopPeriodic();
     this.#loop?.stop();
     this.#listeners.clear();
@@ -411,7 +440,10 @@ export class LiveBacklog {
   }
 
   #due(): boolean {
-    return !this.#stopped && (this.#refDirty || this.#treeReady || this.#syncDirty);
+    return (
+      !this.#stopped &&
+      (this.#refDirty || this.#treeReady || this.#syncDirty || this.#bindingsDirty)
+    );
   }
 
   #kick(): void {
@@ -509,11 +541,17 @@ export class LiveBacklog {
       for (const p of await this.#scan()) this.#paths.add(p);
     }
     const tree = this.#refDirty || this.#treeReady;
+    this.#bindingsDirty = false;
+    const bindings = await this.#bindingsOf();
     this.#refDirty = false;
     this.#treeReady = false;
     let syncDue = this.#syncDirty;
     this.#syncDirty = false;
-    if (tree && (await this.#refresh(scanned))) syncDue = true;
+    if (tree) {
+      if (await this.#refresh(scanned, bindings)) syncDue = true;
+    } else {
+      this.#publish(this.#snapshot, bindings, this.#head, [], false);
+    }
     if (syncDue) await this.#refreshSync();
   }
 
@@ -539,7 +577,7 @@ export class LiveBacklog {
    * Schreibt den Snapshot fort; liefert, ob `HEAD` sich bewegt hat. `scanned`: Die Runde hat den
    * Arbeitsbaum schon angesehen (Sicherheitsnetz), ein zweiter Blick fände nichts Neues.
    */
-  async #refresh(scanned: boolean): Promise<boolean> {
+  async #refresh(scanned: boolean, bindings: Map<string, string> | undefined): Promise<boolean> {
     const paths = new Set(this.#paths);
     this.#paths.clear();
     let full = this.#full;
@@ -561,7 +599,10 @@ export class LiveBacklog {
       head = this.#head;
     }
     const moved = head !== this.#head;
-    if (!moved && !full && paths.size === 0) return false;
+    if (!moved && !full && paths.size === 0) {
+      this.#publish(this.#snapshot, bindings, head, [], false);
+      return false;
+    }
     if (moved) {
       try {
         for (const p of await changedPaths(this.#root, this.#head, head)) {
@@ -600,14 +641,27 @@ export class LiveBacklog {
       for (const p of paths) this.#paths.add(p);
       return moved;
     }
-    // Ein Ende während der Runde friert `rev` ein; der Rest der Runde verwirft sein Ergebnis.
-    if (this.#stopped) return moved;
-    const table = entityTable(next, { bindings: this.#bindings });
+    // `#publish` verwirft das Ergebnis, wenn die Runde nach einem Ende zurückkommt: `rev` bleibt eingefroren.
+    this.#publish(next, bindings, head, touched, true);
+    return moved;
+  }
+
+  /** Vergleicht den neuen Stand mit dem letzten und sendet den Patch, wenn sich etwas Sichtbares änderte. */
+  #publish(
+    next: BacklogSnapshot,
+    bindings: Map<string, string> | undefined,
+    head: string,
+    touched: string[],
+    snapshotRound: boolean,
+  ): void {
+    if (this.#stopped) return;
+    const table = entityTable(next, { bindings });
     const diff = diffTables(this.#table, table, touched);
     this.#snapshot = next;
     this.#table = table;
-    const actors = this.#actors;
-    this.#actors = new Map();
+    // Eine reine Änderung der Bindungen hat mit den Actors der Issues nichts zu tun.
+    const actors = snapshotRound ? this.#actors : new Map();
+    if (snapshotRound) this.#actors = new Map();
     if (diff !== undefined) {
       this.#rev += 1;
       const patch: PatchJson = { rev: this.#rev, head, ...diff };
@@ -618,7 +672,6 @@ export class LiveBacklog {
       this.#emit({ event: 'patch', data: patch }, this.#id());
       this.#loop?.afterPatch();
     }
-    return moved;
   }
 
   async #refreshSync(): Promise<void> {
@@ -678,6 +731,7 @@ export class LiveHub {
         boot: this.boot,
         rev: last === undefined ? 0 : last + 1,
         deps: this.#deps,
+        bindings: async () => uiBindings(await context()),
         onStop: (rev) => {
           this.#lastRev.set(backlog, rev);
           if (this.#live.get(backlog) === started) {

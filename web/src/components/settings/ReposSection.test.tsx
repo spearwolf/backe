@@ -141,6 +141,11 @@ test('notices and warnings of a repo_add stay visible after the dialog closed', 
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(within(section()).getByText('Entry kept.')).toBeTruthy();
   expect(within(section()).getByText('Binding failed.')).toBeTruthy();
+  expect(within(section()).getByRole('log', { name: m.addResults })).toBeTruthy();
+  // Ein neuer Dialog räumt die alten Hinweise ab.
+  await user.click(within(section()).getByRole('button', { name: m.addRepo }));
+  await waitFor(() => expect(screen.queryByText('Entry kept.')).toBeNull());
+  expect(screen.queryByText('Binding failed.')).toBeNull();
 });
 
 test('an invalid name or ref blocks adding', async () => {

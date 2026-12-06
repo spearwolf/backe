@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { writeOp } from '../../test/helpers/context.ts';
@@ -13,7 +14,9 @@ import {
 } from '../../test/helpers/git.ts';
 import { applyPatch, collect, comparable, fakeTimers, settle } from '../../test/helpers/live.ts';
 import { type FakeWatcher, fakeWatcher, PROFILES } from '../../test/helpers/watch.ts';
+import { physicalPath } from '../context/paths.ts';
 import { setIdentity } from '../context/registry.ts';
+import { bindRepo, unbindRepo } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { git } from '../git/exec.ts';
 import { gitDirs } from '../git/query.ts';
@@ -32,9 +35,9 @@ import { BACKLOG_CONFIG, commentsDir, issueFile } from '../store/layout.ts';
 import * as snapshotModule from '../store/snapshot.ts';
 import * as actorsModule from './actors.ts';
 import type { LoopJson } from './api.ts';
-import { LIVE_TIMING, LiveBacklog, LiveHub, parseEventId } from './live.ts';
+import { LIVE_TIMING, LiveBacklog, LiveHub, type LiveStartOptions, parseEventId } from './live.ts';
 import * as stateModule from './state.ts';
-import { stateJson } from './state.ts';
+import { stateJson, uiBindings } from './state.ts';
 
 const BOOT = '0123abcd';
 
@@ -61,11 +64,19 @@ afterEach(async () => {
 /** Ein Watch, der nie etwas meldet: Es läuft nur das Sicherheitsnetz. */
 const deaf: WatchFn = () => ({ close() {} });
 
-async function start(opts: { watch?: WatchFn; rev?: number; onStop?: (rev: number) => void } = {}) {
+async function start(
+  opts: {
+    watch?: WatchFn;
+    rev?: number;
+    onStop?: (rev: number) => void;
+    bindings?: LiveStartOptions['bindings'];
+  } = {},
+) {
   const live = await LiveBacklog.start(ctx, {
     boot: BOOT,
     rev: opts.rev ?? 0,
     deps: { watch: opts.watch ?? fw.watch },
+    ...(opts.bindings === undefined ? {} : { bindings: opts.bindings }),
     ...(opts.onStop === undefined ? {} : { onStop: opts.onStop }),
   });
   running.push(live);
@@ -790,4 +801,49 @@ describe('LiveHub', () => {
     expect(live.rev).toBe(0);
     expect(live.subscribers()).toBe(1);
   });
+});
+
+/** Wie `LiveHub` verdrahtet: Bindungen werden je Runde frisch aus der User-Config aufgelöst. */
+const freshBindings = async () => uiBindings(await b.context());
+
+const repoPaths = (patch: { upsert: { repos?: { name: string; path?: string }[] } }) =>
+  patch.upsert.repos?.map((r) => [r.name, r.path]);
+
+test('a binding added or removed after start reaches the viewer through a round', async () => {
+  await writeOp(ctx, { op: 'repo.add', name: 'web' });
+  const live = await start({ bindings: freshBindings });
+  const c = collect(live);
+  const clone = await mkdtemp(join(tmpdir(), 'backe-clone-'));
+  await bindRepo(b.homes, b.name, 'web', clone);
+  await tick(live);
+  expect(repoPaths(c.patches().at(-1) as never)).toEqual([['web', await physicalPath(clone)]]);
+  await unbindRepo(b.homes, b.name, 'web');
+  await tick(live);
+  expect(c.patches()).toHaveLength(2);
+  expect(repoPaths(c.patches().at(-1) as never)).toEqual([['web', undefined]]);
+});
+
+test('the safety net finds a binding change whose event was lost', async () => {
+  await writeOp(ctx, { op: 'repo.add', name: 'web' });
+  const live = await start({ watch: deaf, bindings: freshBindings });
+  const c = collect(live);
+  await bindRepo(b.homes, b.name, 'web', await mkdtemp(join(tmpdir(), 'backe-clone-')));
+  await safetyNet(live);
+  expect(c.patches()).toHaveLength(1);
+});
+
+test('a live view without write access never carries a path', async () => {
+  await writeOp(ctx, { op: 'repo.add', name: 'web' });
+  await bindRepo(b.homes, b.name, 'web', await mkdtemp(join(tmpdir(), 'backe-clone-')));
+  const readOnly = async () => {
+    const c = await b.context();
+    return uiBindings({ ...c, user: { ...c.user, key: undefined } });
+  };
+  const live = await start({ bindings: readOnly });
+  const c = collect(live);
+  await writeOp(ctx, { op: 'repo.add', name: 'api' });
+  await tick(live);
+  const repos = c.patches().flatMap((p) => p.upsert.repos ?? []);
+  expect(repos.map((r) => r.name)).toEqual(['api']);
+  expect(repos.some((r) => 'path' in r)).toBe(false);
 });
