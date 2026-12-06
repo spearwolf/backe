@@ -11,6 +11,7 @@ import type { BacklogSnapshot, Problem } from '../store/snapshot.ts';
 import { m } from './issue-list.messages.ts';
 import {
   effectiveFilter,
+  type ListHeader,
   normalizeStates,
   openSnapshot,
   resolveHandle,
@@ -41,7 +42,7 @@ export type IssueListQuery = {
 export type IssueListItem = SelectedIssue;
 
 export type IssueListResult = {
-  header: Record<string, string>;
+  header: ListHeader;
   items: IssueListItem[];
   truncated: boolean;
   problems: Problem[];

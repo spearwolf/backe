@@ -47,6 +47,31 @@ export function isRepoName(s: string): boolean {
   return REPO_NAME_RE.test(s);
 }
 
+/**
+ * Nick aus einem Verzeichnisnamen (repos.md §2.5): kleingeschrieben, jedes Zeichen außerhalb
+ * `[a-z0-9._-]` als `-`, vorn bis zum ersten Buchstaben oder zur ersten Ziffer gekürzt, höchstens
+ * 64 Zeichen; bleibt nichts, `repo`.
+ */
+export function deriveNick(name: string): string {
+  const nick = name
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '-')
+    .replace(/^[^a-z0-9]+/, '')
+    .slice(0, 64);
+  return nick === '' ? 'repo' : nick;
+}
+
+/**
+ * Die beiden Nick-Kandidaten der Clone-Wurzel `root`: ihr Verzeichnisname, dann
+ * `<elternverzeichnis>-<verzeichnis>`; bei einem Bare-Repo ohne die Endung `.git`.
+ */
+export function nickCandidates(root: string): [string, string] {
+  // Ohne `node:path`: names.ts gehört auch zur Web-Oberfläche; `root` ist ein absoluter Pfad.
+  const segments = root.split('/');
+  const base = (segments.at(-1) ?? '').replace(/\.git$/, '');
+  return [deriveNick(base), deriveNick(`${segments.at(-2) ?? ''}-${base}`)];
+}
+
 export function isBacklogName(s: string): boolean {
   return BACKLOG_NAME_RE.test(s);
 }

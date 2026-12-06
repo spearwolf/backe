@@ -73,7 +73,7 @@ describe('noticeJson', () => {
 describe('issueListResultJson', () => {
   const issue = { id: 'bk-1', title: 'T', state: 'open' } as never;
   const r: IssueListResult = {
-    header: {},
+    header: { values: {} },
     items: [{ issue, openDeps: true }],
     truncated: false,
     problems: [],
@@ -111,7 +111,13 @@ const wire = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
 const issue = { id: 'bk-1', title: 'T', state: 'open' } as never;
 
 describe('nextJson', () => {
-  const r = { header: { project: 'p' }, issue, resumed: false, openDeps: true, notices: [] };
+  const r = {
+    header: { values: { project: 'p' } },
+    issue,
+    resumed: false,
+    openDeps: true,
+    notices: [],
+  };
 
   test('without a claim has no commit or attempts', () => {
     expect(wire(nextJson(r, { notices: [], warnings: [] }))).toEqual({
@@ -133,6 +139,13 @@ describe('nextJson', () => {
     expect(out).toHaveProperty('notices');
   });
 
+  test('a candidate repo stays a string, with repo_new (repos.md §2.5)', () => {
+    const header = { values: { backlog: 'acme', repo: 'fresh' }, repoNew: true as const };
+    expect(wire(nextJson({ ...r, header }, { notices: [], warnings: [] }))).toMatchObject({
+      context: { backlog: 'acme', repo: 'fresh', repo_new: true },
+    });
+  });
+
   test('with fields keeps only those', () => {
     const out = nextJson(r, { notices: [], warnings: [], fields: ['id'] });
     expect(wire(out)).toMatchObject({ issue: { id: 'bk-1' } });
@@ -152,7 +165,7 @@ describe('attachmentJson', () => {
 describe('sprintShowJson', () => {
   test('flattens the sprint and groups issues, omitting empty context and body', () => {
     const out = sprintShowJson('s1', {
-      header: {},
+      header: { values: {} },
       sprint: { title: 'S' } as never,
       body: '',
       groups: [{ state: 'todo', items: [{ issue, openDeps: false }] }],

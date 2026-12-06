@@ -36,7 +36,7 @@ test('next picks the best ready issue and does not claim', async () => {
   const out = await nextIssue(ctx, {});
   expect(out.issue.id).toBe(r.$B);
   expect(out.resumed).toBe(false);
-  expect(out.header).toEqual({});
+  expect(out.header).toEqual({ values: {} });
   expect((await nextIssue(ctx, {})).issue.id).toBe(r.$B);
 });
 
@@ -115,14 +115,14 @@ test('next filters by project and shows context values in the header', async () 
   );
   const fromFlag = await nextIssue(ctx, { project: 'web' });
   expect(fromFlag.issue.id).toBe(r.$W);
-  expect(fromFlag.header).toEqual({});
+  expect(fromFlag.header).toEqual({ values: {} });
   const withContext: ResolvedContext = {
     ...ctx,
     project: { value: 'web', source: { kind: 'env' } },
   };
   const viaContext = await nextIssue(withContext, {});
   expect(viaContext.issue.id).toBe(r.$W);
-  expect(viaContext.header).toEqual({ backlog: ctx.backlog.value, project: 'web' });
+  expect(viaContext.header).toEqual({ values: { backlog: ctx.backlog.value, project: 'web' } });
   expect((await nextIssue(withContext, { all: true })).issue.id).toBe(r.$O);
 });
 
@@ -153,7 +153,7 @@ test('next filters by sprint and repo, from flag and from context', async () => 
   };
   const out = await nextIssue(viaContext, {});
   expect(out.issue.id).toBe(r.$S);
-  expect(out.header).toEqual({ backlog: ctx.backlog.value, sprint: '2026-w47' });
+  expect(out.header).toEqual({ values: { backlog: ctx.backlog.value, sprint: '2026-w47' } });
   const repoCtx: ResolvedContext = { ...ctx, repo: { value: 'webapp', source: { kind: 'env' } } };
   expect((await nextIssue(repoCtx, {})).issue.id).toBe(r.$R);
   const noRepo: ResolvedContext = { ...ctx, repo: { value: null, source: { kind: 'env' } } };

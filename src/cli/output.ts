@@ -130,14 +130,20 @@ export const lines = (rows: readonly string[]): string => rows.map((row) => `${r
 const HEADER_KEYS = ['backlog', 'project', 'sprint', 'repo'] as const;
 
 /**
- * Kopfzeile einer gefilterten Liste (backe.md §2.14): `backlog=acme project=web/auth repo=webapp`.
- * Ohne einen Filter aus dem Kontext gibt es keine Kopfzeile, auch wenn `backlog` gesetzt ist.
+ * Kopfzeile einer gefilterten Liste (backe.md §2.14): `backlog=acme project=web/auth repo=webapp`,
+ * ein Kandidat als `repo=webapp (new)` (repos.md §2.5). Ohne einen Filter aus dem Kontext gibt es
+ * keine Kopfzeile, auch wenn `backlog` gesetzt ist.
  */
-export function headerLine(header: Readonly<Record<string, string>>): string | undefined {
-  const filters = HEADER_KEYS.filter((k) => k !== 'backlog' && header[k] !== undefined);
+export function headerLine(header: {
+  values: Readonly<Record<string, string>>;
+  repoNew?: true;
+}): string | undefined {
+  const { values } = header;
+  const filters = HEADER_KEYS.filter((k) => k !== 'backlog' && values[k] !== undefined);
   if (filters.length === 0) return undefined;
-  return HEADER_KEYS.filter((k) => header[k] !== undefined)
-    .map((k) => `${k}=${safeText(header[k] as string)}`)
+  const mark = (k: string) => (k === 'repo' && header.repoNew === true ? ' (new)' : '');
+  return HEADER_KEYS.filter((k) => values[k] !== undefined)
+    .map((k) => `${k}=${safeText(values[k] as string)}${mark(k)}`)
     .join(' ');
 }
 

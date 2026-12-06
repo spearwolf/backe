@@ -1,6 +1,7 @@
 import { catchErr } from '../../test/helpers/catch.ts';
 import {
   ATTACHMENT_NAME_RE,
+  deriveNick,
   HANDLE_PATTERN,
   isBacklogName,
   isGitArg,
@@ -9,9 +10,11 @@ import {
   isProjectPath,
   isRepoName,
   isSprintSlug,
+  nickCandidates,
   PROP_KEY_RE,
   parseRepoRef,
   projectAncestors,
+  REPO_NAME_RE,
   RESERVED_HANDLES,
 } from './names.ts';
 
@@ -145,4 +148,49 @@ test.each([
 test('parseRepoRef refuses an invalid ref by name', () => {
   const err = catchErr(() => parseRepoRef('webapp@a..b'));
   expect([err.code, err.message]).toEqual(['validation', 'Ungültiger Ref »a..b«']);
+});
+
+// Feste Liste statt Zufallsgenerator: Unicode, Leerraum, Steuerzeichen, Präfixe, Überlänge.
+const ODD_NAMES = [
+  'twopoint5d',
+  'Ünïcode Proj',
+  '...',
+  '',
+  '-leading-dash',
+  '._.x',
+  'UPPER_case.Mixed',
+  'a b\tc\nd',
+  '日本語',
+  'İstanbul',
+  'emoji 🚀 rocket',
+  'x'.repeat(100),
+  `-${'y'.repeat(70)}`,
+  'name.git',
+  '\u0000ctl\u007f',
+  '  spaced  ',
+  'a/b\\c:d',
+];
+
+test.each(ODD_NAMES)('deriveNick(%j) is a valid nick and idempotent (repos.md §2.5)', (raw) => {
+  const nick = deriveNick(raw);
+  expect(nick).toMatch(REPO_NAME_RE);
+  expect(deriveNick(nick)).toBe(nick);
+});
+
+test.each([
+  ['Ünïcode Proj', 'n-code-proj'],
+  ['...', 'repo'],
+  ['', 'repo'],
+  ['Web App', 'web-app'],
+  ['x'.repeat(70), 'x'.repeat(64)],
+])('deriveNick(%j) is %j', (raw, nick) => expect(deriveNick(raw)).toBe(nick));
+
+test('nickCandidates: directory name, then parent-directory, without a bare .git ending', () => {
+  expect(nickCandidates('/code/spearwolf/twopoint5d')).toEqual([
+    'twopoint5d',
+    'spearwolf-twopoint5d',
+  ]);
+  expect(nickCandidates('/x/twopoint5d.git')[0]).toBe('twopoint5d');
+  expect(nickCandidates('/x/twopoint5d.git')[1]).toBe('x-twopoint5d');
+  expect(nickCandidates('/Home/My Repo')).toEqual(['my-repo', 'home-my-repo']);
 });

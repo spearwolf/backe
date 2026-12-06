@@ -3,13 +3,12 @@
  * Issues ohne Haupt-Repo verknüpft, samt dem, was Backlog und Host dafür noch fehlt
  * (`backstube.md §2.3.2`, Punkt 3). Liest nur; eingetragen wird in der Einrichtung (`setup.ts`).
  */
-import { basename, dirname } from 'node:path';
 import { physicalPath } from '../context/paths.ts';
 import { repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
 import { git } from '../git/exec.ts';
-import { gitRemotes } from '../git/query.ts';
+import { cloneRoot, gitRemotes } from '../git/query.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 
 export type ContextRepo = {
@@ -26,21 +25,6 @@ export type ContextRepo = {
   /** Das Repo ist im Backlog des Kontexts nicht gebunden; die Einrichtung bindet `path`. */
   locate: boolean;
 };
-
-/**
- * Wurzel des Clones, zu dem `cwd` gehört, physisch; in einem verlinkten Worktree die des Clones,
- * nicht die des Worktrees, denn der Worktree kann jederzeit verschwinden. `undefined` außerhalb
- * eines Arbeitsverzeichnisses.
- */
-async function cloneRoot(cwd: string): Promise<string | undefined> {
-  const r = await git(
-    ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'],
-    { cwd, okExitCodes: [128] },
-  );
-  const [top, common] = r.stdout.split('\n');
-  if (r.exitCode === 128 || top === undefined || common === undefined) return undefined;
-  return physicalPath(basename(common) === '.git' ? dirname(common) : top);
-}
 
 /** Kurzname des Branches, auf den die symbolische Ref `ref` zeigt; sonst `undefined`. */
 async function branchOf(cwd: string, ref: string): Promise<string | undefined> {
@@ -73,8 +57,9 @@ export async function findContextRepo(
   cwd: string,
   snapshot: BacklogSnapshot,
 ): Promise<ContextRepo | undefined> {
-  const name = ctx.repo.value;
-  if (name === null) return undefined;
+  if (ctx.repo.value === null) return undefined;
+  // Ein Kandidat ist noch nicht eingetragen; das übernimmt die Einrichtung wie bisher.
+  const name = ctx.repo.isNew === true ? undefined : ctx.repo.value;
   if (name !== undefined) {
     const entry = snapshot.repos.get(name)?.data;
     // Ohne Remote gibt es keinen Clone, den die Einrichtung finden oder eintragen könnte.
@@ -88,10 +73,10 @@ export async function findContextRepo(
     // Nur ein Repo, das über den Remote des Clones gefunden wurde, liegt sicher in `cwd`.
     const bindings = repoBindings(ctx.userConfig, ctx.homes, ctx.backlog.value);
     const here = ctx.repo.source.kind === 'remote' && !bindings.has(name);
-    const path = here ? await cloneRoot(cwd) : undefined;
+    const path = here ? (await cloneRoot(cwd))?.root : undefined;
     return path === undefined ? { ...known, locate: false } : { ...known, path, locate: true };
   }
-  const root = await cloneRoot(cwd);
+  const root = (await cloneRoot(cwd))?.root;
   const backlog = ctx.backlog.root;
   if (root === undefined || (backlog !== undefined && root === (await physicalPath(backlog)))) {
     return undefined;

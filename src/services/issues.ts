@@ -93,7 +93,9 @@ export function createIssue(
       } else {
         const project = input.projects ?? (ctx.project.value ? [ctx.project.value] : undefined);
         const sprint = input.sprints ?? (ctx.sprint.value ? [ctx.sprint.value] : undefined);
-        const repo = input.repos ?? (ctx.repo.value ? [ctx.repo.value] : undefined);
+        // Einen Kandidaten belegt der Kontext erst vor, wenn ein Write ihn einträgt (repos.md §2.6).
+        const known = ctx.repo.isNew === true ? undefined : ctx.repo.value;
+        const repo = input.repos ?? (known ? [known] : undefined);
         if (project !== undefined) op.projects = project;
         if (sprint !== undefined) op.sprints = sprint;
         if (repo !== undefined) op.repos = repo;

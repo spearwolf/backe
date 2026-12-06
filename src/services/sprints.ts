@@ -9,7 +9,7 @@ import type { OpOf } from '../ops/operation.ts';
 import { compareIssues } from '../ops/order.ts';
 import type { IssueListItem } from './issue-list.ts';
 import { type WriteOutcome, writeOp } from './outcome.ts';
-import { effectiveFilter, openSnapshot } from './read.ts';
+import { effectiveFilter, type ListHeader, openSnapshot } from './read.ts';
 import { m } from './sprints.messages.ts';
 import type { WriteDeps } from './write.ts';
 
@@ -82,7 +82,7 @@ export async function showSprint(
   slug: string,
   q: { projects?: string[]; repos?: string[]; all?: boolean; sort?: 'rank' | 'created' } = {},
 ): Promise<{
-  header: Record<string, string>;
+  header: ListHeader;
   sprint: Sprint;
   body: string;
   groups: { state: State; items: IssueListItem[] }[];
@@ -105,9 +105,11 @@ export async function showSprint(
     ...(repo === undefined ? {} : { repo }),
   };
   // Der Sprint steht im Titel der Ausgabe; der Header nennt nur Projekt und Repo aus dem Kontext.
-  const { sprint: _sprint, ...contextual } = header;
-  const shownHeader =
-    contextual.project === undefined && contextual.repo === undefined ? {} : contextual;
+  const { sprint: _sprint, ...contextual } = header.values;
+  const shownHeader: ListHeader =
+    contextual.project === undefined && contextual.repo === undefined
+      ? { values: {} }
+      : { ...header, values: contextual };
 
   const compare: (a: Issue, b: Issue) => number =
     q.sort === 'created' ? compareCreated : compareIssues;

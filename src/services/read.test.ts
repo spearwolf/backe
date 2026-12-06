@@ -116,13 +116,13 @@ test('explicit filters replace context values and leave the header', async () =>
   });
   expect(effectiveFilter(ctx, { project: ['api'] }, false)).toEqual({
     project: ['api'],
-    header: {},
+    header: { values: {} },
   });
   expect(effectiveFilter(ctx, {}, false)).toEqual({
     project: ['web/auth'],
-    header: { backlog: 'acme', project: 'web/auth' },
+    header: { values: { backlog: 'acme', project: 'web/auth' } },
   });
-  expect(effectiveFilter(ctx, {}, true)).toEqual({ header: {} });
+  expect(effectiveFilter(ctx, {}, true)).toEqual({ header: { values: {} } });
 });
 
 test('flag values filter but stay out of the header; a disabled repo is no filter', async () => {
@@ -131,11 +131,33 @@ test('flag values filter but stay out of the header; a disabled repo is no filte
     sprint: { value: 'one', source: { kind: 'flag' } },
     repo: { value: null, source: { kind: 'env' } },
   });
-  expect(effectiveFilter(ctx, {}, false)).toEqual({ sprint: ['one'], header: {} });
-  expect(effectiveFilter(ctx, {}, true)).toEqual({ sprint: ['one'], header: {} });
+  expect(effectiveFilter(ctx, {}, false)).toEqual({ sprint: ['one'], header: { values: {} } });
+  expect(effectiveFilter(ctx, {}, true)).toEqual({ sprint: ['one'], header: { values: {} } });
   const repo = withContext(ctx, { repo: { value: 'github.com/a/b', source: { kind: 'project' } } });
   expect(effectiveFilter(repo, {}, false).header).toEqual({
-    backlog: 'acme',
-    repo: 'github.com/a/b',
+    values: { backlog: 'acme', repo: 'github.com/a/b' },
   });
+});
+
+test('a candidate repo filters and marks the header as new (repos.md §2.5)', async () => {
+  const b = await testBacklog();
+  const ctx = withContext(await b.context(), {
+    repo: { value: 'fresh', source: { kind: 'new' }, root: '/x/fresh', isNew: true },
+  });
+  expect(effectiveFilter(ctx, {}, false)).toEqual({
+    repo: ['fresh'],
+    header: { values: { backlog: 'acme', repo: 'fresh' }, repoNew: true },
+  });
+  expect(effectiveFilter(ctx, { repo: ['webapp'] }, false).header).toEqual({ values: {} });
+  expect(effectiveFilter(ctx, {}, true).header).toEqual({ values: {} });
+  const unnamed = withContext(ctx, {
+    repo: {
+      value: undefined,
+      source: { kind: 'new' },
+      root: '/x/fresh',
+      isNew: true,
+      unnamed: true,
+    },
+  });
+  expect(effectiveFilter(unnamed, {}, false)).toEqual({ header: { values: {} } });
 });

@@ -127,7 +127,7 @@ Die Entität sagt allen Hosts, dass es das Project-Repo gibt und wie es heißt; 
 
 ### 2.5 Erkennung aus dem Arbeitsverzeichnis
 
-**Wurzel.** Liegt das aktuelle Verzeichnis in einem Git-Arbeitsverzeichnis, ist dessen Clone-Wurzel der Ausgangspunkt: in einem verlinkten Worktree die Wurzel des Haupt-Clones (Elternverzeichnis des gemeinsamen `.git`), nicht die des Worktrees. Ein Worktree der Backstube führt so auf das Project-Repo, aus dem er stammt. Ein Git-Repo mit `.backe/backlog.jsonc` ist ein Backlog-Repo und nie Project-Repo. Außerhalb eines Git-Arbeitsverzeichnisses gibt es kein Project-Repo im Kontext.
+**Wurzel.** Liegt das aktuelle Verzeichnis in einem Git-Arbeitsverzeichnis, ist dessen Clone-Wurzel der Ausgangspunkt. Sie folgt aus dem gemeinsamen Git-Verzeichnis: Heißt es `.git`, ist sie dessen Elternverzeichnis; endet es auf `.git` (Bare-Repo), ist sie das Git-Verzeichnis selbst; sonst ist sie das Toplevel. In einem verlinkten Worktree ist das die Wurzel des Haupt-Clones, nicht die des Worktrees. Ein Worktree der Backstube führt so auf das Project-Repo, aus dem er stammt. Ein Git-Repo mit `.backe/backlog.jsonc` ist ein Backlog-Repo und nie Project-Repo, ebenso alles unter `<BACKE_HOME>/backlogs/`. Außerhalb eines Git-Arbeitsverzeichnisses gibt es kein Project-Repo im Kontext.
 
 **Kontextwert `repo`** — erster Treffer gewinnt:
 
@@ -140,7 +140,7 @@ Die Entität sagt allen Hosts, dass es das Project-Repo gibt und wie es heißt; 
 
 **Derselbe Nick, dasselbe Repo?** Gibt es den abgeleiteten Nick schon, ist der Kandidat dieses Project-Repo, wenn der Eintrag auf diesem Host ungebunden ist und keine `url` trägt. Sonst gehört der Nick einem anderen Project-Repo, und der Kandidat heißt `<elternverzeichnis>-<verzeichnis>`, nach derselben Regel gebildet. Ist auch der vergeben, bleibt der Kandidat ohne Nick: Lesebefehle laufen ohne Repo-Kontext, ein Write, der ihn bräuchte, ist `conflict` mit dem Hinweis `backe repo add --name <nick>`.
 
-**Wirkung.** Der Kontextwert wirkt wie in BK §2.14: Filter für `issue list`, `next` und `sprint show`, Vorbelegung für `issue create`. Auch ein Kandidat filtert; die Kopfzeile nennt ihn als `repo=twopoint5d (new)`, JSON als `context.repo` mit `"new": true`. `backe context` nennt je Wert die Quelle: `config`, `binding`, `remote`, `new`.
+**Wirkung.** Der Kontextwert wirkt wie in BK §2.14: Filter für `issue list`, `next` und `sprint show`, Vorbelegung für `issue create`. Auch ein Kandidat filtert; die Kopfzeile nennt ihn als `repo=twopoint5d (new)`. Im JSON-Format bleibt `context.repo` der Nick als String, dazu kommt `context.repo_new: true`. `backe context --json` und `context_get` tragen `repo.new: true`. `backe context` nennt je Wert die Quelle mit den Namen, die auch `project` und `sprint` tragen: Stufe 1 als `project-local` bzw. `project`, dann `binding`, `remote` und `new`. Ein Nick aus der Projekt-Config, den das Backlog nicht kennt, hat die Quelle `new` mit der Datei als Detail.
 
 ### 2.6 Automatische Registrierung
 

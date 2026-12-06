@@ -63,11 +63,11 @@ describe('sprints', () => {
     expect(all.groups.map((g) => g.state)).toEqual(['todo', 'done']);
     expect(all.groups[0]?.items.map((i) => i.issue.title)).toEqual(['neu', 'ops']);
     expect(all.body.trim()).toBe('Ziel');
-    expect(all.header).toEqual({});
+    expect(all.header).toEqual({ values: {} });
 
     const web = await showSprint(await b.context({ project: 'web' }), 's1');
     expect(web.groups.flatMap((g) => g.items.map((i) => i.issue.title))).toEqual(['neu', 'fertig']);
-    expect(web.header).toEqual({});
+    expect(web.header).toEqual({ values: {} });
     const unfiltered = await showSprint(await b.context({ project: 'web' }), 's1', { all: true });
     // Ein per Flag gesetztes Projekt bleibt auch mit all bestehen (wie bei issue list).
     expect(unfiltered.groups.flatMap((g) => g.items)).toHaveLength(2);
@@ -92,9 +92,9 @@ describe('sprints', () => {
       flags: { as: b.handle },
     });
     const shown = await showSprint(fromEnv, 's1');
-    expect(shown.header).toEqual({ backlog: 'acme', project: 'web' });
+    expect(shown.header).toEqual({ values: { backlog: 'acme', project: 'web' } });
     expect(shown.groups.flatMap((g) => g.items.map((i) => i.issue.title))).toEqual(['a']);
-    expect((await showSprint(fromEnv, 's1', { all: true })).header).toEqual({});
+    expect((await showSprint(fromEnv, 's1', { all: true })).header).toEqual({ values: {} });
   });
 
   test('sprint close --carry-over adds open issues to the successor', async () => {

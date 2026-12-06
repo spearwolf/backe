@@ -11,6 +11,7 @@ import { addUser } from '../../src/services/users.ts';
 import { executeWrite, type WriteDeps } from '../../src/services/write.ts';
 import { issueFile } from '../../src/store/layout.ts';
 import { tempDir } from '../helpers/backlog.ts';
+import { gitInit } from '../helpers/context.ts';
 import { rawCommit, revParse, type TestBacklog, testBacklog, testKey } from '../helpers/git.ts';
 import { seqBytes } from '../helpers/snapshot.ts';
 import { type CliResult, cli, normalize, transcript } from './cli.ts';
@@ -289,6 +290,16 @@ test('list header shows context filters, -A drops them', async () => {
   expect(json.context).toEqual({ backlog: 'acme', project: 'web' });
   const plain = JSON.parse(ok(await run(s, ['ls', '--json']))) as Record<string, unknown>;
   expect(plain).not.toHaveProperty('context');
+
+  // Ein unbekannter Clone ist ein Kandidat und filtert schon (repos.md §3.5).
+  const fresh = join(s.cwd, 'fresh');
+  await gitInit(fresh);
+  const inFresh = { env: s.env, cwd: fresh };
+  expect(ok(await cli(['ls'], inFresh)).split('\n')[0]).toBe('backlog=acme repo=fresh (new)');
+  expect(JSON.parse(ok(await cli(['ls', '--json'], inFresh)))).toEqual({
+    context: { backlog: 'acme', repo: 'fresh', repo_new: true },
+    issues: [],
+  });
 
   // `--limit` kürzt; Text meldet das als Hinweis, JSON als Feld.
   const cut = await run(s, ['ls', '--limit', '2']);

@@ -8,7 +8,8 @@ export type ContextInfo = {
   user: Resolved<string | undefined> & { key?: string; canWrite: boolean };
   project: Resolved<string | undefined>;
   sprint: Resolved<string | undefined>;
-  repo: Resolved<string | null | undefined>;
+  /** `new`: ein Kandidat, den erst ein Write einträgt (repos.md §2.5). */
+  repo: Resolved<string | null | undefined> & { new?: true };
   props?: BacklogConfig['props'];
 };
 
@@ -32,7 +33,11 @@ export async function contextInfo(
     },
     project: ctx.project,
     sprint: ctx.sprint,
-    repo: ctx.repo,
+    repo: {
+      value: ctx.repo.value,
+      source: ctx.repo.source,
+      ...(ctx.repo.isNew === true ? { new: true as const } : {}),
+    },
     ...(opts.props === true ? { props: (await openSnapshot(ctx)).snapshot.config.props } : {}),
   };
 }

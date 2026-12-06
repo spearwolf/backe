@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from './exec.ts';
@@ -17,6 +17,30 @@ export async function gitToplevel(cwd: string): Promise<string | undefined> {
     });
   }
   return r.stdout.replace(/\n$/, '');
+}
+
+/**
+ * Toplevel und Clone-Wurzel von `cwd`, physisch, aus einem einzigen `rev-parse` (repos.md §2.5):
+ * Die Wurzel ist das Elternverzeichnis des gemeinsamen Git-Verzeichnisses, wenn es `.git` heißt;
+ * endet es auf `.git` (Bare-Repo), das Git-Verzeichnis selbst; sonst das Toplevel. In einem
+ * verlinkten Worktree ist sie so die des Haupt-Clones. `undefined` außerhalb eines
+ * Arbeitsverzeichnisses.
+ */
+export async function cloneRoot(cwd: string): Promise<{ top: string; root: string } | undefined> {
+  const r = await git(
+    ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'],
+    { cwd, okExitCodes: [128] },
+  );
+  if (r.exitCode === 128) {
+    if (/not a git repository|must be run in a work tree/.test(r.stderr)) return undefined;
+    throw new BackeError('unexpected', m.revParseFailed(r.stderr.trim()), {
+      details: { cwd, stderr: r.stderr },
+    });
+  }
+  const [top = '', common = ''] = r.stdout.split('\n');
+  const name = basename(common);
+  const root = name === '.git' ? dirname(common) : name.endsWith('.git') ? common : top;
+  return { top, root: await realpath(root) };
 }
 
 /** Alle Remotes mit URL; `origin` zuerst, danach nach Name. */

@@ -1,7 +1,12 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { catchErr, catchErrAsync } from '../../test/helpers/catch.ts';
-import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
+import { gitInit } from '../../test/helpers/context.ts';
+import { revParse, type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { contextInfo } from './context-info.ts';
 import { type IssueListQuery, listIssues } from './issue-list.ts';
+import { nextIssue } from './next.ts';
 import { normalizeStates, openSnapshot } from './read.ts';
 import { executeWrite } from './write.ts';
 
@@ -176,10 +181,10 @@ test('context filters apply and land in the header; -A drops them', async () => 
   };
   const r = await listIssues(withContext, {});
   expect(r.items.map((i) => i.issue.id)).toEqual(names('X', 'Y', 'K'));
-  expect(r.header).toEqual({ backlog: 'acme', project: 'ops' });
+  expect(r.header).toEqual({ values: { backlog: 'acme', project: 'ops' } });
   const all = await listIssues(withContext, { all: true });
   expect(all.items).toHaveLength(6);
-  expect(all.header).toEqual({});
+  expect(all.header).toEqual({ values: {} });
   expect(await ids({ projects: ['web/auth'] }, withContext)).toEqual(names('C1'));
 });
 
@@ -293,4 +298,28 @@ test('problems carry only issue problems', async () => {
 
 test('state all with mode ready still applies readiness', async () => {
   expect(await ids({ states: ['all'], mode: 'ready' })).toEqual(names('C1', 'C2', 'X'));
+});
+
+describe('in the clone of a candidate (repos.md §3.5)', () => {
+  let clone: string;
+  beforeEach(async () => {
+    clone = join(b.homes.home, 'code', 'fresh');
+    await gitInit(clone);
+  });
+
+  test('issue list filters by the candidate and shows nothing', async () => {
+    const r = await listIssues(await b.context({}, clone), {});
+    expect(r.items).toEqual([]);
+    expect(r.header).toEqual({ values: { backlog: 'acme', repo: 'fresh' }, repoNew: true });
+  });
+
+  test('reading writes nothing: issue list, context and next', async () => {
+    const config = join(b.homes.backeHome, 'config.jsonc');
+    const before = [await revParse(b.root, 'HEAD'), await readFile(config)];
+    const here = await b.context({}, clone);
+    await listIssues(here, {});
+    expect((await contextInfo(here)).repo).toMatchObject({ value: 'fresh', new: true });
+    expect((await catchErrAsync(() => nextIssue(here, {}))).code).toBe('not_found');
+    expect([await revParse(b.root, 'HEAD'), await readFile(config)]).toEqual(before);
+  });
 });

@@ -6,6 +6,7 @@ import { updateUserConfig } from '../../src/context/user-config.ts';
 import { executeWrite } from '../../src/services/write.ts';
 import { listIssueIds } from '../../src/store/snapshot.ts';
 import { tempDir } from '../helpers/backlog.ts';
+import { gitInit } from '../helpers/context.ts';
 import { rawCommit, revParse, type TestBacklog, testBacklog, testKey } from '../helpers/git.ts';
 import { type CliResult, cli, normalize, transcript } from './cli.ts';
 
@@ -308,6 +309,18 @@ test('context text and json', async () => {
 
   const env = await cli(['context'], { env: { ...s.env, BACKE_FORMAT: 'json' }, cwd: s.cwd });
   expect(env.stdout).toBe(after.stdout);
+
+  // Im Clone eines Kandidaten nennt `context` das Repo mit der Quelle `new` (repos.md §2.5).
+  const fresh = join(s.cwd, 'fresh');
+  await gitInit(fresh);
+  const text = await cli(['context'], { env: s.env, cwd: fresh });
+  expect(text.stdout).toMatch(/^repo +fresh +\(new\)$/m);
+  const json = await cli(['context', '--json'], { env: s.env, cwd: fresh });
+  expect(JSON.parse(json.stdout).repo).toEqual({
+    value: 'fresh',
+    source: { kind: 'new' },
+    new: true,
+  });
 });
 
 test('format and fields are checked per command', async () => {

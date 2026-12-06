@@ -84,18 +84,25 @@ export function normalizeStates(input: readonly string[]): State[] | 'all' {
 
 type FilterValues = { project?: string[]; sprint?: string[]; repo?: string[] };
 
+/**
+ * Kopfzeile einer gefilterten Liste: `values` nennt `backlog` und jeden Filter aus dem Kontext;
+ * `repoNew`, wenn der Repo-Filter ein noch nicht eingetragener Kandidat ist (repos.md §2.5).
+ */
+export type ListHeader = { values: Record<string, string>; repoNew?: true };
+
 const FILTER_KEYS = ['project', 'sprint', 'repo'] as const;
 
 /**
  * Filter einer Liste: explizit gesetzte Werte ersetzen den Kontextwert, `all` verwirft die Werte
  * aus dem Kontext (nicht die per Flag gesetzten). `header` nennt `backlog` und jeden Wert, der
- * aus dem Kontext stammt, damit die Ausgabe zeigt, was ungefragt mitgefiltert wurde.
+ * aus dem Kontext stammt, damit die Ausgabe zeigt, was ungefragt mitgefiltert wurde; ein
+ * Kandidat als Repo filtert auch (repos.md §3.5).
  */
 export function effectiveFilter(
   ctx: ResolvedContext,
   explicit: FilterValues,
   all: boolean,
-): FilterValues & { header: Record<string, string> } {
+): FilterValues & { header: ListHeader } {
   const out: FilterValues = {};
   const fromContext: Record<string, string> = {};
   for (const key of FILTER_KEYS) {
@@ -112,7 +119,8 @@ export function effectiveFilter(
     }
     out[key] = [value];
   }
-  const header =
+  const values =
     Object.keys(fromContext).length === 0 ? {} : { backlog: ctx.backlog.value, ...fromContext };
-  return { ...out, header };
+  const repoNew = fromContext.repo !== undefined && ctx.repo.isNew === true;
+  return { ...out, header: { values, ...(repoNew ? { repoNew } : {}) } };
 }

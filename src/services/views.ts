@@ -13,6 +13,7 @@ import type { IssueListItem, IssueListResult } from './issue-list.ts';
 import type { IssueDetail } from './issue-show.ts';
 import type { NextOutcome } from './next.ts';
 import type { WriteOpsOutcome, WriteOutcome } from './outcome.ts';
+import type { ListHeader } from './read.ts';
 import type { RepoCheck } from './repo-check.ts';
 import type { LocalRepo } from './repo-local.ts';
 import type { showSprint } from './sprints.ts';
@@ -105,11 +106,14 @@ export function issueListJson(item: IssueListItem): Record<string, unknown> {
   };
 }
 
-/** Der Kontext-Header, oder nichts, wenn kein Filter gesetzt ist. */
-const headerJson = (
-  header: Readonly<Record<string, string>>,
-): Record<string, string> | undefined =>
-  Object.keys(header).length === 0 ? undefined : { ...header };
+/**
+ * Der Kontext-Header, oder nichts, wenn kein Filter gesetzt ist; ein Kandidat als Repo bleibt ein
+ * String in `repo`, dazu `repo_new: true` (repos.md §2.5).
+ */
+const headerJson = (header: ListHeader): Record<string, string | true> | undefined =>
+  Object.keys(header.values).length === 0
+    ? undefined
+    : { ...header.values, ...(header.repoNew === true ? { repo_new: true as const } : {}) };
 
 /**
  * Ergebnis von `issue list` als JSON: `{context?, issues, truncated?, problems?}`. Mit `fields`

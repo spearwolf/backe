@@ -2,14 +2,20 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
-import { BACKLOG_NAME_RE, isHandle, isProjectPath, isSprintSlug } from '../core/names.ts';
-import type { UserConfig } from '../core/schemas.ts';
+import {
+  BACKLOG_NAME_RE,
+  isHandle,
+  isProjectPath,
+  isSprintSlug,
+  nickCandidates,
+} from '../core/names.ts';
+import type { Repo, UserConfig } from '../core/schemas.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
-import { gitRemotes, gitToplevel } from '../git/query.ts';
+import { cloneRoot, gitRemotes, gitToplevel } from '../git/query.ts';
 import { exists, fsFailure, isMissing } from '../store/files.ts';
 import { readJsonc } from '../store/jsonc.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
-import { loadRepoRegistry } from '../store/snapshot.ts';
+import { loadRepoRegistry, type StoredEntity } from '../store/snapshot.ts';
 import { type Env, envValue, expandPath, type Homes, physicalPath, resolveHomes } from './paths.ts';
 import { findProjectConfig, type ProjectConfigLevel } from './project-config.ts';
 import {
@@ -20,6 +26,7 @@ import {
   managedDir,
   underBacklogsDir,
 } from './registry.ts';
+import { bindingOf, boundNick } from './repo-bindings.ts';
 import { m } from './resolve.messages.ts';
 import { readUserConfig, userConfigPath } from './user-config.ts';
 
@@ -35,6 +42,8 @@ export type SourceKind =
   | 'user-default'
   | 'user-current'
   | 'remote'
+  | 'binding'
+  | 'new'
   | 'none';
 export type Source = { kind: SourceKind; detail?: string };
 export type Resolved<T> = { value: T; source: Source };
@@ -54,7 +63,12 @@ export type ResolvedContext = {
   user: Resolved<string | undefined> & { key: string | undefined };
   project: Resolved<string | undefined>;
   sprint: Resolved<string | undefined>;
-  repo: Resolved<string | null | undefined>;
+  /**
+   * Das Project-Repo des Kontexts (repos.md §2.5). `root`: Wurzel des Clones von `cwd`, sofern er
+   * kein Backlog-Repo ist; `isNew`: ein Kandidat, den erst ein Write einträgt; `unnamed`: beide
+   * Nick-Kandidaten sind vergeben, `value` bleibt leer.
+   */
+  repo: Resolved<string | null | undefined> & { root?: string; isNew?: true; unnamed?: true };
 };
 
 const NONE: Source = { kind: 'none' };
@@ -173,10 +187,28 @@ function byRemote(cfg: UserConfig, url: string, source: Source): Found {
   return { name, source };
 }
 
-/** Git-Toplevel von `cwd`; höchstens ein Aufruf je `resolveContext`, jeder weitere liest das Ergebnis. */
-type Toplevel = () => Promise<string | undefined>;
+/**
+ * Der Clone von `cwd`: sein Toplevel und, wenn er kein Backlog-Repo ist, die Wurzel seines
+ * Project-Repos. Höchstens ein `rev-parse` je `resolveContext`, jeder weitere Aufruf liest das
+ * Ergebnis.
+ */
+type CwdClone = () => Promise<{ top: string; root?: string } | undefined>;
 
-type RefContext = { cfg: UserConfig; homes: Homes; cwd: string; cwdTop: Toplevel };
+type RefContext = { cfg: UserConfig; homes: Homes; cwd: string; cwdClone: CwdClone };
+
+/**
+ * Ein Git-Repo mit `.backe/backlog.jsonc` ist ein Backlog-Repo und nie Project-Repo, ebenso alles
+ * unter `<BACKE_HOME>/backlogs/` (repos.md §2.5).
+ */
+async function detectClone(cwd: string, homes: Homes): ReturnType<CwdClone> {
+  const clone = await cloneRoot(cwd);
+  if (clone === undefined) return undefined;
+  const backlogRepo =
+    (await exists(join(clone.top, BACKLOG_CONFIG))) ||
+    (await exists(join(clone.root, BACKLOG_CONFIG))) ||
+    (await underBacklogsDir(homes, clone.root));
+  return backlogRepo ? { top: clone.top } : clone;
+}
 
 /** Ein Backlog-Wert aus Flag oder Env (repos.md §2.3). */
 async function resolveRef(value: string, source: Source, ctx: RefContext): Promise<Found> {
@@ -225,7 +257,8 @@ async function findBacklog(input: ContextInput, ctx: RefContext, level: Level): 
   const own = await inManagedClone(ctx.homes, ctx.cfg, await physicalPath(ctx.cwd));
   if (own !== undefined) return { name: own, source: { kind: 'backlog-repo' } };
   // Ein Backlog-Repo außerhalb von BACKE_HOME wählt nie still einen anderen Backlog (repos.md §2.2).
-  const top = await ctx.cwdTop();
+  const clone = await ctx.cwdClone();
+  const top = clone?.top;
   if (
     top !== undefined &&
     (await exists(join(top, BACKLOG_CONFIG))) &&
@@ -242,7 +275,17 @@ async function findBacklog(input: ContextInput, ctx: RefContext, level: Level): 
       ? byName(ctx.cfg, fromLevel.value, fromLevel.source)
       : byRemote(ctx.cfg, fromLevel.value, fromLevel.source);
   }
-  // Platz für repos.md §2.3 Stufe 5: Bindung des Project-Repos, zwischen Projekt-Config und `current`.
+  // Die Bindung des Project-Repos wählt den Backlog, wenn sie genau einen nennt (repos.md §3.6).
+  const root = clone?.root;
+  if (root !== undefined) {
+    const bound = Object.keys(ctx.cfg.backlogs ?? {}).flatMap((name) => {
+      const nick = boundNick(ctx.cfg, ctx.homes, name, root);
+      return nick === undefined
+        ? []
+        : [{ name, source: { kind: 'binding' as const, detail: nick } }];
+    });
+    if (bound.length === 1) return bound[0] as Found;
+  }
   if (ctx.cfg.current !== undefined) {
     return byName(ctx.cfg, ctx.cfg.current, { kind: 'user-current' });
   }
@@ -351,45 +394,95 @@ function canonicalOrUndefined(raw: string | undefined): string | undefined {
   }
 }
 
-async function findRepo(
-  cwd: string,
-  cwdTop: Toplevel,
-  root: string | undefined,
-  level: Level,
-): Promise<Resolved<string | null | undefined>> {
-  const none = { value: undefined, source: NONE };
-  // Die Registry wird erst geladen, wenn es einen Repo-Wert zu prüfen gibt.
-  const registryOf = async () => (root === undefined ? undefined : await loadRepoRegistry(root));
-  const configured = levelRepo(level);
-  if (configured !== undefined) {
-    const registry = configured.value === null ? undefined : await registryOf();
-    if (configured.value !== null && registry !== undefined && !registry.has(configured.value)) {
-      throw new BackeError(
-        'not_found',
-        m.repoNotInBacklog(configured.value, describe(configured.source)),
-        { hint: 'backe repo list' },
-      );
-    }
-    return configured;
+type RepoContext = ResolvedContext['repo'];
+
+/**
+ * Der Nick, unter dem die Clone-Wurzel `root` als Kandidat eingetragen würde (repos.md §2.5
+ * »Derselbe Nick, dasselbe Repo?«). Ist `root` in `backlog` schon gebunden, ist es dieser Nick,
+ * neu nur ohne Entität. Sonst gilt ein abgeleiteter Nick als frei, wenn es ihn nicht gibt oder sein
+ * Eintrag hier ungebunden ist und keine `url` trägt; erst der Verzeichnisname, dann
+ * `<elternverzeichnis>-<verzeichnis>`. Sind beide vergeben, bleibt der Kandidat ohne Nick.
+ */
+export async function candidateFor(
+  root: string,
+  registry: Map<string, StoredEntity<Repo>>,
+  cfg: UserConfig,
+  homes: Homes,
+  backlog: string,
+): Promise<{ nick?: string; isNew: boolean }> {
+  const bound = boundNick(cfg, homes, backlog, root);
+  if (bound !== undefined) return { nick: bound, isNew: !registry.has(bound) };
+  for (const nick of nickCandidates(root)) {
+    const entry = registry.get(nick);
+    if (entry === undefined) return { nick, isNew: true };
+    const unbound = (await bindingOf(cfg, homes, backlog, nick)) === undefined;
+    if (unbound && entry.data.url === undefined) return { nick, isNew: true };
   }
-  if (root === undefined) return none;
-  const top = await cwdTop();
-  if (top === undefined || top === (await physicalPath(root))) return none;
-  const remotes = await gitRemotes(cwd);
-  if (remotes.length === 0) return none;
-  const registry = await registryOf();
-  if (registry === undefined) return none;
+  return { isNew: true };
+}
+
+/** Der erste Remote des Clones in `cwd`, dessen kanonische URL die `url` einer Entität ist. */
+async function byRemoteOf(
+  cwd: string,
+  registry: Map<string, StoredEntity<Repo>>,
+): Promise<Resolved<string> | undefined> {
   const byUrl = new Map<string, string>();
   for (const [name, entry] of registry) {
     const canonical = canonicalOrUndefined(entry.data.url);
     if (canonical !== undefined && !byUrl.has(canonical)) byUrl.set(canonical, name);
   }
-  for (const remote of remotes) {
+  if (byUrl.size === 0) return undefined;
+  for (const remote of await gitRemotes(cwd)) {
     const canonical = canonicalOrUndefined(remote.url);
     const name = canonical === undefined ? undefined : byUrl.get(canonical);
     if (name !== undefined) return { value: name, source: { kind: 'remote', detail: remote.name } };
   }
-  return none;
+  return undefined;
+}
+
+/**
+ * Kontextwert `repo` (repos.md §2.5), erster Treffer gewinnt: Projekt-Config, Bindung im aktiven
+ * Backlog, Remote, Kandidat. git wird nur für die Remotes gefragt, und erst, wenn Projekt-Config
+ * und Bindung nichts gefunden haben; den Clone selbst kennt `cwdClone` schon.
+ */
+async function findRepo(
+  cwd: string,
+  cwdClone: CwdClone,
+  cfg: UserConfig,
+  homes: Homes,
+  backlog: string,
+  backlogRoot: string | undefined,
+  level: Level,
+): Promise<RepoContext> {
+  const configured = levelRepo(level);
+  if (configured?.value === null) return configured;
+  const root = (await cwdClone())?.root;
+  const at = root === undefined ? {} : { root };
+  // Die Registry wird erst geladen, wenn es einen Repo-Wert zu prüfen gibt.
+  const registryOf = async () =>
+    backlogRoot === undefined ? undefined : await loadRepoRegistry(backlogRoot);
+  if (configured !== undefined) {
+    const registry = await registryOf();
+    if (registry === undefined || registry.has(configured.value)) return { ...configured, ...at };
+    // Ein Nick, den das Backlog nicht kennt, ist der Nick des Kandidaten.
+    const source: Source = { kind: 'new', detail: configured.source.detail as string };
+    return { value: configured.value, source, ...at, isNew: true };
+  }
+  if (root === undefined) return { value: undefined, source: NONE };
+  const bound = boundNick(cfg, homes, backlog, root);
+  const registry = await registryOf();
+  if (bound !== undefined) {
+    const isNew = registry !== undefined && !registry.has(bound);
+    return { value: bound, source: { kind: 'binding' }, root, ...(isNew ? { isNew } : {}) };
+  }
+  if (registry === undefined) return { value: undefined, source: NONE, root };
+  const remote = await byRemoteOf(cwd, registry);
+  if (remote !== undefined) return { ...remote, root };
+  const { nick } = await candidateFor(root, registry, cfg, homes, backlog);
+  const source: Source = { kind: 'new' };
+  return nick === undefined
+    ? { value: undefined, source, root, isNew: true, unnamed: true }
+    : { value: nick, source, root, isNew: true };
 }
 
 /**
@@ -433,12 +526,16 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
   const homes = resolveHomes(input.env, input.cwd);
   const userConfig = await readUserConfig(homes.backeHome);
   const level = await findProjectConfig(input.cwd);
-  let top: Promise<string | undefined> | undefined;
-  const cwdTop: Toplevel = () => {
-    top ??= gitToplevel(input.cwd);
-    return top;
+  let clone: ReturnType<CwdClone> | undefined;
+  const cwdClone: CwdClone = () => {
+    clone ??= detectClone(input.cwd, homes);
+    return clone;
   };
-  const found = await findBacklog(input, { cfg: userConfig, homes, cwd: input.cwd, cwdTop }, level);
+  const found = await findBacklog(
+    input,
+    { cfg: userConfig, homes, cwd: input.cwd, cwdClone },
+    level,
+  );
   const scoped = levelFor(level, userConfig, found.name);
   const user = findUser(input, userConfig, found.name, scoped);
   const handle = user.value;
@@ -477,7 +574,7 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
     user: { ...user, key },
     project: findScoped('project', input, userConfig, found.name, scoped),
     sprint: findScoped('sprint', input, userConfig, found.name, scoped),
-    repo: await findRepo(input.cwd, cwdTop, root, scoped),
+    repo: await findRepo(input.cwd, cwdClone, userConfig, homes, found.name, root, scoped),
   };
 }
 

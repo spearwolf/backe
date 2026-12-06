@@ -4,6 +4,7 @@ import { setLocale } from '../i18n/locale.ts';
 import {
   bodyBlock,
   columns,
+  headerLine,
   paint,
   renderError,
   renderNotices,
@@ -106,5 +107,18 @@ describe('prefixes follow the locale', () => {
     expect(renderError(err, 'text')).toBe('Fehler: boom\nHinweis: try this\n');
     expect(renderNotices([notice], ['w'])).toBe('Hinweis: n\nWarnung: w\n');
     expect(renderOutcome(unchanged, 'text', 'other')).toBe('unverändert: issue move bk-1 done\n');
+  });
+});
+
+describe('headerLine', () => {
+  test('names context filters, a candidate repo as new (repos.md §2.5)', () => {
+    expect(headerLine({ values: {} })).toBeUndefined();
+    expect(headerLine({ values: { backlog: 'acme' } })).toBeUndefined();
+    expect(headerLine({ values: { backlog: 'acme', project: 'web', repo: 'webapp' } })).toBe(
+      'backlog=acme project=web repo=webapp',
+    );
+    expect(headerLine({ values: { backlog: 'acme', repo: 'fresh' }, repoNew: true })).toBe(
+      'backlog=acme repo=fresh (new)',
+    );
   });
 });

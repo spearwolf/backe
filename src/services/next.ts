@@ -10,10 +10,10 @@ import { selectNext } from '../ops/next.ts';
 import type { Notice } from '../ops/notice.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { m } from './next.messages.ts';
-import { effectiveFilter, openSnapshot } from './read.ts';
+import { effectiveFilter, type ListHeader, openSnapshot } from './read.ts';
 
 export type NextOutcome = {
-  header: Record<string, string>;
+  header: ListHeader;
   issue: Issue;
   resumed: boolean;
   /** Hat das Issue offene `depends_on`? Möglich bei einem fortgesetzten `in_progress`-Issue. */

@@ -1,8 +1,10 @@
-import { symlink } from 'node:fs/promises';
+import { mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { vi } from 'vitest';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { contextTree, gitInit } from '../../test/helpers/context.ts';
+import * as exec from '../git/exec.ts';
+import { git } from '../git/exec.ts';
 import * as query from '../git/query.ts';
 import * as snapshotModule from '../store/snapshot.ts';
 import { type Env, resolveHomes } from './paths.ts';
@@ -11,6 +13,7 @@ import {
   classifyBacklogRef,
   inManagedClone,
   managedClones,
+  type ResolvedContext,
   readBacklogName,
   requireWriter,
   resolveContext,
@@ -443,7 +446,11 @@ test('repo context from a registered remote', async () => {
   const s = await withBacklog({ 'code/webapp/src/.keep': '' });
   await gitInit(s.at('code/webapp'), { upstream: 'https://github.com/acme/webapp' });
   const ctx = await s.run({}, {}, s.at('code/webapp/src'));
-  expect(ctx.repo).toEqual({ value: 'webapp', source: { kind: 'remote', detail: 'upstream' } });
+  expect(ctx.repo).toEqual({
+    value: 'webapp',
+    source: { kind: 'remote', detail: 'upstream' },
+    root: s.at('code/webapp'),
+  });
 });
 test('repo context through a symlinked checkout', async () => {
   const s = await withBacklog({ 'code/webapp/.keep': '' });
@@ -458,6 +465,13 @@ test('repo from the project config, null switches it off', async () => {
     value: null,
     source: { kind: 'project', detail: s.at('code/webapp/.backlog.jsonc') },
   });
+  const known = await withBacklog({ 'code/webapp/.backlog.jsonc': '{ "repo": "webapp" }' });
+  await gitInit(known.at('code/webapp'));
+  expect((await known.run({}, {}, known.at('code/webapp'))).repo).toEqual({
+    value: 'webapp',
+    source: { kind: 'project', detail: known.at('code/webapp/.backlog.jsonc') },
+    root: known.at('code/webapp'),
+  });
 });
 test('a known repo name in the project config resolves with its source', async () => {
   const s = await withBacklog({ 'work/.backlog.local.jsonc': '{ "repo": "webapp" }' });
@@ -466,19 +480,35 @@ test('a known repo name in the project config resolves with its source', async (
     source: { kind: 'project-local', detail: s.at('work/.backlog.local.jsonc') },
   });
 });
-test('an unknown repo name in the project config is not found', async () => {
+test('an unknown repo name in the project config is the nick of a candidate', async () => {
   const s = await withBacklog({ 'work/.backlog.jsonc': '{ "repo": "nope" }' });
-  const err = await catchErrAsync(() => s.run());
-  expect([err.code, err.hint]).toEqual(['not_found', 'backe repo list']);
+  expect((await s.run()).repo).toEqual({
+    value: 'nope',
+    source: { kind: 'new', detail: s.at('work/.backlog.jsonc') },
+    isNew: true,
+  });
+  const inClone = await withBacklog({ 'code/tp/.backlog.local.jsonc': '{ "repo": "mine" }' });
+  await gitInit(inClone.at('code/tp'));
+  expect((await inClone.run({}, {}, inClone.at('code/tp'))).repo).toEqual({
+    value: 'mine',
+    source: { kind: 'new', detail: inClone.at('code/tp/.backlog.local.jsonc') },
+    root: inClone.at('code/tp'),
+    isNew: true,
+  });
 });
 test('no git repo means no repo context', async () => {
   const s = await withBacklog();
   expect((await s.run()).repo).toEqual({ value: undefined, source: { kind: 'none' } });
 });
-test('unregistered remote means no repo context', async () => {
+test('an unregistered remote makes the clone a candidate', async () => {
   const s = await withBacklog({ 'code/other/.keep': '' });
   await gitInit(s.at('code/other'), { origin: 'gh:acme/other' });
-  expect((await s.run({}, {}, s.at('code/other'))).repo.value).toBeUndefined();
+  expect((await s.run({}, {}, s.at('code/other'))).repo).toEqual({
+    value: 'other',
+    source: { kind: 'new' },
+    root: s.at('code/other'),
+    isNew: true,
+  });
 });
 test('unparsable remotes are skipped, later ones still match', async () => {
   const s = await withBacklog({ 'code/webapp/.keep': '' });
@@ -491,12 +521,16 @@ test('unparsable remotes are skipped, later ones still match', async () => {
 test('a checkout of the backlog itself yields no repo context', async () => {
   const s = await withBacklog();
   await gitInit(s.at(WC), { origin: 'gh:acme/webapp' });
-  expect((await s.run({}, {}, s.at(WC))).repo.value).toBeUndefined();
+  expect((await s.run({}, {}, s.at(WC))).repo).toEqual({ value: undefined, source: NONE });
 });
-test('without a backlog root there is no repo context', async () => {
+test('without a backlog root the clone has no repo value, only its root', async () => {
   const s = await setup({ 'code/webapp/.keep': '' });
   await gitInit(s.at('code/webapp'), { origin: 'gh:acme/webapp' });
-  expect((await s.run({}, {}, s.at('code/webapp'))).repo.value).toBeUndefined();
+  expect((await s.run({}, {}, s.at('code/webapp'))).repo).toEqual({
+    value: undefined,
+    source: NONE,
+    root: s.at('code/webapp'),
+  });
 });
 
 test('a project config level for another backlog does not apply', async () => {
@@ -556,19 +590,6 @@ test('the resolved context carries its input env', async () => {
   expect((await resolveContext({ cwd: t.at('work'), env, flags: {} })).env).toBe(env);
 });
 
-test('resolveContext asks git for the toplevel once', async () => {
-  const t = await withBacklog({ 'code/webapp/.keep': '' });
-  await gitInit(t.at('code/webapp'), { origin: 'gh:acme/webapp' });
-  const spy = vi.spyOn(query, 'gitToplevel');
-  try {
-    const ctx = await t.run({}, {}, t.at('code/webapp'));
-    expect([ctx.backlog.source.kind, ctx.repo.value]).toEqual(['user-current', 'webapp']);
-    expect(spy).toHaveBeenCalledOnce();
-  } finally {
-    spy.mockRestore();
-  }
-});
-
 test('readBacklogName reports an unreadable config as unexpected with its path', async () => {
   const { at } = await contextTree({ 'r/.backe/backlog.jsonc/x': '' });
   const err = await catchErrAsync(() => readBacklogName(at('r')));
@@ -609,4 +630,265 @@ test('managedClones skips a per-handle subdirectory that is a symlink leaving BA
   await symlink(outside.at('clone'), join(dir, 'escaped'));
   const homes = resolveHomes(t.env, t.at('work'));
   expect(await managedClones(homes, 'acme')).toEqual([join(dir, 'real')]);
+});
+
+const NONE = { kind: 'none' } as const;
+const COMMITTER = {
+  GIT_AUTHOR_NAME: 'T',
+  GIT_AUTHOR_EMAIL: 't@example.invalid',
+  GIT_COMMITTER_NAME: 'T',
+  GIT_COMMITTER_EMAIL: 't@example.invalid',
+};
+
+describe('Project-Repo from the working directory (repos.md §2.5)', () => {
+  const TP = 'home/code/tp';
+  const BETA_WC = 'home/.backe/backlogs/beta/spw';
+  /** User-Config mit Bindungen je Backlog; Pfade mit `~` gegen `<root>/home`. */
+  const config = (acme: Record<string, string> = {}, beta: Record<string, string> = {}) =>
+    JSON.stringify({
+      current: 'acme',
+      user: 'spw',
+      backlogs: {
+        acme: { remote: 'gh:acme/backlog', repos: acme },
+        beta: { remote: 'gh:acme/beta', repos: beta },
+      },
+    });
+  const repoSetup = (
+    files: Record<string, string> = {},
+    acme: Record<string, string> = {},
+    beta: Record<string, string> = {},
+  ) => withBacklog({ 'home/.backe/config.jsonc': config(acme, beta), ...files });
+  const commit = (cwd: string) =>
+    git(['commit', '-q', '--allow-empty', '-m', 'init'], { cwd, env: COMMITTER });
+  type S = Awaited<ReturnType<typeof repoSetup>>;
+  const candidate = (s: S, value: string | undefined, root = TP): ResolvedContext['repo'] => ({
+    value,
+    source: { kind: 'new' },
+    root: s.at(root),
+    isNew: true,
+    ...(value === undefined ? { unnamed: true } : {}),
+  });
+
+  test.each<[string, (s: S) => Promise<string>, string]>([
+    [
+      'a clone',
+      async (s) => {
+        await gitInit(s.at(TP));
+        return s.at(TP);
+      },
+      TP,
+    ],
+    [
+      'a subdirectory',
+      async (s) => {
+        await gitInit(s.at(TP));
+        await mkdir(s.at(`${TP}/src/deep`), { recursive: true });
+        return s.at(`${TP}/src/deep`);
+      },
+      TP,
+    ],
+    [
+      'a symlink',
+      async (s) => {
+        await gitInit(s.at(TP));
+        await symlink(s.at(TP), s.at('link'));
+        return s.at('link');
+      },
+      TP,
+    ],
+    [
+      'a linked worktree (the main clone)',
+      async (s) => {
+        await gitInit(s.at(TP));
+        await commit(s.at(TP));
+        await git(['worktree', 'add', '-q', s.at('wt/side'), '-b', 'side'], { cwd: s.at(TP) });
+        return s.at('wt/side');
+      },
+      TP,
+    ],
+    [
+      'a worktree of a bare repo (the bare directory)',
+      async (s) => {
+        await gitInit(s.at('seed'));
+        await commit(s.at('seed'));
+        await git(['clone', '-q', '--bare', s.at('seed'), s.at('home/code/tp.git')], {
+          cwd: s.at('seed'),
+        });
+        await git(['worktree', 'add', '-q', s.at('wt/b')], { cwd: s.at('home/code/tp.git') });
+        return s.at('wt/b');
+      },
+      'home/code/tp.git',
+    ],
+  ])('the root of %s', async (_n, prepare, root) => {
+    const s = await repoSetup();
+    const cwd = await prepare(s);
+    expect((await s.run({}, {}, cwd)).repo).toEqual(candidate(s, 'tp', root));
+  });
+
+  test('stage 2: a binding of the active backlog beats a registered remote', async () => {
+    const s = await repoSetup({ 'home/code/tp/.keep': '' }, { tp: '~/code/tp' });
+    await gitInit(s.at(TP), { origin: 'gh:acme/webapp' });
+    // Ein gebundener Nick ohne Entität ist ein Kandidat unter diesem Nick.
+    expect((await s.run({}, {}, s.at(TP))).repo).toEqual({
+      value: 'tp',
+      source: { kind: 'binding' },
+      root: s.at(TP),
+      isNew: true,
+    });
+    const known = await repoSetup({ [`${WC}/repos/tp.md`]: REPO }, { tp: '~/code/tp' });
+    await gitInit(known.at(TP));
+    expect((await known.run({}, {}, known.at(TP))).repo).toEqual({
+      value: 'tp',
+      source: { kind: 'binding' },
+      root: known.at(TP),
+    });
+  });
+
+  test('stage 3: a registered remote, then stage 4: the candidate', async () => {
+    const s = await repoSetup();
+    await gitInit(s.at(TP), { origin: 'gh:acme/webapp' });
+    expect((await s.run({}, {}, s.at(TP))).repo).toEqual({
+      value: 'webapp',
+      source: { kind: 'remote', detail: 'origin' },
+      root: s.at(TP),
+    });
+    await git(['remote', 'set-url', 'origin', 'gh:acme/tp'], { cwd: s.at(TP) });
+    expect((await s.run({}, {}, s.at(TP))).repo).toEqual(candidate(s, 'tp'));
+  });
+
+  test.each<[string, Record<string, string>, (s: S) => Promise<string>]>([
+    [
+      'the managed clone of another backlog',
+      { [`${CLONE('beta')}/.backe/backlog.jsonc`]: BACKLOG('beta') },
+      async (s) => {
+        await gitInit(s.at(CLONE('beta')));
+        return s.at(CLONE('beta'));
+      },
+    ],
+    [
+      'a per-handle clone of an older version',
+      { [`${BETA_WC}/.backe/backlog.jsonc`]: BACKLOG('beta') },
+      async (s) => {
+        await gitInit(s.at(BETA_WC));
+        return s.at(BETA_WC);
+      },
+    ],
+    [
+      'a git repo under BACKE_HOME/backlogs without backlog config',
+      { 'home/.backe/backlogs/x/plain/.keep': '' },
+      async (s) => {
+        await gitInit(s.at('home/.backe/backlogs/x/plain'));
+        return s.at('home/.backe/backlogs/x/plain');
+      },
+    ],
+    [
+      'a backlog repo outside BACKE_HOME',
+      { 'ext/.backe/backlog.jsonc': BACKLOG('ext') },
+      async (s) => {
+        await gitInit(s.at('ext'));
+        return s.at('ext');
+      },
+    ],
+  ])('%s is never a Project-Repo', async (_n, files, prepare) => {
+    const s = await repoSetup(files);
+    const cwd = await prepare(s);
+    expect((await s.run({ backlog: 'acme' }, {}, cwd)).repo).toEqual({
+      value: undefined,
+      source: NONE,
+    });
+  });
+
+  test('a binding to a missing path counts as unbound', async () => {
+    const s = await repoSetup(
+      { [`${WC}/repos/tp.md`]: '---\ndefault_ref: main\n---\n' },
+      { tp: '~/code/gone' },
+    );
+    await gitInit(s.at(TP));
+    expect((await s.run({}, {}, s.at(TP))).repo).toEqual(candidate(s, 'tp'));
+  });
+
+  test.each<[string, Record<string, string>, Record<string, string>, string | undefined]>([
+    [
+      'a bound entry',
+      { [`${WC}/repos/tp.md`]: '---\ndefault_ref: main\n---\n', 'home/other/.keep': '' },
+      { tp: '~/other' },
+      'code-tp',
+    ],
+    [
+      'an unbound entry without url',
+      { [`${WC}/repos/tp.md`]: '---\ndefault_ref: main\n---\n' },
+      {},
+      'tp',
+    ],
+    ['an entry with url', { [`${WC}/repos/tp.md`]: '---\nurl: gh:acme/tp\n---\n' }, {}, 'code-tp'],
+    [
+      'both nicks taken',
+      {
+        [`${WC}/repos/tp.md`]: '---\nurl: gh:acme/tp\n---\n',
+        [`${WC}/repos/code-tp.md`]: '---\nurl: gh:acme/code-tp\n---\n',
+      },
+      {},
+      undefined,
+    ],
+  ])('the derived nick collides with %s', async (_n, files, acme, nick) => {
+    const s = await repoSetup(files, acme);
+    await gitInit(s.at(TP));
+    expect((await s.run({}, {}, s.at(TP))).repo).toEqual(candidate(s, nick));
+  });
+
+  test('stage 5: the backlog in which the clone is bound', async () => {
+    const files = {
+      [`${BETA_WC}/.backe/backlog.jsonc`]: BACKLOG('beta'),
+      'home/code/tp/.keep': '',
+    };
+    const s = await repoSetup(files, {}, { tp: '~/code/tp' });
+    await gitInit(s.at(TP));
+    const ctx = await s.run({}, {}, s.at(TP));
+    expect(ctx.backlog).toMatchObject({ value: 'beta', source: { kind: 'binding', detail: 'tp' } });
+    expect(ctx.repo).toMatchObject({ value: 'tp', source: { kind: 'binding' } });
+
+    const twice = await repoSetup(files, { t: '~/code/tp' }, { tp: '~/code/tp' });
+    await gitInit(twice.at(TP));
+    expect((await twice.run({}, {}, twice.at(TP))).backlog.source).toEqual({
+      kind: 'user-current',
+    });
+
+    const configured = await repoSetup(
+      { ...files, 'home/code/tp/.backlog.jsonc': '{ "backlog": "acme" }' },
+      {},
+      { tp: '~/code/tp' },
+    );
+    await gitInit(configured.at(TP));
+    expect((await configured.run({}, {}, configured.at(TP))).backlog.source.kind).toBe('project');
+  });
+
+  test.each<[string, Record<string, string>, Record<string, string>, string, SourceKind, number]>([
+    [
+      'config',
+      { 'home/code/tp/.backlog.jsonc': '{ "repo": "webapp" }' },
+      {},
+      'webapp',
+      'project',
+      1,
+    ],
+    ['binding', {}, { tp: '~/code/tp' }, 'tp', 'binding', 1],
+    ['remote', {}, {}, 'webapp', 'remote', 2],
+  ])(
+    'the %s stage spawns git once for rev-parse, for the remotes only after config and binding',
+    async (_n, files, acme, value, kind, spawns) => {
+      const s = await repoSetup({ 'home/code/tp/.keep': '', ...files }, acme);
+      await gitInit(s.at(TP), { origin: 'gh:acme/webapp' });
+      const spy = vi.spyOn(exec, 'git');
+      const top = vi.spyOn(query, 'gitToplevel');
+      try {
+        const ctx = await s.run({}, {}, s.at(TP));
+        expect([ctx.repo.value, ctx.repo.source.kind]).toEqual([value, kind]);
+        expect(spy).toHaveBeenCalledTimes(spawns);
+        expect(top).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+        top.mockRestore();
+      }
+    },
+  );
 });
