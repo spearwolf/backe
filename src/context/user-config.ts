@@ -89,6 +89,13 @@ export async function readUserConfig(backeHome: string): Promise<UserConfig> {
   return (await readUserConfigFile(backeHome)).config;
 }
 
+/** Die Config wie `readUserConfig`, aber ohne an `backlogs.<n>.path`/`paths` zu scheitern (für `backlog import`). */
+export async function readUserConfigAllowLegacy(backeHome: string): Promise<UserConfig> {
+  const file = userConfigPath(backeHome);
+  const text = await readConfigText(file);
+  return text === undefined ? {} : parseUserConfigText(text, file, { allowLegacy: true });
+}
+
 /** Text (falls die Datei existiert) und geparste Config aus genau einem Lesen. */
 export async function readUserConfigFile(
   backeHome: string,

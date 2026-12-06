@@ -99,6 +99,23 @@ function unknownBacklog(name: string): BackeError {
   });
 }
 
+/** `conflict`, wenn `entry` neben der Config nicht eintragbar ist: andere Remote am Eintrag oder Remote unter anderem Namen. */
+export function assertRegistrable(cfg: UserConfig, entry: { name: string; remote?: string }): void {
+  const { name, remote } = entry;
+  if (remote === undefined) return;
+  const existing = cfg.backlogs?.[name];
+  if (
+    existing?.remote !== undefined &&
+    normalizeRepoUrl(existing.remote) !== normalizeRepoUrl(remote)
+  ) {
+    throw new BackeError('conflict', m.backlogOtherRemote(name, existing.remote));
+  }
+  const other = findBacklogByRemote(cfg, remote);
+  if (other !== undefined && other !== name) {
+    throw new BackeError('conflict', m.remoteAlreadyRegistered(other));
+  }
+}
+
 /** Legt `backlogs.<name>` an oder ergänzt ihn; alle Prüfungen laufen auf dem frisch gelesenen Stand. */
 export async function registerBacklog(
   homes: Homes,
@@ -126,17 +143,9 @@ export async function registerBacklogTracked(
       before = cfg;
       const existing = cfg.backlogs?.[name];
       const edits: ConfigEdit[] = [];
-      if (remote !== undefined) {
-        const canonical = normalizeRepoUrl(remote);
-        if (existing?.remote !== undefined && normalizeRepoUrl(existing.remote) !== canonical) {
-          throw new BackeError('conflict', m.backlogOtherRemote(name, existing.remote));
-        }
-        const other = findBacklogByRemote(cfg, remote);
-        if (other !== undefined && other !== name) {
-          throw new BackeError('conflict', m.remoteAlreadyRegistered(other));
-        }
-        if (existing?.remote === undefined)
-          edits.push({ path: ['backlogs', name, 'remote'], value: remote });
+      assertRegistrable(cfg, entry);
+      if (remote !== undefined && existing?.remote === undefined) {
+        edits.push({ path: ['backlogs', name, 'remote'], value: remote });
       }
       if (existing === undefined && edits.length === 0) {
         edits.push({ path: ['backlogs', name], value: {} });

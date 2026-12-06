@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { vi } from 'vitest';
 import { tempDir } from '../../test/helpers/backlog.ts';
@@ -137,4 +137,78 @@ test('removes backlogs.<n>.path from an invalid config and keeps comments', asyn
   expect(text).toContain('// keep me');
   expect(text).not.toContain('"path"');
   expect((await readUserConfig(host.homes.backeHome)).backlogs?.acme).toBeDefined();
+});
+
+describe('registration', () => {
+  test('a conflicting remote refuses before anything moves', async () => {
+    const source = await sourceRepo();
+    await mkdir(host.homes.backeHome, { recursive: true });
+    await writeFile(
+      userConfigPath(host.homes.backeHome),
+      `{ "backlogs": { "other": { "remote": "${b.remote as string}" } } }\n`,
+    );
+    const err = await catchErrAsync(() => run(source));
+    expect(err.code).toBe('conflict');
+    expect(await exists(source)).toBe(true);
+    expect(await exists(managedClonePath(host.homes, 'acme'))).toBe(false);
+  });
+
+  test('a registration failure after the move names the new root', async () => {
+    const source = await sourceRepo();
+    const register = vi.fn().mockRejectedValue(new Error('boom'));
+    const err = await catchErrAsync(() => run(source, { register }));
+    const target = managedClonePath(host.homes, 'acme');
+    expect(err.message).toContain(target);
+    expect(err.message).toContain('boom');
+    expect(err.hint).toContain('backe backlog import');
+    expect(await exists(target)).toBe(true);
+  });
+});
+
+test('a target behind a symlink leaving BACKE_HOME is a validation error', async () => {
+  const source = await sourceRepo();
+  const outside = await tempDir();
+  await mkdir(join(host.homes.backeHome, 'backlogs'), { recursive: true });
+  await symlink(outside, join(host.homes.backeHome, 'backlogs', 'acme'));
+  expect((await catchErrAsync(() => run(source))).code).toBe('validation');
+  expect(await exists(join(source, BACKLOG_CONFIG))).toBe(true);
+});
+
+test('removes a legacy paths key', async () => {
+  const source = await sourceRepo();
+  await mkdir(host.homes.backeHome, { recursive: true });
+  const file = userConfigPath(host.homes.backeHome);
+  await writeFile(file, `{ "backlogs": { "acme": { "paths": ["${source}"] } } }\n`);
+  await run(source);
+  expect(await readFile(file, 'utf8')).not.toContain('paths');
+});
+
+describe('copy path details', () => {
+  test('a copy missing an object file fails the connectivity check', async () => {
+    const source = await sourceRepo();
+    const copyDir: CopyDir = async (from, to) => {
+      const { cp } = await import('node:fs/promises');
+      await cp(from, to, { recursive: true });
+      const objects = join(to, '.git', 'objects');
+      const dirs = (await readdir(objects)).filter((d) => d.length === 2);
+      const dir = join(objects, dirs[0] as string);
+      for (const f of await readdir(dir)) await unlink(join(dir, f));
+    };
+    const err = await catchErrAsync(() => run(source, { rename: exdev, copyDir }));
+    expect(err.code).toBe('conflict');
+    expect(await exists(join(source, BACKLOG_CONFIG))).toBe(true);
+    expect(await exists(managedClonePath(host.homes, 'acme'))).toBe(false);
+  });
+
+  test('a failing removal of the source names both paths', async () => {
+    const source = await sourceRepo();
+    const removeSource = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('x'), { code: 'EBUSY' }));
+    const err = await catchErrAsync(() => run(source, { rename: exdev, rm: removeSource }));
+    const target = managedClonePath(host.homes, 'acme');
+    expect(err.message).toContain(source);
+    expect(err.message).toContain(target);
+    expect(await exists(join(target, BACKLOG_CONFIG))).toBe(true);
+  });
 });

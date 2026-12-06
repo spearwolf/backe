@@ -7,8 +7,9 @@ import { cp, mkdir, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { lockHeld } from '../context/lock.ts';
 import { type Env, type Homes, physicalPath } from '../context/paths.ts';
-import { checkedClonePath, registerBacklog } from '../context/registry.ts';
+import { assertRegistrable, checkedClonePath, registerBacklog } from '../context/registry.ts';
 import { readBacklogName } from '../context/resolve.ts';
+import { readUserConfigAllowLegacy } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { BacklogConfigSchema } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
@@ -49,7 +50,12 @@ async function readSync(root: string): Promise<{ remote: string; branch: string 
 
 export async function importBacklog(
   input: { homes: Homes; env: Env; path: string },
-  deps: { rename?: typeof rename; copyDir?: CopyDir } = {},
+  deps: {
+    rename?: typeof rename;
+    copyDir?: CopyDir;
+    rm?: typeof rm;
+    register?: typeof registerBacklog;
+  } = {},
 ): Promise<{ name: string; root: string; moved: boolean }> {
   const { homes } = input;
   const source = await physicalPath(input.path);
@@ -67,6 +73,9 @@ export async function importBacklog(
   const target = await checkedClonePath(homes, name);
   const sync = await readSync(source);
   const remote = await remoteUrl(source, sync.remote);
+  const entry = { name, ...(remote === undefined ? {} : { remote }) };
+  // Vor dem unumkehrbaren Verschieben: dieselben Regeln wie `registerBacklog`, nur lesend.
+  assertRegistrable(await readUserConfigAllowLegacy(homes.backeHome), entry);
   const moved = source !== (await physicalPath(target));
   if (moved) {
     if (await exists(target)) {
@@ -86,14 +95,18 @@ export async function importBacklog(
       await (deps.rename ?? rename)(source, target);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-      await relocateByCopy(source, target, sync.branch, deps.copyDir ?? copyTree);
+      await relocateByCopy(source, target, sync.branch, deps.copyDir ?? copyTree, deps.rm ?? rm);
     }
   }
-  await registerBacklog(
-    homes,
-    { name, ...(remote === undefined ? {} : { remote }) },
-    { dropLegacyPaths: true },
-  );
+  try {
+    await (deps.register ?? registerBacklog)(homes, entry, { dropLegacyPaths: true });
+  } catch (error) {
+    if (!moved) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new BackeError('conflict', m.registrationFailed(target, reason), {
+      hint: m.registrationFailedHint(target),
+    });
+  }
   return { name, root: target, moved };
 }
 
@@ -102,9 +115,16 @@ async function relocateByCopy(
   target: string,
   branch: string,
   copyDir: CopyDir,
+  remove: typeof rm,
 ): Promise<void> {
   try {
     await copyDir(source, target);
+    // Fehlende Objekte meldete der Vergleich nur als git-Fehler; hier zählt es als Abweichung.
+    const fsck = await git(['fsck', '--connectivity-only', '--no-progress'], {
+      cwd: target,
+      okExitCodes: [1, 2, 128],
+    });
+    if (fsck.exitCode !== 0) throw new BackeError('conflict', m.copyDiffers(source, target));
     const [a, b] = await Promise.all([fingerprint(source, branch), fingerprint(target, branch)]);
     if (a.some((part, i) => part !== b[i])) {
       throw new BackeError('conflict', m.copyDiffers(source, target));
@@ -113,5 +133,12 @@ async function relocateByCopy(
     await rm(target, { recursive: true, force: true });
     throw error;
   }
-  await rm(source, { recursive: true });
+  try {
+    await remove(source, { recursive: true });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new BackeError('conflict', m.removeSourceFailed(source, target, reason), {
+      hint: m.removeSourceFailedHint(source, target),
+    });
+  }
 }
