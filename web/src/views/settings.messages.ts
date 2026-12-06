@@ -3,7 +3,7 @@ import { catalog } from '@backe/i18n/catalog.ts';
 export const m = catalog({
   en: {
     sectionsNav: 'Settings sections',
-    sectionRepositories: 'Repositories',
+    sectionRepositories: 'Project repos',
     sectionProjects: 'Projects',
     sectionSprints: 'Sprints',
     sectionUsers: 'Users & Agents',
@@ -67,11 +67,14 @@ export const m = catalog({
     syncDone: (fetched: number, replayed: number, pushed: string | null) =>
       `Fetched ${fetched}, replayed ${replayed}, ${pushed === null ? 'nothing pushed' : `pushed ${pushed}`}.`,
     syncSkipped: 'No remote: nothing to sync.',
-    noRepos: 'No repositories registered.',
+    noRepos: 'No project repos registered.',
     repoList: 'Repositories',
+    repoPath: 'Path',
+    repoPathHint: 'Absolute path of a directory in a clone on this host; binds the repo here.',
     repoUrl: 'URL',
     repoName: 'Name',
-    repoNameHint: 'Optional; derived from the URL if empty.',
+    repoNameHint: 'Optional; derived from the clone or the URL if empty.',
+    repoForce: 'Rebind if bound to another path',
     repoRef: 'Default ref',
     repoRefHint: 'Optional branch, tag or commit.',
     repoDescription: 'Description',
@@ -194,7 +197,7 @@ export const m = catalog({
   },
   de: {
     sectionsNav: 'Abschnitte der Einstellungen',
-    sectionRepositories: 'Repositories',
+    sectionRepositories: 'Project-Repos',
     sectionProjects: 'Projekte',
     sectionSprints: 'Sprints',
     sectionUsers: 'User & Agents',
@@ -257,11 +260,15 @@ export const m = catalog({
     syncDone: (fetched: number, replayed: number, pushed: string | null) =>
       `${fetched} geholt, ${replayed} eingespielt, ${pushed === null ? 'nichts gepusht' : `${pushed} gepusht`}.`,
     syncSkipped: 'Kein Remote: nichts zu synchronisieren.',
-    noRepos: 'Keine Repositories eingetragen.',
+    noRepos: 'Keine Project-Repos eingetragen.',
     repoList: 'Repositories',
+    repoPath: 'Pfad',
+    repoPathHint:
+      'Absoluter Pfad eines Verzeichnisses in einem Clone auf diesem Host; bindet das Repo hier.',
     repoUrl: 'URL',
     repoName: 'Name',
-    repoNameHint: 'Optional; ohne Angabe aus der URL abgeleitet.',
+    repoNameHint: 'Optional; ohne Angabe aus Clone oder URL abgeleitet.',
+    repoForce: 'Umbinden, wenn es an einen anderen Pfad gebunden ist',
     repoRef: 'Default-Ref',
     repoRefHint: 'Optional: Branch, Tag oder Commit.',
     repoDescription: 'Beschreibung',

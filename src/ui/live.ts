@@ -35,7 +35,7 @@ import {
   watchedPath,
 } from './delta.ts';
 import { hasLoopConfig, LOOP_DEBOUNCE_MS, LoopWatch } from './live-loop.ts';
-import { hasOwnCopy, syncJson } from './state.ts';
+import { hasOwnCopy, syncJson, uiBindings } from './state.ts';
 
 /** Zeitkonstanten und Puffergröße aus ui.md §2.4.1 und §2.4.3. */
 export const LIVE_TIMING = {
@@ -135,6 +135,7 @@ export type LiveStartOptions = {
 
 export class LiveBacklog {
   readonly #ctx: ResolvedContext;
+  #bindings: Map<string, string> | undefined;
   readonly #root: string;
   readonly #boot: string;
   readonly #onStop: (rev: number) => void;
@@ -247,7 +248,8 @@ export class LiveBacklog {
     this.#head = await resolveCommit(this.#root, 'HEAD');
     this.#dirtySigs = await this.#dirtyFiles();
     this.#snapshot = await loadSnapshot(this.#root);
-    this.#table = entityTable(this.#snapshot);
+    this.#bindings = await uiBindings(this.#ctx);
+    this.#table = entityTable(this.#snapshot, { bindings: this.#bindings });
     if (ownCopy) await this.#openSync(deps);
     this.#loopTick();
     await this.#loopStarting;
@@ -600,7 +602,7 @@ export class LiveBacklog {
     }
     // Ein Ende während der Runde friert `rev` ein; der Rest der Runde verwirft sein Ergebnis.
     if (this.#stopped) return moved;
-    const table = entityTable(next);
+    const table = entityTable(next, { bindings: this.#bindings });
     const diff = diffTables(this.#table, table, touched);
     this.#snapshot = next;
     this.#table = table;

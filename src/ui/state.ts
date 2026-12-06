@@ -1,6 +1,8 @@
 /** Gesamtzustand eines Backlogs für `GET /api/b/<b>/state` (ui.md §2.3.1). */
 import { join } from 'node:path';
-import type { ResolvedContext } from '../context/resolve.ts';
+import { bindingOf, repoBindings } from '../context/repo-bindings.ts';
+import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
+import { BackeError } from '../core/errors.ts';
 import { resolveCommit } from '../git/history.ts';
 import { syncStatus } from '../services/background.ts';
 import { contextInfo } from '../services/context-info.ts';
@@ -24,6 +26,26 @@ export async function syncJson(ctx: ResolvedContext): Promise<Record<string, unk
 }
 
 /**
+ * Nick → vorhandener Pfad der Bindungen des Backlogs, nur wenn die UI mit Schreibrecht läuft
+ * (repos.md §2.10); sonst `undefined`. Eine Bindung auf einen fehlenden Pfad zählt als ungebunden.
+ */
+export async function uiBindings(ctx: ResolvedContext): Promise<Map<string, string> | undefined> {
+  try {
+    requireWriter(ctx);
+  } catch (err) {
+    if (err instanceof BackeError) return undefined;
+    throw err;
+  }
+  const { userConfig, homes, backlog } = ctx;
+  const found = new Map<string, string>();
+  for (const nick of repoBindings(userConfig, homes, backlog.value).keys()) {
+    const path = await bindingOf(userConfig, homes, backlog.value, nick);
+    if (path !== undefined) found.set(nick, path);
+  }
+  return found;
+}
+
+/**
  * Metadaten aller Entitäten ohne Issue-Bodies. `rev` liest der Aufrufer, bevor der Zustand geladen
  * wird: So ist der Zustand mindestens so neu wie `rev` (ui.md §2.4.3).
  */
@@ -35,7 +57,7 @@ export async function stateJson(ctx: ResolvedContext, rev = 0): Promise<StateJso
     rev,
     head,
     context: contextJson(await contextInfo(ctx)),
-    ...entityLists(s),
+    ...entityLists(s, { bindings: await uiBindings(ctx) }),
     problems: s.problems,
     sync: await syncJson(ctx),
   };

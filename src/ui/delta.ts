@@ -36,9 +36,13 @@ export function userJson(handle: string, user: User, admins: readonly string[]):
  */
 const bodyOf = (e: { body: string }): { body?: string } => (e.body === '' ? {} : { body: e.body });
 
-/** Die Entitätslisten von `/state`, in der Reihenfolge des Snapshots. */
+/**
+ * Die Entitätslisten von `/state`, in der Reihenfolge des Snapshots. `bindings` (Nick → Pfad auf
+ * diesem Host, repos.md §2.10) geben den Repos ihr `path`; ohne sie trägt keins einen.
+ */
 export function entityLists(
   s: BacklogSnapshot,
+  opts: { bindings?: ReadonlyMap<string, string> } = {},
 ): Pick<StateJson, 'config' | 'issues' | 'projects' | 'sprints' | 'repos' | 'users'> {
   const { $schema: _schema, ...config } = s.config;
   return {
@@ -46,7 +50,10 @@ export function entityLists(
     issues: [...s.issues.values()].map((e) => e.data),
     projects: [...s.projects].map(([path, e]) => ({ path, ...e.data, ...bodyOf(e) })),
     sprints: [...s.sprints].map(([slug, e]) => ({ slug, ...e.data, ...bodyOf(e) })),
-    repos: [...s.repos].map(([name, e]) => ({ name, ...e.data, ...bodyOf(e) })),
+    repos: [...s.repos].map(([name, e]) => {
+      const path = opts.bindings?.get(name);
+      return { name, ...e.data, ...(path === undefined ? {} : { path }), ...bodyOf(e) };
+    }),
     users: [...s.users].map(([handle, e]) => userJson(handle, e.data, s.config.admins)),
   };
 }
@@ -77,8 +84,11 @@ const KEY_OF: Record<EntityKindKey, (e: never) => string> = {
   users: (e: { handle: string }) => e.handle,
 };
 
-export function entityTable(s: BacklogSnapshot): EntityTable {
-  const lists = entityLists(s);
+export function entityTable(
+  s: BacklogSnapshot,
+  opts?: Parameters<typeof entityLists>[1],
+): EntityTable {
+  const lists = entityLists(s, opts);
   const entities = {} as EntityTable['entities'];
   for (const kind of ENTITY_KINDS) {
     const key = KEY_OF[kind] as (e: unknown) => string;

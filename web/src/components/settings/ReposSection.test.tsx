@@ -15,7 +15,13 @@ import { m as w } from '../write/write.messages.ts';
 registerSettingsHarness();
 
 const repos = [
-  { name: 'web', url: 'https://example.com/acme/web.git', default_ref: 'main', body: 'Die **UI**' },
+  {
+    name: 'web',
+    path: '/work/web',
+    url: 'https://example.com/acme/web.git',
+    default_ref: 'main',
+    body: 'Die **UI**',
+  },
   { name: 'core', url: 'https://example.com/acme/core.git' },
 ];
 
@@ -24,6 +30,12 @@ const items = () =>
   within(within(section()).getByRole('list', { name: m.repoList })).getAllByRole('listitem');
 const row = (name: string) =>
   items().find((li) => within(li).queryByRole('link', { name }) !== null) as HTMLElement;
+
+test('the section is titled Project-Repos', () => {
+  view();
+  expect(m.sectionRepositories).toBe('Project-Repos');
+  expect(section()).toBeTruthy();
+});
 
 test('repos list name, url, default ref and description', async () => {
   view({ over: { repos } });
@@ -37,6 +49,8 @@ test('repos list name, url, default ref and description', async () => {
   expect(link.getAttribute('href')).toBe('/b/acme/backlog?repo=web');
   expect(web.textContent).toContain('https://example.com/acme/web.git');
   expect(web.textContent).toContain('main');
+  expect(web.textContent).toContain('/work/web');
+  expect(row('core').textContent).not.toContain('/work');
   expect((await within(web).findByText('UI')).tagName).toBe('STRONG');
   expect(row('core').textContent).not.toContain('main');
 });
@@ -55,7 +69,7 @@ test('adding a repo sends only filled fields', async () => {
   await user.click(within(section()).getByRole('button', { name: m.addRepo }));
   const dialog = screen.getByRole('dialog', { name: m.addRepoTitle });
   const add = within(dialog).getByRole('button', { name: m.addRepo }) as HTMLButtonElement;
-  // Ohne URL kein Hinzufügen.
+  // Ohne Pfad und URL kein Hinzufügen.
   expect(add.disabled).toBe(true);
   await user.type(within(dialog).getByLabelText(m.repoUrl), 'https://example.com/acme/x.git');
   await user.type(within(dialog).getByLabelText(m.repoName), 'xrepo');
@@ -81,8 +95,52 @@ test('the add form sends ref and description when filled', async () => {
   expect(call).toHaveBeenCalledWith('repo_add', {
     url: 'https://example.com/a.git',
     ref: 'release/1.0',
-    body: 'Text',
+    description: 'Text',
   });
+});
+
+test('the add form takes a path instead of a URL and sends only filled fields', async () => {
+  const user = userEvent.setup();
+  view();
+  call.mockResolvedValue({ commit: 'c1' });
+  await user.click(within(section()).getByRole('button', { name: m.addRepo }));
+  const dialog = screen.getByRole('dialog', { name: m.addRepoTitle });
+  const add = within(dialog).getByRole('button', { name: m.addRepo }) as HTMLButtonElement;
+  expect(add.disabled).toBe(true);
+  await user.type(within(dialog).getByLabelText(m.repoPath), '/x');
+  await user.type(within(dialog).getByLabelText(m.repoName), 'y');
+  expect(add.disabled).toBe(false);
+  await user.click(add);
+  expect(call).toHaveBeenCalledWith('repo_add', { path: '/x', name: 'y' });
+});
+
+test('the add form sends force only when ticked', async () => {
+  const user = userEvent.setup();
+  view();
+  call.mockResolvedValue({ commit: 'c1' });
+  await user.click(within(section()).getByRole('button', { name: m.addRepo }));
+  const dialog = screen.getByRole('dialog', { name: m.addRepoTitle });
+  await user.type(within(dialog).getByLabelText(m.repoPath), '/x');
+  await user.click(within(dialog).getByLabelText(m.repoForce));
+  submitForm(dialog);
+  expect(call).toHaveBeenCalledWith('repo_add', { path: '/x', force: true });
+});
+
+test('notices and warnings of a repo_add stay visible after the dialog closed', async () => {
+  const user = userEvent.setup();
+  view();
+  call.mockResolvedValue({
+    commit: null,
+    notices: [{ code: 'repo_entry_kept', message: 'Entry kept.' }],
+    warnings: ['Binding failed.'],
+  });
+  await user.click(within(section()).getByRole('button', { name: m.addRepo }));
+  const dialog = screen.getByRole('dialog', { name: m.addRepoTitle });
+  await user.type(within(dialog).getByLabelText(m.repoPath), '/x');
+  submitForm(dialog);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(within(section()).getByText('Entry kept.')).toBeTruthy();
+  expect(within(section()).getByText('Binding failed.')).toBeTruthy();
 });
 
 test('an invalid name or ref blocks adding', async () => {

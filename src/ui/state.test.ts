@@ -1,10 +1,12 @@
-import { writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { writeOp } from '../../test/helpers/context.ts';
 import { revParse, testBacklog, testKey } from '../../test/helpers/git.ts';
 import { startUi } from '../../test/helpers/ui.ts';
+import { physicalPath } from '../context/paths.ts';
 import { registerBacklog, setIdentity } from '../context/registry.ts';
+import { bindRepo } from '../context/repo-bindings.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
 import type { User } from '../core/schemas.ts';
 import { listIssues } from '../services/issue-list.ts';
@@ -62,6 +64,45 @@ test('lists are present and shaped like the entities', async () => {
   expect(s.problems).toEqual([]);
   expect(s.config).not.toHaveProperty('$schema');
   expect(s.sync).not.toBeNull();
+});
+
+async function seededBindings() {
+  const { b, ctx } = await seeded();
+  await executeWrite(ctx, {
+    kind: 'batch',
+    ops: [
+      { op: 'repo.add', name: 'gone' },
+      { op: 'repo.add', name: 'loose' },
+    ],
+  });
+  const clone = await tempDir();
+  const doomed = await tempDir();
+  await bindRepo(b.homes, 'acme', 'webapp', clone);
+  await bindRepo(b.homes, 'acme', 'gone', doomed);
+  await rm(doomed, { recursive: true });
+  return { b, ctx: await b.context(), clone: await physicalPath(clone) };
+}
+
+const pathsOf = (s: Awaited<ReturnType<typeof stateJson>>) =>
+  Object.fromEntries(s.repos.map((r) => [r.name, r.path]));
+
+test('with write access a bound repo carries its path, an unbound or missing one none', async () => {
+  const { ctx, clone } = await seededBindings();
+  expect(pathsOf(await stateJson(ctx))).toEqual({
+    webapp: clone,
+    gone: undefined,
+    loose: undefined,
+  });
+});
+
+test('without write access no repo carries a path', async () => {
+  const { ctx } = await seededBindings();
+  const readOnly = { ...ctx, user: { ...ctx.user, key: undefined } };
+  expect(pathsOf(await stateJson(readOnly))).toEqual({
+    webapp: undefined,
+    gone: undefined,
+    loose: undefined,
+  });
 });
 
 test('issues carry frontmatter without body', async () => {

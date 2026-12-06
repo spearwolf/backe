@@ -52,7 +52,8 @@ export type AttachmentListJson = {
 /** Beschreibung (`body`) wie bei `sprint show --format json`: fehlt, wenn leer. */
 export type ProjectJson = { path: string; body?: string } & Project;
 export type SprintJson = { slug: string; body?: string } & Sprint;
-export type RepoJson = { name: string; body?: string } & Repo;
+/** `path`: der gebundene Pfad auf diesem Host, nur mit Schreibrecht und wenn es ihn gibt (repos.md §2.10). */
+export type RepoJson = { name: string; path?: string; body?: string } & Repo;
 
 /** Wie `user show --json` ohne `body`; leere Listen fehlen. */
 export type UserJson = {

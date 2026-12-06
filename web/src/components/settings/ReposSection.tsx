@@ -1,5 +1,5 @@
 import { isGitRef, isRepoName } from '@backe/core/names.ts';
-import type { RepoCheckJson, RepoJson } from '@backe/ui/api.ts';
+import type { RepoCheckJson, RepoJson, WriteResultJson } from '@backe/ui/api.ts';
 import { CircleX, Info, TriangleAlert } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { EMPTY_FILTER, listFilterSearch } from '../../app/list-filter.ts';
@@ -36,33 +36,40 @@ function AddDialog({
   section,
   focus,
   onOpenChange,
+  onAdded,
 }: {
   section: Section;
   focus: DialogFocus;
   onOpenChange: (open: boolean) => void;
+  onAdded: (result: WriteResultJson) => void;
 }) {
   const { writes } = useWrites();
   const { busy, error, run } = useAction();
+  const [path, setPath] = useState('');
   const [url, setUrl] = useState('');
+  const [force, setForce] = useState(false);
   const [name, setName] = useState('');
   const [ref, setRef] = useState('');
-  const [body, setBody] = useState('');
+  const [description, setDescription] = useState('');
   const formId = `${sectionId(section)}-add-form`;
   const nameError = name !== '' && !isRepoName(name) ? m.invalidRepoName : undefined;
   const refError = ref !== '' && !isGitRef(ref) ? m.invalidRepoRef : undefined;
-  const blocked = url.trim() === '' || nameError !== undefined || refError !== undefined;
+  const blocked =
+    (path.trim() === '' && url.trim() === '') || nameError !== undefined || refError !== undefined;
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     if (blocked) return;
     // Leere optionale Felder gehen nicht mit: Der Server leitet den Namen selbst ab.
     const args = {
-      url: url.trim(),
+      ...(path.trim() === '' ? {} : { path: path.trim() }),
+      ...(url.trim() === '' ? {} : { url: url.trim() }),
       ...(name === '' ? {} : { name }),
       ...(ref === '' ? {} : { ref }),
-      ...(body.trim() === '' ? {} : { body }),
+      ...(description.trim() === '' ? {} : { description }),
+      ...(force ? { force } : {}),
     };
-    void run(() => writes.run('repo_add', args)).then((ok) => {
+    void run(async () => onAdded(await writes.run('repo_add', args))).then((ok) => {
       if (ok) onOpenChange(false);
     });
   };
@@ -80,7 +87,16 @@ function AddDialog({
       onCloseAutoFocus={focus.onCloseAutoFocus}
     >
       <form id={formId} onSubmit={submit} className="space-y-3">
-        <TextField label={m.repoUrl} value={url} onChange={setUrl} disabled={busy} autoFocus />
+        <TextField
+          label={m.repoPath}
+          hint={m.repoPathHint}
+          value={path}
+          onChange={setPath}
+          disabled={busy}
+          mono
+          autoFocus
+        />
+        <TextField label={m.repoUrl} value={url} onChange={setUrl} disabled={busy} />
         <TextField
           label={m.repoName}
           hint={m.repoNameHint}
@@ -99,7 +115,22 @@ function AddDialog({
           disabled={busy}
           mono
         />
-        <TextAreaField label={m.repoDescription} value={body} onChange={setBody} disabled={busy} />
+        <TextAreaField
+          label={m.repoDescription}
+          value={description}
+          onChange={setDescription}
+          disabled={busy}
+        />
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={force}
+            className="size-4 accent-primary"
+            disabled={busy}
+            onChange={(e) => setForce(e.target.checked)}
+          />
+          {m.repoForce}
+        </label>
       </form>
     </ConfirmDialog>
   );
@@ -175,6 +206,9 @@ function RepoRow({
           {name}
         </a>
         <span className="min-w-0 break-all text-sm text-muted-foreground">{repo.url ?? '—'}</span>
+        {repo.path !== undefined && (
+          <code className="min-w-0 break-all font-mono text-xs">{repo.path}</code>
+        )}
         {repo.default_ref !== undefined && (
           <code className="font-mono text-xs">{repo.default_ref}</code>
         )}
@@ -197,6 +231,20 @@ function RepoRow({
         <Markdown source={repo.body} backlog={backlog} className="text-sm" />
       )}
     </li>
+  );
+}
+
+/** Hinweise und Warnungen des letzten Hinzufügens, wie der Server sie meldet (Tool-Texte, englisch). */
+function AddMessages({ result }: { result: WriteResultJson | undefined }) {
+  const texts = [...(result?.notices ?? []).map((n) => n.message), ...(result?.warnings ?? [])];
+  if (texts.length === 0) return null;
+  return (
+    <ul className="list-disc pl-5 text-sm text-muted-foreground">
+      {texts.map((text, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: feste Liste einer Antwort, nie umsortiert; Texte können sich wiederholen
+        <li key={i}>{text}</li>
+      ))}
+    </ul>
   );
 }
 
@@ -279,6 +327,7 @@ export function ReposSection({ id, title, folded, onToggle }: SectionFrame) {
   const [removing, setRemoving] = useState<string>();
   const [remote, setRemote] = useState(false);
   const [result, setResult] = useState<RepoCheckJson>();
+  const [added, setAdded] = useState<WriteResultJson>();
   const check = useAction();
   // Ein Repo, das per Patch verschwand und wiederkommt, öffnet den alten Dialog nicht wieder.
   useEffect(() => {
@@ -330,7 +379,9 @@ export function ReposSection({ id, title, folded, onToggle }: SectionFrame) {
 
   const overlays = (
     <>
-      {adding && <AddDialog section={id} focus={focus} onOpenChange={setAdding} />}
+      {adding && (
+        <AddDialog section={id} focus={focus} onOpenChange={setAdding} onAdded={setAdded} />
+      )}
       {/* Verschwindet das Repo per Patch, schließt sich der Dialog mit ihm. */}
       {removing !== undefined && keys.includes(removing) && (
         <RemoveDialog
@@ -366,6 +417,7 @@ export function ReposSection({ id, title, folded, onToggle }: SectionFrame) {
           {result === undefined ? '' : summary(result)}
         </p>
         {result !== undefined && <CheckResult result={result} />}
+        <AddMessages result={added} />
         <ActionError error={check.error} />
       </div>
     </SettingsSection>

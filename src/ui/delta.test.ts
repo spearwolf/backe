@@ -192,3 +192,17 @@ test('issueOfPath reads every path below an issue', () => {
   expect(issueOfPath('issues/7f')).toBeUndefined();
   expect(issueOfPath('projects/a.md')).toBeUndefined();
 });
+
+test('repo paths come from the given bindings and take part in the patch', () => {
+  const s = snap({
+    repos: { web: 'https://example.com/web.git', api: 'https://example.com/api.git' },
+  });
+  const bindings = new Map([['web', '/work/web']]);
+  expect(entityLists(s, { bindings }).repos.map((r) => [r.name, r.path])).toEqual([
+    ['api', undefined],
+    ['web', '/work/web'],
+  ]);
+  expect(entityLists(s).repos.every((r) => !('path' in r))).toBe(true);
+  const patch = diffTables(entityTable(s), entityTable(s, { bindings }));
+  expect(patch?.upsert.repos?.map((r) => r.name)).toEqual(['web']);
+});
