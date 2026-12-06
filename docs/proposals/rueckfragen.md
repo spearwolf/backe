@@ -1,6 +1,6 @@
 # Rückfragen — Fragen der Worker über ACP, Triage und Fortsetzung der Session
 
-> **Status: Entwurf.** Spec in Arbeit, nicht gebaut. Löst die in §4.1 genannten Abschnitte von BS und BK ab und geht dort vor; bis zum Umbau beschreiben sie den gebauten Stand.
+> **Status: spezifiziert.** Verbindlicher Spec, nicht gebaut. Löst die in §4.1 genannten Abschnitte von BS und BK ab und geht dort vor; bis zum Umbau beschreiben sie den gebauten Stand.
 > Bezug: BS §2.8, §2.9, §2.10, §2.11.2 (`backstube.md`); BK §2.25 (`backe.md`); ADR-008, ADR-012.
 
 ## 0. Problem & Abgrenzung
