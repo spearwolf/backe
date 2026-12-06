@@ -116,11 +116,12 @@ export function repoCommands(program: Command, rt: Runtime): void {
         emit(
           env,
           {
-            entries: entries.map(({ name, path, status, previous }) => ({
+            entries: entries.map(({ name, path, status, previous, other }) => ({
               name,
               path,
               status,
               previous,
+              other,
             })),
           },
           () => lines(entries.map((e) => safeText(scanLine(e)))),
@@ -131,7 +132,11 @@ export function repoCommands(program: Command, rt: Runtime): void {
 
 function scanLine(e: ScanEntry): string {
   const status =
-    e.status === 'differs' ? `${m.scanStatus('differs')} (${e.previous})` : m.scanStatus(e.status);
+    e.status === 'taken'
+      ? m.scanTaken(e.other as string)
+      : e.status === 'differs'
+        ? `${m.scanStatus('differs')} (${e.previous})`
+        : m.scanStatus(e.status);
   return `${e.name}  ${e.path}  ${status}`;
 }
 

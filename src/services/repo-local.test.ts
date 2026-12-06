@@ -204,11 +204,18 @@ describe('scanRepos', () => {
     ]);
   });
 
-  test('scan leaves a clone that another nick already binds', async () => {
+  test('scan reports a clone that another nick already binds and leaves it bound', async () => {
     await gitInit(join(dir, 'a'), { origin: 'https://github.com/acme/webapp' });
     await addRepo(ctx, { name: 'mine' });
     await setPath('mine', join(dir, 'a'));
-    expect(await scanRepos(ctx, dir, {})).toEqual([]);
+    const cfgFile = join(b.homes.backeHome, 'config.jsonc');
+    const before = await readFile(cfgFile, 'utf8');
+    for (const force of [false, true]) {
+      expect(await scanRepos(ctx, dir, { force })).toEqual([
+        { name: 'webapp', path: await realpath(join(dir, 'a')), status: 'taken', other: 'mine' },
+      ]);
+    }
+    expect(await readFile(cfgFile, 'utf8')).toBe(before);
   });
 
   test('scan skips broken repos and rejects a missing directory', async () => {

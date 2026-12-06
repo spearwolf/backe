@@ -86,11 +86,15 @@ export function noLocalPath(error: unknown): boolean {
   return error instanceof BackeError && (error.code === 'not_found' || error.code === 'validation');
 }
 
+export type ScanStatus = 'new' | 'unchanged' | 'differs' | 'overwritten' | 'taken';
+
 export type ScanEntry = {
   name: string;
   path: string;
-  status: 'new' | 'unchanged' | 'differs' | 'overwritten';
+  status: ScanStatus;
   previous?: string;
+  /** Bei `taken`: der Nick, an den der Clone schon gebunden ist. */
+  other?: string;
 };
 
 /** Git-Repos unter `dir` (Tiefe ≤ 4): ohne versteckte Verzeichnisse, `node_modules` und Symlinks. */
@@ -154,7 +158,7 @@ async function existing(path: string): Promise<string | undefined> {
  * Sucht Clones der Project-Repos des aktiven Backlogs unter `dir` (Remote passt zu `url`) und
  * bindet sie (repos.md §2.7, eine Änderung der User-Config je Lauf). Eine Bindung auf einen anderen
  * existierenden Pfad bleibt, außer mit `force`; eine auf einen fehlenden zählt als ungebunden. Ein
- * Clone, den schon ein anderer Nick bindet, bleibt, wie er ist. `dryRun` schreibt nichts.
+ * Clone, den schon ein anderer Nick bindet, bleibt, wie er ist (`taken`). `dryRun` schreibt nichts.
  */
 export async function scanRepos(
   ctx: ResolvedContext,
@@ -203,7 +207,12 @@ export async function scanRepos(
       chosen.add(name);
       continue;
     }
-    if ([...current].some(([nick, bound]) => nick !== name && bound === path)) continue;
+    const other = [...current].find(([nick, bound]) => nick !== name && bound === path)?.[0];
+    if (other !== undefined) {
+      // Ein Pfad hat höchstens einen Nick (repos.md §2.4), auch mit `force`.
+      entries.push({ name, path, status: 'taken', other });
+      continue;
+    }
     if (old === undefined) {
       entries.push({ name, path, status: 'new' });
     } else if (input.force === true) {

@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
+import { bindRepo, unbindRepo } from '../context/repo-bindings.ts';
 import { readUserConfig, userConfigPath } from '../context/user-config.ts';
 import { initBacklog } from './init.ts';
 import { migrateRepoPaths } from './migrate-config.ts';
@@ -41,7 +42,10 @@ test('old repos become bindings of every backlog with a matching entity', async 
     'github.com/acme/gone': '/nowhere',
   });
 
-  expect(await migrateRepoPaths(b.homes)).toEqual(['github.com/acme/gone']);
+  expect(await migrateRepoPaths(b.homes)).toEqual({
+    unmatched: ['github.com/acme/gone'],
+    unresolvable: [],
+  });
   const text = await readFile(file, 'utf8');
   expect(text).toContain('// alte Pfade');
   expect(text).not.toMatch(/^ {2}"repos"/m);
@@ -49,7 +53,7 @@ test('old repos become bindings of every backlog with a matching entity', async 
   expect(cfg.backlogs?.default?.repos).toEqual({ webapp: clone });
   expect(cfg.backlogs?.work?.repos).toEqual({ web: clone });
 
-  expect(await migrateRepoPaths(b.homes)).toEqual([]);
+  expect(await migrateRepoPaths(b.homes)).toEqual({ unmatched: [], unresolvable: [] });
   expect(await readFile(file, 'utf8')).toBe(text);
 });
 
@@ -62,25 +66,28 @@ test('an existing binding of the nick stays', async () => {
     text.replace(/"default": \{/, `"default": {\n      "repos": { "webapp": "~/mine" },`),
   );
   await withOldRepos({ 'github.com/acme/webapp': '/elsewhere' });
-  expect(await migrateRepoPaths(b.homes)).toEqual([]);
+  expect(await migrateRepoPaths(b.homes)).toEqual({ unmatched: [], unresolvable: [] });
   const cfg = await readUserConfig(b.homes.backeHome);
   expect(cfg.backlogs?.default?.repos).toEqual({ webapp: '~/mine' });
 });
 
-test('an entry whose path cannot be resolved is dropped, not fatal', async () => {
+test('an entry whose path cannot be resolved is dropped as unresolvable, not fatal', async () => {
   await withOldRepos({ 'github.com/acme/webapp': '~bob/webapp' });
-  expect(await migrateRepoPaths(b.homes)).toEqual(['github.com/acme/webapp']);
+  expect(await migrateRepoPaths(b.homes)).toEqual({
+    unmatched: [],
+    unresolvable: ['github.com/acme/webapp'],
+  });
   const cfg = await readUserConfig(b.homes.backeHome);
   expect(cfg.backlogs?.default?.repos).toBeUndefined();
   expect(await readFile(file, 'utf8')).not.toContain('~bob');
 });
 
-test('without top-level repos nothing is read beyond the file or written', async () => {
+test('without top-level repos the file stays byte-equal and none is created', async () => {
   const before = await readFile(file, 'utf8');
-  expect(await migrateRepoPaths(b.homes)).toEqual([]);
+  expect(await migrateRepoPaths(b.homes)).toEqual({ unmatched: [], unresolvable: [] });
   expect(await readFile(file, 'utf8')).toBe(before);
   await rm(file);
-  expect(await migrateRepoPaths(b.homes)).toEqual([]);
+  expect(await migrateRepoPaths(b.homes)).toEqual({ unmatched: [], unresolvable: [] });
   await expect(readFile(file, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
@@ -92,7 +99,57 @@ test('a config that is broken or still names backlog paths waits for its repair'
     `${valid}{`,
   ]) {
     await writeFile(file, text);
-    expect(await migrateRepoPaths(b.homes)).toEqual([]);
+    expect(await migrateRepoPaths(b.homes)).toEqual({ unmatched: [], unresolvable: [] });
     expect(await readFile(file, 'utf8')).toBe(text);
   }
+});
+
+describe('a binding written between the read and the lock', () => {
+  let clone: string;
+  beforeEach(async () => {
+    clone = join(b.homes.home, 'code', 'webapp');
+    await mkdir(clone, { recursive: true });
+    await withOldRepos({ 'github.com/acme/webapp': '~/code/webapp' });
+  });
+
+  test('of the same nick survives', async () => {
+    const other = join(b.homes.home, 'other');
+    await mkdir(other);
+    const result = await migrateRepoPaths(b.homes, {
+      beforeLock: async () => {
+        await bindRepo(b.homes, 'default', 'webapp', other);
+      },
+    });
+    expect(result).toEqual({ unmatched: [], unresolvable: [] });
+    const cfg = await readUserConfig(b.homes.backeHome);
+    expect(cfg.backlogs?.default?.repos).toEqual({ webapp: other });
+    expect(await readFile(file, 'utf8')).not.toMatch(/^ {2}"repos"/m);
+  });
+
+  test('of another nick on the same path keeps the path for that nick', async () => {
+    await addRepo(await b.context(), { name: 'mine' });
+    await migrateRepoPaths(b.homes, {
+      beforeLock: async () => {
+        await bindRepo(b.homes, 'default', 'mine', clone);
+      },
+    });
+    const cfg = await readUserConfig(b.homes.backeHome);
+    expect(cfg.backlogs?.default?.repos).toEqual({ mine: clone });
+  });
+
+  test('by a migration of another process leaves nothing to do and nothing to report', async () => {
+    const other = join(b.homes.home, 'other');
+    await mkdir(other);
+    let text = '';
+    const result = await migrateRepoPaths(b.homes, {
+      beforeLock: async () => {
+        await migrateRepoPaths(b.homes);
+        await unbindRepo(b.homes, 'default', 'webapp');
+        await bindRepo(b.homes, 'default', 'webapp', other);
+        text = await readFile(file, 'utf8');
+      },
+    });
+    expect(result).toEqual({ unmatched: [], unresolvable: [] });
+    expect(await readFile(file, 'utf8')).toBe(text);
+  });
 });

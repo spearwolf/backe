@@ -101,7 +101,7 @@ test('repo where prints the path; without path exits 3 with hint', async () => {
 
 test('repo scan registers a clone and repo where finds it', async () => {
   const t = await setupTools();
-  const { bare, dir } = await remoteWithClone(t);
+  const { bare, clone, dir } = await remoteWithClone(t);
   ok(await run(t, ['repo', 'add', bare, '--name', 'webapp']));
   const src = join(dir, 'src');
   t.names[src] = '<src>';
@@ -121,6 +121,11 @@ test('repo scan registers a clone and repo where finds it', async () => {
       ['repo', 'where', 'webapp'],
       ['repo', 'scan', src, '--force'],
       ['repo', 'where', 'webapp'],
+      ['repo', 'add', 'https://example.org/team/mine', '--name', 'mine'],
+      ['config', 'set', 'backlogs.acme.repos.webapp', '--unset'],
+      ['config', 'set', 'backlogs.acme.repos.mine', clone],
+      ['repo', 'scan', src],
+      ['repo', 'scan', src, '--json'],
     ]),
   ).toMatchFileSnapshot('golden/repo-scan.txt');
   expect((await run(t, ['repo', 'scan', join(dir, 'nope')])).code).toBe(3);
@@ -130,12 +135,18 @@ test('the first call moves old repos paths into the bindings and names what was 
   const t = await setupTools();
   const { bare, clone } = await remoteWithClone(t);
   ok(await run(t, ['repo', 'add', bare, '--name', 'webapp']));
+  ok(await run(t, ['repo', 'add', 'https://example.org/team/api', '--name', 'api']));
   const file = join(t.b.homes.backeHome, 'config.jsonc');
-  const old = JSON.stringify({ [normalizeRepoUrl(bare)]: clone, 'github.com/acme/gone': '/weg' });
+  const old = JSON.stringify({
+    [normalizeRepoUrl(bare)]: clone,
+    'github.com/acme/gone': '/weg',
+    'example.org/team/api': '~bob/api',
+  });
   const write = async () =>
     writeFile(file, (await readFile(file, 'utf8')).replace(/^\{/, `{"repos": ${old},`));
   const dropped =
-    'Hinweis: Lokale Pfade ohne passendes Project-Repo sind aus der User-Config entfallen: github.com/acme/gone\n';
+    'Hinweis: Lokale Pfade ohne passendes Project-Repo sind aus der User-Config entfallen: github.com/acme/gone\n' +
+    'Hinweis: Lokale Pfade, die sich nicht auflösen lassen, sind aus der User-Config entfallen: example.org/team/api\n';
 
   await write();
   const text = await run(t, ['repo', 'where', 'webapp']);

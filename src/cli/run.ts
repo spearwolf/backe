@@ -243,8 +243,12 @@ async function migrateConfig(io: CliIo): Promise<void> {
   } catch {
     return;
   }
-  const dropped = await migrateRepoPaths(homes);
-  if (dropped.length > 0) io.stderr(renderHints([migrateMessages.dropped(dropped)]));
+  const { unmatched, unresolvable } = await migrateRepoPaths(homes);
+  const hints = [
+    ...(unmatched.length === 0 ? [] : [migrateMessages.dropped(unmatched)]),
+    ...(unresolvable.length === 0 ? [] : [migrateMessages.unresolvable(unresolvable)]),
+  ];
+  if (hints.length > 0) io.stderr(renderHints(hints));
 }
 
 /** Exit-Code nach Ctrl-C wie beim Tod durch `SIGINT` (128 + 2). */

@@ -190,6 +190,22 @@ describe('worktree', () => {
     ).toBe(r.cwd);
   });
 
+  // repos.md §2.4: ohne `url` kein passender Remote; der Worktree zweigt vom lokalen main ab.
+  it('branches a Project-Repo without url from the local branch, even with a newer remote', async () => {
+    const { clone, remote } = await codeRepo('web', { url: false });
+    const other = join(f.b.homes.home, 'other');
+    await g(f.b.homes.home, 'clone', '-q', remote as string, other);
+    await writeFile(join(other, 'b'), 'b\n');
+    await g(other, 'add', 'b');
+    await g(other, 'commit', '-q', '-m', 'b');
+    await g(other, 'push', '-q', 'origin', 'main');
+    const issue = await newIssue(['web']);
+
+    const r = prepared(await workdirs().prepare({ issue, workflow: direct }));
+    expect(await revParse(r.cwd, 'HEAD')).toBe(await revParse(clone, 'main'));
+    expect(await revParse(r.cwd, 'HEAD')).not.toBe(await revParse(other, 'HEAD'));
+  });
+
   it('a failing fetch throws and holds nothing', async () => {
     const { remote } = await codeRepo('web');
     const issue = await newIssue(['web']);

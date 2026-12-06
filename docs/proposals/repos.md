@@ -197,7 +197,7 @@ backe issue link <id> [<ziel>]
 
 ### 2.11 Umstellung bestehender Hosts
 
-- **`repos` der User-Config:** Beim ersten Aufruf überträgt `backe` unter dem Config-Lock jeden Eintrag `kanonische URL → Pfad` in die Bindungen aller registrierten Backlogs, die eine Entität mit dieser URL führen, und entfernt den Key. Eine vorhandene Bindung des Nicks bleibt. Einträge ohne passende Entität fallen weg; ein Hinweis auf stderr nennt sie, in beiden Ausgabeformaten. Scheitert die Config an etwas anderem, etwa an `backlogs.<name>.path`, wartet die Umstellung bis nach der Reparatur bzw. dem `backlog import`; bis dahin übergeht `backe` den Key.
+- **`repos` der User-Config:** Beim ersten Aufruf überträgt `backe` unter dem Config-Lock jeden Eintrag `kanonische URL → Pfad` in die Bindungen aller registrierten Backlogs, die eine Entität mit dieser URL führen, und entfernt den Key. Eine vorhandene Bindung bleibt, die des Nicks ebenso wie die eines anderen Nicks auf demselben Pfad (§2.4); der Eintrag wird für diesen Backlog übersprungen. Einträge ohne passende Entität und solche, deren Pfad sich nicht auflösen lässt, fallen weg; je Grund nennt ein Hinweis auf stderr sie, in beiden Ausgabeformaten. Scheitert die Config an etwas anderem, etwa an `backlogs.<name>.path`, wartet die Umstellung bis nach der Reparatur bzw. dem `backlog import`; bis dahin übergeht `backe` den Key.
 - **`backlogs.<name>.path` und `paths`:** Eine Config mit einem dieser Keys ist ungültig; die Meldung nennt `datei:zeile` und den Befehl `backe backlog import <pfad>`. `backlog import` startet wie `config edit` auch mit dieser Config, verschiebt die Arbeitskopie und entfernt den Key.
 - **Entitäten** brauchen keine Umstellung: `url` und `default_ref` bleiben, wo sie stehen.
 

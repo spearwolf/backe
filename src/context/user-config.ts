@@ -110,13 +110,17 @@ export async function readUserConfigFile(
 
 /**
  * Ändert die User-Config unter Datei-Lock und erhält Kommentare und Formatierung.
- * `edit` sieht die frisch gelesene Config; ein Edit mit `value: undefined` entfernt den Key.
+ * `edit` sieht die frisch gelesene Config und ihren Text (fehlt die Datei: `{}`) und darf asynchron
+ * sein; ein Edit mit `value: undefined` entfernt den Key.
  * Das Ergebnis wird gegen das Schema geprüft, bevor etwas geschrieben wird. Mit `allowLegacy` sieht
  * `edit` die Config trotz `backlogs.<n>.path`; geprüft wird erst das Ergebnis.
  */
 export async function updateUserConfig(
   backeHome: string,
-  edit: (current: UserConfig) => readonly ConfigEdit[],
+  edit: (
+    current: UserConfig,
+    text: string,
+  ) => readonly ConfigEdit[] | Promise<readonly ConfigEdit[]>,
   opts: { allowLegacy?: true } = {},
 ): Promise<UserConfig> {
   await mkdir(backeHome, { recursive: true, mode: 0o700 });
@@ -124,7 +128,7 @@ export async function updateUserConfig(
     const file = userConfigPath(backeHome);
     const text = (await readConfigText(file)) ?? '{}\n';
     const current = parseUserConfigText(text, file, opts);
-    const edits = edit(current);
+    const edits = await edit(current, text);
     if (edits.length === 0) return current;
     let next = text;
     for (const { path, value } of edits) next = applyConfigEdit(next, path, value);

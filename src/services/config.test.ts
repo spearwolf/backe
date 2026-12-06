@@ -51,7 +51,7 @@ describe('setConfig', () => {
     expect(await readFile(cfgPath, 'utf8')).toBe(text);
   });
 
-  // Review Focus 5 (repos.md §2.8): der Rest nach `repos.` ist ein Nick, auch mit Punkt.
+  // repos.md §2.8: der Rest nach `repos.` ist ein Nick, auch mit Punkt.
   test('a binding set by hand keeps its nick with a dot and resolves ~ against the home', async () => {
     const b = await testBacklog({ name: 'default' });
     await addRepo(await b.context(), { name: 'three.js' });

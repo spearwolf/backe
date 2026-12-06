@@ -64,3 +64,31 @@ $ backe repo where webapp
 <clone>
 [stderr]
 
+$ backe repo add https://example.org/team/mine --name mine
+[exit 0]
+[stdout]
+repo add mine
+[stderr]
+
+$ backe config set backlogs.acme.repos.webapp --unset
+[exit 0]
+[stdout]
+[stderr]
+
+$ backe config set backlogs.acme.repos.mine <clone>
+[exit 0]
+[stdout]
+[stderr]
+
+$ backe repo scan <src>
+[exit 0]
+[stdout]
+webapp  <clone>  gebunden an »mine«
+[stderr]
+
+$ backe repo scan <src> --json
+[exit 0]
+[stdout]
+{"entries":[{"name":"webapp","path":"<clone>","status":"taken","other":"mine"}]}
+[stderr]
+

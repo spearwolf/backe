@@ -6,7 +6,7 @@ import { bareRemote, revParse } from '../../test/helpers/git.ts';
 import { BackeError } from '../core/errors.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { git } from '../git/exec.ts';
-import { ensureWorktree, removeWorktree, resolveBase } from './worktree.ts';
+import { ensureWorktree, matchingRemote, removeWorktree, resolveBase } from './worktree.ts';
 
 const ID = {
   GIT_AUTHOR_NAME: 'T',
@@ -88,6 +88,21 @@ test('ohne Remote und mit fremder oder unlesbarer Remote-URL: refs/heads/<ref>, 
   expect(await resolveBase(clone, repoOf('example.com/x/y'))).toEqual(MAIN);
   await g(clone, 'remote', 'add', 'weird', 'not a url');
   expect(await resolveBase(clone, repoOf('example.com/x/y'))).toEqual(MAIN);
+});
+
+// repos.md §2.4: Ein Project-Repo ohne `url` hat keinen passenden Remote, auch wenn der Clone
+// einen trägt; die Basis ist der lokale Branch, und es wird nichts geholt.
+test('ohne url: kein passender Remote trotz origin, refs/heads/<ref>, kein Fetch', async () => {
+  const { tmp, clone, remote } = await withRemote();
+  const other = join(tmp, 'other');
+  await g(tmp, 'clone', '-q', remote, other);
+  await commit(other, 'b');
+  await g(other, 'push', '-q', 'origin', 'main');
+  expect(await matchingRemote(clone, undefined)).toBeUndefined();
+  expect(await resolveBase(clone, { defaultRef: 'main' })).toEqual(MAIN);
+  expect(
+    (await g(clone, 'rev-parse', '-q', '--verify', 'refs/remotes/origin/main')).stdout.trim(),
+  ).toBe(await revParse(clone, 'main'));
 });
 
 test('Fetch scheitert: BackeError unexpected, kein Worktree', async () => {
