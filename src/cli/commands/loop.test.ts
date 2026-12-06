@@ -331,6 +331,18 @@ test('startOutcomeJson renders snake_case keys', () => {
   expect(out).not.toHaveProperty('handedTo');
 });
 
+test('startOutcomeJson carries the notices and warnings of the link batch (repos.md §2.6)', () => {
+  const notice = {
+    code: 'repo_registered' as const,
+    message: 'bound',
+    ids: [],
+    repo: 'web',
+    path: '/w',
+  };
+  const out = startOutcomeJson({ preview, notices: [notice], warnings: ['not bound'] });
+  expect(out).toMatchObject({ notices: [notice], warnings: ['not bound'] });
+});
+
 describe('withAbort', () => {
   const counts = () => [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')];
 
@@ -398,6 +410,25 @@ describe('startUi', () => {
     const json = { io, format: 'json', out: vi.fn() } as unknown as CommandEnv;
     startUi(json, holdText).showReport(report, 'Sprint s1 is done after 1 min.');
     expect(json.out).not.toHaveBeenCalled();
+  });
+
+  test('showNotices writes notices and warnings to stderr in text mode, nothing with --format json', () => {
+    const notice = {
+      code: 'repo_registered' as const,
+      message: "Project repo 'web' bound to /w",
+      ids: [],
+    };
+    const written: string[] = [];
+    const { io } = fake([]);
+    const stderr = (s: string) => written.push(s);
+    const text = { io: { ...io, stderr }, format: 'text' } as unknown as CommandEnv;
+    startUi(text, holdText).showNotices([notice], ['not bound']);
+    expect(written.join('')).toContain("Project repo 'web' bound to /w");
+    expect(written.join('')).toContain('not bound');
+    written.length = 0;
+    const json = { io: { ...io, stderr }, format: 'json' } as unknown as CommandEnv;
+    startUi(json, holdText).showNotices([notice], ['not bound']);
+    expect(written).toEqual([]);
   });
 
   test('--format json never asks, even in a terminal', () => {

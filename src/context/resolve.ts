@@ -400,8 +400,8 @@ type RepoContext = ResolvedContext['repo'];
 /**
  * Der Nick, unter dem die Clone-Wurzel `root` als Kandidat eingetragen würde (repos.md §2.5
  * »Derselbe Nick, dasselbe Repo?«). Ist `root` in `backlog` schon gebunden, ist es dieser Nick,
- * neu nur ohne Entität. Sonst gilt ein abgeleiteter Nick als frei, wenn es ihn nicht gibt oder sein
- * Eintrag hier ungebunden ist und keine `url` trägt; erst der Verzeichnisname, dann
+ * neu nur ohne Entität. Sonst gilt ein abgeleiteter Nick als frei, wenn er hier ungebunden ist und
+ * es ihn nicht gibt oder sein Eintrag keine `url` trägt; erst der Verzeichnisname, dann
  * `<elternverzeichnis>-<verzeichnis>`, bei einem Bare-Repo (`bare`, aus `cloneRoot`) ohne `.git`.
  * Sind beide vergeben, bleibt der Kandidat ohne Nick.
  */
@@ -416,10 +416,10 @@ export async function candidateFor(
   const bound = boundNick(cfg, homes, backlog, root);
   if (bound !== undefined) return { nick: bound, isNew: !registry.has(bound) };
   for (const nick of nickCandidates(root, bare)) {
-    const entry = registry.get(nick);
-    if (entry === undefined) return { nick, isNew: true };
-    const unbound = (await bindingOf(cfg, homes, backlog, nick)) === undefined;
-    if (unbound && entry.data.url === undefined) return { nick, isNew: true };
+    // Gebunden an einen anderen, existierenden Pfad ist der Nick vergeben, auch ohne Entität:
+    // Ein Pfad hat höchstens einen Nick, und die Bindung gewönne später gegen den Kandidaten.
+    if ((await bindingOf(cfg, homes, backlog, nick)) !== undefined) continue;
+    if (registry.get(nick)?.data.url === undefined) return { nick, isNew: true };
   }
   return { isNew: true };
 }

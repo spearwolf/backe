@@ -865,6 +865,12 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
       'code-tp',
     ],
     [
+      'a binding to another existing path without an entry (repos.md §2.4: a path has one nick)',
+      { 'home/other/.keep': '' },
+      { tp: '~/other' },
+      'code-tp',
+    ],
+    [
       'an unbound entry without url',
       { [`${WC}/repos/tp.md`]: '---\ndefault_ref: main\n---\n' },
       {},

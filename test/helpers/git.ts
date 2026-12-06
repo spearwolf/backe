@@ -18,6 +18,7 @@ import {
   TRAILER_ACTOR,
   TRAILER_OP,
 } from '../../src/git/message.ts';
+import { decodeBatchBody, decodeOp, type Operation } from '../../src/ops/operation.ts';
 import { initBacklog } from '../../src/services/init.ts';
 import { ensureWorkingCopy } from '../../src/services/working-copy.ts';
 import { executeWrite } from '../../src/services/write.ts';
@@ -252,6 +253,17 @@ export async function logTrailers(
         ...(op === undefined ? {} : { op }),
       };
     });
+}
+
+/** Trailer `Backe-Op` und die Operationen des letzten Commits in `wc`; ein Batch als Liste. */
+export async function lastCommitOps(
+  wc: string,
+): Promise<{ op: string | undefined; ops: Operation[] }> {
+  const { stdout } = await git(['log', '-1', '--format=%B'], { cwd: wc });
+  const msg = parseCommitMessage(stdout);
+  const op = msg.trailers.get(TRAILER_OP)?.[0];
+  if (op === 'batch') return { op, ops: decodeBatchBody(msg.body ?? '') };
+  return { op, ops: op === undefined ? [] : [decodeOp(op)] };
 }
 
 export type RawCommitSpec = {

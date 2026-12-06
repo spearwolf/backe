@@ -71,13 +71,15 @@ export type LocalRepo = { path: string; defaultRef?: string; canonical?: string 
  * `merge`-Phase trifft ein Repo ohne `verify`, oder ein Workflow im Modus `worktree` eines ohne
  * `default_ref` (§3.29), oder das Issue verlangt das noch nicht gebaute Ziel `sprint` (§2.6.1) und
  * landete sonst still im `default_ref`. Die Vorschau und der Dispatch (`workdirs.ts`) rufen dieselbe Funktion,
- * damit beide übereinstimmen.
+ * damit beide übereinstimmen. `urlOf` liefert die `url` der Entität: Ein ungebundenes Repo trägt sie
+ * im Hindernis, damit der Hinweis wie bei `backe repo where` `repo scan` nennt (repos.md §2.7).
  */
 export function repoObstacle(
   issue: Issue,
   wf: WorkflowDef,
   cfg: LoopConfig,
   local: ReadonlyMap<string, LocalRepo>,
+  urlOf: (repo: string) => string | undefined,
 ): HoldReason | undefined {
   if (wf.repo === 'none') return undefined;
   const ref = mainRepoRef(issue);
@@ -95,7 +97,10 @@ export function repoObstacle(
     return { code: 'repo_not_local', detail: { repo: ref } };
   }
   const found = local.get(repo);
-  if (found === undefined) return { code: 'repo_not_local', detail: { repo } };
+  if (found === undefined) {
+    const url = urlOf(repo);
+    return { code: 'repo_not_local', detail: url === undefined ? { repo } : { repo, url } };
+  }
   const merges = wf.phases.some((p) => p.name === 'merge');
   if (merges && (cfg.repos[repo]?.verify ?? []).length === 0) {
     return { code: 'verify_missing', detail: { repo } };
@@ -265,7 +270,8 @@ export function buildPreview(input: {
           ? plan.hold
           : 'reset' in plan
             ? undefined
-            : (startObstacle(issue, plan, cfg, workflows, local) ?? input.proposals?.get(issue.id));
+            : (startObstacle(issue, plan, cfg, workflows, local, snapshot) ??
+              input.proposals?.get(issue.id));
     const repo = mainRepoRef(issue);
     return {
       id: issue.id,
@@ -299,7 +305,8 @@ function startObstacle(
   cfg: LoopConfig,
   workflows: Map<string, WorkflowDef>,
   local: ReadonlyMap<string, LocalRepo>,
+  snapshot: BacklogSnapshot,
 ): HoldReason | undefined {
   const wf = workflows.get(plan.workflow) as WorkflowDef;
-  return repoObstacle(issue, wf, cfg, local);
+  return repoObstacle(issue, wf, cfg, local, (r) => snapshot.repos.get(r)?.data.url);
 }

@@ -256,6 +256,8 @@ export function startUi(env: CommandEnv, hold: HoldText, signal?: AbortSignal): 
       if (env.format === 'text') env.out(lines(previewLines(p, hold)));
     },
     showSetup: (step) => showSetup(env, step),
+    // Text: gleich auf stderr; JSON trägt sie im Ergebnis.
+    showNotices: (notices, warnings) => emitNotices(env, notices, warnings),
     showTick: (r) => showTick(env, r),
     showReport: (_r, text) => {
       if (env.format === 'text') env.out(lines(text.split('\n').map(safeText)));
@@ -580,7 +582,6 @@ export function loopCommands(program: Command, rt: Runtime): void {
           );
           if (env.format === 'json') env.out(json(startOutcomeJson(outcome)));
           else env.out(lines(outcomeText(outcome, opts.dryRun === true)));
-          emitNotices(env, outcome.notices ?? [], outcome.warnings ?? []);
         },
         { statusLine: () => false },
       ),

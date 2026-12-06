@@ -13,14 +13,10 @@ import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import type { Notice } from '../ops/notice.ts';
+import type { OpOf } from '../ops/operation.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
-import {
-  bindContextRepo,
-  registrationOp,
-  repoAddFields,
-  withRegistration,
-} from '../services/repo-register.ts';
+import { bindContextRepo, registrationOp, withRegistration } from '../services/repo-register.ts';
 import type { WatchFn } from '../services/watch.ts';
 import { executeWrite } from '../services/write.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
@@ -86,6 +82,12 @@ export type StartUi = SetupAsk & {
    * der Meldung `done`: Die CLI lädt `src/loop/` nur per `await import()` und rendert ihn nicht selbst.
    */
   showReport(r: OrderReport, text: string): void;
+  /**
+   * Hinweise und Warnungen des Link-Batches (`repo_registered`, eine gescheiterte Bindung,
+   * repos.md §2.6), gleich nach dem Commit: Sie gelten auch, wenn `start` danach scheitert oder
+   * erst nach der Schleife endet. Das Ergebnis trägt sie zusätzlich.
+   */
+  showNotices(notices: Notice[], warnings: string[]): void;
 };
 
 /** Testhaken der Schleife: Ersatz für `fs.watch` der Watch auf die Arbeitskopie (`runLoop`). */
@@ -240,6 +242,7 @@ async function localPaths(
   snapshot: BacklogSnapshot,
   repos: readonly string[],
   adopted: string | undefined,
+  reg: OpOf<'repo.add'> | undefined,
 ): Promise<Map<string, LocalRepo>> {
   const local = new Map<string, LocalRepo>();
   for (const name of repos) {
@@ -257,8 +260,7 @@ async function localPaths(
   if (adopted !== undefined && root !== undefined && !local.has(adopted)) {
     // Ein Kandidat hat noch keine Entität: die Werte, mit denen `repo.add` ihn einträgt. Beide
     // `url` haben eine kanonische Form (Entität geprüft, `repoAddFields` wählt nur solche).
-    const { url, default_ref: ref } =
-      snapshot.repos.get(adopted)?.data ?? (await repoAddFields(root));
+    const { url, default_ref: ref } = snapshot.repos.get(adopted)?.data ?? reg ?? {};
     local.set(adopted, {
       path: root,
       ...(url === undefined ? {} : { canonical: normalizeRepoUrl(url) }),
@@ -294,6 +296,7 @@ async function linkContextRepo(
   ctx: ResolvedContext,
   p: Preview,
   adopted: string | undefined,
+  reg: OpOf<'repo.add'> | undefined,
 ): Promise<Pick<StartOutcome, 'notices' | 'warnings'>> {
   if (adopted === undefined) return {};
   const links = p.items.flatMap((i) =>
@@ -302,7 +305,6 @@ async function linkContextRepo(
       : [],
   );
   if (links.length > 0) {
-    const reg = await registrationOp(ctx, adopted);
     await executeWrite(ctx, { kind: 'derive', derive: (s) => withRegistration(s, reg, links) });
   }
   const { notices, warnings } = await bindContextRepo(ctx);
@@ -408,6 +410,8 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   const draft = buildPreview({ ...scope, cfg, local: new Map() });
   const repos = orderRepos(draft);
   const adopted = adoptedRepo(ctx, snapshot, draft);
+  // Einmal je `start` aus dem Clone gelesen: Vorschau und Link-Batch nutzen dieselben Werte.
+  const reg = adopted === undefined ? undefined : await registrationOp(ctx, adopted);
   let setup: SetupStep[] | undefined;
   const needsSetup =
     stored === undefined || (await setupPending(ctx, input.homes, stored, repos, snapshot));
@@ -431,7 +435,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
     input.signal.throwIfAborted();
   }
 
-  const local = await localPaths(ctx, snapshot, repos, adopted);
+  const local = await localPaths(ctx, snapshot, repos, adopted, reg);
   const first = buildPreview({ ...scope, cfg, local, paused });
   const proposals = await proposalObstacles(snapshot, first.items, local, ran);
   const preview = buildPreview({ ...scope, cfg, local, paused, proposals });
@@ -440,7 +444,10 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   if (input.dryRun) return { ...shown, ...ignoredBy(live, args) };
   // Hindernisse sind keine Fehler (`backstube.md §2.3.1`): Die Vorschau nennt sie, gefragt wird nicht.
   input.signal.throwIfAborted();
-  const linked = await linkContextRepo(ctx, preview, adopted);
+  const linked = await linkContextRepo(ctx, preview, adopted, reg);
+  if (linked.notices !== undefined || linked.warnings !== undefined) {
+    ui.showNotices(linked.notices ?? [], linked.warnings ?? []);
+  }
   const { placed, instance } = admit(paths.stateDb, target, args, now, input.lock);
   const outcome: StartOutcome = {
     ...shown,

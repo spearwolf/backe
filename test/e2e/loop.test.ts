@@ -10,7 +10,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { closeSync, constants, existsSync, openSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveHomes } from '../../src/context/paths.ts';
@@ -513,6 +513,54 @@ test('start --dry-run in a clone the backlog does not know, without a remote, pr
   expect((await cli(['context', '--format', 'json'], here)).stdout).toContain('"new":true');
 });
 
+// Als root greift der Modus 0500 nicht; dann scheitert die Bindung nicht.
+test.skipIf(process.getuid?.() === 0)(
+  'start in a clone the backlog does not know binds it; text names it on stderr, json carries notices and warnings',
+  async () => {
+    const s = await setup();
+    await writeConfig(s);
+    await sprintWithIssue(s);
+    fakeInstance(s);
+    const clone = join(s.cwd, 'webapp');
+    await mkdir(clone);
+    await git(['init', '-q', '-b', 'main'], { cwd: clone });
+
+    const text = await cli(['loop', 'start', 's1'], { ...s, cwd: clone });
+    expect(text.code).toBe(0);
+    const root = await realpath(clone);
+    expect(text.stderr).toContain(`Project repo 'webapp' bound to ${root}`);
+
+    // Ein zweites Issue ohne Repo, ein zweiter unbekannter Clone, und die User-Config lässt sich
+    // nicht schreiben: Der Commit steht, die Bindung wird zur Warnung (repos.md §2.6).
+    const second = await cli(['new', '-t', 'Knead', '--state', 'todo', '--sprint', 's1'], s);
+    expect(second.code).toBe(0);
+    const api = join(s.cwd, 'api');
+    await mkdir(api);
+    await git(['init', '-q', '-b', 'main'], { cwd: api });
+    const home = s.env.BACKE_HOME as string;
+    await chmod(home, 0o500);
+    let json: Awaited<ReturnType<typeof cli>>;
+    try {
+      json = await cli(['loop', 'start', 's1', '--format', 'json'], { ...s, cwd: api });
+    } finally {
+      await chmod(home, 0o700);
+    }
+    expect(json.code).toBe(0);
+    expect(json.stderr).toBe('');
+    const out = JSON.parse(json.stdout);
+    expect(out.warnings).toEqual([
+      expect.stringContaining("Project repo 'api' could not be bound"),
+    ]);
+    expect(out).not.toHaveProperty('notices');
+    const repos = await cli(['repo', 'list', '--format', 'json'], s);
+    expect(
+      JSON.parse(repos.stdout)
+        .map((r: { name: string }) => r.name)
+        .sort(),
+    ).toEqual(['api', 'webapp']);
+  },
+);
+
 /** Ein Sprint `s1` mit einem Issue, ohne Auftrag; die Rollen sehen es nach dem Sync. */
 async function sprintWithIssue(s: Setup): Promise<string> {
   expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
@@ -694,6 +742,7 @@ function foregroundUi() {
     confirm: async () => true,
     showPreview: () => {},
     showReport: () => {},
+    showNotices: () => {},
     showSetup: (step) => {
       steps.push(step);
     },

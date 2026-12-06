@@ -45,10 +45,11 @@ export async function registrationOp(
 export function withRegistration(
   s: BacklogSnapshot,
   reg: OpOf<'repo.add'> | undefined,
-  op: Operation | readonly Operation[],
-): Operation | readonly Operation[] {
+  op: Operation | Operation[],
+): Operation | Operation[] {
   if (reg === undefined) return op;
-  return repoAddSatisfied(s.repos.get(reg.name as string)?.data, reg) ? op : [reg, ...[op].flat()];
+  if (repoAddSatisfied(s.repos.get(reg.name as string)?.data, reg)) return op;
+  return Array.isArray(op) ? [reg, ...op] : [reg, op];
 }
 
 /** Ein Write, der das Project-Repo des Kontexts braucht, scheitert an einem Kandidaten ohne Nick. */

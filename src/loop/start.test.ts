@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
-import { revParse } from '../../test/helpers/git.ts';
+import { lastCommitOps, revParse } from '../../test/helpers/git.ts';
 import { addCodeRepo, type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { fakeWatcher } from '../../test/helpers/watch.ts';
@@ -13,11 +14,12 @@ import { physicalPath } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { git } from '../git/exec.ts';
-import { parseCommitMessage } from '../git/message.ts';
 import { setLocale } from '../i18n/locale.ts';
-import { decodeBatchBody, decodeOp, type Operation } from '../ops/operation.ts';
+import type { Notice } from '../ops/notice.ts';
 import { editIssue, moveIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
+import { locateRepo } from '../services/repo-local.ts';
+import { repoAddFields } from '../services/repo-register.ts';
 import { addRepo } from '../services/repos.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
@@ -94,6 +96,7 @@ type Ui = StartUi & {
   steps: SetupStep[];
   ticks: TickResult[];
   reports: OrderReport[];
+  notices: { notices: Notice[]; warnings: string[] }[];
   /** Erfüllt sich, sobald Tick `n` gemeldet ist. */
   ticked(n: number): Promise<void>;
 };
@@ -106,6 +109,7 @@ function fakeUi(over: Partial<StartUi> & { onTick?: (r: TickResult) => void } = 
     steps: [],
     ticks: [],
     reports: [],
+    notices: [],
     tty: true,
     verify: vi.fn(async () => []),
     harnessCommand: vi.fn(async () => ['fake']),
@@ -127,6 +131,10 @@ function fakeUi(over: Partial<StartUi> & { onTick?: (r: TickResult) => void } = 
     showReport(r) {
       ui.log.push('report');
       ui.reports.push(r);
+    },
+    showNotices(notices, warnings) {
+      ui.log.push('notices');
+      ui.notices.push({ notices, warnings });
     },
     ticked(n) {
       if (ui.ticks.some((t) => t.tick === n)) return Promise.resolve();
@@ -328,7 +336,7 @@ describe('startOrder: setup', () => {
     expect(outcome.setup).toBeUndefined();
     expect(outcome.preview.items[0]?.obstacle).toEqual({
       code: 'repo_not_local',
-      detail: { repo: 'webapp' },
+      detail: { repo: 'webapp', url: 'https://github.com/acme/webapp' },
     });
     expect(outcome.created).toBe(true);
   });
@@ -353,7 +361,7 @@ describe('startOrder: setup', () => {
 
         expect(outcome.preview.items[0]?.obstacle).toEqual({
           code: 'repo_not_local',
-          detail: { repo: 'webapp' },
+          detail: { repo: 'webapp', url: 'https://github.com/acme/webapp' },
         });
         expect(outcome.created).toBe(true);
       } finally {
@@ -387,7 +395,7 @@ describe('startOrder: setup', () => {
         expect(ui.verify).not.toHaveBeenCalled();
         expect(outcome.preview.items[0]?.obstacle).toEqual({
           code: 'repo_not_local',
-          detail: { repo: 'webapp' },
+          detail: { repo: 'webapp', url: 'https://github.com/acme/webapp' },
         });
         expect(outcome.created).toBe(true);
       } finally {
@@ -449,13 +457,19 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
     (await openSnapshot(await f.b.context())).snapshot.issues.get(id)?.data.repos;
   const bindings = async () => (await f.b.context()).userConfig.backlogs?.[f.b.name]?.repos;
 
-  /** Die Operationen des letzten Commits im Backlog. */
-  async function lastOps(): Promise<Operation[]> {
-    const { stdout } = await git(['log', '-1', '--format=%B'], { cwd: f.b.root });
-    const msg = parseCommitMessage(stdout);
-    const op = msg.trailers.get('Backe-Op')?.[0];
-    if (op === 'batch') return decodeBatchBody(msg.body ?? '');
-    return op === undefined ? [] : [decodeOp(op)];
+  const lastOps = async () => (await lastCommitOps(f.b.root)).ops;
+
+  /** Die git-Prozesse, die `fn` mit `cwd` gleich `root` startet (`BACKE_TRACE_SPAWN`). */
+  async function spawnsIn(root: string, fn: () => Promise<unknown>): Promise<number> {
+    const file = join(await tempDir(), 'spawns');
+    process.env.BACKE_TRACE_SPAWN = file;
+    try {
+      await fn();
+    } finally {
+      delete process.env.BACKE_TRACE_SPAWN;
+    }
+    const lines = existsSync(file) ? (await readFile(file, 'utf8')).split('\n') : [];
+    return lines.filter((l) => l.split('\t')[2] === root).length;
   }
 
   test('an issue without a repo whose workflow requires one is linked to it, also without a terminal', async () => {
@@ -536,16 +550,23 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
         const id = await issue([DIRECT]);
         runningInstance();
 
-        const outcome = await startOrder(await inDir(clone, { ui: fakeUi({ tty }) }));
+        const ui = fakeUi({ tty });
+
+        const outcome = await startOrder(await inDir(clone, { ui }));
 
         expect(await lastOps()).toEqual([
           { op: 'repo.add', name: 'webapp', ...fields, default_ref: 'main' },
           { op: 'issue.link', id, repo: 'webapp' },
         ]);
-        expect(await bindings()).toEqual({ webapp: await physicalPath(clone) });
-        expect(outcome.notices).toEqual([
-          expect.objectContaining({ code: 'repo_registered', repo: 'webapp' }),
-        ]);
+        const path = await physicalPath(clone);
+        expect(await bindings()).toEqual({ webapp: path });
+        const notices = [
+          expect.objectContaining({ code: 'repo_registered', repo: 'webapp', path }),
+        ];
+        expect(outcome.notices).toEqual(notices);
+        // Gemeldet gleich nach dem Commit, nicht erst am Ende des Auftrags.
+        expect(ui.notices).toEqual([{ notices, warnings: [] }]);
+        expect(ui.log.slice(ui.log.indexOf('preview'))).toEqual(['preview', 'notices']);
         expect(outcome.preview.items.map((i) => [i.repo, i.repo_source])).toEqual([
           ['webapp', 'context'],
         ]);
@@ -585,6 +606,72 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
       expect(await revParse(f.b.root, 'HEAD')).toBe(head);
       expect(await bindings()).toBeUndefined();
       expect(await reposOf(id)).toBeUndefined();
+    });
+
+    test('the notice reaches the UI even when start fails after the commit', async () => {
+      const clone = await candidateClone();
+      await issue([DIRECT]);
+      // Wie »a rival still starting«: Erst `startEngine` sieht die andere Instanz lebend.
+      const other = { host: hostname(), pid: 4242 };
+      acquireInstance(f.db, { ...other, started_at: new Date().toISOString() }, lock);
+      let checks = 0;
+      const starting = {
+        bootTime: 0,
+        isAlive: (pid: number) => pid === other.pid && ++checks === 2,
+      };
+      const ui = fakeUi({ tty: false });
+
+      const err = await catchErrAsync(async () =>
+        startOrder(await inDir(clone, { ui, lock: starting })),
+      );
+
+      expect(err.code).toBe('conflict');
+      expect(ui.notices.map((n) => n.notices.map((x) => x.code))).toEqual([['repo_registered']]);
+    });
+
+    test('reads the values of repo.add from the clone once (git spawns, repos.md §2.6)', async () => {
+      const clone = await unknownClone();
+      await issue([DIRECT]);
+      runningInstance();
+      const ctx = await f.b.context({ backlog: 'acme' }, clone);
+      const root = ctx.repo.root as string;
+
+      const once = await spawnsIn(root, () => repoAddFields(root));
+      const start = await spawnsIn(root, async () =>
+        startOrder(await input({ ctx, ui: fakeUi({ tty: false }) })),
+      );
+
+      expect(once).toBeGreaterThan(0);
+      expect(start).toBe(once);
+    });
+
+    test('a derived nick bound to another clone without an entry yields: preview, setup and workdirs use one path', async () => {
+      // Eine Bindung ohne Entität, etwa nach einem gesyncten `repo rm` auf einem anderen Host.
+      const orphan = join(f.b.homes.home, 'elsewhere', 'webapp');
+      await mkdir(orphan, { recursive: true });
+      await git(['init', '-q', '-b', 'main'], { cwd: orphan });
+      await updateUserConfig(f.b.homes.backeHome, () => [
+        { path: ['backlogs', f.b.name, 'repos', 'webapp'], value: orphan },
+      ]);
+      const clone = await candidateClone();
+      await writeFile(join(clone, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
+      await issue([DIRECT]);
+      runningInstance();
+      const ui = fakeUi();
+
+      const outcome = await startOrder(await inDir(clone, { ui }));
+
+      expect(outcome.preview.items.map((i) => [i.repo, i.repo_source])).toEqual([
+        ['code-webapp', 'context'],
+      ]);
+      // Die Einrichtung erkannte `verify` am Clone, nicht an der verwaisten Bindung.
+      expect((await readLoopConfig(f.paths.config))?.repos['code-webapp']?.verify).toEqual([
+        'npm run test',
+      ]);
+      // Die Arbeitsverzeichnisse lösen den Nick über die Bindung auf: derselbe Clone.
+      const ctx = await f.b.context();
+      expect((await locateRepo(ctx, 'code-webapp')).path).toBe(await physicalPath(clone));
+      expect((await catchErrAsync(() => locateRepo(ctx, 'webapp'))).code).toBe('not_found');
     });
 
     test('an order that does not need it leaves it unregistered and unbound', async () => {

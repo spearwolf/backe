@@ -16,7 +16,8 @@ export function holdText(r: HoldReason): string {
     case 'repo_missing':
       return 'The workflow needs a repository; set repos or backstube.repo, or run backe loop start in its clone';
     case 'repo_not_local':
-      return `Repository '${d.repo}' has no local path on this host; bind its clone with backe repo add <path> --name ${d.repo}`;
+      // Der Hinweis von `backe repo where` (`repo-local.messages.ts`): `repo scan` nur mit `url`.
+      return `Repository '${d.repo}' has no local path on this host; ${d.url === undefined ? '' : 'backe repo scan <directory> or '}backe repo add <path> --name ${d.repo}`;
     case 'verify_missing':
       return `Repository '${d.repo}' has no verify commands; the merge phase needs them`;
     case 'target_missing':

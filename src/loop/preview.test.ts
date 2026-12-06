@@ -1,6 +1,8 @@
 import { I, snap } from '../../test/helpers/snapshot.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
+import { CATALOG_TEXTS } from '../i18n/catalog.ts';
+import { m as repoLocal } from '../services/repo-local.messages.ts';
 import { holdText } from './backlog-texts.ts';
 import { type LoopConfig, LoopConfigSchema } from './config.ts';
 import type { OrderRow } from './db/tables.ts';
@@ -264,6 +266,24 @@ describe('buildPreview', () => {
       ]);
     });
 
+    it('an unbound repo with url carries it, so the hint names backe repo scan', () => {
+      const p = buildPreview({
+        ctx,
+        snapshot: snap({
+          sprints: ['w47'],
+          repos: { web: 'https://github.com/acme/web' },
+          issues: [{ id: I(1), sprints: ['w47'], repos: ['web'] }],
+        }),
+        cfg: config({ workflow: 'direct' }),
+        order: order(),
+        local: new Map(),
+      });
+      expect(p.items[0]?.obstacle).toEqual({
+        code: 'repo_not_local',
+        detail: { repo: 'web', url: 'https://github.com/acme/web' },
+      });
+    });
+
     it('is checked like a repo of the issue: without a local path it is an obstacle', () => {
       const p = preview([{ id: I(1) }], {
         cfg: config({ workflow: 'direct' }),
@@ -466,8 +486,10 @@ describe('repoObstacle', () => {
   if (!direct) throw new Error('no direct workflow');
 
   it('gives the same verdict dispatch will get for the same inputs', () => {
-    expect(repoObstacle(issue(['bare']), direct, config(), local)?.code).toBe('verify_missing');
-    expect(repoObstacle(issue(['web']), direct, config(), local)).toBeUndefined();
+    expect(repoObstacle(issue(['bare']), direct, config(), local, () => undefined)?.code).toBe(
+      'verify_missing',
+    );
+    expect(repoObstacle(issue(['web']), direct, config(), local, () => undefined)).toBeUndefined();
   });
 });
 
@@ -476,14 +498,25 @@ describe('holdText of repo obstacles', () => {
     [{ code: 'repo_missing', detail: {} }, 'needs a repository'],
     [{ code: 'repo_missing', detail: {} }, 'or run backe loop start in its clone'],
     [{ code: 'repo_not_local', detail: { repo: 'web' } }, "Repository 'web' has no local path"],
-    [{ code: 'repo_not_local', detail: { repo: 'web' } }, 'backe repo add <path> --name web'],
     [{ code: 'verify_missing', detail: { repo: 'web' } }, "Repository 'web' has no verify"],
   ] as const)('%j', (reason, text) => {
     expect(holdText({ code: reason.code, detail: { ...reason.detail } })).toContain(text);
   });
 
-  it('an unbound repo names how to bind it, also in the CLI language (repos.md §2.9)', () => {
-    const reason: HoldReason = { code: 'repo_not_local', detail: { repo: 'web' } };
-    expect(previewHold(reason)).toContain('backe repo add <pfad> --name web');
-  });
+  it.each([
+    ['without url', {}, 'addHint'],
+    ['with url', { url: 'https://github.com/acme/web' }, 'scanOrAddHint'],
+  ] as const)(
+    'an unbound repo %s names the hint of backe repo where (repos.md §2.7, §2.9)',
+    (_n, extra, key) => {
+      const reason: HoldReason = { code: 'repo_not_local', detail: { repo: 'web', ...extra } };
+      const { en, de } = repoLocal[CATALOG_TEXTS];
+      expect(holdText(reason)).toBe(
+        `Repository 'web' has no local path on this host; ${en[key]('web')}`,
+      );
+      expect(previewHold(reason)).toBe(
+        `Repository »web« hat auf diesem Host keinen lokalen Pfad; ${de[key]('web')}`,
+      );
+    },
+  );
 });

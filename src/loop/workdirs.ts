@@ -355,7 +355,13 @@ export function loopWorkdirs(deps: WorkdirDeps): Workdirs {
       const name = ref === undefined ? undefined : repoName(ref);
       const main = name === undefined ? undefined : await located(ctx, name);
       const local = new Map(main === undefined ? [] : [[main.name, main]]);
-      const obstacle = repoObstacle(issue, workflow, deps.cfg, local);
+      // Nur ohne lokalen Pfad gebraucht: die `url` für den Hinweis des Hindernisses.
+      const known =
+        name !== undefined && main === undefined
+          ? (await openSnapshot(ctx)).snapshot.repos
+          : undefined;
+      const urlOf = (repo: string) => known?.get(repo)?.data.url;
+      const obstacle = repoObstacle(issue, workflow, deps.cfg, local, urlOf);
       if (obstacle !== undefined) return { hold: obstacle };
       // Ohne Hindernis fehlt das Haupt-Repo nur, wenn das Issue keines hat oder braucht.
       if (main === undefined) return { cwd: await scratch(id), addDirs: [] };

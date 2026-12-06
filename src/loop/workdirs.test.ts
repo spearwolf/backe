@@ -152,7 +152,7 @@ describe('worktree', () => {
     const issue = await newIssue(['web']);
     const { cwd } = prepared(await workdirs().prepare({ issue, workflow: direct }));
     const env = { ...f.b.env, BACKE_USER: 'bs-w1' };
-    const worker = await resolveContext({ cwd, env, flags: {} });
+    const worker = await resolveContext({ cwd, env, flags: { backlog: 'acme' } });
     expect(worker.repo).toMatchObject({ value: 'web', source: { kind: 'binding' } });
 
     const out = await createIssue(worker, { title: 'found while building' });
@@ -382,6 +382,19 @@ describe('obstacles', () => {
         : plain;
     const r = await workdirs().prepare({ issue, workflow });
     expect(r).toMatchObject({ hold });
+  });
+});
+
+describe('obstacles: hint for an unbound repo (repos.md §2.9)', () => {
+  it('a repo with url carries it in the hold, one without url does not', async () => {
+    const { remote } = await codeRepo('web', { local: false });
+    await codeRepo('bare', { local: false, url: false });
+
+    const web = await workdirs().prepare({ issue: await newIssue(['web']), workflow: direct });
+    const bare = await workdirs().prepare({ issue: await newIssue(['bare']), workflow: direct });
+
+    expect(web).toEqual({ hold: { code: 'repo_not_local', detail: { repo: 'web', url: remote } } });
+    expect(bare).toEqual({ hold: { code: 'repo_not_local', detail: { repo: 'bare' } } });
   });
 });
 

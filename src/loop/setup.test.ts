@@ -404,7 +404,7 @@ describe('the Project-Repo of the context (repos.md §2.9)', () => {
 
   test('a bound repo is detected at its binding, not at the clone of the context', async () => {
     await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
-    const bound = await localRepo('webapp', NODE_REPO);
+    await localRepo('webapp', NODE_REPO);
     const elsewhere = join(b.homes.home, 'elsewhere', 'webapp');
     await gitInit(elsewhere);
     ctx = { ...ctx, repo: { value: 'webapp', source: { kind: 'remote' }, root: elsewhere } };
@@ -412,7 +412,6 @@ describe('the Project-Repo of the context (repos.md §2.9)', () => {
 
     const { config } = await runSetup({ ctx, homes: b.homes, repos: ['webapp'], ask });
 
-    expect(bound).not.toBe(elsewhere);
     expect(config.repos.webapp?.verify).toEqual(['pnpm run lint', 'pnpm run test']);
     expect(ask.verify).not.toHaveBeenCalled();
   });

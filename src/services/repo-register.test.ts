@@ -3,13 +3,11 @@ import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
-import { revParse, type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
+import { lastCommitOps, revParse, type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import { repoBindings } from '../context/repo-bindings.ts';
 import { readUserConfig, updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
-import { parseCommitMessage } from '../git/message.ts';
-import { decodeBatchBody, decodeOp, type Operation } from '../ops/operation.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
 import { listIssues } from './issue-list.ts';
 import { createIssue, linkIssue } from './issues.ts';
@@ -28,14 +26,7 @@ async function clone(remotes: Record<string, string> = {}, name = 'fresh'): Prom
   return dir;
 }
 
-/** Trailer `Backe-Op` und die Operationen des letzten Commits im Backlog. */
-async function lastCommit(): Promise<{ op: string | undefined; ops: Operation[] }> {
-  const { stdout } = await git(['log', '-1', '--format=%B'], { cwd: b.root });
-  const msg = parseCommitMessage(stdout);
-  const op = msg.trailers.get('Backe-Op')?.[0];
-  if (op === 'batch') return { op, ops: decodeBatchBody(msg.body ?? '') };
-  return { op, ops: op === undefined ? [] : [decodeOp(op)] };
-}
+const lastCommit = () => lastCommitOps(b.root);
 
 /** Dateien unter `repos/` im HEAD des Backlogs. */
 async function repoFiles(rev = 'HEAD'): Promise<string[]> {
