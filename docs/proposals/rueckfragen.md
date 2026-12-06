@@ -74,11 +74,13 @@ sequenceDiagram
 
 Die Backstube meldet für jede Session mit Run, außer der Triage, beim `initialize` die Client-Capability `elicitation: { form: {} }`. Der Adapter gibt `AskUserQuestion` damit frei und stellt jeden Aufruf als `elicitation/create` im Modus `form` an die Backstube (Quelltext 0.113.0, `dist/elicitation.js`): je Frage `n` ein Feld `question_<n>` mit `title` = Header, `description` = Fragetext (bei genau einer Frage steht er in `message`), die Optionen als `oneOf` (Einfachauswahl) bzw. `items.anyOf` (Mehrfachauswahl) mit `const` = Label und `description`; dazu ein freies Feld `question_<n>_custom` für eine eigene Antwort oder eine Notiz zur Wahl. Ein Aufruf trägt eine bis vier Fragen mit je zwei bis vier Optionen.
 
+Die Elicitation nennt in `toolCallId` den Tool-Call, den der Adapter vorher per `session/update` (`tool_call`) gemeldet hat; dort steht der Name in `_meta.claudeCode.toolName` (`AskUserQuestion`). `rawInput` ist in diesem Update leer, die Fragen liest die Backstube deshalb aus dem Formular (§3.8).
+
 Die Backstube unterscheidet die eingehenden Elicitations:
 
 | Elicitation | Antwort der Backstube |
 | --- | --- |
-| `AskUserQuestion` eines Workers: Formular mit Feldern `question_<n>`, Tool-Call-ID ohne Präfix `confirm_` | Rückfrage nach §2.3 |
+| `AskUserQuestion` eines Workers: Tool-Call mit `_meta.claudeCode.toolName` `AskUserQuestion`, Formular mit Feldern `question_<n>`, Tool-Call-ID ohne Präfix `confirm_` | Rückfrage nach §2.3 |
 | Rückfrage von Claude Code selbst (Tool-Call-ID mit Präfix `confirm_`), MCP-Elicitation eines Servers, jedes andere Formular | sofort `decline`; Journal `runtime`-Ereignis `elicitation` mit `declined` |
 
 `decline` lässt den Turn weiterlaufen: Das Modell liest, der Mensch habe übersprungen (Quelltext 0.113.0, `applyAskElicitationResponse`). `cancel` bricht den Tool-Call ab und ist dem Parken vorbehalten (§2.5).
@@ -107,7 +109,7 @@ Solange die Elicitation offen ist, steht das Issue auf `backstube.status: asking
 
 ### 2.5 Parken und Fortsetzen
 
-**Parken.** Die Backstube schickt `session/cancel`; der Adapter zieht die offene Elicitation zurück und beendet den Turn. Danach beendet sie die Prozessgruppe, setzt `backstube.status: waiting` und den Run auf `parked`. Der Slot ist frei. Ein Neustart der Backstube, während eine Session auf `asking` steht, parkt sie ebenso: Der Agent ist mit der Instanz geendet (BS §2.9.3, Punkt 2.8), der Run geht ohne Fehlversuch auf `parked`.
+**Parken.** Die Backstube schickt `session/cancel`; der Adapter zieht die offene Elicitation per `$/cancel_request` zurück, und der Turn endet mit `stopReason: cancelled` (§3.8). Die zurückgezogene Elicitation beantwortet die Backstube nicht mehr. Danach beendet sie die Prozessgruppe, setzt `backstube.status: waiting` und den Run auf `parked`. Der Slot ist frei. Ein Neustart der Backstube, während eine Session auf `asking` steht, parkt sie ebenso: Der Agent ist mit der Instanz geendet (BS §2.9.3, Punkt 2.8), der Run geht ohne Fehlversuch auf `parked`.
 
 **Fortsetzen.** Ist das Arbeits-Issue entsperrt und steht auf `waiting` mit einem Run auf `parked`, startet der Dispatch (BS §2.9.3, Punkt 3.1, vor neuen Claims) im Slot des Issues einen neuen Agent-Prozess und nimmt die Session wieder auf:
 
@@ -201,6 +203,18 @@ Eine Entscheidung, die der Mensch ohne Vorwissen fällen soll, braucht Hintergru
 
 Rückfragen, die Claude Code von sich aus stellt, und MCP-Elicitations fragen nach Freigaben für Aktionen, die der Worker-Vertrag über die Allowlist regelt; ein Issue dafür wäre ein Ping, den BS §2.11.2 ausschließt. Sie bekommen `decline`.
 
+### 3.8 Parken und Fortsetzen über ACP tragen
+
+Geprüft am 2026-12-06 mit dem Skript `scripts/loop-probes/acp-ask.ts` gegen den Adapter 0.113.0 und Claude Code 2.1.337, Session im Modus `auto` wie ein Worker:
+
+- **Elicitation:** Mit `elicitation: { form: {} }` beim `initialize` ruft das Modell `AskUserQuestion` auf, und der Adapter schickt `elicitation/create` im Modus `form` mit `toolCallId`, `message` (Fragetext) und dem Feldschema aus §2.2. Das vorher gemeldete `tool_call` trägt dieselbe ID, `name` und `_meta.claudeCode.toolName` `AskUserQuestion`, Titel »Asking for your input« und ein leeres `rawInput`.
+- **Live-Antwort:** `accept` mit `question_0` und `question_0_custom` setzt den Turn fort; das Modell nennt Wahl und Notiz.
+- **Parken per `session/cancel`:** Der Adapter zieht die offene Elicitation mit `$/cancel_request` zurück, der Turn endet mit `cancelled`.
+- **Parken per Prozessende:** `SIGTERM` an die Prozessgruppe bei offener Elicitation, ohne `session/cancel`: Der Turn endet ebenfalls mit `cancelled`, der Prozess mit Exit 0.
+- **Fortsetzen:** `session/resume` in einem neuen Prozess, mit `cwd`, `_meta` und `mcpServers` wie bei `session/new`, nimmt die Session nach beiden Arten des Parkens wieder auf; nach dem Prompt mit der Antwort nennt das Modell Antwort, die zuletzt gestellte Frage und ein Codewort aus dem ersten Prompt der Session. `session/load` trägt ebenso und spielt dabei den Verlauf als `session/update` ab.
+
+Damit ist der Rückfallweg aus §2.5 nur für verlorene Sessions, fehlendes `cwd` und Harnesses ohne Wiederaufnahme nötig, nicht für das Parken selbst.
+
 ## 4. Was offen bleibt
 
 ### 4.1 Was dieses Proposal in BS und BK ersetzt
@@ -224,7 +238,6 @@ Skills: `backstube-worker` (§1 und »Questions«), `backstube-clarify` (Aufbere
 
 ### 4.2 Offene Entscheidungen
 
-- **Verhalten bei Abbruch und Wiederaufnahme prüfen.** Ungeprüft sind: dass `session/cancel` eine offene Elicitation zurückzieht und den Turn beendet, ohne das Transkript zu beschädigen; dass `session/resume` nach `cancel` und nach dem Tod des Prozesses mitten im Tool-Call die Session samt Frage im Kontext wieder aufnimmt; unter welchem Feld die Runtime die Tool-Call-ID dem Namen `AskUserQuestion` zuordnen kann. Vorschlag: Probe-Skript `scripts/loop-probes/acp-ask.ts` gegen den Adapter 0.113.0 vor dem Bau. Kipp-Punkt: Nimmt `resume` nach `cancel` die Frage nicht in den Kontext, parkt die Backstube durch Beenden der Prozessgruppe ohne `cancel`; trägt auch das nicht, bleibt der Neustart der einzige Weg, und dieses Proposal reduziert sich auf §2.2, §2.3, §2.6 und §2.7.
 - **Mehrere Triage-Sessions.** Die Triage-Identität hält höchstens eine Session (BS §2.10.3); mit Live-Fenstern kann eine wartende Triage Fenster verfallen lassen. Vorschlag: vorerst eine. Kipp-Punkt: Mehr als ein Viertel der Live-Fenster läuft ab, während Fragen an der Triage noch nicht begonnen sind.
 - **Wert von `questions.live_wait_min` im Betrieb.** Default 120. Kipp-Punkt: Die Hälfte der Antworten kommt kurz nach Ablauf des Fensters (dann anheben), oder Slots fehlen für neue Claims, weil sie in Fenstern warten (dann senken).
 

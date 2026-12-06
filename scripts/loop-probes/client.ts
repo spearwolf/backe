@@ -1,7 +1,7 @@
 /**
  * Minimaler ACP-Client für die Vorab-Prüfungen nach `backstube.md §5`: NDJSON-JSON-RPC über stdio,
- * jede Permission-Anfrage wird protokolliert und mit `allow_once` beantwortet, jede andere Anfrage
- * des Agents mit -32601. Bewusst ohne Import aus `src/`, damit die Prüfung vor der Runtime läuft.
+ * jede Permission-Anfrage wird protokolliert und mit `allow_once` beantwortet, eine Anfrage mit
+ * Eintrag in `handlers` von diesem, jede andere Anfrage des Agents mit -32601. Bewusst ohne Import aus `src/`, damit die Prüfung vor der Runtime läuft.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -32,6 +32,10 @@ export class Probe {
   readonly unknown: string[] = [];
   /** Tool-Calls und ihre Updates aus `session/update`, in Ankunftsreihenfolge. */
   readonly toolCalls: unknown[] = [];
+  /** Antworten auf Anfragen des Agents je Methode; ein Promise, das nie erfüllt wird, lässt sie offen. */
+  readonly handlers = new Map<string, (params: unknown) => Promise<unknown>>();
+  /** Erfüllt mit dem Exit-Code, sobald der Agent-Prozess endet. */
+  readonly exited: Promise<number | null>;
   text = '';
   private next = 1;
   private pending = new Map<number, (m: Msg) => void>();
@@ -47,6 +51,14 @@ export class Probe {
       env,
       detached: true,
       stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    this.exited = new Promise((resolve) => {
+      this.child.on('exit', (code) => {
+        // Offene Anfragen enden mit dem Prozess, statt auf ihren Timeout zu warten.
+        for (const [id, done] of this.pending) done({ id, error: { code: 'exit' } });
+        this.pending.clear();
+        resolve(code);
+      });
     });
     const rl = createInterface({
       input: this.child.stdout as NodeJS.ReadableStream,
@@ -81,6 +93,15 @@ export class Probe {
               : { outcome: 'cancelled' },
           },
         });
+      } else if (
+        msg.id !== undefined &&
+        msg.method !== undefined &&
+        this.handlers.has(msg.method)
+      ) {
+        const id = msg.id;
+        void this.handlers
+          .get(msg.method)?.(msg.params)
+          .then((result) => this.send({ id, result }));
       } else if (msg.id !== undefined && msg.method !== undefined) {
         this.unknown.push(msg.method);
         this.send({ id: msg.id, error: { code: -32601, message: 'method not found' } });
@@ -91,6 +112,10 @@ export class Probe {
   private send(msg: Msg): void {
     this.log.push({ at: new Date().toISOString(), dir: 'out', msg });
     this.child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+  }
+
+  notify(method: string, params: unknown): void {
+    this.send({ method, params });
   }
 
   request(method: string, params: unknown, timeoutMs = 240_000): Promise<Msg> {

@@ -2,6 +2,7 @@
 
 Reproduzierbare Prüfungen nach `docs/proposals/backstube.md` §5. Die Ausgabe ist eine Tabelle
 `prüfung | ergebnis | beleg`, kein Pass/Fail; das Ergebnis steht in §3.23, §3.24, §3.31, §3.32 und §3.33.
+(f) prüft für `docs/proposals/rueckfragen.md` §4.2, ihr Ergebnis steht dort.
 
 Voraussetzungen: Claude Code ist angemeldet, `npm` liegt auf dem `PATH`. Der Adapter
 `@agentclientprotocol/claude-agent-acp` kommt per `npm exec` in den npx-Cache, nichts wird global
@@ -23,6 +24,10 @@ node scripts/loop-probes/host-tools.ts [modeId]          # Default auto, `-` lä
 # (e) OpenCode für die Triage: Modus und Modell als Config-Option, Skill-Verzeichnis, Lesen
 #     außerhalb von cwd, Permission-Config der Triage
 node scripts/loop-probes/acp-opencode.ts [model]         # Default openrouter/moonshotai/kimi-k3.1-pro
+
+# (f) Rückfragen: AskUserQuestion als Form-Elicitation, Parken mit offener Frage per
+#     session/cancel bzw. Prozessende, Fortsetzung per session/resume und session/load
+node scripts/loop-probes/acp-ask.ts [modeId]               # Default auto, `-` lässt den Modus des Hosts
 
 # (c) Remote Control aus einem Skript: interaktive Session in tmux `bs-ask-probe`
 node scripts/loop-probes/remote-control.ts
