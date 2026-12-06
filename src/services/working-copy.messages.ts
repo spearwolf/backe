@@ -20,6 +20,8 @@ export const m = catalog({
     backlogNameMismatchHint: 'Omit --name; there are no local alias names in v1.',
     workingCopyMissing: (wc: string) => `Working copy ${wc} is missing`,
     workingCopyMissingHint: (name: string) => `backe --backlog ${name} sync`,
+    restoreAndImportHint: (wc: string, file: string) =>
+      `git -C ${wc} checkout -- ${file}, then backe backlog import ${wc}`,
     noCloneSource: (name: string) => `No source to clone backlog ${name} from`,
     noCloneSourceHint: 'backe backlog clone <url>',
     urlBelongsToOtherBacklog: (url: string, actual: string, expected: string) =>
@@ -54,6 +56,8 @@ export const m = catalog({
     backlogNameMismatchHint: '--name weglassen; lokale Aliasnamen gibt es in v1 nicht.',
     workingCopyMissing: (wc: string) => `Arbeitskopie ${wc} fehlt`,
     workingCopyMissingHint: (name: string) => `backe --backlog ${name} sync`,
+    restoreAndImportHint: (wc: string, file: string) =>
+      `git -C ${wc} checkout -- ${file}, dann backe backlog import ${wc}`,
     noCloneSource: (name: string) => `Keine Quelle zum Klonen von Backlog ${name}`,
     noCloneSourceHint: 'backe backlog clone <url>',
     urlBelongsToOtherBacklog: (url: string, actual: string, expected: string) =>

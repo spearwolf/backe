@@ -28,7 +28,7 @@ import { BACKLOG_FORMAT_VERSION, BacklogConfigSchema, type UserConfig } from '..
 import { git, transportEnv } from '../git/exec.ts';
 import { isAncestor, mergeBase, readBlobs, resolveCommit, rootCommits } from '../git/history.ts';
 import { readLocalState, writeLocalState } from '../git/local-state.ts';
-import { branchesWithUnpushed, gitRemotes, gitToplevel } from '../git/query.ts';
+import { branchesWithUnpushed, gitRemotes, gitToplevel, remoteUrl } from '../git/query.ts';
 import { headState } from '../git/repo.ts';
 import { exists, isMissing } from '../store/files.ts';
 import { readJsonc } from '../store/jsonc.ts';
@@ -322,9 +322,11 @@ export async function ensureWorkingCopy(
   if (present || (await exists(join(wc, BACKLOG_CONFIG)))) return { root: wc, notices: [] };
   if (wc !== own) {
     // Nur ein per Pfad genannter Clone je Handle (repos.md §2.3); per Name greift die eigene Arbeitskopie.
-    throw new BackeError('not_found', m.workingCopyMissing(wc), {
-      hint: m.workingCopyMissingHint(name),
-    });
+    const hint =
+      ctx.userConfig.backlogs?.[name] === undefined
+        ? await unregisteredCloneHint(wc)
+        : m.workingCopyMissingHint(name);
+    throw new BackeError('not_found', m.workingCopyMissing(wc), { hint });
   }
   const remote = ctx.userConfig.backlogs?.[name]?.remote;
   if (remote === undefined) {
@@ -344,6 +346,28 @@ export async function ensureWorkingCopy(
     });
     return { root: await finish(ctx.homes, name, temp), notices: cloned.notices };
   });
+}
+
+/**
+ * Weg für einen Clone je Handle, dessen Backlog hier nicht registriert ist und dessen Config im
+ * Arbeitsbaum fehlt: neu klonen von seinem Sync-Remote (aus der Config im `HEAD`); ohne Remote die
+ * Config wiederherstellen und importieren; ohne Clone oder Config im `HEAD` die Backlog-Liste.
+ */
+async function unregisteredCloneHint(wc: string): Promise<string> {
+  const shown = (await exists(wc))
+    ? await git(['show', `HEAD:${BACKLOG_CONFIG}`], { cwd: wc, okExitCodes: [128] })
+    : undefined;
+  if (shown === undefined || shown.exitCode !== 0) return 'backe backlog list';
+  let remote: string | undefined;
+  try {
+    const parsed = CloneConfigSchema.safeParse(readJsonc(shown.stdout, BACKLOG_CONFIG));
+    remote = parsed.success ? await remoteUrl(wc, parsed.data.sync.remote) : undefined;
+  } catch (error) {
+    if (!(error instanceof BackeError)) throw error;
+  }
+  return remote === undefined
+    ? m.restoreAndImportHint(wc, BACKLOG_CONFIG)
+    : `backe backlog clone ${remote}`;
 }
 
 /**

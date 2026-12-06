@@ -11,7 +11,7 @@ import {
   setIdentity,
   unregisterBacklog,
 } from '../context/registry.ts';
-import { resolveContext } from '../context/resolve.ts';
+import { type ResolvedContext, resolveContext } from '../context/resolve.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { git } from '../git/exec.ts';
 import { readLocalState } from '../git/local-state.ts';
@@ -274,6 +274,45 @@ test('a vanished per-handle clone named by path points to the backlog by name', 
   await rm(join(clone, BACKLOG_CONFIG));
   const err = await catchErrAsync(() => ensureWorkingCopy(ctx));
   expect([err.code, err.hint]).toEqual(['not_found', 'backe --backlog acme sync']);
+});
+
+describe('a vanished per-handle clone of a backlog not registered here', () => {
+  /** Clone je Handle von `b.remote` auf `other`, per Pfad aufgelöst; danach fehlt seine Config. */
+  async function vanished(): Promise<{ clone: string; ctx: ResolvedContext }> {
+    const clone = join(other.homes.backeHome, 'backlogs', 'acme', 'spw');
+    await mkdir(dirname(clone), { recursive: true });
+    await git(['clone', '-q', b.remote as string, clone], { cwd: dirname(clone) });
+    const ctx = await resolveContext({
+      cwd: await tempDir(),
+      env: other.env,
+      flags: { backlog: clone },
+    });
+    await rm(join(clone, BACKLOG_CONFIG));
+    return { clone, ctx };
+  }
+
+  test('points to a clone from its sync remote', async () => {
+    const { ctx } = await vanished();
+    const err = await catchErrAsync(() => ensureWorkingCopy(ctx));
+    expect([err.code, err.hint]).toEqual(['not_found', `backe backlog clone ${b.remote}`]);
+  });
+
+  test('without a sync remote points to restoring and importing the clone', async () => {
+    const { clone, ctx } = await vanished();
+    await git(['remote', 'remove', 'origin'], { cwd: clone });
+    const err = await catchErrAsync(() => ensureWorkingCopy(ctx));
+    expect([err.code, err.hint]).toEqual([
+      'not_found',
+      `git -C ${clone} checkout -- ${BACKLOG_CONFIG}, dann backe backlog import ${clone}`,
+    ]);
+  });
+
+  test('without any history left points to the backlog list', async () => {
+    const { clone, ctx } = await vanished();
+    await rm(clone, { recursive: true, force: true });
+    const err = await catchErrAsync(() => ensureWorkingCopy(ctx));
+    expect([err.code, err.hint]).toEqual(['not_found', 'backe backlog list']);
+  });
 });
 
 test('a backlog without remote or working copy has no clone source', async () => {

@@ -146,6 +146,14 @@ test('a backlog repo outside BACKE_HOME hints at backlog import', async () => {
   expect(err.message).toContain(s.at('repo'));
 });
 
+test('a malformed backlog config outside BACKE_HOME still hints at backlog import', async () => {
+  // Die Parse-Meldung liefert erst `backlog import`; hier zählt nur, dass die Datei da ist.
+  const s = await setup({ 'repo/.backe/backlog.jsonc': '{ kaputt' });
+  await gitInit(s.at('repo'));
+  const err = await catchErrAsync(() => s.run({}, {}, s.at('repo')));
+  expect([err.code, err.hint]).toEqual(['validation', `backe backlog import ${s.at('repo')}`]);
+});
+
 test.each<[string, ContextFlags, Env, string, SourceKind]>([
   ['a flag', { backlog: 'acme' }, {}, 'acme', 'flag'],
   ['the env', {}, { BACKE_BACKLOG: 'beta' }, 'beta', 'env'],
