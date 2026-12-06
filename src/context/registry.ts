@@ -1,9 +1,10 @@
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import type { UserConfig } from '../core/schemas.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
-import type { Homes } from './paths.ts';
+import { fsFailure } from '../store/files.ts';
+import { type Homes, physicalPath } from './paths.ts';
 import { m } from './registry.messages.ts';
 import { type ConfigEdit, updateUserConfig } from './user-config.ts';
 
@@ -42,6 +43,22 @@ export function managedDir(homes: Homes, backlog: string): string {
 /** Die Arbeitskopie des Backlogs auf diesem Host (repos.md §2.2). */
 export function managedClonePath(homes: Homes, backlog: string): string {
   return join(managedDir(homes, backlog), 'clone');
+}
+
+/**
+ * `managedClonePath`, physisch geprüft (repos.md §2.2): Führt der Pfad über einen Symlink aus
+ * `BACKE_HOME` hinaus, ist das `validation`. Ein Symlink als `BACKE_HOME` selbst ist gültig.
+ */
+export async function checkedClonePath(homes: Homes, backlog: string): Promise<string> {
+  const path = managedClonePath(homes, backlog);
+  const physical = await physicalPath(path).catch((e) => Promise.reject(fsFailure(path, e)));
+  const home = await physicalPath(homes.backeHome);
+  if (!physical.startsWith(home + sep)) {
+    throw new BackeError('validation', m.cloneOutsideHome(path, physical, home), {
+      hint: m.cloneOutsideHomeHint,
+    });
+  }
+  return path;
 }
 
 function unknownBacklog(name: string): BackeError {

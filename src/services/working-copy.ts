@@ -1,7 +1,8 @@
 /**
  * Eine Arbeitskopie je Backlog und Host (backe.md §2.16.1, repos.md §2.2): die unter
- * `<BACKE_HOME>/backlogs/<backlog>/clone/`, die `backe` selbst klont, mit Vertrauensanker und Verify. Jede Identität des Hosts liest und schreibt dort. Geklont und geprüft
- * wird in `<BACKE_HOME>/tmp` ohne Lock; erst der Abschluss läuft unter dem Config-Lock und
+ * `<BACKE_HOME>/backlogs/<backlog>/clone/`, die `backe` selbst klont, mit Vertrauensanker und
+ * Verify. Jede Identität des Hosts liest und schreibt dort. Geklont und geprüft wird in
+ * `<BACKE_HOME>/tmp` ohne Lock; erst der Abschluss läuft unter dem Config-Lock und
  * verschiebt den fertigen Clone per `rename` an sein Ziel.
  */
 import { randomBytes } from 'node:crypto';
@@ -12,6 +13,7 @@ import { withFileLock } from '../context/lock.ts';
 import { type Env, type Homes, physicalPath, samePath } from '../context/paths.ts';
 import {
   type BacklogEntry,
+  checkedClonePath,
   listBacklogs,
   managedClonePath,
   managedDir,
@@ -245,7 +247,7 @@ async function finish(homes: Homes, name: string, temp: string): Promise<string>
     if (cfg.backlogs?.[name] === undefined) {
       throw new BackeError('conflict', m.removedWhileCloning(name));
     }
-    const target = managedClonePath(homes, name);
+    const target = await checkedClonePath(homes, name);
     if (await exists(target)) {
       if (await isWorkingCopyOf(target, name)) return target;
       throw new BackeError('conflict', m.targetNotAWorkingCopy(target, name), {

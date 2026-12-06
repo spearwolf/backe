@@ -361,13 +361,6 @@ test('a registered remote of another backlog is refused', async () => {
   expect(await tempEntries(other.homes)).toEqual([]);
 });
 
-/** Ein eigener Clone der Remote in einem frischen Verzeichnis, wie ihn ein Nutzer selbst anlegt. */
-async function _ownClone(): Promise<string> {
-  const dir = join(await tempDir(), 'mine');
-  await git(['clone', '-q', b.remote as string, dir], { cwd: dirname(dir) });
-  return dir;
-}
-
 describe('purge keeps the only copy of unpushed work', () => {
   const managed = () => join(b.homes.backeHome, 'backlogs', 'acme');
 

@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import pkg from '../../package.json' with { type: 'json' };
 import type { Env } from '../../src/context/paths.ts';
@@ -220,7 +220,7 @@ test('init takes no path and backlog add is gone', async () => {
   expect(path.code).toBe(2);
   const add = await cli(['backlog', 'add', 'x', 'y'], as);
   expect(add.code).toBe(2);
-  expect(add.stderr).toContain('add');
+  expect(add.stderr).toMatch(/^Fehler: Unbekannter Befehl »add«/);
   const bare = await cli(['init', '--key', key.priv], as);
   expect(bare).toEqual({
     stdout: `${join(env.BACKE_HOME as string, 'backlogs/default/clone')}\n`,
@@ -230,6 +230,17 @@ test('init takes no path and backlog add is gone', async () => {
   const shown = await cli(['backlog', 'show'], as);
   expect(shown.code).toBe(0);
   expect(shown.stdout).not.toMatch(/verwaltet|managed|gebunden|bound/);
+});
+
+test('doctor starts with a legacy backlogs.<n>.path and names file and line', async () => {
+  const { env, cwd } = await emptyHome();
+  const file = join(env.BACKE_HOME as string, 'config.jsonc');
+  await mkdir(env.BACKE_HOME as string, { recursive: true });
+  await writeFile(file, '{\n  "backlogs": {\n    "acme": { "path": "/old/acme" }\n  }\n}\n');
+  const r = await cli(['doctor'], { env, cwd });
+  expect(r.stdout).toContain(`fail  user-config  ${file}:3: backlogs.acme.path`);
+  expect(r.stdout).toContain('→ backe config edit');
+  expect(r.code).toBe(2);
 });
 
 test('init without handle or key is a usage error', async () => {

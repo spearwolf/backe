@@ -9,7 +9,6 @@ import { readUserConfig } from '../context/user-config.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { sshFingerprint } from '../core/fingerprint.ts';
-import type { UserConfig } from '../core/schemas.ts';
 import { stateDir } from '../git/local-state.ts';
 import { headState } from '../git/repo.ts';
 import { readPublicKey } from '../git/ssh.ts';
@@ -347,9 +346,8 @@ export async function runDoctor(input: DoctorInput, deps: DoctorDeps = {}): Prom
   const checks: DoctorCheck[] = [checkNode(deps.nodeVersion ?? process.versions.node)];
   checks.push(...(await checkTools(run, snapshot?.config.attachments.lfs ?? false)));
 
-  let _cfg: UserConfig | undefined;
   try {
-    _cfg = await readUserConfig(homes.backeHome);
+    await readUserConfig(homes.backeHome);
     checks.push(check('user-config', 'ok', m.userConfigValid));
   } catch (error) {
     checks.push(check('user-config', 'fail', message(error), 'backe config edit'));

@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -203,3 +203,40 @@ test.skipIf(process.getuid?.() === 0)(
     }
   },
 );
+
+describe('the working copy must stay inside BACKE_HOME (repos.md §2.2)', () => {
+  test('a backlogs/<name> symlink to a directory outside is a validation error', async () => {
+    const { tmp, input } = await inputFor();
+    const outside = join(tmp, 'outside');
+    await mkdir(outside);
+    await mkdir(join(input.homes.backeHome, 'backlogs'), { recursive: true });
+    await symlink(outside, join(input.homes.backeHome, 'backlogs', input.name));
+    const err = await catchErrAsync(() => initBacklog(input));
+    expect(err.code).toBe('validation');
+    expect(await readdir(outside)).toEqual([]);
+    expect((await readUserConfig(input.homes.backeHome)).backlogs).toBeUndefined();
+  });
+
+  test('a clone symlink to a directory outside is a validation error', async () => {
+    const { tmp, input } = await inputFor();
+    const outside = join(tmp, 'outside');
+    await mkdir(outside);
+    await mkdir(join(input.homes.backeHome, 'backlogs', input.name), { recursive: true });
+    await symlink(outside, managedClonePath(input.homes, input.name));
+    const err = await catchErrAsync(() => initBacklog(input));
+    expect(err.code).toBe('validation');
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  test('a BACKE_HOME that is itself a symlink stays valid', async () => {
+    const { tmp, input } = await inputFor();
+    const real = join(tmp, 'real-home');
+    await mkdir(real);
+    const link = join(tmp, 'link-home');
+    await symlink(real, link);
+    const env = { ...input.env, BACKE_HOME: link };
+    const { root } = await initBacklog({ ...input, env, homes: resolveHomes(env, tmp) });
+    expect(root).toBe(join(link, 'backlogs', input.name, 'clone'));
+    expect(await readdir(join(real, 'backlogs', input.name, 'clone'))).toContain('.backe');
+  });
+});

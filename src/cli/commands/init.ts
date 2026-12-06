@@ -1,4 +1,7 @@
-/** `backe init [--name n] [--prefix p] [--remote url] [--key pfad] [--user-name name]` (repos.md §2.2). */
+/**
+ * `backe init [--name n] [--prefix p] [--remote url] [--key pfad] [--user-name name]`
+ * (repos.md §2.2).
+ */
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { BackeError } from '../../core/errors.ts';

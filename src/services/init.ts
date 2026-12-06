@@ -1,7 +1,7 @@
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Env, Homes } from '../context/paths.ts';
-import { managedClonePath, registerBacklog, setIdentity } from '../context/registry.ts';
+import { checkedClonePath, registerBacklog, setIdentity } from '../context/registry.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { PREFIX_RE } from '../core/ids.ts';
@@ -61,8 +61,9 @@ export function firstStderrLine(error: unknown): string {
 }
 
 /**
- * Legt einen Backlog unter `<BACKE_HOME>/backlogs/<name>/clone/` mit signiertem Vertrauensanker an (backe.md §5): Config, Admin-User und eine
- * `.gitignore` für Editor- und Systemdateien in einem Commit, lokaler Anker- und Verified-Stand, Registrierung samt Identität.
+ * Legt einen Backlog unter `<BACKE_HOME>/backlogs/<name>/clone/` mit signiertem Vertrauensanker an
+ * (backe.md §5): Config, Admin-User und eine `.gitignore` für Editor- und Systemdateien in einem
+ * Commit, lokaler Anker- und Verified-Stand, Registrierung samt Identität.
  */
 export async function initBacklog(input: InitInput): Promise<{ root: string; anchor: string }> {
   const { homes, env, remote, handle, key } = input;
@@ -90,7 +91,7 @@ export async function initBacklog(input: InitInput): Promise<{ root: string; anc
     });
   }
 
-  const root = managedClonePath(homes, name);
+  const root = await checkedClonePath(homes, name);
   const existed = await exists(root);
   if (!(await isEmptyOrMissing(root))) {
     throw new BackeError('conflict', m.targetNotEmpty(root));
