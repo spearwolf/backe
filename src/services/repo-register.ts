@@ -10,7 +10,7 @@ import { repoAddSatisfied } from '../ops/entity-ops.ts';
 import { canonicalOf } from '../ops/issue-ops.ts';
 import type { Notice } from '../ops/notice.ts';
 import type { Operation, OpOf } from '../ops/operation.ts';
-import type { BacklogSnapshot } from '../store/snapshot.ts';
+import { type BacklogSnapshot, loadRepoRegistry } from '../store/snapshot.ts';
 import { m } from './repo-register.messages.ts';
 
 /**
@@ -62,7 +62,8 @@ export function assertNamed(ctx: ResolvedContext): void {
 /**
  * Bindet nach dem Write die Wurzel des Clones an den Nick des Kontexts, wenn er als Kandidat
  * (`new`) oder über einen Remote gefunden wurde und hier ungebunden ist. Bindet die Wurzel schon
- * einen anderen Nick, nennt eine Warnung ihn und wie er den Pfad freigibt. Scheitert das Binden mit
+ * einen anderen Nick, nennt eine Warnung ihn, wie der Pfad frei wird und dass danach `repo add`
+ * bindet. Scheitert das Binden mit
  * einem `BackeError` oder einem Systemfehler (`code` wie `EACCES`), ist das eine Warnung: Der Write
  * steht, und der nächste im Clone bindet. Jeder andere Fehler geht weiter. `deps.bind` ersetzt
  * `bindRepo` in Tests.
@@ -77,11 +78,15 @@ export async function bindContextRepo(
   if (source.kind !== 'new' && source.kind !== 'remote') return none;
   const backlog = ctx.backlog.value;
   if ((await bindingOf(ctx.userConfig, ctx.homes, backlog, nick)) !== undefined) return none;
-  // Ein Pfad hat höchstens einen Nick (repos.md §2.4): Bindet die Wurzel schon einen anderen,
-  // bindet auch der nächste Write nicht, bis jemand sie freigibt.
+  // Ein Pfad hat höchstens einen Nick (repos.md §2.4). Bindet die Wurzel schon einen anderen,
+  // bindet auch kein späterer Write: Der Nick ist dann bekannt (Stufe 1). Frei wird der Pfad mit
+  // `repo rm`, solange der andere Nick eine Entität hat, sonst mit `--unset`; danach `repo add`.
   const other = boundNick(ctx.userConfig, ctx.homes, backlog, root);
   if (other !== undefined && other !== nick) {
-    return { notices: [], warnings: [m.rootBoundToOther(nick, root, other, backlog)] };
+    const free = (await loadRepoRegistry(ctx.backlog.workingCopy)).has(other)
+      ? `backe repo rm ${other}`
+      : `backe config set backlogs.${backlog}.repos.${other} --unset`;
+    return { notices: [], warnings: [m.rootBoundToOther(nick, root, other, free)] };
   }
   try {
     const result = await (deps.bind ?? bindRepo)(ctx.homes, backlog, nick, root);

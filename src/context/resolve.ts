@@ -531,16 +531,15 @@ export async function managedClones(homes: Homes, backlog: string): Promise<stri
 }
 
 /**
- * Woraus `backlog` gelesen wird: die Arbeitskopie `workingCopy`, solange es sie gibt. Bis der erste
- * Write oder Sync die Clones einer älteren Installation zusammenführt (`ensureWorkingCopy`), ist es
- * der erste von ihnen; ohne beide `undefined`.
+ * Woraus `backlog` gelesen wird: die Arbeitskopie (`managedClonePath`), solange es sie gibt und
+ * sie nicht über einen Symlink aus `BACKE_HOME` hinausführt (repos.md §2.2). Bis der erste Write
+ * oder Sync die Clones einer älteren Installation zusammenführt (`ensureWorkingCopy`), ist es der
+ * erste von ihnen (`managedClones`, ebenso geprüft); ohne beide `undefined`.
  */
-export async function readRoot(
-  homes: Homes,
-  backlog: string,
-  workingCopy: string,
-): Promise<string | undefined> {
-  return (await exists(join(workingCopy, BACKLOG_CONFIG)))
+export async function readRoot(homes: Homes, backlog: string): Promise<string | undefined> {
+  const workingCopy = managedClonePath(homes, backlog);
+  return (await exists(join(workingCopy, BACKLOG_CONFIG))) &&
+    !(await leavesHome(homes, workingCopy))
     ? workingCopy
     : (await managedClones(homes, backlog))[0];
 }
@@ -583,7 +582,7 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
     root = found.bound;
   } else {
     workingCopy = await checkedClonePath(homes, found.name);
-    root = await readRoot(homes, found.name, workingCopy);
+    root = await readRoot(homes, found.name);
     if (root !== undefined) {
       const actual = await readBacklogName(root);
       if (actual !== undefined && actual !== found.name) {

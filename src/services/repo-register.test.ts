@@ -12,6 +12,7 @@ import { loadSnapshot } from '../store/snapshot.ts';
 import { listIssues } from './issue-list.ts';
 import { createIssue, linkIssue } from './issues.ts';
 import { bindContextRepo, repoAddFields } from './repo-register.ts';
+import { addRepoAt, removeRepo } from './repos.ts';
 import { executeWrite } from './write.ts';
 
 const URL = 'https://example.com/acme/fresh.git';
@@ -348,26 +349,57 @@ test('the snapshot keeps the entity after registration', async () => {
 });
 
 describe('bindContextRepo errors', () => {
-  test('a root bound to another nick names it and how to free it, instead of promising the next write (repos.md §2.6)', async () => {
+  /** Ein Clone, dessen Wurzel an `alt` gebunden ist, und eine Projekt-Config mit dem unbekannten Nick `fresh`. */
+  async function boundToAlt(): Promise<string> {
     const dir = await clone();
     await updateUserConfig(b.homes.backeHome, () => [
       { path: ['backlogs', b.name, 'repos', 'alt'], value: dir },
     ]);
-    // Die Projekt-Config nennt einen Nick, den das Backlog nicht kennt: der Nick des Kandidaten.
     await writeFile(join(dir, '.backlog.jsonc'), '{ "repo": "fresh" }\n');
-    const ctx = await b.context({}, dir);
-    expect(ctx.repo).toMatchObject({ value: 'fresh', isNew: true });
-    const bind = vi.fn();
-    const out = await createIssue(ctx, { title: 'Neu' }, { bindRepo: bind });
-    expect((await lastCommit()).ops.map((o) => o.op)).toEqual(['repo.add', 'issue.create']);
-    expect(bind).not.toHaveBeenCalled();
-    expect(out.notices).toEqual([]);
-    expect(out.warnings).toEqual([
-      `Project-Repo »fresh« ist nicht an ${dir} gebunden, denn dort ist schon »alt« gebunden; ` +
-        `backe config set backlogs.${b.name}.repos.alt --unset oder backe repo rm alt gibt den Pfad frei`,
-    ]);
-    expect(await bindings()).toEqual(new Map([['alt', dir]]));
-  });
+    return dir;
+  }
+
+  test.each<[string, boolean, (dir: string) => string]>([
+    [
+      'a binding without entry is freed with --unset',
+      false,
+      () => `backe config set backlogs.${b.name}.repos.alt --unset`,
+    ],
+    ['an entry is freed with repo rm', true, () => 'backe repo rm alt'],
+  ])(
+    'a root bound to another nick: %s, then repo add binds (repos.md §2.6)',
+    async (_n, entry, free) => {
+      const dir = await boundToAlt();
+      if (entry) {
+        await executeWrite(await b.context(), {
+          kind: 'op',
+          op: { op: 'repo.add', name: 'alt' },
+        });
+      }
+      const ctx = await b.context({}, dir);
+      expect(ctx.repo).toMatchObject({ value: 'fresh', isNew: true });
+      const bind = vi.fn();
+      const out = await createIssue(ctx, { title: 'Neu' }, { bindRepo: bind });
+      expect((await lastCommit()).ops.map((o) => o.op)).toEqual(['repo.add', 'issue.create']);
+      expect(bind).not.toHaveBeenCalled();
+      expect(out.notices).toEqual([]);
+      expect(out.warnings).toEqual([
+        `Project-Repo »fresh« ist nicht an ${dir} gebunden, denn dort ist schon »alt« gebunden; ` +
+          `${free(dir)} gibt den Pfad frei, danach bindet backe repo add ${dir} --name fresh es`,
+      ]);
+      expect(await bindings()).toEqual(new Map([['alt', dir]]));
+      // Der genannte Weg führt zum Ziel: Pfad freigeben, dann bindet `repo add`.
+      if (entry) await removeRepo(await b.context(), 'alt');
+      else
+        await updateUserConfig(b.homes.backeHome, () => [
+          { path: ['backlogs', b.name, 'repos', 'alt'], value: undefined },
+        ]);
+      expect(await addRepoAt(await b.context(), { path: dir, name: 'fresh' })).toMatchObject({
+        status: 'bound',
+      });
+      expect(await bindings()).toEqual(new Map([['fresh', dir]]));
+    },
+  );
 
   test('a programming error with an ERR_ code is not a warning', async () => {
     const dir = await clone({ origin: URL });

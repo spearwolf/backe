@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { tempDir } from '../../test/helpers/backlog.ts';
 import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import { bindRepo, unbindRepo } from '../context/repo-bindings.ts';
 import { readUserConfig, userConfigPath } from '../context/user-config.ts';
@@ -67,6 +68,22 @@ test('a backlog with only a per-handle clone of an older version keeps its entri
   expect(await migrateRepoPaths(b.homes)).toEqual({ unmatched: [], unresolvable: [] });
   const cfg = await readUserConfig(b.homes.backeHome);
   expect(cfg.backlogs?.default?.repos).toEqual({ webapp: clone });
+});
+
+test('a working copy that leaves BACKE_HOME through a symlink is never read', async () => {
+  // Die Arbeitskopie liegt außerhalb, `clone` zeigt nur dorthin (repos.md §2.2).
+  const outside = join(await tempDir(), 'clone');
+  await rename(b.root, outside);
+  await symlink(outside, b.root);
+  const clone = join(b.homes.home, 'code', 'webapp');
+  await mkdir(clone, { recursive: true });
+  await withOldRepos({ 'github.com/acme/webapp': '~/code/webapp' });
+
+  expect(await migrateRepoPaths(b.homes)).toEqual({
+    unmatched: ['github.com/acme/webapp'],
+    unresolvable: [],
+  });
+  expect((await readUserConfig(b.homes.backeHome)).backlogs?.default?.repos).toBeUndefined();
 });
 
 test('an existing binding of the nick stays', async () => {
