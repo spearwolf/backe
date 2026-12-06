@@ -228,6 +228,26 @@ describe('the working copy must stay inside BACKE_HOME (repos.md §2.2)', () => 
     expect(await readdir(outside)).toEqual([]);
   });
 
+  test('a dangling clone symlink to a missing directory outside is a validation error', async () => {
+    const { tmp, input } = await inputFor();
+    const outside = join(tmp, 'not-there');
+    await mkdir(join(input.homes.backeHome, 'backlogs', input.name), { recursive: true });
+    await symlink(outside, managedClonePath(input.homes, input.name));
+    const err = await catchErrAsync(() => initBacklog(input));
+    expect(err.code).toBe('validation');
+    await expect(readdir(outside)).rejects.toThrow();
+  });
+
+  test('a dangling backlogs/<name> symlink is a validation error', async () => {
+    const { tmp, input } = await inputFor();
+    const outside = join(tmp, 'not-there');
+    await mkdir(join(input.homes.backeHome, 'backlogs'), { recursive: true });
+    await symlink(outside, join(input.homes.backeHome, 'backlogs', input.name));
+    const err = await catchErrAsync(() => initBacklog(input));
+    expect(err.code).toBe('validation');
+    await expect(readdir(outside)).rejects.toThrow();
+  });
+
   test('a BACKE_HOME that is itself a symlink stays valid', async () => {
     const { tmp, input } = await inputFor();
     const real = join(tmp, 'real-home');

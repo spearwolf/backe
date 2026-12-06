@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vi } from 'vitest';
 import { tempDir } from '../../test/helpers/backlog.ts';
@@ -489,6 +489,15 @@ test('show names the working copy of the host with its anchor', async () => {
   expect(r.entry.name).toBe('acme');
   expect(r.workingCopy).toEqual({ path: b.root, exists: true, anchor });
   expect((await catchErrAsync(() => showBacklog(b.homes, cfg, 'nope'))).code).toBe('not_found');
+});
+
+test('show refuses a clone symlink that leaves BACKE_HOME', async () => {
+  await registerBacklog(other.homes, { name: 'zed' });
+  const outside = await tempDir();
+  await mkdir(join(other.homes.backeHome, 'backlogs', 'zed'), { recursive: true });
+  await symlink(outside, managedClonePath(other.homes, 'zed'));
+  const cfg = await readUserConfig(other.homes.backeHome);
+  expect((await catchErrAsync(() => showBacklog(other.homes, cfg, 'zed'))).code).toBe('validation');
 });
 
 test('show treats a file in place of the clone directory as a missing working copy', async () => {

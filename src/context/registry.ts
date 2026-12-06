@@ -1,9 +1,11 @@
+import type { Stats } from 'node:fs';
+import { lstat, readlink, realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import type { UserConfig } from '../core/schemas.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
-import { fsFailure } from '../store/files.ts';
+import { fsFailure, isMissing } from '../store/files.ts';
 import { type Homes, physicalPath } from './paths.ts';
 import { m } from './registry.messages.ts';
 import { type ConfigEdit, updateUserConfig } from './user-config.ts';
@@ -45,20 +47,50 @@ export function managedClonePath(homes: Homes, backlog: string): string {
   return join(managedDir(homes, backlog), 'clone');
 }
 
+const insideHome = (path: string, home: string) => path.startsWith(home + sep);
+
 /**
  * `managedClonePath`, physisch geprüft (repos.md §2.2): Führt der Pfad über einen Symlink aus
- * `BACKE_HOME` hinaus, ist das `validation`. Ein Symlink als `BACKE_HOME` selbst ist gültig.
+ * `BACKE_HOME` hinaus, ist das `validation`. Jede Komponente unter `BACKE_HOME` wird per `lstat`
+ * geprüft, damit auch ein Symlink ins Leere (dessen Ziel fehlt) nicht durchrutscht; ein solcher
+ * zählt als Verlassen. Ein Symlink als `BACKE_HOME` selbst ist gültig.
  */
 export async function checkedClonePath(homes: Homes, backlog: string): Promise<string> {
   const path = managedClonePath(homes, backlog);
-  const physical = await physicalPath(path).catch((e) => Promise.reject(fsFailure(path, e)));
   const home = await physicalPath(homes.backeHome);
-  if (!physical.startsWith(home + sep)) {
-    throw new BackeError('validation', m.cloneOutsideHome(path, physical, home), {
+  const outside = (target: string) =>
+    new BackeError('validation', m.cloneOutsideHome(path, target, home), {
       hint: m.cloneOutsideHomeHint,
     });
+  let current = home;
+  for (const part of ['backlogs', backlog, 'clone']) {
+    current = join(current, part);
+    let info: Stats;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      if (isMissing(error)) return path;
+      throw fsFailure(path, error);
+    }
+    if (!info.isSymbolicLink()) continue;
+    try {
+      current = await realpath(current);
+    } catch (error) {
+      if (isMissing(error)) throw outside(await readlink(current));
+      throw fsFailure(path, error);
+    }
+    if (!insideHome(current, home)) throw outside(current);
   }
   return path;
+}
+
+/** Führt `path` physisch aus `BACKE_HOME` hinaus? Nicht Auflösbares gilt als ja. */
+export async function leavesHome(homes: Homes, path: string): Promise<boolean> {
+  try {
+    return !insideHome(await realpath(path), await physicalPath(homes.backeHome));
+  } catch {
+    return true;
+  }
 }
 
 function unknownBacklog(name: string): BackeError {

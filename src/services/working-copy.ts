@@ -422,7 +422,7 @@ export async function showBacklog(
       hint: 'backe backlog list',
     });
   }
-  const path = managedClonePath(homes, name);
+  const path = await checkedClonePath(homes, name);
   const present = await exists(join(path, BACKLOG_CONFIG));
   const anchor = present ? await readLocalState(path, 'anchor') : undefined;
   return {

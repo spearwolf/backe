@@ -5,10 +5,11 @@ import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { contextTree, gitInit } from '../../test/helpers/context.ts';
 import * as query from '../git/query.ts';
 import * as snapshotModule from '../store/snapshot.ts';
-import type { Env } from './paths.ts';
+import { type Env, resolveHomes } from './paths.ts';
 import {
   type ContextFlags,
   classifyBacklogRef,
+  managedClones,
   readBacklogName,
   requireWriter,
   resolveContext,
@@ -470,4 +471,13 @@ test('a backlog path without backlog config names the path, not backlog list', a
     expect.stringContaining(`${s.at('plain')} ist keine Arbeitskopie eines Backlogs`),
   ]);
   expect(err.hint).toBeUndefined();
+});
+
+test('managedClones skips a per-handle subdirectory that is a symlink leaving BACKE_HOME', async () => {
+  const outside = await contextTree({ 'clone/.backe/backlog.jsonc': BACKLOG('acme') });
+  const t = await setup({ 'home/.backe/backlogs/acme/real/.backe/backlog.jsonc': BACKLOG('acme') });
+  const dir = join(t.at('home/.backe/backlogs/acme'));
+  await symlink(outside.at('clone'), join(dir, 'escaped'));
+  const homes = resolveHomes(t.env, t.at('work'));
+  expect(await managedClones(homes, 'acme')).toEqual([join(dir, 'real')]);
 });

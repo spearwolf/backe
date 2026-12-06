@@ -12,7 +12,7 @@ import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { loadRepoRegistry } from '../store/snapshot.ts';
 import { type Env, envValue, expandPath, type Homes, physicalPath, resolveHomes } from './paths.ts';
 import { findProjectConfig, type ProjectConfigLevel } from './project-config.ts';
-import { checkedClonePath, findBacklogByRemote, managedDir } from './registry.ts';
+import { checkedClonePath, findBacklogByRemote, leavesHome, managedDir } from './registry.ts';
 import { m } from './resolve.messages.ts';
 import { readUserConfig, userConfigPath } from './user-config.ts';
 
@@ -341,7 +341,7 @@ async function findRepo(
 /**
  * Die Arbeitskopien unter `<BACKE_HOME>/backlogs/<backlog>/` (die verwaltete und Clones älterer
  * Installationen, je Handle einer), nach Name sortiert; alles ohne `.backe/backlog.jsonc` zählt
- * nicht.
+ * nicht, ebenso ein Verzeichnis, das über einen Symlink aus `BACKE_HOME` hinausführt.
  */
 export async function managedClones(homes: Homes, backlog: string): Promise<string[]> {
   const dir = managedDir(homes, backlog);
@@ -354,7 +354,10 @@ export async function managedClones(homes: Homes, backlog: string): Promise<stri
   }
   const out: string[] = [];
   for (const name of names) {
-    if (await exists(join(dir, name, BACKLOG_CONFIG))) out.push(join(dir, name));
+    const clone = join(dir, name);
+    if ((await exists(join(clone, BACKLOG_CONFIG))) && !(await leavesHome(homes, clone))) {
+      out.push(clone);
+    }
   }
   return out;
 }
