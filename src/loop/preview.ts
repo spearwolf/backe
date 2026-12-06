@@ -43,6 +43,8 @@ export type PreviewItem = {
   workflow_source: StartPlan['workflowSource'];
   /** Haupt-Repo, roh (`name` oder `name@ref`). */
   repo?: string;
+  /** Gesetzt, wenn `repo` nicht am Issue steht, sondern das Repo des Kontexts ist (`contextRepo`). */
+  repo_source?: 'context';
   depends_on: string[];
   obstacle?: HoldReason;
   /** Gesetzt, wenn der Claim das Issue heute auslässt; `ready` ist dann `false`. */
@@ -213,12 +215,24 @@ export function buildPreview(input: {
   proposals?: ReadonlyMap<string, HoldReason>;
   /** Stand der Notbremse; ohne Angabe ist nichts pausiert. */
   paused?: LoopSnapshot['paused'];
+  /**
+   * Repo des Kontexts (`backstube.md §2.3.1`): Die Vorschau rechnet ein Issue ohne Haupt-Repo,
+   * dessen Workflow eines verlangt, als damit verknüpft; `start` verknüpft es danach.
+   */
+  contextRepo?: string;
 }): Preview {
-  const { snapshot, cfg, order, local } = input;
+  const { snapshot, cfg, order, local, contextRepo } = input;
   const paused = input.paused ?? { all: false, repos: [] };
   const ctx = withoutFilters(input.ctx);
   const workflows = resolveWorkflows(cfg);
-  const open = openInScope(ctx, order, snapshot, cfg);
+  const fromContext = new Set<string>();
+  const open = openInScope(ctx, order, snapshot, cfg).map((issue) => {
+    const { workflow } = pickWorkflow(backstubeView(issue), order, cfg);
+    const needs = workflows.get(workflow)?.repo === 'required' && mainRepoRef(issue) === undefined;
+    if (contextRepo === undefined || !needs) return issue;
+    fromContext.add(issue.id);
+    return { ...issue, repos: [contextRepo] };
+  });
   const held = new Map<string, NotReady>();
   for (const issue of open) {
     const reason = notReady(issue, order, cfg, workflows, paused);
@@ -261,6 +275,7 @@ export function buildPreview(input: {
       workflow,
       workflow_source: workflowSource,
       ...(repo === undefined ? {} : { repo }),
+      ...(fromContext.has(issue.id) ? { repo_source: 'context' } : {}),
       depends_on: issue.depends_on ?? [],
       ...(obstacle === undefined ? {} : { obstacle }),
       ...(reason === undefined ? {} : { not_ready: reason }),

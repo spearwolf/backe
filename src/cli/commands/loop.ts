@@ -206,7 +206,7 @@ export function previewLines(p: Preview, hold: HoldText): string[] {
     i.state,
     readiness(i),
     `${i.workflow} (${i.workflow_source})`,
-    i.repo ?? '',
+    i.repo_source === undefined ? (i.repo ?? '') : `${i.repo} (${i.repo_source})`,
     i.depends_on.join(','),
     i.obstacle === undefined ? '' : hold(i.obstacle),
   ]);
@@ -541,6 +541,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
               ...input,
               ...runtimes,
               ctx,
+              cwd: env.io.cwd,
               args,
               dryRun: opts.dryRun === true,
               ui: startUi(env, previewHold, signal),

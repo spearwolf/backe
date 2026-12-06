@@ -57,6 +57,7 @@ function preview(
     local?: Map<string, LocalRepo>;
     paused?: { all: boolean; repos: string[] };
     proposals?: Map<string, HoldReason>;
+    contextRepo?: string;
   } = {},
 ) {
   return buildPreview({
@@ -65,6 +66,7 @@ function preview(
     cfg: opts.cfg ?? config(),
     order: opts.order ?? order(),
     local: opts.local ?? local,
+    ...(opts.contextRepo === undefined ? {} : { contextRepo: opts.contextRepo }),
     ...(opts.paused === undefined ? {} : { paused: opts.paused }),
     ...(opts.proposals === undefined ? {} : { proposals: opts.proposals }),
   });
@@ -233,6 +235,42 @@ describe('buildPreview', () => {
       ['bare', 'verify_missing'],
       ['web@main', undefined],
     ]);
+  });
+
+  describe('the repo of the context (backstube.md §2.3.1)', () => {
+    it('stands in for the missing repo of an issue whose workflow requires one', () => {
+      const p = preview([{ id: I(1) }, { id: I(2), repos: ['bare'] }], {
+        cfg: config({ workflow: 'direct' }),
+        contextRepo: 'web',
+      });
+      expect(p.items.map((i) => [i.repo, i.repo_source, i.obstacle?.code])).toEqual([
+        ['web', 'context', undefined],
+        ['bare', undefined, 'verify_missing'],
+      ]);
+    });
+
+    it('without one the issue keeps its obstacle', () => {
+      const p = preview([{ id: I(1) }], { cfg: config({ workflow: 'direct' }) });
+      expect(p.items.map((i) => [i.repo, i.repo_source, i.obstacle?.code])).toEqual([
+        [undefined, undefined, 'repo_missing'],
+      ]);
+    });
+
+    it('leaves a workflow with an optional repo without one', () => {
+      const p = preview([{ id: I(1) }], { cfg: config({ workflow: 'task' }), contextRepo: 'web' });
+      expect(p.items.map((i) => [i.workflow, i.repo, i.repo_source])).toEqual([
+        ['task', undefined, undefined],
+      ]);
+    });
+
+    it('is checked like a repo of the issue: without a local path it is an obstacle', () => {
+      const p = preview([{ id: I(1) }], {
+        cfg: config({ workflow: 'direct' }),
+        contextRepo: 'web',
+        local: new Map(),
+      });
+      expect(p.items[0]?.obstacle).toEqual({ code: 'repo_not_local', detail: { repo: 'web' } });
+    });
   });
 
   it('computes readiness with the first slot as actor, as the claim of the Backstube does', () => {
@@ -435,6 +473,7 @@ describe('repoObstacle', () => {
 describe('holdText of repo obstacles', () => {
   it.each([
     [{ code: 'repo_missing', detail: {} }, 'needs a repository'],
+    [{ code: 'repo_missing', detail: {} }, 'or run backe loop start in its clone'],
     [{ code: 'repo_not_local', detail: { repo: 'web' } }, "Repository 'web' has no local path"],
     [{ code: 'verify_missing', detail: { repo: 'web' } }, "Repository 'web' has no verify"],
   ] as const)('%j', (reason, text) => {

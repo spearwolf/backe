@@ -14,8 +14,10 @@ import { parseRepoRef } from '../core/names.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import type { WatchFn } from '../services/watch.ts';
+import { executeWrite } from '../services/write.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
+import { findContextRepo } from './context-repo.ts';
 import {
   hasKvTable,
   isCorrupt,
@@ -85,6 +87,8 @@ export type LoopHooks = { watch?: WatchFn };
 export type StartInput = EngineInput &
   LoopHooks & {
     ctx: ResolvedContext;
+    /** Das aktuelle Verzeichnis: Liegt es in einem Clone, ist dessen Repo das des Kontexts. */
+    cwd: string;
     args: OrderArgs;
     dryRun: boolean;
     ui: StartUi;
@@ -239,6 +243,19 @@ async function localPaths(
 }
 
 /**
+ * Verknüpft die Issues, die die Vorschau mit dem Repo des Kontexts gerechnet hat, in einem Commit
+ * mit ihm (`backstube.md §2.3.1`).
+ */
+async function linkContextRepo(ctx: ResolvedContext, p: Preview): Promise<void> {
+  const ops = p.items.flatMap((i) =>
+    i.repo_source === 'context' && i.repo !== undefined
+      ? [{ op: 'issue.link' as const, id: i.id, repo: i.repo }]
+      : [],
+  );
+  if (ops.length > 0) await executeWrite(ctx, { kind: 'batch', ops });
+}
+
+/**
  * Darf `start` im Vordergrund enden? Erst wenn kein Auftrag mehr `active` oder `stuck` ist und kein
  * Run und kein Merge-Job mehr auf `running` steht: Nach `stop` enden laufende Phasen und Merge-Jobs
  * regulär (`backstube.md §2.3.1`), und das Ende der Schleife beendete sonst ihre Sessions. Ein Job
@@ -295,8 +312,9 @@ async function previewConfig(ctx: ResolvedContext): Promise<LoopConfig> {
 }
 
 /**
- * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, bei fehlender Config oder neuen
- * Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau zeigen, Auftrag ablegen; ist `signal` bis
+ * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, das Repo des Kontexts bestimmen,
+ * bei fehlender Config oder neuen Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau
+ * zeigen, Issues ohne Repo mit dem des Kontexts verknüpfen, Auftrag ablegen; ist `signal` bis
  * dahin abgebrochen, wirft `start` dessen `AbortError`, und kein Auftrag entsteht. Läuft eine
  * Instanz, auch eine, die erst nach der Prüfung startet, übernimmt sie ihn; sonst läuft die
  * Schleife im Vordergrund, bis `foregroundDone` passt oder `signal` abbricht. Die Datenbank ist
@@ -321,10 +339,29 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   // Läuft für das Ziel schon ein Auftrag, bleibt er, wie er ist: Die Vorschau rechnet mit ihm.
   const { paused, live, ran } = previewState(paths.stateDb, target);
   const basis = live ?? draftOrder(target, args, now());
-  const repos = orderRepos(buildPreview({ ctx, snapshot, cfg, order: basis, local: new Map() }));
+  const canSetup = !input.dryRun && ui.tty;
+  const here = await findContextRepo(ctx, input.cwd, snapshot);
+  // Ein nicht registrierter Clone wird erst mit der Einrichtung ein Repo; der Probelauf rechnet mit ihr.
+  const contextRepo = here?.register === undefined || canSetup || input.dryRun ? here : undefined;
+  const scope = {
+    ctx,
+    snapshot,
+    order: basis,
+    ...(contextRepo === undefined ? {} : { contextRepo: contextRepo.name }),
+  };
+  const repos = orderRepos(buildPreview({ ...scope, cfg, local: new Map() }));
+  // Braucht der Auftrag das Repo des Kontexts, trägt die Einrichtung ein, was ihm noch fehlt.
+  const adopt =
+    contextRepo !== undefined &&
+    (contextRepo.register !== undefined || contextRepo.locate) &&
+    repos.includes(contextRepo.name)
+      ? contextRepo
+      : undefined;
   let setup: SetupStep[] | undefined;
   const needsSetup =
-    stored === undefined || (await setupPending(ctx, input.homes, stored, repos, snapshot));
+    stored === undefined ||
+    adopt !== undefined ||
+    (await setupPending(ctx, input.homes, stored, repos, snapshot));
   // Ohne Identität scheitert jeder Write unter einer Rolle; ohne Terminal richtet `start` nichts ein.
   const unknown = stored === undefined ? [] : missingIdentities(ctx, stored);
   if (unknown.length > 0 && !input.dryRun && !ui.tty) {
@@ -332,12 +369,13 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
       hint: m.noConfigHint,
     });
   }
-  if (needsSetup && !input.dryRun && ui.tty) {
+  if (needsSetup && canSetup) {
     const report = (s: SetupStep) => ui.showSetup(s);
     ({ config: cfg, steps: setup } = await runSetup({
       ctx,
       homes: input.homes,
       repos,
+      ...(adopt === undefined ? {} : { contextRepo: adopt }),
       ask: ui,
       report,
     }));
@@ -346,14 +384,20 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   }
 
   const local = await localPaths(ctx, repos);
-  const first = buildPreview({ ctx, snapshot, cfg, order: basis, local, paused });
+  // Was die Einrichtung eben eingetragen hat oder im Probelauf eintrüge, kennt `ctx` noch nicht.
+  if (adopt?.path !== undefined && (canSetup || input.dryRun)) {
+    const { path, canonical, defaultRef } = adopt;
+    local.set(adopt.name, { path, canonical, ...(defaultRef === undefined ? {} : { defaultRef }) });
+  }
+  const first = buildPreview({ ...scope, cfg, local, paused });
   const proposals = await proposalObstacles(snapshot, first.items, local, ran);
-  const preview = buildPreview({ ctx, snapshot, cfg, order: basis, local, paused, proposals });
+  const preview = buildPreview({ ...scope, cfg, local, paused, proposals });
   ui.showPreview(preview);
   const shown: StartOutcome = setup === undefined ? { preview } : { preview, setup };
   if (input.dryRun) return { ...shown, ...ignoredBy(live, args) };
   // Hindernisse sind keine Fehler (`backstube.md §2.3.1`): Die Vorschau nennt sie, gefragt wird nicht.
   input.signal.throwIfAborted();
+  await linkContextRepo(ctx, preview);
   const { placed, instance } = admit(paths.stateDb, target, args, now, input.lock);
   const outcome: StartOutcome = {
     ...shown,

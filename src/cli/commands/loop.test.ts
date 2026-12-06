@@ -223,14 +223,25 @@ test('previewLines shows target, one row per issue and the obstacle in plain Eng
   expect(out[2]).toContain('bck-b  todo  waiting  task (issue)');
   expect(out[2]).toContain('bck-a');
   expect(out[2]).toContain('The workflow needs a repository');
+  expect(out[2]).toContain('or run backe loop start in its clone');
   expect(out.at(-1)).toBe('1 on hold');
   expect(out.join('\n')).not.toContain('Dispatch paused');
+});
+
+test('previewLines marks a repo that comes from the context, not from the issue', () => {
+  const base = preview.items[0] as PreviewItem;
+  const out = previewLines(
+    { ...preview, obstacles: 0, items: [{ ...base, repo_source: 'context' }] },
+    holdText,
+  );
+  expect(out[1]).toMatch(/task \(config\) {2}app \(context\)/);
 });
 
 test('previewLines speaks German with a German locale, obstacles included', () => {
   setLocale('de');
   const out = previewLines(preview, previewHold);
   expect(out[2]).toContain('Der Workflow braucht ein Repository');
+  expect(out[2]).toContain('oder backe loop start in seinem Clone ausführen');
   expect(out.at(-1)).toBe('1 zurückgestellt');
 });
 

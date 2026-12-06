@@ -24,6 +24,11 @@ export const m = catalog({
       `${repo}: no verify; auto-merge needs one, add repos.${repo}.verify to the config`,
     repoNotLocal: (repo: string, reason: string) =>
       `${repo} gets no entry: ${reason}; backe repo scan <directory> finds local clones`,
+    repoRegistered: (repo: string, url: string, ref: string | undefined) =>
+      ref === undefined
+        ? `${repo}: registered ${url} in the backlog, without default_ref`
+        : `${repo}: registered ${url} in the backlog, default_ref ${ref}`,
+    repoLocated: (repo: string, path: string) => `${repo}: local path ${path}`,
     noRepos: 'No repos needed',
     harnessFound: (command: string) => `ACP adapter found on PATH: ${command}`,
     harnessGiven: (command: string) => `ACP adapter: ${command}`,
@@ -67,6 +72,11 @@ export const m = catalog({
       `${repo}: kein verify; Auto-Merge braucht eins, repos.${repo}.verify in der Config ergänzen`,
     repoNotLocal: (repo: string, reason: string) =>
       `${repo} bekommt keinen Eintrag: ${reason}; backe repo scan <verzeichnis> findet lokale Clones`,
+    repoRegistered: (repo: string, url: string, ref: string | undefined) =>
+      ref === undefined
+        ? `${repo}: ${url} im Backlog registriert, ohne default_ref`
+        : `${repo}: ${url} im Backlog registriert, default_ref ${ref}`,
+    repoLocated: (repo: string, path: string) => `${repo}: lokaler Pfad ${path}`,
     noRepos: 'Keine Repos nötig',
     harnessFound: (command: string) => `ACP-Adapter auf dem PATH gefunden: ${command}`,
     harnessGiven: (command: string) => `ACP-Adapter: ${command}`,

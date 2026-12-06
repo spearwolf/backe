@@ -372,7 +372,7 @@ Ein Backlog-Wert ist ein Name (registriert, sonst Exit-Code 3), ein Pfad (beginn
 
 **Leere Werte:** Eine leere Umgebungsvariable gilt als nicht gesetzt; ein leerer Flag-Wert ist ein Fehler (Exit-Code 2).
 
-**Repo** — liegt das aktuelle Verzeichnis in einem Git-Repo, dessen Remote (kanonische URL) im aktiven Backlog registriert ist, ist dieses Repo Kontext; geprüft wird `origin` zuerst, dann die übrigen Remotes nach Name, der erste mit registrierter URL gewinnt. `.backlog.jsonc` kann es mit `"repo": "<name>"` festlegen oder mit `"repo": null` abschalten.
+**Repo** — liegt das aktuelle Verzeichnis in einem Git-Repo, dessen Remote (kanonische URL) im aktiven Backlog registriert ist, ist dieses Repo Kontext; geprüft wird `origin` zuerst, dann die übrigen Remotes nach Name, der erste mit registrierter URL gewinnt. `.backlog.jsonc` kann es mit `"repo": "<name>"` festlegen oder mit `"repo": null` abschalten. Ein Clone, von dem kein Remote registriert ist, ist kein Kontext; `backe loop start` registriert ihn, wenn sein Auftrag ihn braucht (BS §2.3.2).
 
 **Wirkung des Kontexts:**
 

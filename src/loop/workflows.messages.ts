@@ -13,7 +13,7 @@ function holdDe(r: HoldReason): string {
     case 'unknown_harness':
       return `Unbekannter Harness »${d.harness}«; er steht nicht unter harnesses`;
     case 'repo_missing':
-      return 'Der Workflow braucht ein Repository; repos oder backstube.repo setzen';
+      return 'Der Workflow braucht ein Repository; repos oder backstube.repo setzen oder backe loop start in seinem Clone ausführen';
     case 'repo_not_local':
       return `Repository »${d.repo}« hat keinen lokalen Pfad (siehe backe repo where)`;
     case 'verify_missing':

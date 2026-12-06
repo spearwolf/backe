@@ -14,7 +14,7 @@ export function holdText(r: HoldReason): string {
     case 'unknown_harness':
       return `Unknown harness '${d.harness}'; it is not defined in harnesses`;
     case 'repo_missing':
-      return 'The workflow needs a repository; set repos or backstube.repo';
+      return 'The workflow needs a repository; set repos or backstube.repo, or run backe loop start in its clone';
     case 'repo_not_local':
       return `Repository '${d.repo}' has no local path (see backe repo where)`;
     case 'verify_missing':

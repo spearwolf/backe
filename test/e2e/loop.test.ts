@@ -455,6 +455,33 @@ test('revert refuses an issue that is not done, and names done dependents withou
   expect(existsSync(s.paths.stateDb)).toBe(false);
 });
 
+test('start --dry-run in a clone the backlog does not know previews its repo for an issue without one', async () => {
+  const s = await setup();
+  await writeConfig(s);
+  const id = await sprintWithIssue(s);
+  const clone = join(s.cwd, 'webapp');
+  await mkdir(clone);
+  await git(['init', '-q', '-b', 'main'], { cwd: clone });
+  await git(['remote', 'add', 'origin', 'https://github.com/acme/webapp'], { cwd: clone });
+  const here = { ...s, cwd: clone };
+
+  const text = await cli(['loop', 'start', 's1', '--dry-run'], here);
+  expect(text.code).toBe(0);
+  expect(text.stdout).toContain('direct (config)  webapp (context)');
+  const json = await cli(['loop', 'start', 's1', '--dry-run', '--format', 'json'], here);
+  expect(JSON.parse(json.stdout).preview.items[0]).toMatchObject({
+    id,
+    repo: 'webapp',
+    repo_source: 'context',
+  });
+
+  // Außerhalb des Clones bleibt es beim Hindernis.
+  const outside = await cli(['loop', 'start', 's1', '--dry-run', '--format', 'json'], s);
+  expect(JSON.parse(outside.stdout).preview.items[0].obstacle.code).toBe('repo_missing');
+  const repos = await cli(['repo', 'list', '--format', 'json'], s);
+  expect(JSON.parse(repos.stdout)).toEqual([]);
+});
+
 /** Ein Sprint `s1` mit einem Issue, ohne Auftrag; die Rollen sehen es nach dem Sync. */
 async function sprintWithIssue(s: Setup): Promise<string> {
   expect((await cli(['sprint', 'create', 's1'], s)).code).toBe(0);
@@ -692,6 +719,7 @@ test('start sets up a fresh backlog and claims as bs-w1; stop ends the foregroun
       sync: { sleep: async () => {}, spawn: () => {} },
       watch: fakeWatcher().watch,
       ctx: await s.b.context(),
+      cwd: s.b.homes.backeHome,
       args: { ref: 's1' },
       dryRun: false,
       ui,
