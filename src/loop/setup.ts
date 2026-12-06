@@ -7,7 +7,6 @@
  * Rückfrage-Sessions über Remote Control sind späterer Ausbau (`backstube.md §4.2`).
  */
 import { type Env, findOnPath, type Homes } from '../context/paths.ts';
-import { bindRepo } from '../context/repo-bindings.ts';
 import { type ResolvedContext, requireWriter, resolveContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { sameValue } from '../core/same-value.ts';
@@ -16,11 +15,9 @@ import { createAgent } from '../services/agent.ts';
 import { declareProps, mayDeclareProps } from '../services/props-declare.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
-import { addRepo } from '../services/repos.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import { type ConfigSet, updateLoopConfig } from './config-write.ts';
-import type { ContextRepo } from './context-repo.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { detectRepo, type RepoDetection } from './repo-detect.ts';
@@ -43,11 +40,6 @@ export type SetupInput = {
   ctx: ResolvedContext;
   homes: Homes;
   repos: readonly string[];
-  /**
-   * Das Repo des Kontexts, wenn `repos` es enthält und ihm Registrierung oder lokaler Pfad fehlt
-   * (`findContextRepo`): Die Einrichtung erkennt seine Werte aus `path` und trägt das Fehlende ein.
-   */
-  contextRepo?: ContextRepo;
   ask: SetupAsk;
   report?: (s: SetupStep) => void;
 };
@@ -298,54 +290,39 @@ async function setupProps(ctx: ResolvedContext, human: string, emit: Emit): Prom
 }
 
 /**
- * Eintrag für ein Repo: lokaler Pfad über `locateRepo` oder, für das Repo des Kontexts, `known`;
- * Werte aus `detectRepo`, `verify` nur gefragt, wenn nichts erkannt wurde. Ohne lokalen Pfad
- * bleibt das Repo ohne Eintrag.
+ * Eintrag für ein Repo (repos.md §2.9): lokaler Pfad aus der Bindung (`locateRepo`), sonst `root`,
+ * die Wurzel des Clones, wenn es das Project-Repo des Kontexts ist; Werte aus `detectRepo`,
+ * `verify` nur gefragt, wenn nichts erkannt wurde. Ohne lokalen Pfad bleibt das Repo ohne Eintrag.
+ * Eintragen und Binden ist nicht Sache der Einrichtung, sondern des Writes (repos.md §2.6).
  */
 async function setupRepo(
   ctx: ResolvedContext,
   name: string,
   ask: SetupAsk,
   emit: Emit,
-  known: string | undefined,
+  root: string | undefined,
 ): Promise<ConfigSet | undefined> {
   let path: string;
   try {
-    path = known ?? (await locateRepo(ctx, name)).path;
+    path = (await locateRepo(ctx, name)).path;
   } catch (error) {
     if (!noLocalPath(error)) throw error;
-    emit('repos', 'warn', m.repoNotLocal(name, (error as BackeError).message));
-    return undefined;
+    if (root === undefined) {
+      const { message, hint } = error as BackeError;
+      emit(
+        'repos',
+        'warn',
+        m.repoNotLocal(name, hint === undefined ? message : `${message}; ${hint}`),
+      );
+      return undefined;
+    }
+    path = root;
   }
   const detected = await detectRepo(path);
   const verify = detected.verify.length > 0 ? detected.verify : await ask.verify(name, detected);
   if (verify.length > 0) emit('repos', 'done', m.repoDetected(name, verify.join(', ')));
   else emit('repos', 'warn', m.repoNoVerify(name));
   return { path: ['repos', name], value: { ...detected, verify } };
-}
-
-/**
- * Trägt ein, was dem Repo des Kontexts fehlt (`backstube.md §2.3.2`, Punkt 3): die Registrierung
- * im Backlog und die Bindung in der User-Config (repos.md §2.4). Läuft nach den Fragen, wie jeder Write.
- */
-async function adoptContextRepo(
-  ctx: ResolvedContext,
-  repo: ContextRepo,
-  emit: Emit,
-): Promise<void> {
-  const { name, register, defaultRef, path } = repo;
-  if (register !== undefined) {
-    await addRepo(ctx, {
-      url: register,
-      name,
-      ...(defaultRef === undefined ? {} : { defaultRef }),
-    });
-    emit('repos', 'done', m.repoRegistered(name, register, defaultRef));
-  }
-  if (repo.locate && path !== undefined) {
-    await bindRepo(ctx.homes, ctx.backlog.value, name, path);
-    emit('repos', 'done', m.repoLocated(name, path));
-  }
 }
 
 /**
@@ -460,8 +437,7 @@ async function setupNotify(env: Env, emit: Emit): Promise<ConfigSet | undefined>
 
 /**
  * Richtet die Backstube eines Backlogs ein. Ohne `config.jsonc` laufen alle Schritte; mit Config
- * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), was dem Repo
- * des Kontexts fehlt (`contextRepo`), Identitäten für
+ * nur die Repos, die sie noch nicht kennt (»fragt `start` nur dessen Werte nach«), Identitäten für
  * Rollen, die neu dazukamen, Skills, die ganz fehlen, und die Properties, die noch fehlen; veraltete
  * Skills holt dann `backe loop doctor --fix` nach. Erst
  * prüft und fragt sie alles (Rollen, Repos, Harness samt Skills), dann schreibt sie
@@ -473,8 +449,10 @@ async function setupNotify(env: Env, emit: Emit): Promise<ConfigSet | undefined>
 export async function runSetup(
   input: SetupInput,
 ): Promise<{ config: LoopConfig; steps: SetupStep[] }> {
-  const { homes, ask, contextRepo } = input;
-  const knownPath = (name: string) => (contextRepo?.name === name ? contextRepo.path : undefined);
+  const { homes, ask } = input;
+  // `reresolve` löst fern von jedem Clone auf; die Wurzel des Kontexts kennt nur `input.ctx`.
+  const { repo } = input.ctx;
+  const rootOf = (name: string) => (repo.value === name ? repo.root : undefined);
   const steps: SetupStep[] = [];
   const emit: Emit = (step, status, detail) => {
     const s: SetupStep = { step, status, detail };
@@ -496,7 +474,7 @@ export async function runSetup(
     const repos = missingRepos(base, input.repos);
     if (repos.length === 0) emit('repos', 'skipped', m.noRepos);
     for (const name of repos) {
-      const set = await setupRepo(ctx, name, ask, emit, knownPath(name));
+      const set = await setupRepo(ctx, name, ask, emit, rootOf(name));
       if (set) sets.push(set);
     }
     const harness = await setupHarness(ctx, base.harness, ask, emit);
@@ -505,18 +483,16 @@ export async function runSetup(
     sets.push(...(await setupTriage(ctx.env, base.harness, emit)));
     const notify = await setupNotify(ctx.env, emit);
     if (notify) sets.push(notify);
-    if (contextRepo !== undefined) await adoptContextRepo(ctx, contextRepo, emit);
     ctx = await setupIdentities(ctx, roles, missing, emit);
     await setupProps(ctx, human, emit);
   } else {
     for (const name of missingRepos(existing, input.repos)) {
-      const set = await setupRepo(ctx, name, ask, emit, knownPath(name));
+      const set = await setupRepo(ctx, name, ask, emit, rootOf(name));
       if (set) sets.push(set);
     }
     // Eine Rolle, die nach einem Update dazukam (etwa die Triage), bekommt ihre Identität.
     const roles = loopRoles(existing);
     const missing = await checkRoles(ctx, roles, existing.human);
-    if (contextRepo !== undefined) await adoptContextRepo(ctx, contextRepo, emit);
     if (missing.length > 0) {
       ctx = await setupIdentities(
         ctx,

@@ -38,17 +38,17 @@ export async function registrationOp(
 }
 
 /**
- * `op` mit `reg` davor als Batch. Ist `repo.add` im Snapshot schon erfüllt (`repoAddSatisfied`),
- * entfällt es, etwa beim zweiten Write mit demselben Kontext; jeder andere Stand bleibt der
- * Ops-Schicht (`exists`).
+ * `op` (eine Operation oder schon ein Batch) mit `reg` davor als Batch. Ist `repo.add` im Snapshot
+ * schon erfüllt (`repoAddSatisfied`), entfällt es, etwa beim zweiten Write mit demselben Kontext;
+ * jeder andere Stand bleibt der Ops-Schicht (`exists`).
  */
 export function withRegistration(
   s: BacklogSnapshot,
   reg: OpOf<'repo.add'> | undefined,
-  op: Operation,
-): Operation | Operation[] {
+  op: Operation | readonly Operation[],
+): Operation | readonly Operation[] {
   if (reg === undefined) return op;
-  return repoAddSatisfied(s.repos.get(reg.name as string)?.data, reg) ? op : [reg, op];
+  return repoAddSatisfied(s.repos.get(reg.name as string)?.data, reg) ? op : [reg, ...[op].flat()];
 }
 
 /** Ein Write, der das Project-Repo des Kontexts braucht, scheitert an einem Kandidaten ohne Nick. */

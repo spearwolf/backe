@@ -5,6 +5,7 @@ import { holdText } from './backlog-texts.ts';
 import { type LoopConfig, LoopConfigSchema } from './config.ts';
 import type { OrderRow } from './db/tables.ts';
 import { buildPreview, type LocalRepo, repoObstacle } from './preview.ts';
+import { previewHold } from './workflows.messages.ts';
 import { type HoldReason, resolveWorkflows } from './workflows.ts';
 
 const ctx = {
@@ -475,8 +476,14 @@ describe('holdText of repo obstacles', () => {
     [{ code: 'repo_missing', detail: {} }, 'needs a repository'],
     [{ code: 'repo_missing', detail: {} }, 'or run backe loop start in its clone'],
     [{ code: 'repo_not_local', detail: { repo: 'web' } }, "Repository 'web' has no local path"],
+    [{ code: 'repo_not_local', detail: { repo: 'web' } }, 'backe repo add <path> --name web'],
     [{ code: 'verify_missing', detail: { repo: 'web' } }, "Repository 'web' has no verify"],
   ] as const)('%j', (reason, text) => {
     expect(holdText({ code: reason.code, detail: { ...reason.detail } })).toContain(text);
+  });
+
+  it('an unbound repo names how to bind it, also in the CLI language (repos.md §2.9)', () => {
+    const reason: HoldReason = { code: 'repo_not_local', detail: { repo: 'web' } };
+    expect(previewHold(reason)).toContain('backe repo add <pfad> --name web');
   });
 });

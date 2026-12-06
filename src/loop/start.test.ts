@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
+import { revParse } from '../../test/helpers/git.ts';
 import { addCodeRepo, type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { fakeWatcher } from '../../test/helpers/watch.ts';
@@ -12,7 +13,9 @@ import { physicalPath } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { git } from '../git/exec.ts';
+import { parseCommitMessage } from '../git/message.ts';
 import { setLocale } from '../i18n/locale.ts';
+import { decodeBatchBody, decodeOp, type Operation } from '../ops/operation.ts';
 import { editIssue, moveIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { addRepo } from '../services/repos.ts';
@@ -143,8 +146,7 @@ async function input(over: Partial<StartInput> = {}): Promise<StartInput> {
     lock,
     sync: noSpawn,
     watch: fakeWatcher().watch,
-    // Außerhalb jedes Clones: kein Repo im Kontext.
-    cwd: f.b.homes.backeHome,
+    // Außerhalb jedes Clones aufgelöst: kein Repo im Kontext.
     ctx: owner,
     args: { ref: 'w47' },
     dryRun: false,
@@ -440,11 +442,21 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
 
   /** `start` im Verzeichnis `cwd`, mit dem Kontext, den die CLI dort auflöst. */
   async function inDir(cwd: string, over: Partial<StartInput> = {}): Promise<StartInput> {
-    return input({ cwd, ctx: await f.b.context({ backlog: 'acme' }, cwd), ...over });
+    return input({ ctx: await f.b.context({ backlog: 'acme' }, cwd), ...over });
   }
 
   const reposOf = async (id: string) =>
     (await openSnapshot(await f.b.context())).snapshot.issues.get(id)?.data.repos;
+  const bindings = async () => (await f.b.context()).userConfig.backlogs?.[f.b.name]?.repos;
+
+  /** Die Operationen des letzten Commits im Backlog. */
+  async function lastOps(): Promise<Operation[]> {
+    const { stdout } = await git(['log', '-1', '--format=%B'], { cwd: f.b.root });
+    const msg = parseCommitMessage(stdout);
+    const op = msg.trailers.get('Backe-Op')?.[0];
+    if (op === 'batch') return decodeBatchBody(msg.body ?? '');
+    return op === undefined ? [] : [decodeOp(op)];
+  }
 
   test('an issue without a repo whose workflow requires one is linked to it, also without a terminal', async () => {
     const { clone } = await addCodeRepo(f, 'webapp');
@@ -504,86 +516,123 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
     expect(await reposOf(id)).toBeUndefined();
   });
 
-  describe('in a clone no remote of which is registered', () => {
-    test('with a terminal the setup registers it, enters its path and detects its values; then the issue is linked', async () => {
-      const clone = await unknownClone();
-      const id = await issue([DIRECT]);
+  describe('in a clone the backlog does not know (repos.md §2.9)', () => {
+    /** Ein Clone ohne Remote unter `<home>/code/webapp`: ein Kandidat mit dem Nick `webapp`. */
+    async function candidateClone(): Promise<string> {
+      const dir = join(f.b.homes.home, 'code', 'webapp');
+      await mkdir(dir, { recursive: true });
+      await git(['init', '-q', '-b', 'main'], { cwd: dir });
+      return dir;
+    }
+
+    test.each<[string, boolean, { url?: string }]>([
+      ['without a remote and without a terminal', false, {}],
+      ['without a remote and with a terminal', true, {}],
+      ['with a remote and without a terminal', false, { url: URL }],
+    ])(
+      '%s start registers it in the batch of the link, binds it and places the order',
+      async (_n, tty, fields) => {
+        const clone = fields.url === undefined ? await candidateClone() : await unknownClone();
+        const id = await issue([DIRECT]);
+        runningInstance();
+
+        const outcome = await startOrder(await inDir(clone, { ui: fakeUi({ tty }) }));
+
+        expect(await lastOps()).toEqual([
+          { op: 'repo.add', name: 'webapp', ...fields, default_ref: 'main' },
+          { op: 'issue.link', id, repo: 'webapp' },
+        ]);
+        expect(await bindings()).toEqual({ webapp: await physicalPath(clone) });
+        expect(outcome.notices).toEqual([
+          expect.objectContaining({ code: 'repo_registered', repo: 'webapp' }),
+        ]);
+        expect(outcome.preview.items.map((i) => [i.repo, i.repo_source])).toEqual([
+          ['webapp', 'context'],
+        ]);
+        expect(await reposOf(id)).toEqual(['webapp']);
+        expect(outcome.created).toBe(true);
+      },
+    );
+
+    test('with a terminal the setup detects its values at the root before the preview', async () => {
+      const clone = await candidateClone();
+      await issue([DIRECT]);
       runningInstance();
       const ui = fakeUi({ verify: vi.fn(async () => ['make test']) });
 
       const outcome = await startOrder(await inDir(clone, { ui }));
 
-      const { snapshot } = await openSnapshot(await f.b.context());
-      expect(snapshot.repos.get('webapp')?.data).toEqual({ url: URL, default_ref: 'main' });
-      expect((await f.b.context()).userConfig.backlogs?.[f.b.name]?.repos).toEqual({
-        webapp: await physicalPath(clone),
-      });
       expect((await readLoopConfig(f.paths.config))?.repos.webapp?.verify).toEqual(['make test']);
       expect(ui.log.indexOf('setup:repos')).toBeLessThan(ui.log.indexOf('preview'));
       expect(outcome.preview.items.map((i) => [i.repo, i.repo_source, i.obstacle])).toEqual([
         ['webapp', 'context', undefined],
       ]);
-      expect(await reposOf(id)).toEqual(['webapp']);
     });
 
-    test('without a terminal nothing is registered and the issue keeps its obstacle', async () => {
+    test('a dry run writes and binds nothing and previews it with its root as local path', async () => {
       const clone = await unknownClone();
       const id = await issue([DIRECT]);
-      runningInstance();
-      const ui = fakeUi({ tty: false });
-
-      const outcome = await startOrder(await inDir(clone, { ui }));
-
-      expect(ui.steps).toEqual([]);
-      expect((await openSnapshot(await f.b.context())).snapshot.repos.size).toBe(0);
-      expect(outcome.preview.items.map((i) => [i.repo, i.obstacle?.code])).toEqual([
-        [undefined, 'repo_missing'],
-      ]);
-      expect(await reposOf(id)).toBeUndefined();
-    });
-
-    test('a dry run previews what the setup would register and enter, and writes nothing', async () => {
-      const clone = await unknownClone();
-      const id = await issue([DIRECT]);
+      const head = await revParse(f.b.root, 'HEAD');
       const ui = fakeUi();
 
       const outcome = await startOrder(await inDir(clone, { ui, dryRun: true }));
 
       expect(ui.log).toEqual(['preview']);
-      // Registriert und mit lokalem Pfad gerechnet; `verify` erkennt erst die Einrichtung.
+      // Mit lokalem Pfad gerechnet, sonst stünde dort `repo_not_local`; `verify` erkennt erst die Einrichtung.
       expect(outcome.preview.items.map((i) => [i.repo, i.repo_source, i.obstacle])).toEqual([
         ['webapp', 'context', { code: 'verify_missing', detail: { repo: 'webapp' } }],
       ]);
-      expect((await openSnapshot(await f.b.context())).snapshot.repos.size).toBe(0);
-      expect((await f.b.context()).userConfig.backlogs?.[f.b.name]?.repos).toBeUndefined();
+      expect(await revParse(f.b.root, 'HEAD')).toBe(head);
+      expect(await bindings()).toBeUndefined();
       expect(await reposOf(id)).toBeUndefined();
     });
 
-    test('an order that does not need it leaves it unregistered', async () => {
+    test('an order that does not need it leaves it unregistered and unbound', async () => {
       const clone = await unknownClone();
       await issue([TASK]);
       runningInstance();
+      const head = await revParse(f.b.root, 'HEAD');
       const ui = fakeUi();
 
-      await startOrder(await inDir(clone, { ui }));
+      const outcome = await startOrder(await inDir(clone, { ui }));
 
       expect(ui.steps).toEqual([]);
-      expect((await openSnapshot(await f.b.context())).snapshot.repos.size).toBe(0);
+      expect(await revParse(f.b.root, 'HEAD')).toBe(head);
+      expect(await bindings()).toBeUndefined();
+      expect(outcome).not.toHaveProperty('notices');
     });
   });
 
-  test('a registered clone without a local path gets one from the setup', async () => {
-    const { clone } = await addCodeRepo(f, 'webapp', { local: false });
-    await issue([DIRECT]);
-    runningInstance();
-    const ui = fakeUi({ verify: vi.fn(async () => ['make test']) });
+  describe('a registered clone found by its remote and bound nowhere', () => {
+    test('is bound after the link, without repo.add', async () => {
+      const { clone } = await addCodeRepo(f, 'webapp', { local: false });
+      const id = await issue([DIRECT]);
+      runningInstance();
 
-    const outcome = await startOrder(await inDir(clone, { ui }));
+      const outcome = await startOrder(await inDir(clone, { ui: fakeUi({ tty: false }) }));
 
-    expect((await f.b.context()).userConfig.backlogs?.[f.b.name]?.repos).toEqual({
-      webapp: await physicalPath(clone),
+      expect(await lastOps()).toEqual([{ op: 'issue.link', id, repo: 'webapp' }]);
+      expect(await bindings()).toEqual({ webapp: await physicalPath(clone) });
+      // Mit lokalem Pfad gerechnet; ohne Einrichtung fehlt nur `verify`.
+      expect(outcome.preview.items.map((i) => [i.repo, i.obstacle?.code])).toEqual([
+        ['webapp', 'verify_missing'],
+      ]);
     });
-    expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([['webapp', undefined]]);
+
+    test('an order whose issue already names it binds it without a commit', async () => {
+      const { clone } = await addCodeRepo(f, 'webapp', { local: false });
+      await issue([DIRECT], ['webapp']);
+      runningInstance();
+      const head = await revParse(f.b.root, 'HEAD');
+
+      const outcome = await startOrder(await inDir(clone, { ui: fakeUi({ tty: false }) }));
+
+      expect(await revParse(f.b.root, 'HEAD')).toBe(head);
+      expect(await bindings()).toEqual({ webapp: await physicalPath(clone) });
+      expect(outcome.preview.items.map((i) => [i.repo, i.repo_source, i.obstacle?.code])).toEqual([
+        ['webapp', undefined, 'verify_missing'],
+      ]);
+    });
   });
 });
 

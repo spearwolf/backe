@@ -8,11 +8,11 @@ import {
   type LoopFixture,
   loopFixture,
 } from '../../test/helpers/loop.ts';
-import type { ResolvedContext } from '../context/resolve.ts';
+import { type ResolvedContext, resolveContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
-import { linkIssue, unlinkIssue } from '../services/issues.ts';
+import { createIssue, linkIssue, unlinkIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
 import { type LoopConfig, LoopConfigSchema, type WorkflowDef } from './config.ts';
@@ -145,6 +145,21 @@ describe('worktree', () => {
     );
     expect(second).toEqual(first);
     expect(await links()).toBe(1);
+  });
+
+  it('a worker session in the worktree creates an issue with the nick of the main clone (repos.md §2.9)', async () => {
+    await codeRepo('web');
+    const issue = await newIssue(['web']);
+    const { cwd } = prepared(await workdirs().prepare({ issue, workflow: direct }));
+    const env = { ...f.b.env, BACKE_USER: 'bs-w1' };
+    const worker = await resolveContext({ cwd, env, flags: {} });
+    expect(worker.repo).toMatchObject({ value: 'web', source: { kind: 'binding' } });
+
+    const out = await createIssue(worker, { title: 'found while building' });
+
+    expect(out).toMatchObject({ op: { op: 'issue.create', repos: ['web'] }, notices: [] });
+    expect(out).not.toHaveProperty('ops');
+    expect((await issueOf(out.id as string)).repos).toEqual(['web']);
   });
 
   it('worktree and branch present but the link missing: exactly one link', async () => {

@@ -28,6 +28,7 @@ import {
   action,
   type CommandEnv,
   emit,
+  emitNotices,
   limitArg,
   type Runtime,
   subcommand,
@@ -571,7 +572,6 @@ export function loopCommands(program: Command, rt: Runtime): void {
               ...input,
               ...runtimes,
               ctx,
-              cwd: env.io.cwd,
               args,
               dryRun: opts.dryRun === true,
               ui: startUi(env, previewHold, signal),
@@ -580,6 +580,7 @@ export function loopCommands(program: Command, rt: Runtime): void {
           );
           if (env.format === 'json') env.out(json(startOutcomeJson(outcome)));
           else env.out(lines(outcomeText(outcome, opts.dryRun === true)));
+          emitNotices(env, outcome.notices ?? [], outcome.warnings ?? []);
         },
         { statusLine: () => false },
       ),

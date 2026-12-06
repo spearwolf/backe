@@ -15,7 +15,7 @@ function holdDe(r: HoldReason): string {
     case 'repo_missing':
       return 'Der Workflow braucht ein Repository; repos oder backstube.repo setzen oder backe loop start in seinem Clone ausführen';
     case 'repo_not_local':
-      return `Repository »${d.repo}« hat keinen lokalen Pfad (siehe backe repo where)`;
+      return `Repository »${d.repo}« hat auf diesem Host keinen lokalen Pfad; seinen Clone mit backe repo add <pfad> --name ${d.repo} binden`;
     case 'verify_missing':
       return `Repository »${d.repo}« hat keine verify-Kommandos; die Merge-Phase braucht sie`;
     case 'target_missing':

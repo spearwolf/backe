@@ -11,13 +11,20 @@ import type { Homes } from '../context/paths.ts';
 import { type ResolvedContext, requireUser } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
+import { normalizeRepoUrl } from '../core/url.ts';
+import type { Notice } from '../ops/notice.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
+import {
+  bindContextRepo,
+  registrationOp,
+  repoAddFields,
+  withRegistration,
+} from '../services/repo-register.ts';
 import type { WatchFn } from '../services/watch.ts';
 import { executeWrite } from '../services/write.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
-import { findContextRepo } from './context-repo.ts';
 import {
   hasKvTable,
   isCorrupt,
@@ -86,9 +93,8 @@ export type LoopHooks = { watch?: WatchFn };
 
 export type StartInput = EngineInput &
   LoopHooks & {
+    /** Aufgelöst im aktuellen Verzeichnis: Sein Project-Repo (`ctx.repo`) ist das des Kontexts. */
     ctx: ResolvedContext;
-    /** Das aktuelle Verzeichnis: Liegt es in einem Clone, ist dessen Repo das des Kontexts. */
-    cwd: string;
     args: OrderArgs;
     dryRun: boolean;
     ui: StartUi;
@@ -110,6 +116,10 @@ export type StartOutcome = {
   ignored?: OrderOption[];
   /** Berichte der Aufträge, die im Vordergrund fertig wurden, in dieser Reihenfolge. */
   reports?: OrderReport[];
+  /** `repo_registered`, wenn `start` das Project-Repo des Kontexts gebunden hat (repos.md §2.6). */
+  notices?: Notice[];
+  /** Eine Bindung, die nach dem Commit scheiterte; der nächste Write im Clone holt sie nach. */
+  warnings?: string[];
 };
 
 export type ServiceInput = EngineInput &
@@ -220,12 +230,16 @@ async function proposalObstacles(
 }
 
 /**
- * Lokaler Pfad je Repo über `locateRepo`; ein Repo ohne brauchbaren Pfad (`noLocalPath`) fehlt
- * und ist ein Hindernis.
+ * Lokaler Pfad je Repo über die Bindung (`locateRepo`); ein Repo ohne brauchbaren Pfad
+ * (`noLocalPath`) fehlt und ist ein Hindernis. Nur das Project-Repo des Kontexts, das `start`
+ * nutzt (`adopted`), hat ohne Bindung die Wurzel seines Clones: `start` bindet sie nach dem
+ * Link-Batch (repos.md §2.9).
  */
 async function localPaths(
   ctx: ResolvedContext,
+  snapshot: BacklogSnapshot,
   repos: readonly string[],
+  adopted: string | undefined,
 ): Promise<Map<string, LocalRepo>> {
   const local = new Map<string, LocalRepo>();
   for (const name of repos) {
@@ -239,20 +253,63 @@ async function localPaths(
       if (!noLocalPath(error)) throw error;
     }
   }
+  const root = ctx.repo.root;
+  if (adopted !== undefined && root !== undefined && !local.has(adopted)) {
+    // Ein Kandidat hat noch keine Entität: die Werte, mit denen `repo.add` ihn einträgt. Beide
+    // `url` haben eine kanonische Form (Entität geprüft, `repoAddFields` wählt nur solche).
+    const { url, default_ref: ref } =
+      snapshot.repos.get(adopted)?.data ?? (await repoAddFields(root));
+    local.set(adopted, {
+      path: root,
+      ...(url === undefined ? {} : { canonical: normalizeRepoUrl(url) }),
+      ...(ref === undefined ? {} : { defaultRef: ref }),
+    });
+  }
   return local;
 }
 
 /**
- * Verknüpft die Issues, die die Vorschau mit dem Repo des Kontexts gerechnet hat, in einem Commit
- * mit ihm (`backstube.md §2.3.1`).
+ * Das Project-Repo des Kontexts, wenn der Auftrag es nutzt: Ein Issue nennt es, oder die Vorschau
+ * verknüpft eines damit (`repo_source: 'context'`). Einen Kandidaten trägt erst diese Verknüpfung
+ * ein; nennt ihn nur ein ungeprüftes `backstube.repo`, nutzt `start` ihn nicht.
  */
-async function linkContextRepo(ctx: ResolvedContext, p: Preview): Promise<void> {
-  const ops = p.items.flatMap((i) =>
+function adoptedRepo(
+  ctx: ResolvedContext,
+  snapshot: BacklogSnapshot,
+  draft: Preview,
+): string | undefined {
+  const nick = ctx.repo.value;
+  if (typeof nick !== 'string' || !orderRepos(draft).includes(nick)) return undefined;
+  const linked = draft.items.some((i) => i.repo_source === 'context');
+  return linked || snapshot.repos.has(nick) ? nick : undefined;
+}
+
+/**
+ * Verknüpft die Issues, die die Vorschau mit dem Project-Repo des Kontexts gerechnet hat, in
+ * einem Commit mit ihm; ein Kandidat trägt sich im selben Batch ein (repos.md §2.6, §2.9). Ohne
+ * Verknüpfung kein Commit. Danach bindet `bindContextRepo` die Wurzel, sofern sie noch
+ * ungebunden ist; scheitert das, ist es eine Warnung.
+ */
+async function linkContextRepo(
+  ctx: ResolvedContext,
+  p: Preview,
+  adopted: string | undefined,
+): Promise<Pick<StartOutcome, 'notices' | 'warnings'>> {
+  if (adopted === undefined) return {};
+  const links = p.items.flatMap((i) =>
     i.repo_source === 'context' && i.repo !== undefined
       ? [{ op: 'issue.link' as const, id: i.id, repo: i.repo }]
       : [],
   );
-  if (ops.length > 0) await executeWrite(ctx, { kind: 'batch', ops });
+  if (links.length > 0) {
+    const reg = await registrationOp(ctx, adopted);
+    await executeWrite(ctx, { kind: 'derive', derive: (s) => withRegistration(s, reg, links) });
+  }
+  const { notices, warnings } = await bindContextRepo(ctx);
+  return {
+    ...(notices.length === 0 ? {} : { notices }),
+    ...(warnings.length === 0 ? {} : { warnings }),
+  };
 }
 
 /**
@@ -312,9 +369,10 @@ async function previewConfig(ctx: ResolvedContext): Promise<LoopConfig> {
 }
 
 /**
- * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, das Repo des Kontexts bestimmen,
- * bei fehlender Config oder neuen Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau
- * zeigen, Issues ohne Repo mit dem des Kontexts verknüpfen, Auftrag ablegen; ist `signal` bis
+ * `backe loop start`. Ablauf: Ziel auflösen, `--workflow` prüfen, bei fehlender Config oder neuen
+ * Repos einrichten (nur mit `ui.tty`, nie bei `dryRun`), Vorschau zeigen, Issues ohne Repo mit
+ * dem Project-Repo des Kontexts verknüpfen (ein Kandidat trägt sich dabei ein, auch ohne Terminal,
+ * repos.md §2.9) und es binden, Auftrag ablegen; ist `signal` bis
  * dahin abgebrochen, wirft `start` dessen `AbortError`, und kein Auftrag entsteht. Läuft eine
  * Instanz, auch eine, die erst nach der Prüfung startet, übernimmt sie ihn; sonst läuft die
  * Schleife im Vordergrund, bis `foregroundDone` passt oder `signal` abbricht. Die Datenbank ist
@@ -340,28 +398,19 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   const { paused, live, ran } = previewState(paths.stateDb, target);
   const basis = live ?? draftOrder(target, args, now());
   const canSetup = !input.dryRun && ui.tty;
-  const here = await findContextRepo(ctx, input.cwd, snapshot);
-  // Ein nicht registrierter Clone wird erst mit der Einrichtung ein Repo; der Probelauf rechnet mit ihr.
-  const contextRepo = here?.register === undefined || canSetup || input.dryRun ? here : undefined;
+  const nick = ctx.repo.value;
   const scope = {
     ctx,
     snapshot,
     order: basis,
-    ...(contextRepo === undefined ? {} : { contextRepo: contextRepo.name }),
+    ...(typeof nick === 'string' ? { contextRepo: nick } : {}),
   };
-  const repos = orderRepos(buildPreview({ ...scope, cfg, local: new Map() }));
-  // Braucht der Auftrag das Repo des Kontexts, trägt die Einrichtung ein, was ihm noch fehlt.
-  const adopt =
-    contextRepo !== undefined &&
-    (contextRepo.register !== undefined || contextRepo.locate) &&
-    repos.includes(contextRepo.name)
-      ? contextRepo
-      : undefined;
+  const draft = buildPreview({ ...scope, cfg, local: new Map() });
+  const repos = orderRepos(draft);
+  const adopted = adoptedRepo(ctx, snapshot, draft);
   let setup: SetupStep[] | undefined;
   const needsSetup =
-    stored === undefined ||
-    adopt !== undefined ||
-    (await setupPending(ctx, input.homes, stored, repos, snapshot));
+    stored === undefined || (await setupPending(ctx, input.homes, stored, repos, snapshot));
   // Ohne Identität scheitert jeder Write unter einer Rolle; ohne Terminal richtet `start` nichts ein.
   const unknown = stored === undefined ? [] : missingIdentities(ctx, stored);
   if (unknown.length > 0 && !input.dryRun && !ui.tty) {
@@ -375,7 +424,6 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
       ctx,
       homes: input.homes,
       repos,
-      ...(adopt === undefined ? {} : { contextRepo: adopt }),
       ask: ui,
       report,
     }));
@@ -383,12 +431,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
     input.signal.throwIfAborted();
   }
 
-  const local = await localPaths(ctx, repos);
-  // Was die Einrichtung eben eingetragen hat oder im Probelauf eintrüge, kennt `ctx` noch nicht.
-  if (adopt?.path !== undefined && (canSetup || input.dryRun)) {
-    const { path, canonical, defaultRef } = adopt;
-    local.set(adopt.name, { path, canonical, ...(defaultRef === undefined ? {} : { defaultRef }) });
-  }
+  const local = await localPaths(ctx, snapshot, repos, adopted);
   const first = buildPreview({ ...scope, cfg, local, paused });
   const proposals = await proposalObstacles(snapshot, first.items, local, ran);
   const preview = buildPreview({ ...scope, cfg, local, paused, proposals });
@@ -397,10 +440,11 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   if (input.dryRun) return { ...shown, ...ignoredBy(live, args) };
   // Hindernisse sind keine Fehler (`backstube.md §2.3.1`): Die Vorschau nennt sie, gefragt wird nicht.
   input.signal.throwIfAborted();
-  await linkContextRepo(ctx, preview);
+  const linked = await linkContextRepo(ctx, preview, adopted);
   const { placed, instance } = admit(paths.stateDb, target, args, now, input.lock);
   const outcome: StartOutcome = {
     ...shown,
+    ...linked,
     ...placed,
     ...(placed.created ? {} : ignoredBy(placed.order, args)),
   };

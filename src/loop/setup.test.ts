@@ -23,7 +23,6 @@ import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
 import { type LoopConfig, LoopConfigSchema, readLoopConfig } from './config.ts';
 import { updateLoopConfig } from './config-write.ts';
-import type { ContextRepo } from './context-repo.ts';
 import { loopPaths } from './paths.ts';
 import { BACKSTUBE_PROPS } from './props.ts';
 import { m } from './setup.messages.ts';
@@ -374,120 +373,48 @@ test('an abort at a question leaves the backlog untouched; the next run sets eve
   expect((await readLoopConfig(configFile()))?.harnesses['claude-acp']?.command).toEqual(ACP);
 });
 
-describe('the repo of the context (backstube.md §2.3.2, item 3)', () => {
-  const URL = 'git@github.com:acme/webapp.git';
-  const CANONICAL = 'github.com/acme/webapp';
-
-  /** Ein Clone, von dem das Backlog und die User-Config nichts wissen. */
-  async function unknownClone(files: Record<string, string> = {}): Promise<ContextRepo> {
-    const path = join(b.homes.home, 'code', 'webapp');
-    await gitInit(path);
-    for (const [rel, content] of Object.entries(files)) await writeFile(join(path, rel), content);
-    return {
-      name: 'webapp',
-      canonical: CANONICAL,
-      defaultRef: 'main',
-      register: URL,
-      path,
-      locate: true,
-    };
+describe('the Project-Repo of the context (repos.md §2.9)', () => {
+  /** Ein Clone ohne Remote, von dem Backlog und User-Config nichts wissen: ein Kandidat. */
+  async function candidate(files: Record<string, string>): Promise<void> {
+    const root = join(b.homes.home, 'code', 'webapp');
+    await gitInit(root);
+    for (const [rel, content] of Object.entries(files)) await writeFile(join(root, rel), content);
+    ctx = await b.context({ backlog: b.name }, root);
   }
 
-  test('an unregistered clone is detected from its path, then registered and entered as local path', async () => {
-    const contextRepo = await unknownClone(NODE_REPO);
+  test('detects verify, prepare and local_files at the root of a candidate and writes neither repo.add nor a binding', async () => {
+    await candidate({ ...NODE_REPO, 'CLAUDE.local.md': 'mine\n' });
+    expect(ctx.repo).toMatchObject({ value: 'webapp', isNew: true });
     const ask = fakeAsk();
 
-    const { config, steps } = await runSetup({
-      ctx,
-      homes: b.homes,
-      repos: ['webapp'],
-      contextRepo,
-      ask,
-    });
+    const { config, steps } = await runSetup({ ctx, homes: b.homes, repos: ['webapp'], ask });
 
-    expect((await loadSnapshot(b.root)).repos.get('webapp')?.data).toEqual({
-      url: URL,
-      default_ref: 'main',
+    expect(config.repos.webapp).toMatchObject({
+      verify: ['pnpm run lint', 'pnpm run test'],
+      prepare: { run: ['pnpm install --frozen-lockfile'], when_changed: ['pnpm-lock.yaml'] },
+      local_files: ['CLAUDE.local.md'],
     });
-    expect((await readUserConfig(b.homes.backeHome)).backlogs?.[b.name]?.repos).toEqual({
-      webapp: contextRepo.path,
-    });
-    expect(config.repos.webapp?.verify).toEqual(['pnpm run lint', 'pnpm run test']);
     expect(ask.verify).not.toHaveBeenCalled();
-    // Erst die Fragen, dann die Writes: Registrierung und Pfad stehen bei Identitäten und Properties.
-    expect(steps.map((x) => [x.step, x.status]).slice(0, 7)).toEqual([
-      ['repos', 'done'],
-      ['harness', 'done'],
-      ['skills', 'warn'],
-      ['triage', 'skipped'],
-      ['notify', 'skipped'],
-      ['repos', 'done'],
-      ['repos', 'done'],
-    ]);
     expect(byStep(steps, 'repos').map((x) => x.detail)).toEqual([
       m.repoDetected('webapp', 'pnpm run lint, pnpm run test'),
-      m.repoRegistered('webapp', URL, 'main'),
-      m.repoLocated('webapp', contextRepo.path as string),
     ]);
-  });
-
-  test('an abort at a question registers nothing and enters no path', async () => {
-    const contextRepo = await unknownClone();
-    const head = await revParse(b.root, 'HEAD');
-    const failing = fakeAsk({
-      harnessCommand: vi.fn<SetupAsk['harnessCommand']>(async () => {
-        throw new Error('aborted');
-      }),
-    });
-
-    await expect(
-      runSetup({ ctx, homes: b.homes, repos: ['webapp'], contextRepo, ask: failing }),
-    ).rejects.toThrow('aborted');
-
-    expect(await revParse(b.root, 'HEAD')).toBe(head);
+    expect((await loadSnapshot(b.root)).repos.has('webapp')).toBe(false);
     expect((await readUserConfig(b.homes.backeHome)).backlogs?.[b.name]?.repos).toBeUndefined();
   });
 
-  test('with a config in place a registered repo without a local path gets one; nothing is registered', async () => {
+  test('a bound repo is detected at its binding, not at the clone of the context', async () => {
     await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
-    const { register: _, ...contextRepo } = await unknownClone(NODE_REPO);
-    await addRepo(ctx, { url: URL, name: 'webapp', defaultRef: 'main' });
-    const head = await revParse(b.root, 'HEAD');
+    const bound = await localRepo('webapp', NODE_REPO);
+    const elsewhere = join(b.homes.home, 'elsewhere', 'webapp');
+    await gitInit(elsewhere);
+    ctx = { ...ctx, repo: { value: 'webapp', source: { kind: 'remote' }, root: elsewhere } };
+    const ask = fakeAsk();
 
-    const { config, steps } = await runSetup({
-      ctx,
-      homes: b.homes,
-      repos: ['webapp'],
-      contextRepo,
-      ask: fakeAsk(),
-    });
+    const { config } = await runSetup({ ctx, homes: b.homes, repos: ['webapp'], ask });
 
-    expect(await revParse(b.root, 'HEAD')).toBe(head);
-    expect((await readUserConfig(b.homes.backeHome)).backlogs?.[b.name]?.repos).toEqual({
-      webapp: contextRepo.path,
-    });
+    expect(bound).not.toBe(elsewhere);
     expect(config.repos.webapp?.verify).toEqual(['pnpm run lint', 'pnpm run test']);
-    expect(byStep(steps, 'repos').map((x) => x.detail)).toEqual([
-      m.repoDetected('webapp', 'pnpm run lint, pnpm run test'),
-      m.repoLocated('webapp', contextRepo.path as string),
-    ]);
-  });
-
-  test('an unregistered clone without a default branch is registered without default_ref', async () => {
-    const { defaultRef: _, ...contextRepo } = await unknownClone();
-
-    const { steps } = await runSetup({
-      ctx,
-      homes: b.homes,
-      repos: ['webapp'],
-      contextRepo,
-      ask: fakeAsk(),
-    });
-
-    expect((await loadSnapshot(b.root)).repos.get('webapp')?.data).toEqual({ url: URL });
-    expect(byStep(steps, 'repos').map((x) => x.detail)).toContain(
-      m.repoRegistered('webapp', URL, undefined),
-    );
+    expect(ask.verify).not.toHaveBeenCalled();
   });
 });
 
@@ -662,8 +589,11 @@ test('with a config in place and nothing missing nothing is written', async () =
   expect(await readFile(configFile(), 'utf8')).toBe(before);
 });
 
-test('a repo without a local path is a warning naming backe repo scan and gets no entry', async () => {
-  await addRepo(ctx, { url: 'https://github.com/acme/webapp', defaultRef: 'main' });
+test.each([
+  ['with url names backe repo scan', 'https://github.com/acme/webapp', 'backe repo scan'],
+  ['without url names backe repo add', undefined, 'backe repo add <pfad> --name webapp'],
+])('a repo without a local path is a warning and gets no entry; %s', async (_n, url, hint) => {
+  await addRepo(ctx, { ...(url === undefined ? {} : { url }), name: 'webapp', defaultRef: 'main' });
   ctx = await b.context();
 
   const { config, steps } = await runSetup({
@@ -675,7 +605,7 @@ test('a repo without a local path is a warning naming backe repo scan and gets n
 
   const [repo] = byStep(steps, 'repos');
   expect(repo?.status).toBe('warn');
-  expect(repo?.detail).toContain('backe repo scan');
+  expect(repo?.detail).toContain(hint);
   expect(config.repos).toEqual({});
 });
 
