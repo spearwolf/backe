@@ -1,20 +1,20 @@
 # backe — Git-basiertes Backlog für Menschen und Agents
 
 > **Status: gebaut.** Verbindlicher Spec, beschreibt den gebauten Stand; veröffentlicht auf npm als `@spearwolf/backe`. Keine offenen Entscheidungen; späterer Ausbau und bekannte Grenzen in §4.2.
-> Bezug: RP (`repos.md`) löst das Repo-Modell ab; die betroffenen Abschnitte tragen einen Verweis.
+> Bezug: RP (`repos.md`) regelt Ort der Backlogs und Project-Repos; die betroffenen Abschnitte verweisen dorthin.
 
 ## 0. Problem & Abgrenzung
 
 ### 0.1 Problem
 
-Issues sollen dort leben, wo Code und Agents ohnehin arbeiten: als Dateien in einem Git-Repository, von Hand editierbar, maschinenlesbar, versioniert und verteilt über ganz normales `git push`. Mehrere Agents und Menschen arbeiten parallel am selben Backlog; jede Änderung muss einer Identität zweifelsfrei zuzuordnen sein. Ein Agent bekommt den Auftrag »arbeite Sprint X ab« und muss daraus selbstständig ableiten können, welches Issue als Nächstes dran ist, wem es gehört und wo das zugehörige Repository lokal liegt.
+Issues sollen dort leben, wo Code und Agents ohnehin arbeiten: als Dateien in einem Git-Repository, von Hand editierbar, maschinenlesbar, versioniert und verteilt über ganz normales `git push`. Mehrere Agents und Menschen arbeiten parallel am selben Backlog; jede Änderung muss einer Identität zweifelsfrei zuzuordnen sein. Ein Agent bekommt den Auftrag »arbeite Sprint X ab« und muss daraus selbstständig ableiten können, welches Issue als Nächstes dran ist, wem es gehört und wo das zugehörige Project-Repo lokal liegt.
 
 `backe` ist das CLI dafür, mit einem MCP-Modus für Agents und einer lokalen Web-Oberfläche (`ui.md`). Der Name ist die eingedeutschte, personifizierte Kurzform von »Backlog«: back-e.
 
 ### 0.2 Ziele
 
 - Ein Backlog ist ein eigenständiges Git-Repository; `backe` kennt mehrere Backlogs und einen aktiven Kontext (vergleichbar mit Namespaces in `kubectl`).
-- Issues mit Zustandsmodell, Projekten (hierarchisch), Sprints, Kommentaren, Anhängen und Repository-Verknüpfungen.
+- Issues mit Zustandsmodell, Projekten (hierarchisch), Sprints, Kommentaren, Anhängen und Verknüpfungen mit Project-Repos.
 - Jede schreibende Operation ist signiert und einer registrierten Identität (Mensch oder Agent) zugeordnet.
 - Parallelbetrieb mehrerer Agents ohne Merge-Conflict-Hölle; ein Issue kann nicht von zwei Agents gleichzeitig »geclaimt« werden.
 - Dateiformat und CLI-Ausgabe sind token-sparsam.
@@ -49,7 +49,7 @@ Verwandte Werkzeuge (Beschreibung ungeprüft): **git-bug** (Operationen als Git-
 
 ### 2.1 Entitäten
 
-> **RP §2.1, §2.4 (`repos.md`) löst diesen Abschnitt ab:** Die Entität »Repository« heißt Project-Repo, `url` wird optional. Hier steht der gebaute Stand.
+> **Siehe RP §2.1, §2.4 (`repos.md`):** Begriffe und Entität Project-Repo.
 
 | Entität | Datei im Backlog | Kern-Attribute |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ Verwandte Werkzeuge (Beschreibung ungeprüft): **git-bug** (Operationen als Git-
 | User | `users/<handle>.md` | Name, Art (`human`/`agent`), Public Keys, bei Agents der verantwortliche Mensch |
 | Projekt | `projects/<pfad>.md` | Titel, Beschreibung; Hierarchie über den Pfad |
 | Sprint | `sprints/<slug>.md` | Titel, optional Start/Ende, Ziel |
-| Repository | `repos/<name>.md` | Git-URL, Default-Ref |
+| Project-Repo | `repos/<nick>.md` | optional Git-URL und Default-Ref |
 | Issue | `issues/<shard>/<id>/issue.md` | ID, Titel, State, Creator, Assignee, Parent, Abhängigkeiten, Projekte, Sprints, Repos, Anhänge, Custom Properties, Beschreibung |
 | Kommentar | `issues/<shard>/<id>/comments/<ts>-<user>-<rnd>.md` | Autor, Zeitpunkt, Art, Text |
 | Anhang | `issues/<shard>/<id>/attachments/<datei>` oder URL im Frontmatter | Name (Pflicht), Datei oder URL |
@@ -65,7 +65,7 @@ Verwandte Werkzeuge (Beschreibung ungeprüft): **git-bug** (Operationen als Git-
 ### 2.2 Layout eines Backlogs
 
 ```
-<backlog>/                          eigenständiges Git-Repo
+<backlog>/                          eigenständiges Git-Repo unter <BACKE_HOME>/backlogs/<name>/clone/ (RP §2.2)
 ├── .backe/
 │   └── backlog.jsonc               Backlog-Config (§2.15.3)
 ├── .gitattributes                  von backe gepflegt (LFS-Regeln für Anhänge, §2.8)
@@ -79,7 +79,7 @@ Verwandte Werkzeuge (Beschreibung ungeprüft): **git-bug** (Operationen als Git-
 │       └── auth.md                 Projekt »web/auth«
 ├── sprints/
 │   └── 2026-w47.md
-├── repos/
+├── repos/                          Project-Repos (RP §2.4)
 │   └── webapp.md
 └── issues/
     └── 7f/                         Shard: erste 2 Zeichen des Zufallsteils (§2.5)
@@ -153,7 +153,7 @@ Nach dem Refresh des Access-Tokens landet der User wieder auf `/login`.
 | `assignee` | nein | Handle eines Users |
 | `projects` | nein | existierende Projekt-Pfade |
 | `sprints` | nein | existierende Sprint-Slugs; beliebig viele |
-| `repos` | nein | `name` oder `name@ref`; `name` muss in `repos/` registriert sein; `ref` ist Branch, Tag oder Commit; höchstens ein Eintrag je Repo-Name (`issue link` ersetzt den Ref) |
+| `repos` | nein | `nick` oder `nick@ref`; der Nick muss ein Project-Repo des Backlogs sein (RP §2.4); `ref` ist Branch, Tag oder Commit; höchstens ein Eintrag je Nick (`issue link` ersetzt den Ref) |
 | `attachments` | nein | §2.8 |
 | `created` | ja | UTC, unveränderlich |
 | `props` | nein | beliebige Custom Properties (§2.24); steht immer als letzter Key |
@@ -252,36 +252,21 @@ Warte auf Freigabe der Redirect-URIs durch das IdP-Team.
 - `backe sprint close <slug>` setzt `closed: true`; offene Issues bleiben unverändert zugeordnet, `--carry-over <slug>` hängt sie zusätzlich dem Nachfolger an.
 - **Arbeitsauftrag für Agents:** `backe next --sprint <slug> [--claim]` liefert das nächste bearbeitbare Issue. Auswahl und Reihenfolge regelt §2.22.
 
-### 2.11 Repositories
+### 2.11 Project-Repos
 
-> **RP §2.4–§2.7 (`repos.md`) löst diesen Abschnitt ab:** Entität, Bindung an einen lokalen Pfad, Erkennung, Registrierung und Befehle. URL-Normalisierung, Ref-Regeln und `repo check --remote` bleiben hier. Hier steht der gebaute Stand.
+> **Siehe RP §2.4–§2.7 (`repos.md`):** Entität, Bindung an einen lokalen Pfad, Erkennung, Eintragen und die Befehle `repo add|list|where|rm|scan` und `issue link`. Hier stehen Verweise per Nick, Ref-Regeln, URL-Normalisierung und `repo check`.
 
-**Registry im Backlog** — `repos/<name>.md`:
-
-```markdown
----
-url: git@github.com:acme/webapp.git
-default_ref: main
----
-Haupt-Webanwendung.
-```
-
-- Repo-Name = Dateiname, `[a-z0-9][a-z0-9._-]{0,63}`.
-- Issues verweisen per Name (`webapp@feat/sso`), nicht per URL. Das hält Issues kurz; zieht ein Repo um, ändert sich eine Datei statt hundert. `repo rm` eines Repos, auf das Issues verweisen, scheitert mit Exit-Code 4.
-- **Refs** (`ref` in `name@ref`, `default_ref`) folgen `git check-ref-format --allow-onelevel`: kein Segment beginnt mit `.` oder endet auf `.lock`, kein `..`, kein `@{`, nicht `@`, keine Steuer- oder Leerzeichen, keins von `~^:?*[\`, kein `/` am Anfang oder Ende, kein `//`, kein `.` am Ende.
-- `backe issue link <id> <ziel>`: Passt `ziel` auf `<repo-name>[@<ref>]` und ist der Name registriert, ist es dieses Repo. Sonst ist es eine URL; steht nach ihrem letzten `@` kein `:` und ist der Teil davor eine normalisierbare URL, ist der Rest der Ref. Eine unbekannte URL registriert das Repo implizit (Name aus dem Repo-Namen abgeleitet, bei Kollision mit Owner-Präfix) und verknüpft es — beides in einem Commit.
-- **URL-Normalisierung:** `git@github.com:acme/webapp.git`, `https://github.com/acme/webapp`, `ssh://git@github.com/acme/webapp` und die Kurzform `gh:acme/webapp` ergeben dieselbe kanonische Form `github.com/acme/webapp`. Zwei Registry-Einträge mit gleicher kanonischer URL sind verboten. Regeln:
+- Issues verweisen per Nick (`webapp@feat/sso`), nicht per URL. Das hält Issues kurz; zieht ein Project-Repo um, ändert sich eine Datei statt hundert. `repo rm` eines Project-Repos, auf das Issues verweisen, scheitert mit Exit-Code 4.
+- **Refs** (`ref` in `nick@ref`, `default_ref`) folgen `git check-ref-format --allow-onelevel`: kein Segment beginnt mit `.` oder endet auf `.lock`, kein `..`, kein `@{`, nicht `@`, keine Steuer- oder Leerzeichen, keins von `~^:?*[\`, kein `/` am Anfang oder Ende, kein `//`, kein `.` am Ende.
+- **URL-Normalisierung:** `git@github.com:acme/webapp.git`, `https://github.com/acme/webapp`, `ssh://git@github.com/acme/webapp` und die Kurzform `gh:acme/webapp` ergeben dieselbe kanonische Form `github.com/acme/webapp`. Zwei Project-Repos mit gleicher kanonischer URL sind verboten. Regeln:
   - Jedes abschließende `.git` fällt weg, mit und ohne Schema (`github.com/a/b.git` → `github.com/a/b`, auch `….git.git`); ebenso abschließende und doppelte Slashes.
   - Der Pfad wird kleingeschrieben für `github.com`, `gitlab.com`, `codeberg.org` und `bitbucket.org`, sonst bleibt er, wie er ist. `?` oder `#` in der URL → `validation`.
-  - Die Normalisierung ist auf der kanonischen Form idempotent: `host/pfad` (Host `[a-z0-9-]+` auch ohne Punkt, damit `localhost`- und Intranet-Namen funktionieren, mindestens ein Pfadsegment) und `file:/abs` gelten als URL. Ein relativer Pfad wie `a/b` ist damit eine Repo-URL mit Host `a`.
-- **Validierung** `backe repo check [name…]` (ohne Namen alle Repos):
-  - immer: URL normalisierbar, kanonische URL eindeutig, Dateiname ist gültiger Repo-Name, `default_ref` und die Refs aus Issues sind gültige Refs;
-  - `--remote`: Erreichbarkeit via `git ls-remote` (Timeout 20 s), Existenz von `default_ref` und der Branch- und Tag-Refs aus Issues; Refs, die wie ein Commit aussehen (`^[0-9a-f]{7,40}$`), lassen sich so nicht prüfen und ergeben einen Hinweis;
+  - Die Normalisierung ist auf der kanonischen Form idempotent: `host/pfad` (Host `[a-z0-9-]+` auch ohne Punkt, damit `localhost`- und Intranet-Namen funktionieren, mindestens ein Pfadsegment) und `file:/abs` gelten als URL. Ein relativer Pfad wie `a/b` ist damit eine URL mit Host `a`.
+- **Validierung** `backe repo check [nick…]` (ohne Nick alle Project-Repos):
+  - immer: `url`, sofern gesetzt, normalisierbar, kanonische URL eindeutig, Dateiname ist gültiger Nick, `default_ref` und die Refs aus Issues sind gültige Refs; dazu die Bindungen (RP §2.7);
+  - `--remote`: für jedes Project-Repo mit `url` Erreichbarkeit via `git ls-remote` (Timeout 20 s), Existenz von `default_ref` und der Branch- und Tag-Refs aus Issues; Refs, die wie ein Commit aussehen (`^[0-9a-f]{7,40}$`), lassen sich so nicht prüfen und ergeben einen Hinweis;
   - bei GitHub-URLs zusätzlich Sichtbarkeit (public/private), archiviert ja/nein (archiviert ist eine Warnung) — über `gh api repos/<owner>/<repo>`, falls `gh` im `PATH` liegt, sonst REST, mit `GITHUB_TOKEN`, falls gesetzt.
-  Ein Issue-Ref auf ein nicht registriertes Repo ist ein Hinweis. Ergebnisse werden nicht ins Backlog geschrieben (flüchtig), sondern in `~/.backe/cache/repo-check.json` mit TTL 24 h abgelegt; `--fresh` umgeht den Cache, ein Ergebnis aus dem Cache nennt seinen Zeitstempel. Ein kaputter Cache wird verworfen, ein Fehler beim Schreiben bleibt still. Der Bericht steht immer auf stdout; danach Exit-Code 2 bei einem lokalen oder Ref-Fehler, 6 bei nur Erreichbarkeitsfehlern, sonst 0. Normale Writes prüfen nie remote — `backe` bleibt offline-fähig.
-- **Lokale Pfade** stehen in der User-Config (§2.15.1), geschlüsselt nach kanonischer URL — nicht nach Name, weil Namen nur innerhalb eines Backlogs eindeutig sind.
-  - `backe repo where <name>` löst Name → URL → lokalen Pfad auf; Text ist nur der Pfad, JSON `{name, url, canonical, default_ref?, path}`. Fehlt der Eintrag oder der Pfad auf der Platte → Exit-Code 3 mit Hinweis auf `repo scan` bzw. `config set repos.<kanonisch> <pfad>`; lässt sich der Pfad nicht durchsuchen (etwa ohne Rechte im Elternverzeichnis), ist es `validation` mit Exit-Code 2 und demselben Hinweis auf `config set`.
-  - `backe repo scan <verzeichnis>` findet Clones über ihre Remotes und trägt sie ein: rekursiv bis Tiefe 4, ohne versteckte Verzeichnisse und `node_modules`, ohne Symlinks zu folgen und ohne in ein gefundenes Git-Repo abzusteigen; nur Repos, die im aktiven Backlog registriert sind; Pfade physisch. Ein vorhandener Eintrag mit anderem Pfad bleibt (`abweichend`), außer mit `--force`; `--dry-run` schreibt nichts.
+  Ein Issue-Ref auf einen unbekannten Nick ist ein Hinweis. Ergebnisse werden nicht ins Backlog geschrieben (flüchtig), sondern in `~/.backe/cache/repo-check.json` mit TTL 24 h abgelegt; `--fresh` umgeht den Cache, ein Ergebnis aus dem Cache nennt seinen Zeitstempel. Ein kaputter Cache wird verworfen, ein Fehler beim Schreiben bleibt still. Der Bericht steht immer auf stdout; danach Exit-Code 2 bei einem lokalen oder Ref-Fehler, 6 bei nur Erreichbarkeitsfehlern, sonst 0. Normale Writes prüfen nie remote — `backe` bleibt offline-fähig.
 
 ### 2.12 Users und Identität
 
@@ -325,7 +310,7 @@ Arbeitet Sprints im Projekt web ab.
 
   `Backe-Op` ist die serialisierte Operation (§2.16.4). Ein Batch trägt `Backe-Op: batch` und die Operationen im Body (§2.16.6). Nur Änderungen, die sich nicht als Operation ausdrücken lassen, tragen `Backe-Op: manual` (s. »Hand-Edits«), ebenso die Quarantäne-Commits von `verify`. Der Commit von `init` trägt `Backe-Op: init`; er ist der Vertrauensanker und wird nie replayt.
 - **Lineare Historie.** Der Sync-Branch enthält keine Merge-Commits; `backe` integriert per Replay (§2.16.2). `verify` lehnt Merge-Commits ab. Erst dadurch ist »der `users/`-Stand des Parent-Commits« eindeutig.
-- **Vertrauensanker.** Der erste Commit des Backlogs. `backe backlog clone` und `backe init` merken seinen Hash in `.git/backe/anchor`; `verify` prüft gegen diesen gemerkten Anker, nicht gegen den ersten Commit der gerade vorliegenden Historie. Der Anker selbst wird gegen seinen eigenen Baum geprüft (`Backe-Op: init`, Akteur ist Admin). `clone` und `backlog add` übernehmen den Anker einer vorhandenen Arbeitskopie desselben Backlogs, sonst die einzige Wurzel der Historie. Ein Remote, dessen Stand kein Nachfahre des zuletzt verifizierten lokalen Stands ist (Force-Push, umgeschriebene Historie), wird abgelehnt (Exit-Code 5).
+- **Vertrauensanker.** Der erste Commit des Backlogs. `backe backlog clone` und `backe init` merken seinen Hash in `.git/backe/anchor`; `verify` prüft gegen diesen gemerkten Anker, nicht gegen den ersten Commit der gerade vorliegenden Historie. Der Anker selbst wird gegen seinen eigenen Baum geprüft (`Backe-Op: init`, Akteur ist Admin). `clone` übernimmt den Anker einer vorhandenen Arbeitskopie desselben Backlogs, sonst die einzige Wurzel der Historie; `backlog import` bringt den gemerkten Anker mit `.git/backe/` mit (RP §2.2). Ein Remote, dessen Stand kein Nachfahre des zuletzt verifizierten lokalen Stands ist (Force-Push, umgeschriebene Historie), wird abgelehnt (Exit-Code 5).
 - **Verifikation** `backe verify [--since <rev>]` prüft jeden Commit seit dem Vertrauensanker:
   1. Signatur gültig, und zwar eine SSH-Signatur (GPG- und X.509-Signaturen sind ungültig);
   2. der signierende Key gehört laut `users/` **im Stand des Parent-Commits** zu einem User und ist dort nicht widerrufen — gebunden an den Prinzipal: Der Key muss ein aktiver Key genau des Users sein, den die Signatur nennt;
@@ -359,30 +344,23 @@ Arbeitet Sprints im Projekt web ab.
 
 ### 2.14 Kontext-Auflösung
 
-> **RP §2.2, §2.3, §2.5 (`repos.md`) löst diesen Abschnitt ab:** Auflösung von backlog und repo, Backlog-Verwaltung. User, project, sprint und die Wirkung des Kontexts bleiben hier. Hier steht der gebaute Stand.
+> **Siehe RP §2.3 (Backlog), §2.5 (Project-Repo) und §2.2 (Backlog-Verwaltung) in `repos.md`.** Hier stehen user, project, sprint und die Wirkung des Kontexts.
 
 Jeder Aufruf löst einen Kontext aus fünf Werten auf: **backlog**, **user** (Identität samt Key), **project**, **sprint**, **repo**. `backe context` zeigt alle fünf samt der Quelle, aus der jeder Wert stammt.
 
-**Backlog** — erster Treffer gewinnt:
+**Backlog** — erster Treffer gewinnt, nach RP §2.3: Flag, Env, Arbeitskopie eines registrierten Backlogs, Projekt-Config, Bindung des Project-Repos, `current`; sonst Fehler (Exit-Code 2) mit Hinweis auf `backe init` / `backe backlog use`.
 
-1. `--backlog <name|pfad>` (`-B`)
-2. `BACKE_BACKLOG`
-3. das aktuelle Verzeichnis liegt in einem Backlog-Repo (Git-Toplevel enthält `.backe/backlog.jsonc`)
-4. nächste `.backlog.local.jsonc` / `.backlog.jsonc` vom aktuellen Verzeichnis aufwärts bis `/`, Feld `backlog`
-5. `current` in `~/.backe/config.jsonc`
-6. sonst Fehler (Exit-Code 2) mit Hinweis auf `backe backlog use` / `backe init`
-
-Ein Backlog-Wert ist ein Name (registriert, sonst Exit-Code 3), ein Pfad (beginnt mit `/`, `./`, `../` oder `~`; nur in Flag und Env) oder eine Repo-URL (nicht registriert → Exit-Code 3 mit dem passenden `backe backlog clone`-Befehl als Hinweis). Ein Pfad und ein Backlog-Repo (Stufe 3) binden die Arbeitskopie direkt, ohne Registrierung; aus deren `.backe/backlog.jsonc` liest die Auflösung nur `name`, damit ein Backlog neuerer Formatversion lesbar bleibt. Gesucht wird ab dem physischen Pfad des aktuellen Verzeichnisses (`realpath`, wie Git) — ein Symlink führt nicht zu einer anderen Config.
+Ein Backlog-Wert ist ein Name (registriert, sonst Exit-Code 3) oder eine Remote-URL (nicht registriert → Exit-Code 3 mit dem passenden `backe backlog clone`-Befehl als Hinweis); einen Pfad nehmen nur Flag und Env, und nur unter `<BACKE_HOME>/backlogs/` (RP §2.3). Aus der `.backe/backlog.jsonc` eines solchen Pfads liest die Auflösung nur `name`, damit ein Backlog neuerer Formatversion lesbar bleibt. Gesucht wird ab dem physischen Pfad des aktuellen Verzeichnisses (`realpath`, wie Git) — ein Symlink führt nicht zu einer anderen Config.
 
 **User, project, sprint** — erster Treffer gewinnt: Flag (`--as`, `--project`, `--sprint`) → Env (`BACKE_USER`, `BACKE_PROJECT`, `BACKE_SPRINT`) → `.backlog.local.jsonc` → `.backlog.jsonc` → Backlog-Eintrag in `~/.backe/config.jsonc` → globaler Default in `~/.backe/config.jsonc`. Der aufgelöste User-Handle wird über `identities` der User-Config (§2.15.1) zu einem Key; ein Handle ohne Eintrag dort darf lesen, aber nicht schreiben. Nennt eine Projekt-Config-Ebene per Name oder kanonischer URL einen anderen als den aufgelösten Backlog, zählt sie für user, project, sprint und repo nicht; eine Ebene ohne `backlog` gilt für jeden.
 
 **Leere Werte:** Eine leere Umgebungsvariable gilt als nicht gesetzt; ein leerer Flag-Wert ist ein Fehler (Exit-Code 2).
 
-**Repo** — liegt das aktuelle Verzeichnis in einem Git-Repo, dessen Remote (kanonische URL) im aktiven Backlog registriert ist, ist dieses Repo Kontext; geprüft wird `origin` zuerst, dann die übrigen Remotes nach Name, der erste mit registrierter URL gewinnt. `.backlog.jsonc` kann es mit `"repo": "<name>"` festlegen oder mit `"repo": null` abschalten. Ein Clone, von dem kein Remote registriert ist, ist kein Kontext; `backe loop start` registriert ihn, wenn sein Auftrag ihn braucht (BS §2.3.2).
+**Repo** — der Nick des Project-Repos, in dem das aktuelle Verzeichnis liegt, nach RP §2.5: Projekt-Config (`"repo": "<nick>"`, `"repo": null` schaltet ab), Bindung, Remote, sonst ein noch nicht eingetragener Kandidat. Den Kandidaten trägt der erste Write ein, der ihn an ein Issue schreibt (RP §2.6).
 
 **Wirkung des Kontexts:**
 
-- `issue list`, `next`, `sprint show` filtern per Default nach project, sprint und repo des Kontexts. `-A`/`--all` hebt die Kontextfilter auf; explizite Filter-Flags ersetzen den jeweiligen Kontextwert und filtern auch mit `-A` weiter.
+- `issue list`, `next`, `sprint show` filtern per Default nach project, sprint und repo des Kontexts, auch nach einem Kandidaten (RP §2.5). `-A`/`--all` hebt die Kontextfilter auf; explizite Filter-Flags ersetzen den jeweiligen Kontextwert und filtern auch mit `-A` weiter.
 - `issue create` übernimmt project, sprint und repo als Vorbelegung, sofern kein Flag sie setzt — außer mit `--parent`: dann erbt das Issue vom Parent (§2.23), und der Kontext füllt nichts.
 - Text-Ausgabe beginnt bei aktiven Kontextfiltern mit einer Kopfzeile (`backlog=acme project=web/auth repo=webapp`), damit niemand sich über fehlende Issues wundert. Sie nennt genau die Filter, deren Wert aus dem Kontext stammt, plus `backlog`; ohne solche Filter gibt es keine Kopfzeile. JSON-Ausgabe enthält dieselben Keys als Feld `context`, sonst fehlt es.
 
@@ -392,21 +370,21 @@ Ein Backlog-Wert ist ein Name (registriert, sonst Exit-Code 3), ein Pfad (beginn
 backe backlog list                       registrierte Backlogs, aktuelles markiert
 backe backlog use <name>                 setzt current
 backe backlog clone <url> [--name n]     registriert und klont die Arbeitskopie dieses Hosts (§2.16.1)
-backe backlog add <name> <pfad>          bindet einen vorhandenen Clone als Arbeitskopie dieses Hosts
-backe backlog show [name]                Eintrag und Arbeitskopie (Pfad, verwaltet, Anker)
-backe backlog remove <name> [--purge]    deregistriert; --purge löscht verwalteten Clone
-backe init [pfad] --name n --prefix p [--remote url]
+backe backlog import <pfad>              holt ein vorhandenes Backlog-Repo nach BACKE_HOME (RP §2.2)
+backe backlog show [name]                Eintrag und Arbeitskopie (Pfad, Anker)
+backe backlog remove <name> [--purge]    deregistriert; --purge löscht seine Clones unter BACKE_HOME
+backe init [--name n] [--prefix p] [--remote url]     legt ein Backlog unter BACKE_HOME an (RP §2.2)
 ```
 
 - `backlog clone --name` muss dem Namen im Backlog entsprechen; lokale Aliasnamen gibt es nicht. Ein Backlog neuerer Formatversion lässt sich klonen und lesen; der Clone meldet das als Hinweis.
-- `backlog remove --purge` verweigert ohne `--force` jeden verwalteten Clone ohne Remote oder mit Commits auf dem Sync-Branch, die in keinem Remote-Tracking-Ref stehen (Exit-Code 4, Hinweis `--purge --force`); die Registrierung bleibt dann stehen. `--force` ohne `--purge` ist `usage`.
-- `init` nimmt den Handle aus `--as`, `BACKE_USER` oder `user` der User-Config und den Key aus `--key`, sonst `~/.ssh/id_ed25519.pub`, falls vorhanden; fehlt eins, ist das `usage`. `init` und `backlog add` nehmen relative Pfade und `~` relativ zum aktuellen Verzeichnis bzw. Home.
+- `backlog remove --purge` verweigert ohne `--force` jeden Clone des Backlogs unter `BACKE_HOME` ohne Remote oder mit Commits auf dem Sync-Branch, die in keinem Remote-Tracking-Ref stehen (Exit-Code 4, Hinweis `--purge --force`); die Registrierung bleibt dann stehen. `--force` ohne `--purge` ist `usage`.
+- `init` nimmt den Handle aus `--as`, `BACKE_USER` oder `user` der User-Config und den Key aus `--key`, sonst `~/.ssh/id_ed25519.pub`, falls vorhanden; fehlt eins, ist das `usage`. `init` heißt ohne `--name` `default` und hat ohne `--prefix` das Präfix `bk` (RP §2.2). `backlog import` nimmt relative Pfade und `~` relativ zum aktuellen Verzeichnis bzw. Home.
 
 ### 2.15 Konfigurationsdateien
 
 #### 2.15.1 User-Config `~/.backe/config.jsonc`
 
-> **RP §2.8 (`repos.md`) löst diesen Abschnitt ab:** Die Keys `repos`, `backlogs.<name>.path` und `paths`. Hier steht der gebaute Stand.
+> **Siehe RP §2.4, §2.8, §2.11 (`repos.md`):** Bindungen der Project-Repos (`backlogs.<name>.repos`) und die Umstellung älterer Keys.
 
 Ort überschreibbar mit `BACKE_HOME`. Wird nie eingecheckt.
 
@@ -425,37 +403,36 @@ Ort überschreibbar mit `BACKE_HOME`. Wird nie eingecheckt.
     "acme": {
       "remote": "git@github.com:acme/backlog.git",
       "user": "spw",                      // Default-Handle für dieses Backlog
-      "path": "~/code/acme-backlog",      // optional: eigene Arbeitskopie statt verwalteter (§2.16.1)
-      "sync": { "mode": "manual" }        // optional: überschreibt backlog.jsonc lokal
+      "sync": { "mode": "manual" },       // optional: überschreibt backlog.jsonc lokal
+      "repos": {                          // Bindungen: Nick → Pfad auf diesem Host (RP §2.4)
+        "webapp": "~/code/webapp"
+      }
     }
-  },
-  "repos": {
-    "github.com/acme/webapp": "~/code/webapp"
   },
   "output": { "format": "text", "color": "auto" }
 }
 ```
 
-- `backlogs.<name>.path` bindet die Arbeitskopie des Hosts. Die Form `paths` (Handle → Pfad) gilt als `path`, solange alle Einträge denselben Pfad nennen; nennen sie verschiedene, ist das `conflict` mit dem Hinweis, einen als `path` zu behalten.
+- Die Arbeitskopie eines Backlogs liegt immer unter `BACKE_HOME` (RP §2.2); einen Key für einen anderen Ort gibt es nicht. Eine Config mit `backlogs.<name>.path` oder `paths` ist ungültig und nennt `backe backlog import <pfad>` (RP §2.11).
 - `project` und `sprint` dürfen global und je `backlogs.<name>` stehen (§2.14). Relative Pfade gelten relativ zu `BACKE_HOME`, ein relatives `BACKE_HOME` relativ zum aktuellen Verzeichnis. Expandiert werden nur `~` und `~/…`; `~name/…` ist ein Schemafehler mit Key-Pfad.
 - **Schreiben** geschieht kommentarerhaltend und serialisiert über `<BACKE_HOME>/config.lock` (verwaiste Locks toter Prozesse werden übernommen, sonst nach 5 s Exit-Code 4). Die erste Registrierung eines Backlogs setzt `current`. Ergäbe eine Änderung keinen parsebaren Text, bleibt die Datei unverändert (`unexpected`).
-- **`backe config`:** Pfade schreiben sich `a.b.c`; unter `repos.` ist der ganze Rest ein Key und wird kanonisiert (§2.11). Unbekannte Pfade → `validation` mit den erlaubten Keys der Ebene.
+- **`backe config`:** Pfade schreiben sich `a.b.c`; unter `backlogs.<name>.repos.` ist der ganze Rest ein Nick, auch mit Punkten (`backlogs.default.repos.three.js`). Unbekannte Pfade → `validation` mit den erlaubten Keys der Ebene.
   - `config get` ohne Key gibt die Datei aus, wie sie auf der Platte liegt (JSON: die geparste Config), mit Key den Wert (Strings roh, Objekte als JSON); ein fehlender Key ist `not_found`. Eine ungültige Config meldet `config get` selbst mit `datei:zeile`, statt schon beim Start abzubrechen.
   - `config set <pfad> <wert>` setzt nur String-Blätter des Schemas, wörtlich (`~` bleibt stehen); `--unset` entfernt.
   - `config edit` öffnet eine Kopie im Editor (Regeln wie `issue edit`, §2.17) und schreibt sie nach der Prüfung atomar, sofern sich das Original seit dem Start nicht geändert hat (sonst `conflict`). Eine ungültige Kopie bleibt als Entwurf `config.jsonc.draft` liegen (`validation` mit `config.jsonc.draft:<zeile>`), das Original unberührt; der nächste `config edit` öffnet den Entwurf. Gelöscht wird er nach erfolgreichem Anwenden oder wenn das Ergebnis gleich der aktuellen Config ist. `config edit` startet auch mit ungültiger Config — der Reparaturweg.
 
 #### 2.15.2 Projekt-Config `.backlog.jsonc` / `.backlog.local.jsonc`
 
-> **RP §2.3, §2.5 (`repos.md`) löst diesen Abschnitt ab:** Wie `backlog` und `repo` aufgelöst werden; das Schema bleibt. Hier steht der gebaute Stand.
+> **Siehe RP §2.3, §2.5 (`repos.md`):** wie `backlog` und `repo` aufgelöst werden.
 
-Liegt in einem Code-Repo oder Arbeitsverzeichnis. `.backlog.jsonc` ist zum Einchecken gedacht, `.backlog.local.jsonc` (gleiches Schema, gewinnt) für persönliche Werte und gehört in `.gitignore`. Gesucht wird vom aktuellen Verzeichnis aufwärts bis `/`; die erste Fundstelle gewinnt, es wird nicht über Verzeichnisebenen gemergt (eine Ebene enthält beide Dateien, die dort gemergt werden).
+Liegt in einem Project-Repo oder Arbeitsverzeichnis. `.backlog.jsonc` ist zum Einchecken gedacht, `.backlog.local.jsonc` (gleiches Schema, gewinnt) für persönliche Werte und gehört in `.gitignore`. Gesucht wird vom aktuellen Verzeichnis aufwärts bis `/`; die erste Fundstelle gewinnt, es wird nicht über Verzeichnisebenen gemergt (eine Ebene enthält beide Dateien, die dort gemergt werden).
 
 ```jsonc
 {
   "backlog": "acme",            // Name aus der User-Config oder Git-URL
   "project": "web/auth",
   "sprint": "2026-w47",
-  "repo": "webapp"              // optional; Default: automatisch über Remote
+  "repo": "webapp"              // optional: Nick, null schaltet ab; Default: erkannt (RP §2.5)
 }
 ```
 
@@ -500,11 +477,11 @@ Wirksamer Sync-Modus ist `backlogs.<name>.sync.mode` der User-Config, sonst `syn
 
 #### 2.16.1 Schreibpfad
 
-> **RP §2.2 (`repos.md`) löst diesen Abschnitt ab:** Der Ort der Arbeitskopie; die gebundene Arbeitskopie entfällt. Hier steht der gebaute Stand.
+> **Siehe RP §2.2 (`repos.md`):** Ort der Arbeitskopie.
 
-**Eine Arbeitskopie je Backlog und Host.** Ein Host ist ein `BACKE_HOME`. Jeder Backlog hat dort genau eine Arbeitskopie: die per `backe backlog add <name> <pfad>` gebundene (`backlogs.<name>.path`, §2.15.1), sonst die verwaltete unter `~/.backe/backlogs/<backlog>/clone/`, die `backe` beim ersten Zugriff von der registrierten Remote klont. Alle Identitäten des Hosts — Menschen, Agents, die Rollen der Backstube — lesen und schreiben in dieser einen Arbeitskopie. Die Identität kommt aus dem Kontext (`--as`, `BACKE_USER`, `user`, §2.14), und jeder Write signiert mit ihrem Key aus `identities` (§2.15.1). Signaturen ordnen jeden Commit einem User oder Agent zu; eine Grenze zwischen den Identitäten eines Hosts sind sie nicht (§3.10). Fehlt eine gebundene Arbeitskopie, ist das `not_found` mit dem Hinweis `backe backlog add <name> <pfad>` oder den Eintrag zu entfernen; ein zweiter, anderer Pfad für denselben Backlog ist `conflict`.
+**Eine Arbeitskopie je Backlog und Host.** Ein Host ist ein `BACKE_HOME`. Jeder Backlog hat dort genau eine Arbeitskopie, `<BACKE_HOME>/backlogs/<backlog>/clone/` (RP §2.2), die `backe` beim ersten Zugriff von der registrierten Remote klont. Alle Identitäten des Hosts — Menschen, Agents, die Rollen der Backstube — lesen und schreiben in dieser einen Arbeitskopie. Die Identität kommt aus dem Kontext (`--as`, `BACKE_USER`, `user`, §2.14), und jeder Write signiert mit ihrem Key aus `identities` (§2.15.1). Signaturen ordnen jeden Commit einem User oder Agent zu; eine Grenze zwischen den Identitäten eines Hosts sind sie nicht (§3.10).
 
-**Clones je Handle.** Liegen unter `~/.backe/backlogs/<backlog>/` weitere Clones in der Anordnung je Handle (`<backlog>/<handle>/`, so legen ältere Versionen sie an), führt der erste Write oder Sync sie in die Arbeitskopie des Hosts über, unter dem Config-Lock und den Write-Locks beider Seiten. Fehlt die verwaltete Arbeitskopie, wird der erste dieser Clones zu ihr. Die ungepushten Commits jedes weiteren kommen per Fast-Forward oder als Einheiten wie beim Replay (§2.16.2) dazu, jede mit dem Key ihres Akteurs; kennt der Clone schon einen neueren Remote-Stand, landen die lokalen Commits beider Seiten auf diesem. Danach wird der Clone gelöscht. Hält ein Clone Hand-Edits oder offene Konflikte oder passt eine seiner Einheiten nicht mehr, bleibt er unverändert liegen: `conflict` mit dem Hinweis, ihn zuerst selbst zu syncen (`backe --backlog <clone> sync`). Gebundene Clones löscht `backe` nie.
+**Clones je Handle.** Liegen unter `<BACKE_HOME>/backlogs/<backlog>/` weitere Clones in der Anordnung je Handle (`<backlog>/<handle>/`, so legen ältere Versionen sie an), führt der erste Write oder Sync sie in die Arbeitskopie des Hosts über, unter dem Config-Lock und den Write-Locks beider Seiten. Fehlt die verwaltete Arbeitskopie, wird der erste dieser Clones zu ihr. Die ungepushten Commits jedes weiteren kommen per Fast-Forward oder als Einheiten wie beim Replay (§2.16.2) dazu, jede mit dem Key ihres Akteurs; kennt der Clone schon einen neueren Remote-Stand, landen die lokalen Commits beider Seiten auf diesem. Danach wird der Clone gelöscht. Hält ein Clone Hand-Edits oder offene Konflikte oder passt eine seiner Einheiten nicht mehr, bleibt er unverändert liegen: `conflict` mit dem Hinweis, ihn zuerst selbst zu syncen (`backe --backlog <clone> sync`).
 
 **Backlog ohne Remote.** Ohne `remote` in der User-Config ist die Arbeitskopie die einzige Kopie des Backlogs auf dem Host, und Sync ist »no remote«. Ein lokaler Hub `<BACKE_HOME>/backlogs/<name>/hub.git`, wie ihn ältere Versionen für mehrere Arbeitskopien anlegen, fällt beim ersten Zugriff weg, sobald die Arbeitskopie alles enthält, was er trägt: `backe` entfernt dann den Git-Remote auf ihn und das bare Repo. Trägt er noch Fremdes, bleibt er Remote, bis ein Sync es geholt hat.
 
@@ -547,7 +524,7 @@ Lesende Befehle arbeiten auf dem lokalen Stand. Bei `sync.mode: auto` stößt ei
 
 #### 2.16.4 Operationen und semantisches Replay
 
-> **RP §2.6 (`repos.md`) löst diesen Abschnitt ab:** Die Operation `repo.add` und ihr Replay. Hier steht der gebaute Stand.
+> **Siehe RP §2.6 (`repos.md`):** Inhalt und Replay der Operation `repo.add`.
 
 Jede Mutation ist eine serialisierbare Operation mit Vorbedingungen, z. B.:
 
@@ -564,14 +541,14 @@ Jede Mutation ist eine serialisierbare Operation mit Vorbedingungen, z. B.:
 
 `issue.edit` hat die Abschnitte `set` (Setzen mit Vorbedingung `from`/`to` für `title`, `parent`, `assignee`), `add`/`remove` (Mengen-Operationen auf Listen), `props` (je Key `from`/`to`, §2.24) und `body` (`from_hash` = SHA-256 des alten Bodys). Damit bleibt `issue edit` mit mehreren Flags eine Operation; `issue assign` ist `issue.edit` mit `set.assignee`, `user create-agent` ist `user.add`. Body-Hashes rechnen ohne Rücksicht auf den Zeilenende-Stil.
 
-**Inhalt einer Operation.** Operationen tragen ihre Nutzlast selbst (Issue-Body, Kommentartext). Erzeugte Werte — Issue-ID, `created`, Kommentar-Dateinamen, der von `repo.add` abgeleitete Repo-Name — stehen in der aufgezeichneten Operation, damit das Replay dasselbe erzeugt. Anhangsinhalte stehen nicht darin; die liest das Replay aus dem Ursprungs-Commit (§2.8).
+**Inhalt einer Operation.** Operationen tragen ihre Nutzlast selbst (Issue-Body, Kommentartext). Erzeugte Werte — Issue-ID, `created`, Kommentar-Dateinamen, der von `repo.add` abgeleitete Nick — stehen in der aufgezeichneten Operation, damit das Replay dasselbe erzeugt. Anhangsinhalte stehen nicht darin; die liest das Replay aus dem Ursprungs-Commit (§2.8).
 
-**Eine Operation je Befehl, aufgezeichnet als Absicht.** Ein CLI-Befehl oder MCP-Aufruf ergibt genau eine Operation; sie beschreibt, was der Akteur wollte, nicht welche Dateien sich änderten. Zusammengesetzte Befehle bleiben eine Operation: `issue edit` mit mehreren Flags (jedes Feld mit eigener Vorbedingung, alles atomar), `project mv`, `issue delete --orphan/--recursive` samt Referenzbereinigung, `issue link` mit implizitem Repo-Eintrag, `sprint close --carry-over`, `issue rank` samt Neunummerierung. Beim Replay wird die Absicht gegen den neuen Stand neu ausgewertet: `project.mv` erfasst dann auch Issues, die inzwischen jemand dem alten Pfad zugeordnet hat; `issue.rank --before` rechnet den Wert gegen die aktuellen Nachbarn neu.
+**Eine Operation je Befehl, aufgezeichnet als Absicht.** Ein CLI-Befehl oder MCP-Aufruf ergibt genau eine Operation; sie beschreibt, was der Akteur wollte, nicht welche Dateien sich änderten. Zusammengesetzte Befehle bleiben eine Operation: `issue edit` mit mehreren Flags (jedes Feld mit eigener Vorbedingung, alles atomar), `project mv`, `issue delete --orphan/--recursive` samt Referenzbereinigung, `issue link` mit einer URL, die ein Project-Repo einträgt (RP §2.7), `sprint close --carry-over`, `issue rank` samt Neunummerierung. Beim Replay wird die Absicht gegen den neuen Stand neu ausgewertet: `project.mv` erfasst dann auch Issues, die inzwischen jemand dem alten Pfad zugeordnet hat; `issue.rank --before` rechnet den Wert gegen die aktuellen Nachbarn neu.
 
 Die Operation steht im Trailer `Backe-Op` ihres Commits. Beim Replay (§2.16.2) ist jeder lokale Commit eine Einheit — eine Operation, ein Batch (§2.16.6) oder ein `manual`-Commit (§2.16.2) —, und es gilt je Einheit:
 
 - **Vorbedingung:** Ist der Zielwert schon erreicht, ist die Operation ein No-op; sonst verletzt ein Ist-Wert ungleich `from` die Vorbedingung. Eine Einheit ohne Änderung ergibt keinen Commit.
-- **Vorbedingungen und Invarianten erfüllt** → neuer signierter Commit, Message gebildet wie beim direkten Write, mit dem eigenen Akteur und Key. Invarianten sind die Regeln, die beim direkten Ausführen auch gelten: keine Zyklen in `blocked_by`, `depends_on`, `parent`; keine Referenz auf ein nicht existierendes Issue, Projekt, Sprint, Repo oder User; kein `done` an einem Parent mit offenen Sub-Issues; gültige Werte deklarierter Properties, die die Operation berührt (§2.24). Geprüft wird nur, was die Operation neu einführt: neue Referenzen, neue Kanten, geänderte Properties.
+- **Vorbedingungen und Invarianten erfüllt** → neuer signierter Commit, Message gebildet wie beim direkten Write, mit dem eigenen Akteur und Key. Invarianten sind die Regeln, die beim direkten Ausführen auch gelten: keine Zyklen in `blocked_by`, `depends_on`, `parent`; keine Referenz auf ein nicht existierendes Issue, Projekt, Sprint, Project-Repo oder User; kein `done` an einem Parent mit offenen Sub-Issues; gültige Werte deklarierter Properties, die die Operation berührt (§2.24). Geprüft wird nur, was die Operation neu einführt: neue Referenzen, neue Kanten, geänderte Properties.
 - **Mengen-Operationen** (`add`/`remove` auf Listen) haben keine Wert-Vorbedingung und kollidieren nie miteinander — an den Invarianten können sie trotzdem scheitern, etwa wenn zwei parallele `depends_on`-Ergänzungen zusammen einen Zyklus bilden.
 - **Verletzt** → die Einheit wird nicht angewendet, sondern nach `.git/backe/conflicts/<YYYYMMDDTHHMMSSZ>-<6 hex>.json` geschrieben (Grund, Remote-Stand und die Einheiten samt Operationen, die gescheiterte zuerst); `backe sync status` listet sie. Andere Fehler als eine Verletzung brechen die Runde ab.
 - **`backe sync resolve`** ohne Argument listet die Einträge. `sync resolve <id> --drop` verwirft einen; `sync resolve <id> --apply` setzt die Vorbedingungen aller Operationen auf den aktuellen Stand (`from` und `from_hash` werden die Ist-Werte) und schreibt alle Einheiten als **einen** Batch-Write mit voller Prüfung — Erfolg löscht den Eintrag, Scheitern lässt ihn stehen. Genau eins von `--drop`/`--apply`, sonst `usage`; eine unbekannte ID ist `not_found`.
@@ -605,13 +582,13 @@ Ein Audit legt Dutzende Findings auf einmal an, ein Folgelauf schließt und änd
 
 ### 2.17 CLI-Oberfläche
 
-> **RP §2.2, §2.7 (`repos.md`) löst diesen Abschnitt ab:** Die Signaturen von `init`, `backlog`, `repo` und `issue link`. Hier steht der gebaute Stand.
+> **Siehe RP §2.2, §2.7 (`repos.md`):** Signaturen von `init`, `backlog import`, `repo` und `issue link`.
 
 Konventionen wie `gh`: `backe <nomen> <verb>`, für die häufigsten Befehle Top-Level-Aliase.
 
 ```
 backe init | doctor | context | verify | commit | batch | mcp [--allow-delete]
-backe backlog  list | use | clone | add | remove | show
+backe backlog  list | use | clone | import | remove | show
 backe issue    create | list | show | edit | move | resume | reopen
               | assign | claim | rank | link | unlink | delete | decide
 backe next     [--sprint s] [--project p] [--level leaf|top] [--claim]
@@ -683,7 +660,7 @@ Regeln einzelner Befehle:
 
 ### 2.19 MCP-Modus
 
-> **RP §2.7 (`repos.md`) löst diesen Abschnitt ab:** Das Ergebnis von `repo_locate` und `context_get`. Hier steht der gebaute Stand.
+> **Siehe RP §2.5, §2.7 (`repos.md`):** Ergebnis von `repo_locate` und der Repo-Kontext in `context_get` (Quelle, `new`); `issue_create` trägt einen Kandidaten ein (RP §2.6).
 
 `backe mcp [--allow-delete]` startet einen MCP-Server über stdio (offizielles TypeScript-SDK v2, Paket `@modelcontextprotocol/server`). Der Server bedient über `serveStdio` beide Protokoll-Generationen: Clients mit `initialize`-Handshake (Revisionen bis 2025-11-25) und Clients der Revision 2026-07-28. Die globalen Optionen `-B`/`--backlog` und `--as` dürfen vor oder nach `mcp` stehen.
 
@@ -716,7 +693,7 @@ Regeln einzelner Befehle:
   | `attachment_get` | `attach get` | `id`, `name` |
   | `project_list`, `sprint_list` | `project list`, `sprint list` | — |
   | `sprint_get` | `sprint show` | `slug`, `project?[]`, `repo?[]`, `all?`, `sort?` |
-  | `repo_locate` | `repo where` — Name → URL, Default-Ref, lokaler Pfad | `name` |
+  | `repo_locate` | `repo where` — Nick → lokaler Pfad der Bindung, dazu `url` und Default-Ref, sofern gesetzt | `name` |
   | `batch` | `batch` (§2.16.6), beschränkt auf `issue.create`, `issue.edit`, `issue.move`, `issue.resume`, `issue.reopen`, `issue.rank`, `comment.add`, `attach.add` (nur `url`) und mit `--allow-delete` `issue.delete` | `ops` (Array von Objekten, je eine Zeile im Format von §2.16.6; mindestens eine) |
   | `sync_now` | `sync` (blockierend) | — |
   | `issue_delete` | `issue delete`; nur mit `--allow-delete` registriert | `id`, `force?`, `children?` (`orphan`\|`recursive`) |
@@ -741,9 +718,9 @@ Regeln einzelner Befehle:
 - **Runtime:** Node.js 26 (LTS), `engines.node: ">=26"`; die genaue Version für Entwicklung und CI steht in `mise.toml`. Weil `engines` bei `npm i -g` nicht bindend ist, prüft `backe` die Version beim Start selbst: `Error: backe needs Node.js ≥ 26 (found <version>)`, Exit-Code 1. Ein Node, das schon beim Laden des Bundles scheitert, sieht die Meldung nicht.
 - **Sprache:** TypeScript strict, ESM only, `module: nodenext`.
 - **Toolchain:** mise (`mise.toml`: Node-Version, pnpm, Tasks `lint`, `test`, `build`, `check`); pnpm als Package-Manager; Biome für Lint und Format; Vitest mit v8-Coverage; tsdown für das Bundle `dist/cli.js` mit Shebang.
-- **Runtime-Abhängigkeiten** (klein halten): `commander` (CLI), `zod` (Schemas, daraus JSON Schemas für die Configs), `yaml` (Frontmatter, Round-Trip), `jsonc-parser` (JSONC lesen und kommentarerhaltend schreiben), `@modelcontextprotocol/server` (MCP-SDK v2; `@modelcontextprotocol/core` kommt transitiv mit, `@modelcontextprotocol/client` nur für Tests). Git ohne Bibliothek: Backlog-Repos liest und schreibt `backe` im eigenen Prozess; Netz, Signatur, Ref-Updates, `status` und `reset` am Index, LFS und Code-Repos laufen über das System-`git` per `child_process` (§2.26).
+- **Runtime-Abhängigkeiten** (klein halten): `commander` (CLI), `zod` (Schemas, daraus JSON Schemas für die Configs), `yaml` (Frontmatter, Round-Trip), `jsonc-parser` (JSONC lesen und kommentarerhaltend schreiben), `@modelcontextprotocol/server` (MCP-SDK v2; `@modelcontextprotocol/core` kommt transitiv mit, `@modelcontextprotocol/client` nur für Tests). Git ohne Bibliothek: Backlog-Repos liest und schreibt `backe` im eigenen Prozess; Netz, Signatur, Ref-Updates, `status` und `reset` am Index, LFS und Project-Repos laufen über das System-`git` per `child_process` (§2.26).
 - **Systemvoraussetzungen:** `git` ≥ 2.38 (wegen `cat-file -Z`) mit SSH-Signing, `ssh-keygen`; optional `git-lfs`, `gh`. `backe doctor` prüft alle.
-- **`backe doctor`** prüft außerdem User-Config, Arbeitskopien (gebundene Pfade, die nicht mehr existieren, LFS-Filter in der lokalen Config bei `attachments.lfs`) und liegengebliebene Temp-Reste abgestürzter Prozesse. Jede Prüfung hat eine feste ID und den Status `ok`, `warn` oder `fail`; Text `<status>  <id>  <detail>`, bei `warn`/`fail` mit Hinweis `  → <hint>` darunter, JSON `{"checks":[{id,status,detail,hint?}]}`. Ein `fail` ergibt nach dem Bericht Exit-Code 2. `--fix` entfernt nur Temp-Reste: `tmp/clone-*`, die älter als eine Stunde sind, und Temp-Dateien von Locks toter Prozesse desselben Hosts.
+- **`backe doctor`** prüft außerdem User-Config, Arbeitskopien (eine fehlende Arbeitskopie eines registrierten Backlogs, LFS-Filter in der lokalen Config bei `attachments.lfs`) und liegengebliebene Temp-Reste abgestürzter Prozesse. Jede Prüfung hat eine feste ID und den Status `ok`, `warn` oder `fail`; Text `<status>  <id>  <detail>`, bei `warn`/`fail` mit Hinweis `  → <hint>` darunter, JSON `{"checks":[{id,status,detail,hint?}]}`. Ein `fail` ergibt nach dem Bericht Exit-Code 2. `--fix` entfernt nur Temp-Reste: `tmp/clone-*`, die älter als eine Stunde sind, und Temp-Dateien von Locks toter Prozesse desselben Hosts.
 - **Plattformen:** Linux und macOS. Windows folgt später (§4.2).
 - **Lizenz:** MIT.
 - **Name:** Tool und Binary heißen `backe`. npm-Paket: `@spearwolf/backe`. Den Namen ohne Scope lehnt npm wegen Ähnlichkeit zu bestehenden Paketen ab (`base`, `jake`, `brace`).
@@ -896,7 +873,7 @@ Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Mensche
 
 ### 2.26 Git-Zugriff und Prozessbudgets
 
-**Schnitt.** Backlog-Repos liest `backe` im eigenen Prozess: Refs (lose und `packed-refs`), HEAD und Marker laufender Operationen, die Repo-Config, Objekte (lose, in Packs mit Deltas, über Alternates), daraus Abstammung, Commit-Listen und Baum-Diffs, dazu die Einträge des Index (Versionen 2 bis 4) und die Baum-IDs, die `write-tree` daraus schriebe. Bäume und Commits eines Writes baut es selbst und schreibt sie als lose Objekte. Über die git-CLI laufen Fetch und Push, das Signieren mit `ssh-keygen -Y sign`, die Signaturprüfung (§2.13), Ref-Updates mit Vorwert und Reflog, Abgleich und Änderungen am Index der Arbeitskopie (`status`, `reset`), LFS und alles an Code-Repos (`backstube.md`). Der Store bedient nur Repos mit bekanntem Profil — Ref-Format `files`, Objektformat SHA-1 oder SHA-256, kein Partial Clone, kein Shallow, kein `include` in der Repo-Config —, jedes andere läuft vollständig über die CLI. ADR-009.
+**Schnitt.** Backlog-Repos liest `backe` im eigenen Prozess: Refs (lose und `packed-refs`), HEAD und Marker laufender Operationen, die Repo-Config, Objekte (lose, in Packs mit Deltas, über Alternates), daraus Abstammung, Commit-Listen und Baum-Diffs, dazu die Einträge des Index (Versionen 2 bis 4) und die Baum-IDs, die `write-tree` daraus schriebe. Bäume und Commits eines Writes baut es selbst und schreibt sie als lose Objekte. Über die git-CLI laufen Fetch und Push, das Signieren mit `ssh-keygen -Y sign`, die Signaturprüfung (§2.13), Ref-Updates mit Vorwert und Reflog, Abgleich und Änderungen am Index der Arbeitskopie (`status`, `reset`), LFS und alles an Project-Repos (`backstube.md`, `repos.md`). Der Store bedient nur Repos mit bekanntem Profil — Ref-Format `files`, Objektformat SHA-1 oder SHA-256, kein Partial Clone, kein Shallow, kein `include` in der Repo-Config —, jedes andere läuft vollständig über die CLI. ADR-009.
 
 **Stand von HEAD beim Schreiben.** Den Zustand, gegen den ein Write prüft (§2.16.1 Schritt 3), liest `backe` aus HEAD, ohne dessen Baum auszupacken, wo Index und Arbeitsbaum ihn schon tragen: Ein Teilbaum, dessen aus dem Index berechnete ID der in HEAD gleicht, kommt aus dem Index, nur ein abweichender aus den Objekten; eine Datei kommt aus dem Arbeitsbaum, wenn ihre Bytes die Blob-ID treffen, sonst der Blob. Vorgemerkte und ungesicherte Änderungen, Filter, Zeilenenden, `assume-unchanged` und `skip-worktree` ändern so nichts am gelesenen Stand. Steht der Index nicht für sich (Split-Index, Sparse-Verzeichnisse, Konflikt-Stufen, `GIT_INDEX_FILE`), kommt der ganze Baum aus den Objekten.
 
@@ -910,7 +887,7 @@ Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Mensche
 
 | Operation | Budget | Prozesse |
 | --- | --- | --- |
-| Lesebefehle (`list`, `show`) | ≤ 1 | Code-Repo des Arbeitsverzeichnisses (`rev-parse --show-toplevel`) |
+| Lesebefehle (`list`, `show`) | ≤ 1 | Project-Repo des Arbeitsverzeichnisses (`rev-parse --show-toplevel --git-common-dir`, RP §2.5) |
 | Write (`new`, `edit`, `mv`) | ≤ 5 | dazu `status`, `ssh-keygen -Y sign`, `update-ref`, `reset` |
 | `issue claim` im Modus `auto` | ≤ 9 | Write plus je Runde Fetch und Push, Signaturprüfung fremder eingehender Commits |
 | `sync` ohne Neues / mit Push | ≤ 2 / ≤ 3 | Fetch, Signaturprüfung fremder eingehender Commits, Push |
@@ -925,7 +902,7 @@ Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Mensche
 
 ### 3.1 Git ist Pflicht, ein Backlog ist ein eigenes Repo
 
-Versionierung, Verteilung, Signaturen und Konfliktbehandlung kommen aus Git; ein Modus ohne Git müsste all das zweimal bauen. Das Backlog ist ein eigenes Repo, damit es mehrere Code-Repos bedient und Backlog-Commits die Code-Historie nicht verrauschen. Gründe und verworfene Alternativen: ADR-004.
+Versionierung, Verteilung, Signaturen und Konfliktbehandlung kommen aus Git; ein Modus ohne Git müsste all das zweimal bauen. Das Backlog ist ein eigenes Repo, damit es mehrere Project-Repos bedient und Backlog-Commits die Code-Historie nicht verrauschen. Gründe und verworfene Alternativen: ADR-004.
 
 ### 3.2 Markdown mit YAML-Frontmatter für Entitäten, JSONC für Configs
 
@@ -957,7 +934,7 @@ Der Hintergrund-Sync ist ein kurzlebiger, debouncter Prozess pro Write; der MCP-
 
 ### 3.9 Kein Submodule-Modus
 
-Ein Backlog als Git-Submodule wird nicht unterstützt: Der Pin erzeugt bei jedem Write Rauschen im Code-Repo, und der detached HEAD versteckt lokal geschriebene Backlog-Commits. Dasselbe Ziel erreicht eine eingecheckte `.backlog.jsonc` mit `"backlog": "<git-url>"`. Erkennt `backe` einen detached HEAD (§2.16.1, Schritt 2), bricht es mit dem Hinweis `git -C <pfad> switch <sync.branch>` ab, statt still auf einem losen Commit zu schreiben. ADR-004.
+Ein Backlog als Git-Submodule wird nicht unterstützt: Der Pin erzeugt bei jedem Write Rauschen im Project-Repo, und der detached HEAD versteckt lokal geschriebene Backlog-Commits. Dasselbe Ziel erreicht eine eingecheckte `.backlog.jsonc` mit `"backlog": "<git-url>"`. Erkennt `backe` einen detached HEAD (§2.16.1, Schritt 2), bricht es mit dem Hinweis `git -C <pfad> switch <sync.branch>` ab, statt still auf einem losen Commit zu schreiben. ADR-004.
 
 ### 3.10 Signaturen schützen nur gegen Identitätsanmaßung
 
@@ -973,7 +950,7 @@ Offene Entscheidungen werden eigene Issues, an denen das Betroffene per `depends
 
 Die `instructions` lädt jeder Client in jeder Session, Claude Code kürzt sie auf 4 096 Zeichen. Ein vollständiges Arbeitsmodell gehört deshalb nicht hinein, nur der Verweis darauf. Ein Skill lädt erst, wenn der Agent ihn braucht. Über den MCP-Server ausgeliefert, braucht er keine Installation und passt immer zur Version des laufenden Servers. Die Resource deckt Clients ab, die die Erweiterung nicht kennen. Verworfen wurden MCP-Prompts, weil Claude Code sie nur dem User als Slash-Command anbietet, und ein Plugin, weil es an einen Harness bindet und installiert werden muss. Die SDK-Anbindung der Erweiterung (`attach`) ist als experimentell markiert und steckt deshalb an genau einer Stelle in `src/mcp/`.
 
-### 3.13 Eigener Store für Backlog-Repos, git-CLI für Netz und Code-Repos
+### 3.13 Eigener Store für Backlog-Repos, git-CLI für Netz und Project-Repos
 
 Ein git-Prozess kostet rund 300-mal so viel wie das Lesen einer Datei, und die Zahl der Prozesse wächst mit Rollen × Ticks der Backstube, nicht mit der Größe des Backlogs. Backlog-Repos legt `backe` selbst an und nutzt dort nur Refs, Objekte und signierte Commits — das ist im eigenen Prozess mit `fs`, `zlib` und `crypto` lesbar und schreibbar, ohne Bibliothek. Was Netz, Kryptographie oder fremde Repos berührt, bleibt beim echten git. Verworfen wurden isomorphic-git (kein SSH-Transport) und libgit2-Bindings (nativer Binärteil, zweite git-Implementierung neben der CLI). ADR-009.
 
@@ -987,7 +964,7 @@ Keine. Der Name `backe` ist eine Format-Entscheidung: Er steckt in `~/.backe/`, 
 
 - **Windows-Support:** CI-Matrix um `windows-latest` erweitern, Pfad-Normalisierung, `ssh-keygen`/`ssh-agent` unter Windows, Locks ohne POSIX-Semantik.
 - **Custom Git-Merge-Driver** für Issue-Dateien (feldweiser 3-Way-Merge des Frontmatters), falls Replay-Konflikte in der Praxis häufig werden — Bedingung: mehr als ein Replay-Konflikt pro 100 Sync-Runden im Realbetrieb.
-- **Orphan-Branch-Modus:** Backlog als eigener Branch im Code-Repo, ausgecheckt als Worktree — für Ein-Repo-Projekte ohne separates Backlog-Repo.
+- **Orphan-Branch-Modus:** Backlog als eigener Branch im Project-Repo, ausgecheckt als Worktree — für Ein-Repo-Projekte ohne separates Backlog-Repo.
 - Watcher/Daemon mit Benachrichtigungen; TUI; Volltext-Index bei großen Backlogs (Bedingung: `issue list -q` über 1 s bei 10⁴ Issues).
 - Brücke zu GitHub Issues.
 - **Weitere MCP-Tools:** Nur über das CLI erreichbar — weder als Tool noch als Operation im MCP-`batch` — sind `issue link|unlink`, `comment list|edit|rm`, `attach list|rm`, die Writes auf Projekte, Sprints und Repos, `repo check|scan`, `verify`, `commit`, `sync status|resolve` und `doctor`.
@@ -1003,7 +980,7 @@ Bekannte Grenzen, jeweils mit Grund:
 | Der Graph-Patch baut betroffene Listen je Operation neu | Performance; Bedingung wie beim Volltext-Index: messbar langsam bei 10⁴ Issues. |
 | Abgleich des Index über die CLI: ein Write braucht `status` und `reset` (§2.26) | `status` und ein Index-Schreiber im Prozess (racy-git; lesen kann der Store den Index schon) senkten einen Write auf 3 Prozesse; Bedingung: die Loop-Tests überschreiten auf den macOS-Runnern ihr Zeitbudget. |
 | Gescheiterte GitHub-Abfragen von `repo check --remote` werden nicht gecacht | Kostet nur Latenz ohne Netz. |
-| `issue.link` mit `url` zeichnet den abgeleiteten Repo-Namen nicht auf (§2.16.4); das Replay leitet ihn neu ab | Er weicht nur ab, wenn beim Replay ein gleichnamiges Repo dazukam; aufgezeichnet wird er, sobald Replay-Konflikte im Realbetrieb das zeigen. |
+| `issue.link` mit `url` zeichnet den abgeleiteten Nick nicht auf (§2.16.4); das Replay leitet ihn neu ab | Er weicht nur ab, wenn beim Replay ein Project-Repo mit gleichem Nick dazukam; aufgezeichnet wird er, sobald Replay-Konflikte im Realbetrieb das zeigen. |
 
 ## 5. Tests
 

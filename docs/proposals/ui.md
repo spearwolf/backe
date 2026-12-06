@@ -1,7 +1,7 @@
 # backe ui — lokale Web-Oberfläche für ein Backlog
 
 > **Status: in Umsetzung.** Gebaut ist alles aus §2, auch der Tab Loop (§2.18) gegen das Lesemodell der Backstube (BS §2.14). Offen sind zwei Entscheidungen in §4.1 (Backlog-Config aus der UI, Fehlertexte in der UI-Sprache), der Wunsch an BK in §4.2 und der spätere Ausbau in §4.3.
-> Bezug: Adapter über den Service-Layer von BK (`backe.md`), vor allem BK §2.14 (Kontext), §2.16 (Schreibpfad und Sync), §2.18 (Ausgabe), §2.19 (MCP als Vorbild des Adapters), §2.22–§2.24 (Abhängigkeiten, Sub-Issues, Properties); für den Tab Loop das Lesemodell der Backstube (`backstube.md` §2.14). RP (`repos.md`) löst die Repo-Verwaltung ab; die betroffenen Abschnitte tragen einen Verweis.
+> Bezug: Adapter über den Service-Layer von BK (`backe.md`), vor allem BK §2.14 (Kontext), §2.16 (Schreibpfad und Sync), §2.18 (Ausgabe), §2.19 (MCP als Vorbild des Adapters), §2.22–§2.24 (Abhängigkeiten, Sub-Issues, Properties); für den Tab Loop das Lesemodell der Backstube (`backstube.md` §2.14). RP (`repos.md`) regelt die Project-Repos; die betroffenen Abschnitte verweisen dorthin.
 > Skizzen: [`layout-tabs.png`](../assets/layout-tabs.png), [`backlog.png`](../assets/backlog.png), [`board.png`](../assets/board.png), [`issue-details.png`](../assets/issue-details.png), [`settings.png`](../assets/settings.png).
 
 ## 0. Problem & Abgrenzung
@@ -55,7 +55,7 @@ backe ui [-p | --port <n>] [--open]          globale Optionen -B/--backlog und -
 - **Port:** Default `8002`. `--port` nimmt 0–65535; `--port 0` wählt einen freien Port. Belegter Port → `Error: Port 8002 is in use`, Hinweis `backe ui --port <n>`, Exit-Code 6.
 - **Adresse:** immer `127.0.0.1`, keine Option dafür (§2.15).
 - **Start-Ausgabe** auf stdout, eine Zeile: `backe ui: http://127.0.0.1:8002/?token=<token>`. Die URL trägt das Sitzungs-Token (§2.15). `--open` öffnet sie zusätzlich im Standardbrowser (`xdg-open` bzw. `open`); ein Startfehler oder ein Exit-Code ≠ 0 des Öffners ist ein Hinweis auf stderr, kein Fehler; auf anderen Plattformen als Linux und macOS kommt der Hinweis sofort.
-- **Start-Backlog:** aus dem Kontext (BK §2.14), ausgehend von Arbeitsverzeichnis, Env und globalen Optionen. Fehlt nur die Angabe eines Backlogs und ist mindestens einer registriert, startet die UI ohne Start-Backlog und zeigt den Umschalter. Ein genannter, unbekannter Backlog (`-B`, `BACKE_BACKLOG`, Projekt-Config) ist ein Startfehler wie im CLI. Eine gebundene Arbeitskopie im Startverzeichnis ist Start-Backlog, auch wenn ihr Backlog nicht registriert ist. Ist keins registriert: Fehler wie im CLI (Exit-Code 2, Hinweis `backe init` / `backe backlog use`).
+- **Start-Backlog:** aus dem Kontext (BK §2.14), ausgehend von Arbeitsverzeichnis, Env und globalen Optionen. Fehlt nur die Angabe eines Backlogs und ist mindestens einer registriert, startet die UI ohne Start-Backlog und zeigt den Umschalter. Ein genannter, unbekannter Backlog (`-B`, `BACKE_BACKLOG`, Projekt-Config) ist ein Startfehler wie im CLI, ebenso ein Backlog-Repo außerhalb von `BACKE_HOME` im Startverzeichnis (RP §2.2). Ein Clone je Handle, den `-B` oder `BACKE_BACKLOG` als Pfad unter `<BACKE_HOME>/backlogs/` nennt, ist Start-Backlog, auch wenn sein Backlog nicht registriert ist (RP §2.3). Ein Project-Repo sucht die UI im Startverzeichnis nicht (RP §2.10). Ist keins registriert: Fehler wie im CLI (Exit-Code 2, Hinweis `backe init` / `backe backlog use`).
 - **Identität:** je Backlog wie beim CLI aufgelöst, bei jedem Aufruf neu (wie MCP, BK §2.19). Ein Handle ohne Key in der User-Config darf lesen, nicht schreiben; die UI zeigt dann »nur lesen« und blendet Schreibaktionen aus.
 - **Lebensdauer:** läuft bis SIGINT oder SIGTERM und endet dann mit Exit-Code 0; beide Signale nimmt der Prozess an, sobald die Startzeile auf stdout steht. Mit dem Ende nimmt der Server nichts Neues mehr an; Anfragen, die danach noch über eine offene Verbindung kommen, lehnt er ab (§2.3.3). Vor dem Ende warten die Write-Warteschlangen, die von ihnen angestoßenen Hintergrund-Syncs und laufende synchrone Aufrufe ab (wie BK §2.19, »Ende«), ebenso die Arbeit laufender Anfragen, auch ein Upload, der noch Bytes liest; danach verschwindet das Upload-Verzeichnis (§2.15), und laufende Downloads und Event-Streams bricht das Ende ab. Offene Browser-Tabs zeigen danach »Verbindung getrennt«.
 - **Sprache** der Konsolen-Ausgabe nach BK §2.18.
@@ -84,7 +84,7 @@ Alle Endpunkte liegen unter `/api` und verlangen das Sitzungs-Cookie (§2.15). J
 | Methode und Pfad | Inhalt |
 | --- | --- |
 | `GET /api/backlogs` | `{backlogs:[{name, current, can_write, user, prefix}], lang}`: die registrierten Backlogs plus der Start-Backlog; `current` kennzeichnet den Start-Backlog, `user` ist das Handle oder `null`, `prefix` das ID-Präfix aus der Backlog-Config (`null` ohne lesbare Config), `lang` die Sprache des Servers (§2.14) |
-| `GET /api/b/<b>/state` | Gesamtzustand für den Client: `{rev, head, context, config, issues, projects, sprints, repos, users, problems, sync}`. `issues` enthält alle Frontmatter-Felder jedes Issues, **ohne Body**. `users` enthält Key-Fingerprints, keine Keys. `config` ist der lesbare Teil von `backlog.jsonc` samt deklarierter Properties. `sync` ist das JSON von `sync status`, `null` ohne eigene Arbeitskopie. Die Listen sind immer vorhanden; Einträge von `projects` sind `{path, …}`, von `sprints` `{slug, …}`, von `repos` `{name, …}`, jeweils mit der Beschreibung als `body` (fehlt, wenn leer, wie bei `sprint show --format json`), von `users` wie `user show --json` ohne `body`. Patches tragen diese Einträge in derselben Form; eine geänderte Beschreibung eines Projekts, Sprints oder Repos ist ein `upsert`. |
+| `GET /api/b/<b>/state` | Gesamtzustand für den Client: `{rev, head, context, config, issues, projects, sprints, repos, users, problems, sync}`. `issues` enthält alle Frontmatter-Felder jedes Issues, **ohne Body**. `users` enthält Key-Fingerprints, keine Keys. `config` ist der lesbare Teil von `backlog.jsonc` samt deklarierter Properties. `sync` ist das JSON von `sync status`, `null` ohne eigene Arbeitskopie. Die Listen sind immer vorhanden; Einträge von `projects` sind `{path, …}`, von `sprints` `{slug, …}`, von `repos` `{name, …}` und mit Schreibrecht `path` der Bindung (RP §2.10), jeweils mit der Beschreibung als `body` (fehlt, wenn leer, wie bei `sprint show --format json`), von `users` wie `user show --json` ohne `body`. Patches tragen diese Einträge in derselben Form; eine geänderte Beschreibung eines Projekts, Sprints oder Repos ist ein `upsert`. |
 | `GET /api/b/<b>/issues/<id>` | wie `issue show --comments all --format json`: Body, Kommentare, `dependents`, `children`, Fortschritt |
 | `GET /api/b/<b>/issues/<id>/attachments` | wie `attach list <id> --format json`: Name, Datei oder URL, Größe; `not_loaded` bei nicht geladenen LFS-Anhängen (BK §2.8) |
 | `GET /api/b/<b>/issues/<id>/attachments/<name>` | Dateibytes eines Anhangs (§2.9.4, Header nach §2.15); ein URL-Anhang hat keine Bytes → 404 |
@@ -95,7 +95,7 @@ Alle Endpunkte liegen unter `/api` und verlangen das Sitzungs-Cookie (§2.15). J
 
 #### 2.3.2 Schreiben
 
-> **RP §2.10 (`repos.md`) löst diesen Abschnitt ab:** Die Parameter von `repo_add`. Hier steht der gebaute Stand.
+> **Siehe RP §2.10 (`repos.md`):** Parameter von `repo_add`.
 
 `POST /api/b/<b>/tools/<tool>` mit den Parametern des Tools als JSON-Body. Tool-Namen, Parameter und Ergebnis-JSON entsprechen den MCP-Tools (BK §2.19, Tabelle »Tools«), gebaut aus demselben Katalog `src/tools/`, damit es nur ein Vokabular gibt. Zusätzlich zu den MCP-Tools — die die UI für die Verwaltung braucht und die das CLI schon kann — gibt es:
 
@@ -121,6 +121,7 @@ Außer `issue_delete`, das MCP mit `--allow-delete` registriert, gibt es diese T
 - **Unbekanntes Tool** → 404 `not_found`. Andere Methoden als POST auf `…/tools/<tool>` sind ein unbekannter Endpunkt (§2.3.3).
 - **Ergebnis:** 200 mit dem Ergebnis-JSON des Tools, genau wie MCP es als Text liefert; ein Tool ohne Ergebnis antwortet `null`. Das Write-JSON enthält `commit`. Den neuen Zustand selbst bekommt der Client über den Event-Stream, nicht aus der Antwort (§2.5).
 - **`batch`** nimmt die Operationen des MCP-Tools (BK §2.19, Tabelle »Tools«) und immer auch `issue.delete`. Jede andere Operation lehnt der Server ab, bevor etwas geschrieben wird: 400 `validation` `line <n>: '<op>' is not available in backe ui` mit `details.line`.
+- **`repo_add`** nimmt `path?`, `name?`, `url?`, `ref?`, `description?`, `force?` wie `backe repo add` (RP §2.7); `path` ist absolut, und ohne `path` und `url` ist es `usage` (RP §2.10).
 - **`repo_check`** ist ein lesendes Tool und antwortet wie `repo check --format json` mit `{repos, notices}`, immer mit 200, auch bei Befunden der Stufe `error`. Einen Exit-Code wie im CLI gibt es nicht; jeder Befund trägt seine Stufe selbst.
 - **`user_add`** nimmt in `key` die Public-Key-Zeile (`ssh-ed25519 AAAA… [kommentar]`), keinen Pfad (§2.15). Der Service prüft sie wie bei `user add` und speichert sie ohne umgebenden Leerraum.
 - **`user_create_agent`** antwortet wie `user create-agent --format json` mit `{handle, key_path, commit}`; der private Key liegt wie dort unter `<BACKE_HOME>/keys/<backlog>/<handle>`.
@@ -300,13 +301,13 @@ Die Beschreibung einer offenen Entscheidung trägt die Marke »Entscheidungsvorl
 
 ### 2.10 Tab Settings
 
-> **RP §2.10 (`repos.md`) löst diesen Abschnitt ab:** Den Abschnitt Repositories. Hier steht der gebaute Stand.
+> **Siehe RP §2.10 (`repos.md`):** Inhalt des Abschnitts Project-Repos.
 
 Nach `settings.png`: einklappbare Abschnitte, auf breiten Bildschirmen mit Navigation links.
 
 | Abschnitt | Inhalt | Writes |
 | --- | --- | --- |
-| Repositories | Name, URL, `default_ref`, lokaler Pfad (BK §2.11); Prüfung per `repo_check`, Ergebnis flüchtig | `repo_add`, `repo_rm` |
+| Project-Repos | Nick, `url`, `default_ref`, mit Schreibrecht der Pfad auf diesem Host (RP §2.4); Prüfung per `repo_check`, Ergebnis flüchtig | `repo_add` (Pfad oder URL), `repo_rm` |
 | Projects | Baum mit Titel, `lead`, Anzahl offener Issues | `project_create`, `project_mv`, `project_rm` (Dialog für `reassign`/`detach`) |
 | Sprints | offene zuerst, mit `start`, `end`, Ziel; geschlossene eingeklappt | `sprint_create`, `sprint_close` (mit `carry_over`) |
 | Users & Agents | Handle, Name, Art, Operator, Key-Fingerprints, widerrufene Keys | `user_add` (Public Key einfügen), `user_create_agent` (Key entsteht auf diesem Rechner, BK §2.12), `user_revoke_key`, `user_rm` |

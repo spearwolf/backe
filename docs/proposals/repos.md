@@ -1,19 +1,19 @@
 # Repos — Backlog-Repos und Project-Repos
 
-> **Status: spezifiziert.** Verbindlicher Spec, nicht gebaut. Löst die in §4.1 genannten Abschnitte von BK, BS und UI ab; bis zum Umbau beschreiben sie den gebauten Stand.
-> Bezug: BK §2.11, §2.14, §2.15, §2.16.1 (`backe.md`); BS §2.3.1, §2.3.2, §2.5.3 (`backstube.md`); UI §2.10 (`ui.md`); ADR-004.
+> **Status: gebaut.** Verbindlicher Spec, beschreibt den gebauten Stand. Keine offenen Entscheidungen; späterer Ausbau in §4.3.
+> Bezug: regelt die Abschnitte aus §4.1 in BK (`backe.md`), BS (`backstube.md`) und UI (`ui.md`); jeder davon verweist hierher. ADR-004, ADR-013, ADR-014.
 
 ## 0. Problem & Abgrenzung
 
 ### 0.1 Problem
 
-`backe` hat mit zwei Arten von Git-Repositories zu tun, und das Wort »Repo« steht bisher für beide: für das Repository, in dem das Backlog liegt, und für die Repositories, in denen an den Issues gearbeitet wird. Die beiden haben nichts gemeinsam außer Git. Das eine ist die Datenbank von `backe`, angelegt und geführt vom Tool; die anderen gehören dem Menschen, liegen, wo er sie hingelegt hat, und `backe` kennt sie nur, um Issues zuzuordnen und der Backstube ein Arbeitsverzeichnis zu geben.
+`backe` hat mit zwei Arten von Git-Repositories zu tun: dem Repository, in dem das Backlog liegt, und den Repositories, in denen an den Issues gearbeitet wird. Die beiden haben nichts gemeinsam außer Git. Das eine ist die Datenbank von `backe`, angelegt und geführt vom Tool; die anderen gehören dem Menschen, liegen, wo er sie hingelegt hat, und `backe` kennt sie nur, um Issues zuzuordnen und der Backstube ein Arbeitsverzeichnis zu geben.
 
-Aus der Vermischung folgen drei Brüche gegenüber der Absicht:
+Steht das Wort »Repo« für beide, folgen drei Brüche mit der Absicht:
 
-- Ein Backlog darf heute überall liegen (`backe init <pfad>`, `backe backlog add <name> <pfad>`, `--backlog <pfad>`, das aktuelle Verzeichnis). Der Host hat damit keinen festen Ort für seine Backlogs, und jede Stelle, die eine Arbeitskopie braucht, muss beide Fälle kennen.
-- Ein Project-Repo ist heute seine Remote-URL. Ein Clone ohne Remote lässt sich nicht registrieren, der lokale Pfad hängt an der kanonischen URL statt am Namen, und der Name wird aus der URL abgeleitet statt aus dem Verzeichnis, in dem der Mensch arbeitet.
-- Dass ein unbekannter Clone von selbst bekannt wird, gibt es nur in der Einrichtung von `backe loop start`, nur mit Terminal und nur mit Remote. Überall sonst muss der Mensch das Repo erst registrieren und seinen Pfad eintragen.
+- Darf ein Backlog überall liegen, hat der Host keinen festen Ort für seine Backlogs, und jede Stelle, die eine Arbeitskopie braucht, muss verwaltete und fremde Orte kennen.
+- Ist ein Project-Repo seine Remote-URL, lässt sich ein Clone ohne Remote nicht führen, der lokale Pfad hängt an der URL statt am Namen, und der Name folgt dem Hoster statt dem Verzeichnis, in dem der Mensch arbeitet.
+- Muss der Mensch ein Repo erst registrieren und seinen Pfad eintragen, bevor ein Issue es nennen kann, wird ein unbekannter Clone nie von selbst bekannt.
 
 ### 0.2 Ziele
 
@@ -39,11 +39,7 @@ Aus der Vermischung folgen drei Brüche gegenüber der Absicht:
 
 ## 1. Ist-Zustand
 
-Gebaut ist das Modell aus BK §2.11, §2.14 und §2.15:
-
-- **Backlog:** Arbeitskopie je Host entweder verwaltet unter `<BACKE_HOME>/backlogs/<name>/clone/` oder an einem beliebigen Pfad gebunden (`backlogs.<name>.path`, `backe backlog add`). `--backlog` und `BACKE_BACKLOG` nehmen auch einen Pfad; liegt das aktuelle Verzeichnis in irgendeinem Git-Repo mit `.backe/backlog.jsonc`, ist das der Backlog. `backe init [pfad]` legt ein Backlog an beliebiger Stelle an.
-- **Repository:** Entität `repos/<name>.md` mit Pflichtfeld `url`. Der lokale Pfad steht global in der User-Config unter `repos.<kanonische URL>`. Kontext ist ein Repo, wenn ein Remote des Clones im aktiven Backlog registriert ist.
-- **Registrierung:** `backe repo add <url>`, implizit über `backe issue link <id> <url>`, und in der Einrichtung der Backstube für den Clone des aktuellen Verzeichnisses (BS §2.3.2, Punkt 3), sofern er ein Remote hat und ein Terminal da ist.
+Das Modell ist gebaut wie in §2 beschrieben: Erkennung und Kontext in `src/context/`, Eintragen, Binden und die Befehle `repo` und `backlog import` in `src/services/`, die Umstellung bestehender Hosts (§2.11) vor jedem Befehl der CLI. Die Abschnitte, die dieses Proposal in BK, BS und UI regelt (§4.1), verweisen hierher. Offen ist der spätere Ausbau in §4.3.
 
 ## 2. Soll-Zustand
 
@@ -60,11 +56,11 @@ Regeln für jede Stelle, die ein Mensch liest:
 
 - In Prosa steht immer der volle Begriff. Ein nacktes »Repo« gibt es nur als Bezeichner (`repo`, `--repo`, `repos`), und dort meint es immer ein Project-Repo.
 - Ein Backlog-Repo heißt in Befehlen, Flags, Feldern und Meldungen nie »repo«.
-- »Code-Repo« und »Repository« als Name der Entität fallen weg. Die Entität aus BK §2.1 heißt Project-Repo.
+- Die Entität aus BK §2.1 heißt Project-Repo, nie »Code-Repo« oder »Repository«.
 
 ### 2.2 Backlog-Repos: Ort und Verwaltung
 
-Die Arbeitskopie eines Backlogs liegt unter `<BACKE_HOME>/backlogs/<name>/clone/` und nirgends sonst. Geprüft wird physisch: Führt der Pfad über einen Symlink aus `BACKE_HOME` hinaus, ist das `validation`. Die Regel »eine Arbeitskopie je Backlog und Host« (BK §2.16.1) gilt weiter; sie hat jetzt genau einen Ort.
+Die Arbeitskopie eines Backlogs liegt unter `<BACKE_HOME>/backlogs/<name>/clone/` und nirgends sonst. Geprüft wird physisch: Führt der Pfad über einen Symlink aus `BACKE_HOME` hinaus, ist das `validation`. Die Regel »eine Arbeitskopie je Backlog und Host« (BK §2.16.1) hat damit genau einen Ort.
 
 ```
 backe init [--name <n>] [--prefix <p>] [--remote <url>]   legt ein Backlog unter BACKE_HOME an
@@ -75,7 +71,7 @@ backe backlog list | use | show | remove
 
 - **`init`** nimmt keinen Pfad. Ohne `--name` heißt das Backlog `default`, ohne `--prefix` ist das ID-Präfix `bk`. Das erste Backlog eines Hosts wird `current` (BK §2.15.1). Ein Host kommt so mit `backe init` zu einem Backlog für alle seine Projekte.
 - **`backlog import <pfad>`** verschiebt ein Backlog-Repo samt `.git/backe/` nach `<BACKE_HOME>/backlogs/<name>/clone/` und registriert es; `<name>` ist `name` aus dessen `.backe/backlog.jsonc`, `remote` das Git-Remote des Sync-Branches. Über Dateisystemgrenzen kopiert der Befehl, prüft die Kopie (`HEAD`, Sync-Branch und Arbeitsbaum gleich) und löscht dann die Quelle. Er verweigert mit `conflict`, wenn das Ziel schon existiert, ein Write-Lock gehalten ist oder eine Git-Operation läuft, und mit `validation`, wenn `<pfad>` kein Backlog-Repo oder ein verlinkter Worktree ist. Liegt das Verzeichnis schon am Zielort, registriert er nur.
-- **`backlog add` entfällt,** ebenso `backlogs.<name>.path` und `paths` in der User-Config (§2.8) und die Angabe »verwaltet« in `backlog show`.
+- **Kein anderer Ort.** Keine Signatur bindet eine Arbeitskopie an einen anderen Pfad, und die User-Config kennt dafür keinen Key (§2.8, §2.11). `backlog show` nennt den Pfad unter `BACKE_HOME` und den Anker.
 - **Kein Backlog-Repo außerhalb.** Liegt das aktuelle Verzeichnis in einem Git-Repo mit `.backe/backlog.jsonc`, das nicht unter `BACKE_HOME` liegt, und nennt weder Flag noch Env einen Backlog, bricht `backe` mit `validation` und dem Hinweis `backe backlog import <pfad>` ab. Ein Backlog-Repo ist nie Project-Repo, gleich wo es liegt (§2.5).
 
 ### 2.3 Auflösung des Backlogs
@@ -105,8 +101,8 @@ default_ref: main
 ```
 
 - Der Nick ist der Dateiname und die Identität des Project-Repos im Backlog (`[a-z0-9][a-z0-9._-]{0,63}`).
-- `url` ist optional. Ein Project-Repo ohne Remote ist ein vollwertiger Eintrag. Ist `url` gesetzt, gilt die Normalisierung aus BK §2.11, und zwei Einträge mit derselben kanonischen URL bleiben verboten.
-- `default_ref` ist optional wie bisher; für Worktrees der Backstube bleibt er Pflicht (BS §3.29).
+- `url` ist optional. Ein Project-Repo ohne Remote ist ein vollwertiger Eintrag. Ist `url` gesetzt, gilt die Normalisierung aus BK §2.11, und zwei Einträge mit derselben kanonischen URL sind verboten.
+- `default_ref` ist optional; für Worktrees der Backstube ist er Pflicht (BS §3.29).
 - Die Entität trägt keinen Pfad.
 
 **Bindung auf dem Host** — in der User-Config, je Backlog (§2.8):
@@ -131,7 +127,7 @@ Die Entität sagt allen Hosts, dass es das Project-Repo gibt und wie es heißt; 
 
 **Kontextwert `repo`** — erster Treffer gewinnt:
 
-1. `"repo"` in `.backlog.local.jsonc` / `.backlog.jsonc`: ein Nick legt es fest, `null` schaltet es ab.
+1. `"repo"` in `.backlog.local.jsonc` / `.backlog.jsonc`: ein Nick legt es fest, `null` schaltet es ab. Einen Nick, den das Backlog kennt, nimmt `backe` ohne git-Aufruf; eine Wurzel bestimmt es dafür nicht, sein Pfad kommt allein aus der Bindung (§2.4).
 2. **Bindung:** ein Nick des aktiven Backlogs, dessen Pfad die Wurzel ist.
 3. **Remote:** ein Remote des Clones, dessen kanonische URL die `url` einer Entität ist; `origin` zuerst, dann die übrigen nach Name. So findet ein zweiter Host oder ein zweiter Clone den Nick.
 4. **Kandidat:** sonst ist die Wurzel ein noch unbekanntes Project-Repo mit einem abgeleiteten Nick.
@@ -148,12 +144,12 @@ Ein Write, der das Project-Repo des Kontexts an ein Issue schreibt, trägt einen
 
 - **Ein Commit:** `repo.add` und die eigentliche Operation gehen als ein Batch (BK §2.16.6). Scheitert die Operation, ist auch das Project-Repo nicht eingetragen.
 - **Inhalt:** Nick wie in §2.5; `url` aus dem ersten Remote mit kanonischer Form (`origin` zuerst), ohne Remote keine; `default_ref` der Branch, auf den `refs/remotes/<remote>/HEAD` zeigt, sonst der ausgecheckte Branch, sonst keiner.
-- **Bindung:** Nach dem Commit trägt `backe` die Wurzel als Pfad des Nicks in die User-Config ein. Dasselbe geschieht ohne Commit, wenn ein Write ein Project-Repo nutzt, das über Stufe 3 aus §2.5 gefunden wurde und auf diesem Host ungebunden ist. Scheitert das Eintragen der Bindung, ist das eine Warnung und kein Fehler: Der Write steht, und der nächste Write im Clone bindet.
+- **Bindung:** Nach dem Commit trägt `backe` die Wurzel als Pfad des Nicks in die User-Config ein. Dasselbe geschieht ohne Commit, wenn ein Write ein Project-Repo nutzt, das über Stufe 3 aus §2.5 gefunden wurde und auf diesem Host ungebunden ist. Einen bekannten Nick aus der Projekt-Config (Stufe 1) bindet kein Write. Scheitert das Eintragen der Bindung, ist das eine Warnung und kein Fehler: Der Write steht, und der nächste Write im Clone bindet.
 - **Sichtbar:** Das Ergebnis trägt den Hinweis `repo_registered` mit Nick und Pfad (Text auf stderr, JSON in `notices`). Trägt der Write ein Project-Repo ein, steht im JSON-Ergebnis `ops: [repo.add, …]` statt `op`; `id` bleibt das Issue.
 - **Replay** (BK §2.16.4): Die Operation `repo.add` trägt Nick, `url` und `default_ref`. Gibt es den Nick beim Replay schon mit derselben kanonischen URL oder beide ohne, ist sie erfüllt. Trägt der Nick eine andere URL oder steht die URL unter einem anderen Nick, ist das ein Konflikt, und die Folgeoperationen gehen mit in die Ablage.
 - **Rechte:** Jedes Mitglied darf ein Project-Repo eintragen, auch ein Agent; `verify` kennt dafür keine Regel (BK §2.13).
 
-Lesebefehle tragen nichts ein, weder Entität noch Bindung.
+Lesebefehle tragen nichts ein, weder Entität noch Bindung. Allein die Umstellung aus §2.11 ändert vor einem Lesebefehl die User-Config.
 
 ### 2.7 Befehle
 
@@ -163,40 +159,48 @@ backe repo list | where <nick> | rm <nick> | check [<nick>…] | scan <verzeichn
 backe issue link <id> [<ziel>]
 ```
 
-- **`repo add`** macht ein Project-Repo unter einem Nick bekannt. `<pfad>` ist ein Verzeichnis in einem Clone, Default das aktuelle. Fehlt die Entität, legt der Befehl sie an (Nick, `url`, `default_ref` wie in §2.6, überschreibbar per Flag); fehlt die Bindung, trägt er sie ein. Beides vorhanden und gleich ist `unchanged`. Eine vorhandene Bindung auf einen anderen, existierenden Pfad ist `conflict`; `--force` bindet um. Mit `--url` und ohne Clone unter `<pfad>` entsteht nur die Entität, für ein Project-Repo, das auf diesem Host nicht liegt.
+- **`repo add`** macht ein Project-Repo unter einem Nick bekannt. `<pfad>` ist ein Verzeichnis in einem Clone, Default das aktuelle; fehlt es, ist das `not_found`.
+  - **Nick:** `--name`, sonst der Nick aus der Projekt-Config von `<pfad>` (§2.5, Stufe 1), sonst der Nick, an den die Wurzel gebunden ist, sonst der Nick der Entität, deren `url` zu einem Remote des Clones passt, zuletzt der abgeleitete Kandidat (§2.5). Bleibt der Kandidat ohne Nick, ist das `conflict` mit dem Hinweis `--name`.
+  - **Entität:** Fehlt sie, legt der Befehl sie an (`url`, `default_ref` wie in §2.6, überschreibbar per `--url` und `--ref`). Eine vorhandene schreibt er nie um: Weichen `--url`, `--ref` oder `-d` von ihr ab, bleibt sie, wie sie ist, der Befehl bindet trotzdem und meldet den Hinweis `repo_entry_kept`; der zeigt auf das Bearbeiten von `repos/<nick>.md` in der Arbeitskopie (`backe backlog show`).
+  - **Bindung:** Fehlt sie, trägt er sie ein. Ob sie frei ist (§2.4), prüft er vor dem Commit: Ist der Nick an einen anderen, existierenden Pfad gebunden, ist das `conflict`, und `--force` bindet um; ist die Wurzel an einen anderen Nick gebunden, bleibt es auch mit `--force` bei `conflict`. Scheitert das Binden nach dem Commit doch, ist das eine Warnung wie in §2.6.
+  - **Ergebnis:** `added` (Entität angelegt), `bound` (nur Bindung neu), `rebound` (mit `--force` umgebunden) oder `unchanged`.
+  - **Ohne Clone:** Liegt `<pfad>` in keinem Clone oder in einem Backlog-Repo, braucht der Befehl `--url` (sonst `usage`) und legt nur die Entität an, für ein Project-Repo, das auf diesem Host nicht liegt. Der Nick ist dann `--name`, sonst der einer Entität mit derselben kanonischen URL (dann `unchanged`), sonst aus der URL abgeleitet: ihr letzter Pfadteil, bei Kollision `<owner>-<repo>`, danach mit Zähler (`-2`, `-3`, …).
 - **`repo list`** zeigt Nick, Pfad auf diesem Host, `url`, `default_ref`; in JSON fehlt `path` bei einem ungebundenen Nick.
-- **`repo where <nick>`** gibt den Pfad der Bindung aus; JSON `{name, path, url?, canonical?, default_ref?}`. Ohne Bindung oder ohne Verzeichnis auf der Platte Exit-Code 3 mit dem Hinweis `backe repo add <pfad> --name <nick>` bzw. `backe repo scan`.
+- **`repo where <nick>`** gibt den Pfad der Bindung aus; JSON `{name, path, url?, canonical?, default_ref?}`. Ohne Bindung oder ohne Verzeichnis auf der Platte Exit-Code 3 mit dem Hinweis `backe repo add <pfad> --name <nick>`, bei einem Project-Repo mit `url` auch `backe repo scan <verzeichnis>`; lässt sich der Pfad nicht durchsuchen (etwa ohne Rechte im Elternverzeichnis), ist es `validation` mit demselben Hinweis.
 - **`repo rm <nick>`** entfernt Entität und Bindung; verweisen Issues darauf, bleibt es bei Exit-Code 4.
-- **`repo check`** prüft zusätzlich, dass jede Bindung auf die Wurzel eines Git-Clones zeigt. Ein Eintrag ohne `url` besteht die lokalen Prüfungen; `--remote` überspringt ihn mit einem Hinweis.
-- **`repo scan <verzeichnis>`** bindet gefundene Clones, deren Remote zu einer Entität des aktiven Backlogs passt, mit den Regeln aus BK §2.11. Unbekannte Clones trägt er nicht ein.
-- **`issue link <id>`** ohne Ziel verknüpft das Project-Repo des Kontexts. Ein Ziel ist ein Nick mit optionalem Ref oder eine URL wie bisher.
-- **MCP:** `repo_locate` behält Namen und Parameter; `url` und `canonical` im Ergebnis sind optional. `context_get` trägt Quelle und `new` des Kontextwerts.
+- **`repo check`** (BK §2.11) prüft zusätzlich, dass jede Bindung auf die Wurzel eines Git-Clones zeigt: eine auf einen fehlenden Pfad ist eine Warnung, eine auf etwas anderes ein Fehler. Ein Eintrag ohne `url` besteht die lokalen Prüfungen; `--remote` überspringt ihn mit einem Hinweis.
+- **`repo scan <verzeichnis>`** bindet gefundene Clones, deren Remote zu einer Entität des aktiven Backlogs passt: rekursiv bis Tiefe 4, ohne versteckte Verzeichnisse und `node_modules`, ohne Symlinks zu folgen und ohne in ein gefundenes Git-Repo abzusteigen; Pfade physisch, eine Änderung der User-Config je Lauf. Eine Bindung auf einen anderen, existierenden Pfad bleibt (`differs`), außer mit `--force` (`overwritten`); eine auf einen fehlenden Pfad zählt als ungebunden. Einen Clone, den schon ein anderer Nick bindet, lässt er, wie er ist (`taken`). Von mehreren Clones desselben Project-Repos gilt der erste nach Pfad. `--dry-run` schreibt nichts. Unbekannte Clones und Project-Repos ohne `url` trägt er nicht ein.
+- **`issue link <id> [<ziel>]`** ohne Ziel verknüpft das Project-Repo des Kontexts; ohne Project-Repo im Kontext ist das `usage`. Ein Ziel `<nick>[@<ref>]` mit bekanntem Nick ist dieses Project-Repo. Sonst ist es eine URL; steht nach ihrem letzten `@` kein `:` und ist der Teil davor eine normalisierbare URL, ist der Rest der Ref. Eine URL, die keine Entität trägt, trägt im selben Commit ein Project-Repo ein, mit einem Nick wie bei `repo add --url`; eine Bindung entsteht dabei nicht.
+- **MCP:** `repo_locate` nimmt `name` wie `repo where`; `url` und `canonical` im Ergebnis sind optional. `context_get` trägt Quelle und `new` des Kontextwerts.
 
 ### 2.8 Konfigurationsdateien
 
 **User-Config** (BK §2.15.1):
 
-- Neu: `backlogs.<name>.repos`, ein Objekt Nick → Pfad (§2.4). `backe config set backlogs.<name>.repos.<nick> <pfad>` setzt eine Bindung von Hand.
-- Entfällt: `repos` auf oberster Ebene (kanonische URL → Pfad), `backlogs.<name>.path` und `paths`.
+- `backlogs.<name>.repos` ist ein Objekt Nick → Pfad (§2.4). `backe config set backlogs.<name>.repos.<nick> <pfad>` setzt eine Bindung von Hand; der ganze Rest nach `repos.` ist der Nick, auch mit Punkten (`backlogs.default.repos.three.js`).
+- `repos` auf oberster Ebene (kanonische URL → Pfad) überträgt die Umstellung in die Bindungen; `backlogs.<name>.path` und `paths` machen die Config ungültig (§2.11).
 
-**Projekt-Config** (BK §2.15.2): unverändert im Schema. `backlog` nennt einen Namen oder eine Remote-URL; `repo` einen Nick oder `null` (§2.5, Stufe 1).
+**Projekt-Config** (BK §2.15.2): `backlog` nennt einen Namen oder eine Remote-URL; `repo` einen Nick oder `null` (§2.5, Stufe 1).
 
 ### 2.9 Backstube
 
-- **Repo des Kontexts** (BS §2.3.1): `start` verknüpft Issues ohne Haupt-Repo wie bisher mit dem Project-Repo des Kontexts. Ein Kandidat wird dabei nach §2.6 eingetragen: im Batch mit dem ersten `issue.link`, auch ohne Terminal, mit `--format json` und für einen Clone ohne Remote. `--dry-run` schreibt nichts und rechnet mit dem Kandidaten.
-- **Einrichtung** (BS §2.3.2, Punkt 3): Sie erkennt je Project-Repo nur noch `verify`, `prepare` und `local_files`. Registrierung und Pfad sind nicht mehr ihre Aufgabe; die Sätze über den Remote des Clones und »bleibt unregistriert« entfallen.
+- **Repo des Kontexts** (BS §2.3.1): `start` verknüpft Issues ohne Haupt-Repo mit dem Project-Repo des Kontexts. Ein Kandidat wird dabei nach §2.6 eingetragen: im Batch mit den `issue.link`, auch ohne Terminal, mit `--format json` und für einen Clone ohne Remote. `repo_registered` und eine gescheiterte Bindung meldet `start` gleich nach diesem Commit, nicht erst am Ende der Schleife; das Ergebnis trägt sie zusätzlich. `--dry-run` schreibt nichts und rechnet mit dem Kandidaten.
+- **Einrichtung** (BS §2.3.2, Punkt 3): Sie erkennt je Project-Repo `verify`, `prepare` und `local_files`. Den Pfad nimmt sie aus der Bindung, für das Project-Repo des Kontexts ohne Bindung aus dessen Wurzel. Eintragen und Binden sind Sache des Writes (§2.6), nicht der Einrichtung.
 - **Arbeitsverzeichnis** (BS §2.5.3, Punkt 1): Der lokale Pfad kommt aus der Bindung (`backe repo where <nick>`). Ein Project-Repo ohne Bindung bleibt ein Hindernis mit dem Hinweis aus §2.7.
+- **Ohne `url`:** Ein Project-Repo ohne `url` hat keinen passenden Remote. Worktree-Basis und Merge arbeiten dann lokal wie bei einem Clone ohne Remote (BS §2.5.3, Punkt 2).
 - **Sessions:** Eine Session im Worktree hat das Project-Repo ihres Haupt-Clones als Kontext (§2.5). `backe mcp` und `backe loop guard` bekommen den Backlog als Namen.
-- **Host-Config:** `repos.<nick>` in `<BACKE_HOME>/loop/<backlog>/config.jsonc` (BS §2.3.5) bleibt, wie sie ist.
+- **Host-Config:** `repos.<nick>` in `<BACKE_HOME>/loop/<backlog>/config.jsonc` (BS §2.3.5) ist nach dem Nick geschlüsselt.
 
 ### 2.10 UI
 
-- Settings (UI §2.10): Der Abschnitt heißt »Project-Repos« und zeigt Nick, Pfad auf diesem Host, `url`, `default_ref`. Der Slug `repositories` bleibt.
-- `repo_add` (UI §2.3.2) nimmt `path?`, `name?`, `url?`, `ref?`, `description?`, `force?` wie `backe repo add`; ohne `path` und ohne `url` ist es `usage`, denn der Server hat kein Arbeitsverzeichnis, das ein Project-Repo meinte.
-- Der Zustand (`GET /state`) trägt je Project-Repo `path`, sofern gebunden und die UI mit Schreibrecht läuft; der Abruf per `repo_locate` auf Klick (UI §2.9.1) bleibt.
+- Settings (UI §2.10): Der Abschnitt heißt »Project-Repos« und zeigt Nick, Pfad auf diesem Host, `url`, `default_ref`. Sein Slug ist `repositories`.
+- `repo_add` (UI §2.3.2) nimmt `path?`, `name?`, `url?`, `ref?`, `description?`, `force?` wie `backe repo add`. Ohne `path` und ohne `url` ist es `usage`, ebenso mit einem relativen `path`: Der Server hat kein Arbeitsverzeichnis, das ein Project-Repo meinte oder gegen das ein relativer Pfad gälte.
+- Der Zustand (`GET /state`) trägt je Project-Repo `path`, sofern gebunden, der Pfad vorhanden und die UI mit Schreibrecht läuft. In Patches folgt `path` den Bindungen: Der Watcher löst sie je Runde neu auf, eine Änderung der User-Config während der Sitzung erscheint so im nächsten Patch; ist die User-Config unlesbar, bleiben die zuletzt gelesenen Pfade stehen. Im Tab Issue holt `repo_locate` den Pfad auf Klick (UI §2.9.1).
+- Ein Kontext der UI sucht nie ein Project-Repo: Ein `issue_create` über die UI trägt keins ein (§2.6).
 
 ### 2.11 Umstellung bestehender Hosts
 
+- **Zeitpunkt:** Die Umstellung läuft vor jedem Befehl der CLI, auch vor einem Lesebefehl, und schreibt dann die User-Config; danach ist sie ein No-op (§2.6, »Lesebefehle«).
 - **`repos` der User-Config:** Beim ersten Aufruf überträgt `backe` unter dem Config-Lock jeden Eintrag `kanonische URL → Pfad` in die Bindungen aller registrierten Backlogs, die eine Entität mit dieser URL führen, und entfernt den Key. Eine vorhandene Bindung bleibt, die des Nicks ebenso wie die eines anderen Nicks auf demselben Pfad (§2.4); der Eintrag wird für diesen Backlog übersprungen. Einträge ohne passende Entität und solche, deren Pfad sich nicht auflösen lässt, fallen weg; je Grund nennt ein Hinweis auf stderr sie, in beiden Ausgabeformaten. Scheitert die Config an etwas anderem, etwa an `backlogs.<name>.path`, wartet die Umstellung bis nach der Reparatur bzw. dem `backlog import`; bis dahin übergeht `backe` den Key.
 - **`backlogs.<name>.path` und `paths`:** Eine Config mit einem dieser Keys ist ungültig; die Meldung nennt `datei:zeile` und den Befehl `backe backlog import <pfad>`. `backlog import` startet wie `config edit` auch mit dieser Config, verschiebt die Arbeitskopie und entfernt den Key.
 - **Entitäten** brauchen keine Umstellung: `url` und `default_ref` bleiben, wo sie stehen.
@@ -239,17 +243,17 @@ Gründe und verworfene Alternativen zu §3.1 und §3.2: ADR-014; zu §3.3: ADR-0
 
 ## 4. Was offen bleibt
 
-### 4.1 Was dieses Proposal in BK, BS und UI ersetzt
+### 4.1 Was dieses Proposal in BK, BS und UI regelt
 
-Diese Stellen löst dieses Proposal ab; jede trägt einen Verweis hierher:
+Diese Stellen regelt dieses Proposal; jede trägt einen Verweis hierher:
 
-| Stelle | Was sich ändert |
+| Stelle | Was hier gilt |
 | --- | --- |
-| BK §2.1, §2.2 | Entität heißt Project-Repo; `url` optional |
-| BK §2.11 | ganz: Entität, Bindung, Befehle (§2.4, §2.7). URL-Normalisierung, Ref-Regeln und `repo check --remote` bleiben in BK |
+| BK §2.1, §2.2 | Entität heißt Project-Repo; `url` optional; Ort des Backlogs |
+| BK §2.11 | Entität, Bindung, Befehle (§2.4, §2.7). Verweise per Nick, URL-Normalisierung, Ref-Regeln und `repo check` stehen in BK |
 | BK §2.14 | Auflösung von backlog und repo, Backlog-Verwaltung (§2.2, §2.3, §2.5) |
-| BK §2.15.1, §2.15.2 | Keys `repos`, `path`, `paths` (§2.8) |
-| BK §2.16.1 | Ort der Arbeitskopie; »gebundene« Arbeitskopie entfällt (§2.2) |
+| BK §2.15.1, §2.15.2 | Bindungen `backlogs.<name>.repos`; Auflösung von `backlog` und `repo` (§2.3, §2.5, §2.8) |
+| BK §2.16.1 | Ort der Arbeitskopie (§2.2) |
 | BK §2.16.4 | Operation `repo.add` und ihr Replay (§2.6) |
 | BK §2.17, §2.19 | Signaturen von `init`, `backlog`, `repo`, `issue link`; Ergebnis von `repo_locate`, `context_get` |
 | BK §3.9, ADR-004 | unberührt; der Verweis einer `.backlog.jsonc` auf ein Backlog bleibt |

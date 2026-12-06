@@ -5,22 +5,25 @@ description: How to work with a backe backlog through its MCP tools — picking 
 
 # Working with a backe backlog
 
-backe keeps issues as Markdown files in a Git repository. Every write is a signed commit by
-your identity and reaches the others through Git. People and other agents work on the same
-backlog at the same time, so claim before you work and leave a trace of what you did.
+backe keeps issues as Markdown files in their own Git repository, the backlog. The repositories
+you work on are project repos; an issue names them by their nick in `repos`. Every write is a
+signed commit by your identity and reaches the others through Git. People and other agents work
+on the same backlog at the same time, so claim before you work and leave a trace of what you did.
 
 ## Orientation
 
 - `context_get` tells you who you are, which backlog you write to, and the default project,
-  sprint and repo of this working directory. With `props: true` it also returns the declared
-  custom properties and what they mean.
+  sprint and project repo of this working directory. With `props: true` it also returns the
+  declared custom properties and what they mean.
 - IDs look like `bk-7f3k2`. A unique start of the random part is enough everywhere an ID is
   expected (`7f3`, at least three characters). An ambiguous short ID fails with the candidates.
 - `issue_get` shows one issue with its relations. Comments are left out by default; ask for
   `comments: "last"` or `"all"` when you need them. `fields` trims the result.
 - `issue_list` shows open issues by default; `state: ["all"]` shows closed ones too. Lists are
   sorted by `rank`, then by creation.
-- `repo_locate` gives the local path of a repo named in an issue's `repos`.
+- `repo_locate` gives the local path of a project repo named in an issue's `repos`.
+- `issue_create` in a clone the backlog does not know yet registers it as a project repo in the
+  same commit, with a nick from the directory name; the result says so in `notices`.
 
 ## The work loop
 

@@ -15,17 +15,17 @@ once.
 Issues belong where code and agents already work: in files, in Git, editable by
 hand, readable by machines, distributed with a plain `git push`. An agent that is
 told "work through sprint X" should be able to figure out on its own which issue
-comes next, who owns it, and where the matching repository lives on disk.
+comes next, who owns it, and where the matching project repo lives on disk.
 
 Tools in this space exist — git-bug, Backlog.md and beads among them. backe sets
 itself apart through the **combination** of:
 
-- **a separate backlog repo** — the backlog is its own Git repository, not a folder
-  inside your code repo; backe knows several backlogs and an active one, much like
-  `kubectl` contexts;
-- **context resolution** — backlog, user, project, sprint and repo are resolved from
-  flags, env, project config files and the current directory, so `backe next`
-  does the right thing wherever you (or your agent) stand;
+- **a separate backlog repo** — the backlog is its own Git repository under
+  `~/.backe`, not a folder inside your project repo; backe knows several backlogs
+  and an active one, much like `kubectl` contexts;
+- **context resolution** — backlog, user, project, sprint and project repo are
+  resolved from flags, env, project config files and the current directory, so
+  `backe next` does the right thing wherever you (or your agent) stand;
 - **signatures** — every write is an SSH-signed Git commit, verified against a trust
   anchor and the user registry as it stood at the parent commit;
 - **claim semantics for multi-agent work** — claiming an issue is a synchronous
@@ -84,13 +84,13 @@ pass `--key` with the path to the private key.
 
 ```sh
 backe config set user alice     # your handle (or BACKE_USER=alice, or --as alice per call)
-backe init acme-backlog --name acme --prefix bk --remote git@github.com:acme/backlog.git
-cd acme-backlog
+backe init --name acme --prefix bk --remote git@github.com:acme/backlog.git
 
 backe project create web -t "Web"
 backe project create web/auth -t "Authentication"
 backe sprint create 2026-w47 -t "Week 47"
 
+cd ~/code/webapp                # a clone you work in: its project repo is the context
 ID=$(backe new -t "SSO login breaks after token refresh" -p web/auth -s 2026-w47)
 backe ls
 backe show "$ID"
@@ -98,6 +98,18 @@ backe issue move "$ID" review --reason "PR is up"   # short form: backe mv
 backe sync                                          # normally happens in the background
 backe verify                                        # signatures and rights since the anchor
 ```
+
+The backlog itself lives under `~/.backe/backlogs/acme/clone/` (`backe backlog show`);
+`backe init` without options creates a backlog named `default` with the prefix `bk`.
+An existing backlog repo elsewhere moves there with `backe backlog import <path>`.
+
+The first write in a clone the backlog does not know yet registers it as a
+**project repo**: its nick comes from the directory name (`webapp`), its URL and
+default branch from the clone, and `~/.backe/config.jsonc` remembers where it
+lives on this host. `backe ls` in that clone then shows only its issues.
+`backe repo add [<path>]` registers a clone up front, under another nick with
+`--name`; `backe repo add --url <url>` registers a project repo that is not
+cloned on this host.
 
 An agent asks for work and owns it in one step:
 
