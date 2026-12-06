@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { vi } from 'vitest';
 import { tempDir } from '../../test/helpers/backlog.ts';
@@ -7,6 +7,7 @@ import { statusShort, type TestBacklog, testBacklog } from '../../test/helpers/g
 import { type Env, type Homes, resolveHomes } from '../context/paths.ts';
 import { managedClonePath } from '../context/registry.ts';
 import { readUserConfig, userConfigPath } from '../context/user-config.ts';
+import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { stateDir } from '../git/local-state.ts';
 import { exists } from '../store/files.ts';
@@ -59,7 +60,6 @@ describe('across file systems', () => {
   test('uses the injected copy and removes the source after the comparison', async () => {
     const source = await sourceRepo();
     const copyDir = vi.fn<CopyDir>(async (from, to) => {
-      const { cp } = await import('node:fs/promises');
       await cp(from, to, { recursive: true, verbatimSymlinks: true });
     });
     const r = await run(source, { rename: exdev, copyDir });
@@ -72,7 +72,6 @@ describe('across file systems', () => {
     const source = await sourceRepo();
     await writeFile(join(source, 'notes.md'), 'x\n');
     const copyDir: CopyDir = async (from, to) => {
-      const { cp } = await import('node:fs/promises');
       await cp(from, to, { recursive: true, filter: (p) => !p.endsWith('notes.md') });
     };
     const err = await catchErrAsync(() => run(source, { rename: exdev, copyDir }));
@@ -163,6 +162,15 @@ describe('registration', () => {
     expect(err.hint).toContain('backe backlog import');
     expect(await exists(target)).toBe(true);
   });
+
+  test('a registration failure keeps the code of its cause', async () => {
+    const source = await sourceRepo();
+    const register = vi.fn().mockRejectedValue(new BackeError('validation', 'bad config'));
+    const err = await catchErrAsync(() => run(source, { register }));
+    expect(err.code).toBe('validation');
+    expect(err.message).toContain('bad config');
+    expect(err.message).toContain(managedClonePath(host.homes, 'acme'));
+  });
 });
 
 test('a target behind a symlink leaving BACKE_HOME is a validation error', async () => {
@@ -187,7 +195,6 @@ describe('copy path details', () => {
   test('a copy missing an object file fails the connectivity check', async () => {
     const source = await sourceRepo();
     const copyDir: CopyDir = async (from, to) => {
-      const { cp } = await import('node:fs/promises');
       await cp(from, to, { recursive: true });
       const objects = join(to, '.git', 'objects');
       const dirs = (await readdir(objects)).filter((d) => d.length === 2);

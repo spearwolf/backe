@@ -103,9 +103,13 @@ export async function importBacklog(
   } catch (error) {
     if (!moved) throw error;
     const reason = error instanceof Error ? error.message : String(error);
-    throw new BackeError('conflict', m.registrationFailed(target, reason), {
-      hint: m.registrationFailedHint(target),
-    });
+    throw new BackeError(
+      error instanceof BackeError ? error.code : 'unexpected',
+      m.registrationFailed(target, reason),
+      {
+        hint: m.registrationFailedHint(target),
+      },
+    );
   }
   return { name, root: target, moved };
 }
