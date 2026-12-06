@@ -19,6 +19,9 @@
  * könnte. Keine Zeile in `failures`, kein `integrate`.
  */
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Issue } from '../../core/schemas.ts';
 import { isSettled } from '../../core/state.ts';
 import { git } from '../../git/exec.ts';
@@ -76,6 +79,8 @@ import {
 } from '../db/tables.ts';
 import type { EngineDeps } from '../execute.ts';
 import { journaled, Skipped } from '../journal.ts';
+import { m as notifyText } from '../notify.messages.ts';
+import { type PausedReason, pauseRepoFor } from '../pause.ts';
 import { mergePortBase, ownHome } from '../session.ts';
 import { orderOfIssue, readPaused } from '../snapshot.ts';
 import {
@@ -514,6 +519,11 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
   const verified = result as VerifyResult;
   if (!verified.ok) {
     if (verified.reason === 'aborted') return pend(r);
+    // Rot ist nur dann ein Befund am Issue, wenn die Basis ohne seine Arbeit grün ist.
+    if (!knownGreen(r, baseSha)) {
+      const onBase = await baseCheck(r, baseSha);
+      if (!onBase.ok) return onBase.reason === 'aborted' ? pend(r) : baseRed(r, baseSha, onBase);
+    }
     await verifyFailed(r, verified);
     return { status: 'verify_failed' };
   }
@@ -550,6 +560,8 @@ async function attempt(r: Run): Promise<JobOutcome | 'retry'> {
     return held(r.job, deps, mergeCheckedOutText(r.target, cas.checkedOut));
   }
   if (cas === 'published') {
+    // Die neue Spitze des Ziels ist der eben verifizierte Commit.
+    recordGreen(r, newSha);
     await point(r, 'published');
     return finish(r, newSha, r.verify.length);
   }
@@ -675,6 +687,96 @@ async function verifyRun(r: Run): Promise<VerifyResult> {
   });
   if (state === 'failed') return prepared as VerifyResult;
   return run(r.verify);
+}
+
+/**
+ * `kv`-Schlüssel der letzten Basis, auf der `verify` grün war (`backstube.md §2.6.3`, »Roter
+ * Ziel-Branch«): `{sha, commands}`, `commands` der Hash über `prepare.run` und `verify`.
+ */
+export const verifyGreenKey = (repo: string, target: string): string =>
+  `verify_green:${repo}:${target}`;
+
+const commandsHash = (r: Run): string =>
+  createHash('sha256')
+    .update(JSON.stringify([r.prepare?.run ?? [], r.verify]))
+    .digest('hex');
+
+/** Ist `sha` die Basis, auf der `verify` mit den heutigen Kommandos zuletzt grün war? */
+function knownGreen(r: Run, sha: string): boolean {
+  const raw = kvGet(r.deps.db, verifyGreenKey(r.job.repo, r.target));
+  if (raw === undefined) return false;
+  try {
+    const v = JSON.parse(raw) as { sha?: unknown; commands?: unknown };
+    return v.sha === sha && v.commands === commandsHash(r);
+  } catch {
+    return false;
+  }
+}
+
+function recordGreen(r: Run, sha: string): void {
+  const value = JSON.stringify({ sha, commands: commandsHash(r) });
+  kvSet(r.deps.db, verifyGreenKey(r.job.repo, r.target), value);
+}
+
+/**
+ * `prepare` und `verify` auf der unveränderten Basis `baseSha`, im zurückgesetzten Merge-Worktree.
+ * Grün merkt sich `verify_green`: Dieselbe Basis prüft kein zweiter roter Job noch einmal.
+ */
+async function baseCheck(r: Run, baseSha: string): Promise<VerifyResult> {
+  let result: VerifyResult | undefined;
+  await journal(
+    r,
+    'verify_base',
+    async () => {
+      const { recreated } = await resetMergeWorktree({
+        clone: r.clone,
+        path: r.worktree,
+        baseSha,
+        keep: r.deps.cfg.repos[r.job.repo]?.keep ?? [],
+      });
+      if (recreated) kvDelete(r.deps.db, `prepare_hash:${r.job.repo}`);
+      result = await verifyRun(r);
+      return result.ok ? { ok: true } : { ok: false, reason: result.reason };
+    },
+    { base_sha: baseSha },
+  );
+  const checked = result as VerifyResult;
+  if (checked.ok) recordGreen(r, baseSha);
+  return checked;
+}
+
+/**
+ * `verify` ist auf dem Ziel-Branch selbst rot (`backstube.md §2.6.3`, »Roter Ziel-Branch«): Kein
+ * Issue trägt die Schuld, also bekommt keins eine `integrate`-Runde. Die Backstube zieht für das
+ * Repo die Notbremse, legt die Ausgabe als Datei ab und meldet `paused`; der Job wartet auf
+ * `pending`, bis der Mensch die Ursache behoben und mit `backe loop resume` fortgesetzt hat.
+ */
+async function baseRed(
+  r: Run,
+  baseSha: string,
+  v: Extract<VerifyResult, { ok: false }>,
+): Promise<JobOutcome> {
+  const { deps } = r;
+  const repo = r.job.repo;
+  const log = join(deps.paths.logs, `verify-base-${repo}.log`);
+  const reason: PausedReason = { kind: 'verify_base', target: r.target, sha: baseSha, log };
+  await journal(
+    r,
+    'pause',
+    async () => {
+      await mkdir(deps.paths.logs, { recursive: true });
+      await writeFile(log, v.log);
+      pauseRepoFor(deps.db, repo, reason);
+      return reason;
+    },
+    { repo },
+  );
+  await deps.notify({
+    event: 'paused',
+    rule: '3.3',
+    text: notifyText.pausedVerifyBase(repo, reason),
+  });
+  return pend(r);
 }
 
 /** Log als Anhang `verify-<job>.log` vor jeder Zeile, die darauf verweist; dann `failures`. */

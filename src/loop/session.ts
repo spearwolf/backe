@@ -159,7 +159,7 @@ export async function projectMcpServers(cwd: string, env: Env): Promise<McpServe
 }
 
 /**
- * Env, MCP-Server und Allowlist eines Starts. Die Allowlist ist `harnesses.<h>.allow`, sonst die
+ * Env, MCP-Server, Allowlist und Sperrlisten-Hook eines Starts. Die Allowlist ist `harnesses.<h>.allow`, sonst die
  * Vorgabe für `mode` mit den `verify`- und `prepare.run`-Kommandos des Haupt-Repos; in `scratch`
  * und ohne Repo ohne diese. Projekt-Server nur mit `harnesses.<h>.project_mcp`, nach `backe mcp`.
  */
@@ -173,7 +173,9 @@ export async function sessionParts(i: {
   cwd: string;
   repo?: string;
   mode: SessionMode;
-}): Promise<Pick<SpawnSpec, 'env' | 'mcpServers' | 'allow'>> {
+  /** Run der Session; mit ihm bekommt ein Harness im Modus `auto` die Sperrliste als Hook. */
+  run?: string;
+}): Promise<Pick<SpawnSpec, 'env' | 'mcpServers' | 'allow' | 'guard'>> {
   const harness = i.cfg.harnesses[i.harness];
   const backe = backeMcpServer({
     backeCommand: i.backe.command,
@@ -194,7 +196,36 @@ export async function sessionParts(i: {
     }),
     mcpServers: [backe, ...project],
     allow: allowFor(i.cfg, i.harness, i.repo, i.mode),
+    ...(harness?.mode === AUTO_MODE && i.run !== undefined
+      ? { guard: guardCommand(i.backe, i.mode, i.run) }
+      : {}),
   };
+}
+
+/** Der Modus, in dem ein Harness keine Permission-Anfragen stellt (`backstube.md §3.32`). */
+export const AUTO_MODE = 'auto';
+
+/** Ein Argument für die Shell des Hooks: in einfachen Quotes, darin jedes `'` als `'\''`. */
+const shellQuote = (arg: string): string => `'${arg.replaceAll("'", "'\\''")}'`;
+
+/**
+ * `backe loop guard` für eine Session als ein Shell-Kommando: dieselbe `backe`-Fassung wie
+ * `backe mcp`, der Backlog ausdrücklich, weil die Session in einem anderen Verzeichnis läuft.
+ */
+export function guardCommand(backe: BackeLaunch, mode: SessionMode, run: string): string {
+  return [
+    ...backe.command,
+    'loop',
+    'guard',
+    '--backlog',
+    backe.backlog,
+    '--mode',
+    mode,
+    '--run',
+    run,
+  ]
+    .map(shellQuote)
+    .join(' ');
 }
 
 /**

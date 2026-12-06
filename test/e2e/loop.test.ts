@@ -423,6 +423,35 @@ test('status after pause created state.db reports the pause and an idle loop', a
   expect(text.stdout).toContain('paused: all');
 });
 
+describe('guard: the fixed blocklist as a PreToolUse hook (backstube.md §2.11.2)', () => {
+  const hook = (command: string) => JSON.stringify({ tool_name: 'Bash', tool_input: { command } });
+  const guard = (s: Setup, input: string, ...more: string[]) =>
+    cli(['loop', 'guard', '--mode', 'worktree', ...more], { ...s, input });
+
+  test('a barred command ends with exit code 2 and the reason for the agent on stderr, in English whatever the locale', async () => {
+    const s = await setup({ roles: false });
+    const r = await guard(
+      { ...s, env: { ...s.env, BACKE_LANG: 'de' } },
+      hook('pnpm test && git push origin main'),
+    );
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('Blocked by the Backstube: git push origin main.');
+    expect(r.stdout).toBe('');
+  });
+
+  test('what the blocklist does not name passes without a word', async () => {
+    const s = await setup({ roles: false });
+    const r = await guard(s, hook('pnpm run build && grep -n Error /tmp/verify.log'));
+    expect(r).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+
+  test('fails closed: unreadable input and a backlog it cannot resolve end with exit code 2 as well', async () => {
+    const s = await setup({ roles: false });
+    expect((await guard(s, 'no json')).code).toBe(2);
+    expect((await guard(s, hook('ls'), '--backlog', 'nowhere')).code).toBe(2);
+  });
+});
+
 test('pause without config is not_found', async () => {
   const s = await setup();
   const r = await cli(['loop', 'pause', '--format', 'json'], s);

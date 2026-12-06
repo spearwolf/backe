@@ -276,6 +276,34 @@ describe('sessionParts', () => {
     expect(parts.env).not.toHaveProperty('BACKE_HOME');
   });
 
+  test('a harness in mode auto gets the guard as a shell command, others none', async () => {
+    const auto = LoopConfigSchema.parse({
+      human: 'spw',
+      harnesses: { claude: { runtime: 'acp', command: ['agent'], mode: 'auto' } },
+    });
+    const parts = await sessionParts({
+      ...base,
+      cfg: auto,
+      backe: { ...backe, command: ['/usr/bin/node', "/opt/it's/backe.js"] },
+      harness: 'claude',
+      cwd: dir,
+      mode: 'repo',
+      run: 'bs-bk-1-build-1',
+    });
+    expect(parts.guard).toBe(
+      `'/usr/bin/node' '/opt/it'\\''s/backe.js' 'loop' 'guard' '--backlog' 'acme' '--mode' 'repo' '--run' 'bs-bk-1-build-1'`,
+    );
+
+    const plain = await sessionParts({
+      ...base,
+      harness: 'plain',
+      cwd: dir,
+      mode: 'worktree',
+      run: 'bs-bk-1-build-1',
+    });
+    expect(plain).not.toHaveProperty('guard');
+  });
+
   test('an explicit empty allow allows nothing, without the default', async () => {
     const empty = LoopConfigSchema.parse({
       human: 'spw',

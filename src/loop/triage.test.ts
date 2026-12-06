@@ -166,6 +166,26 @@ describe('start_triage', () => {
     expect(f.runtime.spawned[0]).toMatchObject({ harness: 'fake', model: 'opus' });
   });
 
+  test('on a harness in mode auto the triage stays in mode default, under the allowlist (backstube.md §2.10.3)', async () => {
+    const [asker, q1] = await bundle();
+    const cfg = LoopConfigSchema.parse({
+      ...f.cfg,
+      harnesses: { fake: { runtime: 'acp', command: ['fake'], mode: 'auto' } },
+    });
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q1,
+      questions: [q1],
+      askedBy: asker,
+    };
+    await executeAction(a, deps({ cfg }));
+    const [spec] = f.runtime.spawned;
+    expect(spec).toMatchObject({ permissionMode: 'default' });
+    expect(spec).not.toHaveProperty('guard');
+    expect(spec?.allow).not.toContain('edit');
+  });
+
   test('without a working directory of the asking issue it starts in scratch', async () => {
     const [asker, q1, q2] = await bundle();
     const a: Action = {

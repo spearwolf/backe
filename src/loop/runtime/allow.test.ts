@@ -1,4 +1,12 @@
-import { answer, DENY, decide, defaultAllow, type PermissionView, viewOf } from './allow.ts';
+import {
+  answer,
+  blocked,
+  DENY,
+  decide,
+  defaultAllow,
+  type PermissionView,
+  viewOf,
+} from './allow.ts';
 import type { SessionMode } from './types.ts';
 
 const cwd = '/work/wt';
@@ -549,5 +557,35 @@ describe('answer', () => {
       outcome: { outcome: 'cancelled' },
     });
     expect(answer([], true)).toEqual({ outcome: { outcome: 'cancelled' } });
+  });
+});
+
+describe('blocked: the fixed blocklist alone (backstube.md §2.11.2, blocklist as a hook)', () => {
+  test('names the part of a command the blocklist bars', () => {
+    expect(blocked('pnpm test && git push origin main', 'worktree')).toBe('git push origin main');
+  });
+
+  test('lets through what only the allowlist would reject', () => {
+    for (const command of [
+      'pnpm run build',
+      'grep -n "Error" /tmp/verify.log > out.txt',
+      'rm coverage/integrate-node.json',
+      'ls $(pwd)',
+    ]) {
+      expect(blocked(command, 'worktree')).toBeUndefined();
+    }
+  });
+
+  test('sees a barred command inside a substitution', () => {
+    expect(blocked('echo $(git checkout main)', 'worktree')).toBe('git checkout main');
+  });
+
+  test('bars a variable that redirects git', () => {
+    expect(blocked('GIT_DIR=/elsewhere git status', 'worktree')).toBe('git status');
+  });
+
+  test('in mode repo also bars git that writes', () => {
+    expect(blocked('git commit -m x', 'worktree')).toBeUndefined();
+    expect(blocked('git commit -m x', 'repo')).toBe('git commit -m x');
   });
 });

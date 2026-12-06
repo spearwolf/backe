@@ -699,6 +699,51 @@ describe('loop.skills', () => {
   });
 });
 
+describe('loop.mode', () => {
+  const adapter = [...(HARNESS_CANDIDATES[0]?.command ?? [])];
+  const KEY = 'harnesses.claude-acp.mode';
+  const harness = (over: Json) => ({
+    harnesses: {
+      'claude-acp': { runtime: 'acp', command: adapter, skills_dir: skillsDir(), ...over },
+    },
+  });
+  const stored = async () => JSON.parse(await readFile(configFile(), 'utf8'));
+
+  test('the Claude adapter outside mode auto warns: its workers fail at the allowlist', async () => {
+    await writeConfig(harness({}));
+    const c = await one('loop.mode.claude-acp');
+    expect(c.status).toBe('warn');
+    expect(c.detail).toContain(KEY);
+    expect(c.hint).toContain('backe loop doctor --fix');
+  });
+
+  test('in mode auto the check is ok; another command gets no check', async () => {
+    await writeConfig(harness({ mode: 'auto' }));
+    expect((await one('loop.mode.claude-acp')).status).toBe('ok');
+    await writeConfig();
+    expect(byId(await run(), 'loop.mode.claude-acp')).toEqual([]);
+  });
+
+  test('--fix sets the mode after confirmation, declined it warns and changes nothing', async () => {
+    await writeConfig(harness({ mode: 'default' }));
+    const before = await readFile(configFile(), 'utf8');
+    const fix = async (answer: boolean) =>
+      runLoopDoctor({
+        ctx: await b.context(),
+        homes: b.homes,
+        env: env(),
+        fix: true,
+        confirm: async (message) => message.includes(KEY) && answer,
+      });
+
+    expect(byId(await fix(false), 'loop.mode.claude-acp')[0]?.status).toBe('warn');
+    expect(await readFile(configFile(), 'utf8')).toBe(before);
+
+    expect(byId(await fix(true), 'loop.mode.claude-acp')[0]?.status).toBe('ok');
+    expect((await stored()).harnesses['claude-acp'].mode).toBe('auto');
+  });
+});
+
 describe('loop.session_meta', () => {
   const adapter = [...(HARNESS_CANDIDATES[0]?.command ?? [])];
   const KEY =

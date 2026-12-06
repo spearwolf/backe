@@ -168,7 +168,8 @@ describe('skills', () => {
     expect(config.harnesses['claude-acp']).toEqual({
       runtime: 'acp',
       command: claude.command,
-      mode: 'default',
+      // Ohne Permission-Anfragen, die feste Sperrliste kommt als Hook (backstube.md §3.32).
+      mode: 'auto',
       session_meta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
       skills_dir: '~/.claude/skills',
     });
@@ -771,6 +772,7 @@ describe('findHarness', () => {
           'claude-agent-acp',
         ],
         supersedes: [['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0']],
+        mode: 'auto',
         sessionMeta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
         skillsDir: '~/.claude/skills',
       },

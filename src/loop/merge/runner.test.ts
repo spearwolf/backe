@@ -31,14 +31,18 @@ import {
   updateMergeJob,
 } from '../db/tables.ts';
 import { executeAction } from '../execute.ts';
+import type { Notice } from '../notify.ts';
 import { planTick } from '../plan.ts';
-import { buildSnapshot } from '../snapshot.ts';
+import { buildSnapshot, readPaused } from '../snapshot.ts';
 import { parseManifest } from '../split.ts';
 import { BUILTIN_WORKFLOWS } from '../workflows.ts';
 import { conflictFingerprint, verifyFingerprint } from './fingerprint.ts';
 import { type JobPoint, runMergeJob } from './runner.ts';
 import type { Timers } from './verify.ts';
 import { mergeWorktreePath } from './worktree.ts';
+
+/** Ein `verify`-Kommando, das nur mit der Arbeit des Issues rot ist (`feature.txt` der Fixture). */
+const RED_WITH_FEATURE = 'test ! -e feature.txt || { echo boom >&2; exit 1; }';
 
 /** Spitze von `main` auf dem Remote (ohne Remote: im Clone). */
 const tipOf = (f: MergeFixture) =>
@@ -227,7 +231,7 @@ describe('runMergeJob', () => {
   });
 
   test('red verify: verify_failed, log attached as verify-<job>.log, log_ref and failures row', async () => {
-    const f = await mergeFixture({ repo: { verify: ['true', 'echo boom >&2; exit 1'] } });
+    const f = await mergeFixture({ repo: { verify: ['true', RED_WITH_FEATURE] } });
     const before = await tipOf(f);
 
     const out = await run(f);
@@ -237,7 +241,7 @@ describe('runMergeJob', () => {
     expect(f.job()).toMatchObject({ status: 'verify_failed', log_ref: name, step: null });
     const attachment = await getAttachment(await f.as('backstube'), f.id, name);
     expect(await readFile((attachment as { path: string }).path, 'utf8')).toBe(
-      '$ true\n$ echo boom >&2; exit 1\nboom\n',
+      `$ true\n$ ${RED_WITH_FEATURE}\nboom\n`,
     );
     expect(listFailures(f.db, f.id)).toMatchObject([
       {
@@ -252,13 +256,18 @@ describe('runMergeJob', () => {
 
   test('verify timeout: verify_failed with the timeout line in the log', async () => {
     const f = await mergeFixture({
-      repo: { verify: ['sleep 3600'] },
+      repo: { verify: ['test ! -e feature.txt || sleep 3600'] },
       limits: { verify_timeout_min: 7 },
     });
-    // Nur das Timeout des Laufs feuert, sofort; die Nachfrist bleibt aus, SIGTERM genügt `sleep`.
+    // Nur das Timeout des ersten Laufs feuert, sofort; die Nachfrist bleibt aus, SIGTERM genügt
+    // `sleep`. Die Prüfung der Basis danach läuft ohne Timeout durch.
+    let fired = false;
     const timers = {
       setTimeout: (fn: () => void, ms: number) => {
-        if (ms === 7 * 60_000) setImmediate(fn);
+        if (ms === 7 * 60_000 && !fired) {
+          fired = true;
+          setImmediate(fn);
+        }
         return 0;
       },
       clearTimeout: () => {},
@@ -276,7 +285,12 @@ describe('runMergeJob', () => {
 
   test('failing prepare counts as verify_failed with its output', async () => {
     const f = await mergeFixture({
-      repo: { prepare: { run: ['echo no deps >&2; exit 3'], when_changed: [] } },
+      repo: {
+        prepare: {
+          run: ['test ! -e feature.txt || { echo no deps >&2; exit 3; }'],
+          when_changed: [],
+        },
+      },
     });
 
     const out = await run(f);
@@ -284,7 +298,141 @@ describe('runMergeJob', () => {
     expect(out).toEqual({ status: 'verify_failed' });
     const attachment = await getAttachment(await f.as('backstube'), f.id, `verify-${f.jobId}.log`);
     expect(await readFile((attachment as { path: string }).path, 'utf8')).toContain('no deps\n');
-    expect(kvGet(f.db, 'prepare_hash:webapp')).toBeUndefined();
+  });
+
+  describe('the base check (backstube.md §2.6.3, »Roter Ziel-Branch«)', () => {
+    const baseChecks = (f: MergeFixture) =>
+      journalActions(f).filter((a) => a === '3.3 verify_base').length;
+    const green = (f: MergeFixture) => JSON.parse(kvGet(f.db, 'verify_green:webapp:main') ?? '{}');
+    /** Ein weiterer Job für dasselbe Issue, wie ihn die nächste Runde einstellt. */
+    const again = (f: MergeFixture, over: Parameters<MergeFixture['jobDeps']>[0] = {}) =>
+      runMergeJob(
+        insertMergeJob(f.db, {
+          issue_id: f.id,
+          repo: 'webapp',
+          target: 'default',
+          branch: `backstube/${f.id}`,
+        }),
+        f.jobDeps(over) as Parameters<typeof runMergeJob>[1],
+      );
+
+    test('a red verify on a base not known to be green checks the base first: green there, the issue is to blame', async () => {
+      const f = await mergeFixture({ repo: { verify: [RED_WITH_FEATURE] } });
+      const base = await tipOf(f);
+
+      expect(await run(f)).toEqual({ status: 'verify_failed' });
+
+      expect(baseChecks(f)).toBe(1);
+      expect(green(f)).toMatchObject({ sha: base });
+      expect(listFailures(f.db, f.id)).toMatchObject([{ kind: 'verify_failed' }]);
+      expect(readPaused(f.db)).toEqual({ all: false, repos: [] });
+
+      // Dieselbe Basis ist jetzt als grün bekannt: Der nächste rote Job prüft sie nicht noch einmal.
+      expect(await again(f)).toEqual({ status: 'verify_failed' });
+      expect(baseChecks(f)).toBe(1);
+    });
+
+    test('verify red on the base itself: no failure and no hold for the issue, the repo is paused with the reason, the log and a notice', async () => {
+      const f = await mergeFixture({ repo: { verify: ['echo boom >&2; exit 1'] } });
+      const base = await tipOf(f);
+      const notices: Notice[] = [];
+
+      const out = await run(f, { notify: async (n: Notice) => void notices.push(n) });
+
+      expect(out).toEqual({ status: 'pending' });
+      expect(f.job()).toMatchObject({ status: 'pending', step: null, log_ref: null });
+      expect(listFailures(f.db, f.id)).toEqual([]);
+      expect((await f.read(f.id)).state).toBe('review');
+      expect(await tipOf(f)).toBe(base);
+      expect(readPaused(f.db)).toEqual({ all: false, repos: ['webapp'] });
+      const log = join(f.paths.logs, 'verify-base-webapp.log');
+      expect(JSON.parse(kvGet(f.db, 'paused_reason:webapp') ?? '')).toEqual({
+        kind: 'verify_base',
+        target: 'main',
+        sha: base,
+        log,
+      });
+      expect(await readFile(log, 'utf8')).toBe('$ echo boom >&2; exit 1\nboom\n');
+      expect(notices).toMatchObject([{ event: 'paused', rule: '3.3' }]);
+      expect(notices[0]?.text).toContain('webapp');
+      expect(notices[0]?.text).toContain(log);
+      expect(notices[0]?.text).toContain('backe loop resume --repo webapp');
+      expect(green(f)).toEqual({});
+    });
+
+    test('a timeout on the base pauses the repo as well', async () => {
+      const f = await mergeFixture({
+        repo: { verify: ['sleep 3600'] },
+        limits: { verify_timeout_min: 7 },
+      });
+      const timers = {
+        setTimeout: (fn: () => void, ms: number) => {
+          if (ms === 7 * 60_000) setImmediate(fn);
+          return 0;
+        },
+        clearTimeout: () => {},
+      } as unknown as Timers;
+
+      expect(await run(f, { timers })).toEqual({ status: 'pending' });
+      expect(readPaused(f.db).repos).toEqual(['webapp']);
+      expect(listFailures(f.db, f.id)).toEqual([]);
+    });
+
+    test('an abort while the base is checked: pending, nobody is to blame', async () => {
+      const f = await mergeFixture({
+        repo: { verify: ['test ! -e feature.txt || exit 1; exec sleep 3600'] },
+        limits: { verify_timeout_min: 7 },
+      });
+      const abort = new AbortController();
+      // Der zweite Lauf, der sein Timeout stellt, ist der auf der Basis: genau dann der Abbruch.
+      let runs = 0;
+      const timers = {
+        setTimeout: (_fn: () => void, ms: number) => {
+          if (ms === 7 * 60_000 && ++runs === 2) abort.abort();
+          return 0;
+        },
+        clearTimeout: () => {},
+      } as unknown as Timers;
+
+      expect(await run(f, { timers, signal: abort.signal })).toEqual({ status: 'pending' });
+
+      expect(baseChecks(f)).toBe(1);
+      expect(listFailures(f.db, f.id)).toEqual([]);
+      expect(readPaused(f.db)).toEqual({ all: false, repos: [] });
+      expect(green(f)).toEqual({});
+    });
+
+    test('a published job makes its commit the known green base', async () => {
+      const f = await mergeFixture();
+
+      const out = await run(f);
+
+      expect(out.status).toBe('merged');
+      expect(green(f)).toMatchObject({ sha: await tipOf(f) });
+      expect(baseChecks(f)).toBe(0);
+    });
+
+    test('other verify or prepare commands void the known green base', async () => {
+      const f = await mergeFixture({ repo: { verify: [RED_WITH_FEATURE] } });
+      expect(await run(f)).toEqual({ status: 'verify_failed' });
+      expect(baseChecks(f)).toBe(1);
+
+      const cfg = LoopConfigSchema.parse({
+        ...f.cfg,
+        repos: { webapp: { verify: [RED_WITH_FEATURE, 'true'] } },
+      });
+      expect(await again(f, { cfg })).toEqual({ status: 'verify_failed' });
+      expect(baseChecks(f)).toBe(2);
+    });
+
+    test('a base that moved without the queue is checked again', async () => {
+      const f = await mergeFixture({ repo: { verify: [RED_WITH_FEATURE] } });
+      expect(await run(f)).toEqual({ status: 'verify_failed' });
+      await f.humanCommit('other.txt');
+
+      expect(await again(f)).toEqual({ status: 'verify_failed' });
+      expect(baseChecks(f)).toBe(2);
+    });
   });
 
   test('a parallel push before publishing: the second attempt on the new base succeeds', async () => {

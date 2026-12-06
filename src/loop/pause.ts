@@ -1,12 +1,56 @@
+import type { DatabaseSync } from 'node:sqlite';
 import type { Homes } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
 import { assertRepoName } from '../core/names.ts';
 import { readLoopConfig } from './config.ts';
 import { hasKvTable, openStateDb, openStateDbReadOnly } from './db/open.ts';
-import { kvSet, RECONSTRUCT_KEY } from './db/tables.ts';
+import { kvDelete, kvDeletePrefix, kvGet, kvSet, RECONSTRUCT_KEY } from './db/tables.ts';
 import { loopPaths } from './paths.ts';
 import { m } from './pause.messages.ts';
+import type { PausedReason } from './read-model-types.ts';
 import { readPaused } from './snapshot.ts';
+
+export type { PausedReason };
+
+/** `kv`-Schlüssel des Grunds, aus dem die Backstube `repo` angehalten hat. */
+export const pausedReasonKey = (repo: string): string => `paused_reason:${repo}`;
+
+const PAUSED_REASON_PREFIX = 'paused_reason:';
+
+/** Der Grund, aus dem die Backstube `repo` angehalten hat; fehlt er oder ist er kaputt, `undefined`. */
+export function readPausedReason(db: DatabaseSync, repo: string): PausedReason | undefined {
+  const raw = kvGet(db, pausedReasonKey(repo));
+  if (raw === undefined) return undefined;
+  try {
+    const v = JSON.parse(raw) as Partial<PausedReason>;
+    return v.kind === 'verify_base' &&
+      typeof v.target === 'string' &&
+      typeof v.sha === 'string' &&
+      typeof v.log === 'string'
+      ? { kind: v.kind, target: v.target, sha: v.sha, log: v.log }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Die Notbremse für `repo`, von der Backstube selbst gezogen, samt Grund. Wie `setPaused` in einer
+ * `BEGIN IMMEDIATE`-Transaktion; `backe loop resume` hebt sie auf und löscht den Grund.
+ */
+export function pauseRepoFor(db: DatabaseSync, repo: string, reason: PausedReason): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const cur = readPaused(db);
+    const repos = [...new Set([...cur.repos, repo])].sort();
+    kvSet(db, 'paused', JSON.stringify({ all: cur.all, repos }));
+    kvSet(db, pausedReasonKey(repo), JSON.stringify(reason));
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 export type SetPausedInput = {
   homes: Homes;
@@ -35,7 +79,8 @@ const pausedRepos = (stateDb: string): string[] => readPausedFile(stateDb).repos
 /**
  * Die Notbremse (`backstube.md §2.6.5`): schreibt nur `kv.paused`, die Engine liest es im nächsten
  * Tick. Ohne `repo` gilt es für alles: Pausieren setzt `all`, Fortsetzen löscht `all` und alle
- * Repos. Mit `repo` ändert es nur dessen Eintrag; `all` bleibt. `repo` muss ein gültiger Repo-Name
+ * Repos. Mit `repo` ändert es nur dessen Eintrag; `all` bleibt. Fortsetzen löscht den Grund, aus
+ * dem die Backstube ein Repo selbst angehalten hat (`pauseRepoFor`). `repo` muss ein gültiger Repo-Name
  * sein (`validation`); nennt die Config Repos, muss es eines davon sein, außer beim Fortsetzen eines
  * schon pausierten (es könnte aus der Config verschwunden sein). Lesen und Schreiben laufen in einer
  * `BEGIN IMMEDIATE`-Transaktion, damit ein paralleler Write nichts verliert. Ohne `config.jsonc`
@@ -80,6 +125,11 @@ export async function setPaused(
         next = { all: cur.all, repos: [...repos].sort() };
       }
       kvSet(db, 'paused', JSON.stringify(next));
+      // Wer fortsetzt, hat den Grund behoben; ein Grund ohne Pause stünde sonst für immer da.
+      if (!input.pause) {
+        if (input.repo === undefined) kvDeletePrefix(db, PAUSED_REASON_PREFIX);
+        else kvDelete(db, pausedReasonKey(input.repo));
+      }
       if (fresh) kvSet(db, RECONSTRUCT_KEY, '1');
       db.exec('COMMIT');
       return { paused: next };

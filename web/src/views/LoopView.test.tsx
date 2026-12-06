@@ -119,6 +119,31 @@ test('a paused queue has its own resume button with the repo', async () => {
   expect(call).toHaveBeenCalledExactlyOnceWith('loop_resume', { repo: 'webapp' });
 });
 
+test('a queue the Backstube paused itself says why and where the log is', () => {
+  view({
+    state: loopState({
+      paused: { all: false, repos: ['webapp'] },
+      queues: [
+        {
+          repo: 'webapp',
+          target: 'main',
+          paused: true,
+          paused_reason: {
+            kind: 'verify_base',
+            target: 'main',
+            sha: '0123456789abcdef',
+            log: '/loop/logs/verify-base-webapp.log',
+          },
+          pending: [],
+        },
+      ],
+    }),
+  });
+  const queues = region(m.queues);
+  expect(within(queues).getByText(m.pausedVerifyBase('main', '0123456'))).toBeTruthy();
+  expect(within(queues).getByText('/loop/logs/verify-base-webapp.log')).toBeTruthy();
+});
+
 test('a running queue has its own pause button that calls loop_pause with the repo at once', async () => {
   const user = userEvent.setup();
   view({

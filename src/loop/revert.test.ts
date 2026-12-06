@@ -8,6 +8,7 @@ import { listFailures, listMergeJobs, type MergeJobRow, updateMergeJob } from '.
 import { planOnce } from './engine.ts';
 import { type JobPoint, runMergeJob } from './merge/runner.ts';
 import { requestRevert } from './revert.ts';
+import { readPaused } from './snapshot.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 
@@ -389,7 +390,11 @@ describe('revert job', () => {
     const f = await mergeFixture();
     await merged(f);
     await request(f, f.id);
-    const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { webapp: { verify: ['false'] } } });
+    // Rot nur mit dem Revert: Auf der Basis liegt `feature.txt` noch (`backstube.md §2.6.3`).
+    const cfg = LoopConfigSchema.parse({
+      ...f.cfg,
+      repos: { webapp: { verify: ['test -e feature.txt'] } },
+    });
     const job = revertJobs(f)[0] as MergeJobRow;
 
     expect(await run(f, job, { cfg })).toEqual({ status: 'verify_failed' });
@@ -399,6 +404,22 @@ describe('revert job', () => {
     expect(comments).toContain(`verify-${job.id}.log`);
     expect(jobRow(f, job.id)).toMatchObject({ log_ref: `verify-${job.id}.log` });
     expect(listFailures(f.db, f.id)).toEqual([]);
+  });
+
+  test('verify red on the target itself: the revert waits, the repo is paused, the issue hears nothing', async () => {
+    const f = await mergeFixture();
+    await merged(f);
+    await request(f, f.id);
+    const before = await commentsOf(f);
+    const cfg = LoopConfigSchema.parse({ ...f.cfg, repos: { webapp: { verify: ['false'] } } });
+    const job = revertJobs(f)[0] as MergeJobRow;
+
+    expect(await run(f, job, { cfg })).toEqual({ status: 'pending' });
+
+    expect(jobRow(f, job.id)).toMatchObject({ status: 'pending', log_ref: null });
+    expect(readPaused(f.db).repos).toEqual(['webapp']);
+    expect((await f.read(f.id)).state).toBe('done');
+    expect(await commentsOf(f)).toEqual(before);
   });
 
   test('obstacles end the job with a comment, the issue stays done: no verify, nothing left to revert, push rejected', async () => {

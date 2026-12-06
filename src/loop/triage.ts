@@ -38,7 +38,7 @@ import {
   TRIAGE_PHASE,
 } from './rules/triage.ts';
 import type { HarnessRuntime, SessionMode } from './runtime/types.ts';
-import { sessionParts } from './session.ts';
+import { AUTO_MODE, sessionParts } from './session.ts';
 import { TRIAGE_ATTEMPTS_PREFIX } from './snapshot.ts';
 import { isDirectory } from './workdirs.ts';
 
@@ -133,6 +133,8 @@ export async function startTriage(
       addDirs: [],
       ...parts,
       allow: parts.allow.filter((kind) => !WRITES.includes(kind)),
+      // Im Modus `auto` gäbe es keine Anfrage, an der die Allowlist ein Schreiben ablehnen könnte.
+      ...(deps.cfg.harnesses[harness]?.mode === AUTO_MODE ? { permissionMode: 'default' } : {}),
     });
   } catch (error) {
     updateRun(deps.db, run.id, { status: 'failed', ended_at: deps.now().toISOString() });

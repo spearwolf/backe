@@ -12,6 +12,13 @@ export type OrderState = 'active' | 'stuck' | 'done' | 'stopped';
 
 export type AttentionKind = 'escalated' | 'stalled' | 'decision' | 'on_hold' | 'allowlist';
 
+/**
+ * Warum die Backstube ein Repo selbst angehalten hat (`backstube.md §2.6.3`, »Roter Ziel-Branch«):
+ * `verify` scheitert auf dem Ziel-Branch `target` beim Commit `sha`, ohne die Arbeit eines Issues;
+ * `log` ist die Datei mit der Ausgabe.
+ */
+export type PausedReason = { kind: 'verify_base'; target: string; sha: string; log: string };
+
 export type LoopState = {
   instance: { running: boolean; host: string | null; pid: number | null; last_tick: string | null };
   paused: { all: boolean; repos: string[] };
@@ -65,6 +72,8 @@ export type LoopState = {
     repo: string;
     target: string;
     paused: boolean;
+    /** Nur bei einer Pause, die die Backstube selbst gesetzt hat. */
+    paused_reason?: PausedReason;
     running?: {
       issue: string;
       kind: MergeJobKind;

@@ -14,6 +14,7 @@ export {
   startEngine,
   type TickResult,
 } from './engine.ts';
+export { type GuardInput, guard, guardBlockedText } from './guard.ts';
 export type { OrderArgs, OrderOption, OrderTarget } from './orders.ts';
 export { type LoopPaths, loopPaths } from './paths.ts';
 export { type SetPausedInput, setPaused } from './pause.ts';

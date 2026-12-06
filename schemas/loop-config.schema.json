@@ -433,6 +433,7 @@
               "escalated",
               "stalled",
               "stuck",
+              "paused",
               "done"
             ]
           }

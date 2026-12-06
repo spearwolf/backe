@@ -69,6 +69,13 @@ export const m = catalog({
     dbBrokenHint:
       'Move state.db aside; start creates a new one and reconstructs the runs of held issues, the orders are lost',
     dbUnreadable: (error: string) => `state.db cannot be read: ${error}`,
+    modeOk: (mode: string) => `Workers run in mode ${mode}, guarded by the blocklist hook`,
+    modeOther: (key: string, is: string, mode: string) =>
+      `${key} is »${is}«, not »${mode}«: worker sessions ask for permissions and fail at the allowlist as soon as they need a tool of the host`,
+    modeHint: (key: string, mode: string) => `backe loop doctor --fix, or set ${key} to »${mode}«`,
+    modeConfirm: (key: string, mode: string) =>
+      `Set ${key} to »${mode}« so that workers run without permission requests, guarded by the blocklist hook?`,
+    modeFixed: (key: string, mode: string) => `${key} set to »${mode}«`,
     sessionMetaOk: 'Remote Control is off in worker sessions',
     sessionMetaMissing: (key: string) =>
       `${key} is not false: every worker session inherits Remote Control from the host settings and shows up in the Claude app`,
@@ -182,6 +189,15 @@ export const m = catalog({
     dbBrokenHint:
       'state.db beiseitelegen; der Start legt eine neue an und rekonstruiert die Runs gehaltener Issues, die Aufträge gehen verloren',
     dbUnreadable: (error: string) => `state.db nicht lesbar: ${error}`,
+    modeOk: (mode: string) =>
+      `Worker laufen im Modus ${mode}, geschützt durch die Sperrliste als Hook`,
+    modeOther: (key: string, is: string, mode: string) =>
+      `${key} ist »${is}«, nicht »${mode}«: Worker-Sessions stellen Permission-Anfragen und scheitern an der Allowlist, sobald sie ein Werkzeug des Hosts brauchen`,
+    modeHint: (key: string, mode: string) =>
+      `backe loop doctor --fix, oder ${key} auf »${mode}« setzen`,
+    modeConfirm: (key: string, mode: string) =>
+      `${key} auf »${mode}« setzen, damit Worker ohne Permission-Anfragen laufen, geschützt durch die Sperrliste als Hook?`,
+    modeFixed: (key: string, mode: string) => `${key} auf »${mode}« gesetzt`,
     sessionMetaOk: 'Remote Control ist in Worker-Sessions aus',
     sessionMetaMissing: (key: string) =>
       `${key} ist nicht false: Jede Worker-Session erbt Remote Control aus den Settings des Hosts und erscheint in der Claude-App`,

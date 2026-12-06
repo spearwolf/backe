@@ -13,6 +13,7 @@ import {
   attentionColumns,
   commandWords,
   outcomeText,
+  pausedReasonLines,
   previewLines,
   setupAsk,
   startOutcomeJson,
@@ -451,4 +452,30 @@ describe('attention lines of loop status', () => {
       ['ab-6', 'Doppelt?', 'ungültig', '', 'Veto: backe issue reopen ab-6'],
     ]);
   });
+});
+
+test('pausedReasonLines says why the Backstube paused a repo and how to go on, in both languages', () => {
+  const queue = {
+    repo: 'webapp',
+    target: 'main',
+    paused: true,
+    paused_reason: {
+      kind: 'verify_base' as const,
+      target: 'main',
+      sha: '0123456789abcdef',
+      log: '/loop/logs/verify-base-webapp.log',
+    },
+    pending: [],
+  };
+  setLocale('en');
+  expect(pausedReasonLines([queue, { ...queue, repo: 'api', paused_reason: undefined }])).toEqual([
+    'webapp: verify fails on main itself (0123456), without the work of any issue',
+    '  Log: /loop/logs/verify-base-webapp.log',
+    '  Once fixed: backe loop resume --repo webapp',
+  ]);
+  setLocale('de');
+  expect(pausedReasonLines([queue])[0]).toBe(
+    'webapp: verify scheitert auf main selbst (0123456), ohne die Arbeit eines Issues',
+  );
+  setLocale('en');
 });

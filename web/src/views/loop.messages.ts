@@ -34,6 +34,8 @@ export const m = catalog({
     queues: 'Merge queues',
     noQueues: 'No merge queues',
     queuePaused: 'paused',
+    pausedVerifyBase: (target: string, sha: string) =>
+      `verify fails on ${target} itself (${sha}), without the work of any issue. Fix it, then resume.`,
     idle: 'idle',
     kind: (kind: string) => kind,
     base: (sha: string) => `base ${sha}`,
@@ -174,6 +176,8 @@ export const m = catalog({
     queues: 'Merge-Queues',
     noQueues: 'Keine Merge-Queues',
     queuePaused: 'pausiert',
+    pausedVerifyBase: (target: string, sha: string) =>
+      `verify scheitert auf ${target} selbst (${sha}), ohne die Arbeit eines Issues. Beheben, dann fortsetzen.`,
     idle: 'leer',
     kind: (kind: string) => kind,
     base: (sha: string) => `Basis ${sha}`,

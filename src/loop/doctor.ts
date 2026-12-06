@@ -244,6 +244,39 @@ async function checkCommand(
 }
 
 /**
+ * `loop.mode.<harness>` für Harnesses mit dem Kommando eines bekannten Kandidaten, der einen Modus
+ * mitbringt (der ACP-Adapter von Claude Code, `auto`): In einem anderen Modus stellt die Session
+ * Permission-Anfragen, und der Worker scheitert an der Allowlist, sobald er ein Werkzeug des Hosts
+ * braucht (`backstube.md §3.32`). Mit `confirm` (`--fix`) setzt der Check `mode` nach Bestätigung.
+ */
+async function checkMode(
+  file: string,
+  cfg: LoopConfig,
+  confirm: LoopDoctorInput['confirm'],
+): Promise<DoctorCheck[]> {
+  const out: DoctorCheck[] = [];
+  for (const [name, harness] of Object.entries(cfg.harnesses)) {
+    const mode = HARNESS_CANDIDATES.find(
+      (c) => c.mode !== undefined && knownCommand(c, harness.command),
+    )?.mode;
+    if (mode === undefined) continue;
+    const id = `loop.mode.${name}`;
+    const key = `harnesses.${name}.mode`;
+    if (harness.mode === mode) {
+      out.push(check(id, 'ok', m.modeOk(mode)));
+      continue;
+    }
+    if (confirm !== undefined && (await confirm(m.modeConfirm(key, mode)))) {
+      await updateLoopConfig(file, [{ path: ['harnesses', name, 'mode'], value: mode }]);
+      out.push(check(id, 'ok', m.modeFixed(key, mode)));
+      continue;
+    }
+    out.push(check(id, 'warn', m.modeOther(key, harness.mode, mode), m.modeHint(key, mode)));
+  }
+  return out;
+}
+
+/**
  * `loop.session_meta.<harness>` für Harnesses mit dem Kommando eines bekannten Kandidaten, der
  * `session_meta` mitbringt (der ACP-Adapter von Claude Code): Fehlt darin
  * `remoteControlAtStartup: false`, erbt jede Worker-Session Remote Control aus den Settings des
@@ -653,6 +686,7 @@ export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck
   if (cfg !== undefined) {
     checks.push(...(await checkHarnesses(env, cfg)));
     checks.push(...(await checkCommand(paths.config, cfg, fix ? input.confirm : undefined)));
+    checks.push(...(await checkMode(paths.config, cfg, fix ? input.confirm : undefined)));
     checks.push(...(await checkSessionMeta(paths.config, cfg, fix ? input.confirm : undefined)));
     checks.push(...(await checkSkills(homes, cfg, fix ? input.confirm : undefined)));
     for (const name of Object.keys(cfg.repos))

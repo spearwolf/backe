@@ -1181,6 +1181,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       cwd: prepared.cwd,
       ...(prepared.repo === undefined ? {} : { repo: prepared.repo }),
       mode,
+      run: run.id,
     });
     handle = await runtime.spawn({
       run: run.id,

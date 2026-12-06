@@ -24,7 +24,15 @@ import type {
 } from '../../loop/index.ts';
 import { doctorFailure } from '../../services/doctor.ts';
 import { type CliIo, commandAborted } from '../io.ts';
-import { action, type CommandEnv, emit, limitArg, type Runtime, subcommand } from '../options.ts';
+import {
+  action,
+  type CommandEnv,
+  emit,
+  limitArg,
+  type Runtime,
+  subcommand,
+  text,
+} from '../options.ts';
 import { columns, json, lines, renderHints, safeText } from '../output.ts';
 import { checkLines } from './doctor.ts';
 import { m } from './loop.messages.ts';
@@ -398,6 +406,26 @@ export function triagedColumns(t: LoopState['triaged'][number]): string[] {
   ];
 }
 
+/**
+ * Je Repo, das die Backstube selbst angehalten hat (`backstube.md §2.6.3`, »Roter Ziel-Branch«):
+ * der Grund, die Datei mit der Ausgabe und der Befehl, der nach dem Beheben fortsetzt.
+ */
+export function pausedReasonLines(
+  queues: readonly Pick<LoopState['queues'][number], 'repo' | 'paused_reason'>[],
+): string[] {
+  const seen = new Set<string>();
+  return queues.flatMap((q) => {
+    const r = q.paused_reason;
+    if (r === undefined || seen.has(q.repo)) return [];
+    seen.add(q.repo);
+    return [
+      `${q.repo}: ${m.pausedVerifyBase(r.target, r.sha.slice(0, 7))}`,
+      `  ${m.pausedLog}: ${r.log}`,
+      `  ${m.pausedResume}: backe loop resume --repo ${q.repo}`,
+    ];
+  });
+}
+
 function statusText(s: LoopState): string {
   const instance = s.instance.running
     ? `${m.running} (${s.instance.host ?? '-'}:${s.instance.pid ?? '-'})`
@@ -406,6 +434,7 @@ function statusText(s: LoopState): string {
   const head = [
     `${m.instance}: ${instance}, ${m.lastTick}: ${s.instance.last_tick ?? m.never}`,
     ...(paused.length === 0 ? [] : [`${m.paused}: ${paused.join(', ')}`]),
+    ...pausedReasonLines(s.queues),
   ];
   return lines([
     ...head,
@@ -484,6 +513,7 @@ function queueLines(q: LoopState['queues'][number]): string[] {
     q.pending.length === 0 ? '-' : q.pending.map((j) => `${j.issue} (${j.kind})`).join(', ');
   return [
     head,
+    ...pausedReasonLines([q]).map((line) => `  ${line}`),
     `  ${m.running}: ${running}`,
     `  ${m.pendingJobs}: ${waiting}`,
     ...(q.last_merge === undefined
@@ -744,6 +774,41 @@ export function loopCommands(program: Command, rt: Runtime): void {
         ),
       );
   }
+
+  subcommand(loop, 'guard', m.guardDescription)
+    .requiredOption('--mode <mode>', m.guardModeOption)
+    .option('--run <id>', m.guardRunOption)
+    .action(
+      action(
+        rt,
+        async (env, opts: { mode: 'worktree' | 'repo' | 'scratch'; run?: string }) => {
+          const { guard, guardBlockedText } = await loadLoop();
+          // Nur Exit 2 verhindert den Aufruf, und der Agent bekommt den Grund von stderr
+          // (`backstube.md §2.11.2`). Darum endet auch jeder Fehler der Prüfung selbst mit
+          // `validation`: Ein Hook, der nicht prüfen kann, sperrt.
+          const result = await (async () => {
+            const { input } = await engineInput(env);
+            return guard({
+              homes: input.homes,
+              backlog: input.backlog,
+              mode: opts.mode,
+              ...(opts.run === undefined ? {} : { run: opts.run }),
+              hook: await text('-', env.io, env.stdin),
+            });
+          })().catch((error: unknown) => {
+            throw new BackeError(
+              'validation',
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+          if (result.blocked !== undefined) {
+            throw new BackeError('validation', guardBlockedText(result.blocked));
+          }
+        },
+        // Ohne `read`: Der Hook läuft vor jedem Shell-Aufruf und braucht keinen frischen Backlog.
+        { statusLine: () => false },
+      ),
+    );
 
   subcommand(loop, 'revert <id>', m.revertDescription)
     .option('--cascade', m.cascadeOption)

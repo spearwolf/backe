@@ -23,6 +23,16 @@ export type SpawnSpec = {
   mcpServers: McpServerSpec[];
   /** Permission-Allowlist dieses Starts im Format aus `backstube.md §2.11.2`. */
   allow: string[];
+  /**
+   * Shell-Kommando der festen Sperrliste (`backe loop guard`), das die Session als PreToolUse-Hook
+   * vor jedem Shell-Aufruf fragt; gesetzt für Harnesses im Modus `auto` (`backstube.md §2.11.2`).
+   */
+  guard?: string;
+  /**
+   * Permission-Modus dieser Session statt des `mode` ihres Harness: Die Triage läuft nie im Modus
+   * `auto` (`backstube.md §2.10.3`).
+   */
+  permissionMode?: string;
 };
 
 /** Ereignis einer Runtime für das Journal; `payload` trägt englische Keys. */

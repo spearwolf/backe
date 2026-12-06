@@ -72,6 +72,10 @@ export const m = catalog({
     revertCascadeHint: (issue: string) =>
       `Revert them too with \`backe loop revert ${issue} --cascade\``,
     pauseRepoOption: 'Only the merge queue and dispatch of this repo',
+    guardDescription:
+      'Check a shell command against the fixed blocklist; the PreToolUse hook of worker sessions in mode auto (hook JSON on stdin, exit 2 blocks)',
+    guardModeOption: 'Working directory mode of the session',
+    guardRunOption: 'Run of the session, for the journal',
     notPaused: 'not paused',
     limitOption: 'Number of entries (default 50)',
     beforeOption: 'Only entries before this journal id',
@@ -97,6 +101,10 @@ export const m = catalog({
     lastTick: 'last tick',
     never: 'never',
     paused: 'paused',
+    pausedVerifyBase: (target: string, sha: string) =>
+      `verify fails on ${target} itself (${sha}), without the work of any issue`,
+    pausedLog: 'Log',
+    pausedResume: 'Once fixed',
     pausedAll: 'all',
     idle: 'idle',
     open: 'open',
@@ -186,6 +194,10 @@ export const m = catalog({
     revertCascadeHint: (issue: string) =>
       `Mit \`backe loop revert ${issue} --cascade\` auch sie rückgängig machen`,
     pauseRepoOption: 'Nur Merge-Queue und Dispatch dieses Repos',
+    guardDescription:
+      'Ein Shell-Kommando gegen die feste Sperrliste prüfen; der PreToolUse-Hook der Worker-Sessions im Modus auto (Hook-JSON auf stdin, Exit 2 sperrt)',
+    guardModeOption: 'Modus des Arbeitsverzeichnisses der Session',
+    guardRunOption: 'Run der Session, für das Journal',
     notPaused: 'nicht pausiert',
     limitOption: 'Anzahl der Einträge (Default 50)',
     beforeOption: 'Nur Einträge vor dieser Journal-ID',
@@ -212,6 +224,10 @@ export const m = catalog({
     lastTick: 'letzter Tick',
     never: 'nie',
     paused: 'pausiert',
+    pausedVerifyBase: (target: string, sha: string) =>
+      `verify scheitert auf ${target} selbst (${sha}), ohne die Arbeit eines Issues`,
+    pausedLog: 'Log',
+    pausedResume: 'Nach dem Beheben',
     pausedAll: 'alles',
     idle: 'frei',
     open: 'offen',

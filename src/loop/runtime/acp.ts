@@ -46,6 +46,32 @@ export function agentEnv(
 /** Was die Runtime aus `harnesses.<name>` braucht. */
 export type AcpHarness = { command: string[]; mode?: string; sessionMeta?: unknown };
 
+/**
+ * `_meta` einer Session samt der festen Sperrliste als PreToolUse-Hook für `Bash`
+ * (`backstube.md §2.11.2`): `guard` kommt hinter die Hooks, die `session_meta` schon nennt, unter
+ * `claudeCode.options.settings.hooks`, wo Claude Code sie liest (§3.32). `meta` bleibt unberührt.
+ */
+export function withGuard(meta: unknown, guard: string): Record<string, unknown> {
+  const obj = (v: unknown): Record<string, unknown> => (isRecord(v) ? v : {});
+  const root = obj(meta);
+  const claude = obj(root.claudeCode);
+  const options = obj(claude.options);
+  const settings = obj(options.settings);
+  const hooks = obj(settings.hooks);
+  const pre = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : [];
+  const entry = { matcher: 'Bash', hooks: [{ type: 'command', command: guard }] };
+  return {
+    ...root,
+    claudeCode: {
+      ...claude,
+      options: {
+        ...options,
+        settings: { ...settings, hooks: { ...hooks, PreToolUse: [...pre, entry] } },
+      },
+    },
+  };
+}
+
 export type AcpDeps = {
   harness(name: string): AcpHarness;
   /**
@@ -458,6 +484,8 @@ export class AcpRuntime implements HarnessRuntime {
       clientInfo: { name: 'backe', version: pkg.version },
     });
     const dirs = init.agentCapabilities?.sessionCapabilities?.additionalDirectories !== undefined;
+    const meta =
+      spec.guard === undefined ? harness.sessionMeta : withGuard(harness.sessionMeta, spec.guard);
     const created = await peer.request<{
       sessionId: string;
       modes?: unknown;
@@ -471,16 +499,14 @@ export class AcpRuntime implements HarnessRuntime {
         env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
       })),
       ...(dirs ? { additionalDirectories: spec.addDirs } : {}),
-      ...(harness.sessionMeta === undefined ? {} : { _meta: harness.sessionMeta }),
+      ...(meta === undefined ? {} : { _meta: meta }),
     });
     const { sessionId } = created;
+    const modeId = spec.permissionMode ?? harness.mode;
     const mode =
-      harness.mode === undefined
+      modeId === undefined
         ? undefined
-        : {
-            id: harness.mode,
-            state: modeState(created.modes, created.configOptions, harness.mode),
-          };
+        : { id: modeId, state: modeState(created.modes, created.configOptions, modeId) };
     if (mode?.state === 'set') {
       await peer.request('session/set_mode', { sessionId, modeId: mode.id });
     }

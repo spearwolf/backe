@@ -126,6 +126,65 @@ async function setup(
   return { rt, events, dir, record, logs, spec, spawn, exits, deps };
 }
 
+test('a spec with a guard adds it as PreToolUse hook for Bash to the session settings, next to session_meta', async () => {
+  const meta = {
+    claudeCode: {
+      options: {
+        settings: {
+          remoteControlAtStartup: false,
+          hooks: {
+            PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'own' }] }],
+          },
+        },
+      },
+    },
+  };
+  const s = await setup({ turns: [{}] }, { harness: { mode: 'auto', sessionMeta: meta } });
+  const handle = await s.spawn({ guard: "'/usr/bin/backe' 'loop' 'guard'" });
+  await s.exits.exited(handle);
+
+  const created = (await readRecord(s.record)).find((r) => r.method === 'session/new')?.params;
+  expect((created as { _meta: unknown })._meta).toEqual({
+    claudeCode: {
+      options: {
+        settings: {
+          remoteControlAtStartup: false,
+          hooks: {
+            PreToolUse: [
+              { matcher: 'Edit', hooks: [{ type: 'command', command: 'own' }] },
+              {
+                matcher: 'Bash',
+                hooks: [{ type: 'command', command: "'/usr/bin/backe' 'loop' 'guard'" }],
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  // Die Config des Harness bleibt, wie sie war: Der Hook gilt nur dieser Session.
+  expect(meta.claudeCode.options.settings.hooks.PreToolUse).toHaveLength(1);
+});
+
+test('a guard without session_meta still reaches the session', async () => {
+  const s = await setup({ turns: [{}] }, { harness: { mode: 'auto' } });
+  const handle = await s.spawn({ guard: 'guard-cmd' });
+  await s.exits.exited(handle);
+
+  const created = (await readRecord(s.record)).find((r) => r.method === 'session/new')?.params;
+  expect((created as { _meta: unknown })._meta).toEqual({
+    claudeCode: {
+      options: {
+        settings: {
+          hooks: {
+            PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'guard-cmd' }] }],
+          },
+        },
+      },
+    },
+  });
+});
+
 /** Anfragen an den Agenten ohne die Antwortzeilen, die der Fake zusätzlich protokolliert. */
 const requests = async (record: string, method: string) =>
   (await readRecord(record)).filter((r) => r.method === method && r.result === undefined);

@@ -568,6 +568,19 @@ describe('readLoopState', () => {
     expect((await read())?.scope).toEqual([id]);
   });
 
+  test('a queue the Backstube paused itself carries the reason', async () => {
+    const id = await f.issue({ title: 'w', state: 'in_progress', assignee: 'bs-w1' });
+    await syncAll();
+    insertMergeJob(f.db, { issue_id: id, repo: 'app', target: 'main', branch: 'b' });
+    const reason = { kind: 'verify_base', target: 'main', sha: 'b0b0b0b0', log: '/logs/x.log' };
+    kvSet(f.db, 'paused', JSON.stringify({ all: false, repos: ['app'] }));
+    kvSet(f.db, 'paused_reason:app', JSON.stringify(reason));
+
+    const state = await read();
+
+    expect(state?.queues).toMatchObject([{ repo: 'app', paused: true, paused_reason: reason }]);
+  });
+
   test('paused.all marks every queue paused', async () => {
     const id = await f.issue({ title: 'x', state: 'todo' });
     await syncAll();

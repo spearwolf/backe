@@ -496,20 +496,34 @@ function isUnder(root: string, target: string): boolean {
   return target === root || target.startsWith(base);
 }
 
-/** Entscheidet über eine Anfrage: erst Sperrliste, dann Pfadregeln, dann die Allowlist. */
-export function decide(view: PermissionView, input: AllowInput): Decision {
-  const { allow, cwd, addDirs } = input;
-  const rules = input.mode === 'repo' ? [...DENY, ...DENY_REPO] : DENY;
-  const command =
-    view.kind === 'execute' && view.command !== undefined ? view.command.trim() : undefined;
-  const parsed = command === undefined ? { parts: [], unsafe: true } : parse(command);
-
-  const denied = parsed.parts.some(
+/** Das erste Teilkommando, das die feste Sperrliste für `mode` sperrt. */
+function barred(parts: readonly Part[], mode: SessionMode): Part | undefined {
+  const rules = mode === 'repo' ? [...DENY, ...DENY_REPO] : DENY;
+  return parts.find(
     (part) =>
       part.assignments.some((a) => DENY_ENV.test(a)) ||
       rules.some((rule) => violates(rule, part.tokens)),
   );
-  if (denied) return { allow: false, reason: 'denylist' };
+}
+
+/**
+ * Die feste Sperrliste allein, ohne Allowlist (`backstube.md §2.11.2`, »Sperrliste als Hook«): das
+ * erste gesperrte Teilkommando von `command` in Normalform, sonst `undefined`. Der Inhalt einer
+ * Substitution zählt als Teilkommando; was nur die Allowlist ablehnte (Umleitungen, Klammern,
+ * nicht gelistete Programme), geht durch.
+ */
+export function blocked(command: string, mode: SessionMode): string | undefined {
+  return barred(parse(command.trim()).parts, mode)?.tokens.join(' ');
+}
+
+/** Entscheidet über eine Anfrage: erst Sperrliste, dann Pfadregeln, dann die Allowlist. */
+export function decide(view: PermissionView, input: AllowInput): Decision {
+  const { allow, cwd, addDirs } = input;
+  const command =
+    view.kind === 'execute' && view.command !== undefined ? view.command.trim() : undefined;
+  const parsed = command === undefined ? { parts: [], unsafe: true } : parse(command);
+
+  if (barred(parsed.parts, input.mode) !== undefined) return { allow: false, reason: 'denylist' };
 
   const roots = READ_KINDS.has(view.kind)
     ? [cwd, ...addDirs]

@@ -7,7 +7,7 @@ import { openStateDb, openStateDbReadOnly } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
 import { kvDelete, kvGet, RECONSTRUCT_KEY } from './db/tables.ts';
 import { loopPaths } from './paths.ts';
-import { setPaused } from './pause.ts';
+import { pauseRepoFor, readPausedReason, setPaused } from './pause.ts';
 import { readPaused } from './snapshot.ts';
 
 const BACKLOG = 'acme';
@@ -140,4 +140,55 @@ test('missing config.jsonc is not_found and creates nothing', async () => {
   expect(err).toBeInstanceOf(BackeError);
   expect((err as BackeError).code).toBe('not_found');
   expect(existsSync(loopPaths(h, BACKLOG).stateDb)).toBe(false);
+});
+
+describe('a pause of the Backstube itself (backstube.md §2.6.3)', () => {
+  const reason = { kind: 'verify_base', target: 'main', sha: 'abc', log: '/logs/x.log' } as const;
+  const reasonOf = (h: Awaited<ReturnType<typeof homes>>, repo: string) => {
+    const db = openStateDbReadOnly(loopPaths(h, BACKLOG).stateDb);
+    if (db === undefined) throw new Error('state.db fehlt');
+    try {
+      return readPausedReason(db, repo);
+    } finally {
+      db.close();
+    }
+  };
+  const pausedByBackstube = async (...repos: string[]) => {
+    const h = await homes(true, { repos: Object.fromEntries(repos.map((r) => [r, {}])) });
+    const { db } = openStateDb(loopPaths(h, BACKLOG).stateDb);
+    try {
+      for (const repo of repos) pauseRepoFor(db, repo, reason);
+    } finally {
+      db.close();
+    }
+    return h;
+  };
+
+  test('pauses the repo next to what is paused already and keeps the reason', async () => {
+    const h = await pausedByBackstube('api', 'webapp');
+
+    expect(stored(h)).toEqual({ all: false, repos: ['api', 'webapp'] });
+    expect(reasonOf(h, 'webapp')).toEqual(reason);
+  });
+
+  test('resume --repo lifts it and forgets the reason of that repo only', async () => {
+    const h = await pausedByBackstube('api', 'webapp');
+
+    await setPaused({ homes: h, backlog: BACKLOG, pause: false, repo: 'webapp' });
+
+    expect(stored(h)).toEqual({ all: false, repos: ['api'] });
+    expect(reasonOf(h, 'webapp')).toBeUndefined();
+    expect(reasonOf(h, 'api')).toEqual(reason);
+  });
+
+  test('resume without repo forgets every reason; pausing keeps them', async () => {
+    const h = await pausedByBackstube('api', 'webapp');
+
+    await setPaused({ homes: h, backlog: BACKLOG, pause: true });
+    expect(reasonOf(h, 'api')).toEqual(reason);
+
+    await setPaused({ homes: h, backlog: BACKLOG, pause: false });
+    expect(reasonOf(h, 'api')).toBeUndefined();
+    expect(reasonOf(h, 'webapp')).toBeUndefined();
+  });
 });

@@ -2,6 +2,7 @@ import { catalog } from '../i18n/catalog.ts';
 import type { EscalationReason } from './actions.ts';
 import { durationText, ORDER_KIND_EN, orderReportComment } from './backlog-texts.ts';
 import { type Hanging, namedDecisions, type OrderReport } from './order-end.ts';
+import type { PausedReason } from './pause.ts';
 import type { OrderKind } from './read-model-types.ts';
 
 type OrderName = { kind: OrderKind; ref: string };
@@ -80,6 +81,8 @@ export const m = catalog({
       `${id} »${title}« timed out in phase ${phase}; the session was stopped`,
     question: (id: string, title: string, decisions: string[]) =>
       `${id} »${title}« is waiting for your decision: ${decisions.join(', ')}`,
+    pausedVerifyBase: (repo: string, r: PausedReason) =>
+      `The Backstube paused repository ${repo}: verify fails on ${r.target} itself (${r.sha.slice(0, 7)}), without the work of any issue. Nothing merges until that is fixed. Log: ${r.log}. Fix the branch, repos.${repo}.verify or prepare, or the host, then run: backe loop resume --repo ${repo}`,
     done: (r: OrderReport) => orderReportComment(r),
     stuck: (o: OrderName, hanging: readonly Hanging[]) =>
       `${ORDER_KIND_EN[o.kind]} ${o.ref} is stuck and waits for you:\n${hangingLines(hanging, (h) => h.reason)}`,
@@ -91,6 +94,8 @@ export const m = catalog({
       `${id} »${title}« hat in der Phase ${phase} das Zeitlimit überschritten; die Session wurde beendet`,
     question: (id: string, title: string, decisions: string[]) =>
       `${id} »${title}« wartet auf deine Entscheidung: ${decisions.join(', ')}`,
+    pausedVerifyBase: (repo: string, r: PausedReason) =>
+      `Die Backstube hat das Repository ${repo} angehalten: verify scheitert auf ${r.target} selbst (${r.sha.slice(0, 7)}), ohne die Arbeit eines Issues. Bis das behoben ist, wird nichts gemergt. Log: ${r.log}. Branch, repos.${repo}.verify bzw. prepare oder den Host in Ordnung bringen, dann: backe loop resume --repo ${repo}`,
     done: (r: OrderReport) => doneDe(r),
     stuck: (o: OrderName, hanging: readonly Hanging[]) =>
       `${KIND_DE[o.kind]} ${o.ref} hängt und wartet auf dich:\n${hangingLines(hanging, reasonDe)}`,

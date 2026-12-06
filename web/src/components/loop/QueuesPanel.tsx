@@ -71,6 +71,12 @@ function QueueItem({
           <ResumeButton repo={queue.repo} />
         )}
       </div>
+      {queue.paused_reason !== undefined && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          {m.pausedVerifyBase(queue.paused_reason.target, queue.paused_reason.sha.slice(0, 7))}{' '}
+          <code className="break-all">{queue.paused_reason.log}</code>
+        </p>
+      )}
       <ActionError error={pause.error} />
       {running === undefined ? (
         <p className="text-xs text-muted-foreground">{m.idle}</p>

@@ -45,7 +45,14 @@ export type ChoiceDef = z.infer<typeof ChoiceSchema>;
 export type WorkflowDef = z.infer<typeof WorkflowDefSchema>;
 
 /** Ereignisse, zu denen `notify.command` läuft (`backstube.md §2.3.4`). */
-export const NOTIFY_EVENTS = ['question', 'escalated', 'stalled', 'stuck', 'done'] as const;
+export const NOTIFY_EVENTS = [
+  'question',
+  'escalated',
+  'stalled',
+  'stuck',
+  'paused',
+  'done',
+] as const;
 
 const HarnessSchema = z.strictObject({
   runtime: z.enum(['acp', 'remote-control']),
@@ -182,12 +189,6 @@ export async function readLoopConfig(path: string): Promise<LoopConfig | undefin
   // (`backstube.md §4.2`, »Strategie `rebase`«).
   if (result.data.merge.strategy === 'rebase') {
     throw new BackeError('validation', m.rebaseStrategy(path), { hint: m.rebaseStrategyHint });
-  }
-  // Im Modus `auto` stellt der Harness keine Permission-Anfrage, die Allowlist greift nicht; ohne
-  // die Sperrliste als Hook (`backstube.md §3.32`, noch nicht gebaut) liefe der Worker ungeschützt.
-  const auto = Object.entries(result.data.harnesses).find(([, h]) => h.mode === 'auto');
-  if (auto !== undefined) {
-    throw new BackeError('validation', m.autoMode(path, auto[0]), { hint: m.autoModeHint });
   }
   // Die Triage hat kein Issue, an dem ein unbekannter Harness halten könnte; ohne Abweisung schiede
   // jeder Start vor dem Run aus, ohne Fehlversuch, und keine Frage erreichte je den Menschen.

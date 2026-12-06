@@ -33,6 +33,7 @@ import {
 import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { loopPaths } from './paths.ts';
+import { readPausedReason } from './pause.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
@@ -124,6 +125,7 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
   return [...groups.values()].map((jobs) => {
     const first = jobs[0] as (typeof jobs)[number];
     const running = jobs.find((j) => j.status === 'running');
+    const reason = paused.repos.includes(first.repo) ? readPausedReason(db, first.repo) : undefined;
     const merged = jobs
       .filter((j) => j.status === 'merged' && j.new_sha !== null)
       .reduce<(typeof jobs)[number] | undefined>(
@@ -139,6 +141,7 @@ function queueEntries(db: DatabaseSync, paused: LoopState['paused']): LoopState[
       repo: first.repo,
       target: first.target,
       paused: paused.all || paused.repos.includes(first.repo),
+      ...(reason === undefined ? {} : { paused_reason: reason }),
       ...(running === undefined
         ? {}
         : {

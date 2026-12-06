@@ -277,22 +277,10 @@ test('a workflow needs at least one phase and a valid state_after', () => {
   );
 });
 
-test('harness mode auto is a validation error until the blocklist hook exists (backstube.md §3.32), in both languages', async () => {
-  const text = (mode: string) =>
-    `{ "human": "spw", "harnesses": { "claude-acp": { "runtime": "acp", "command": ["x"], "mode": "${mode}" } } }`;
-  setLocale('en');
-  const en = await failure(text('auto'));
-  expect(en.code).toBe('validation');
-  expect(en.message).toContain('claude-acp');
-  expect(en.message).toContain('backstube.md §3.32');
-  expect(en.hint).toContain('default');
-  setLocale('de');
-  const de = await failure(text('auto'));
-  expect(de.message).toContain('backstube.md §3.32');
-  expect(de.message).not.toBe(en.message);
-  setLocale('en');
-  const ok = await readLoopConfig(await write(text('default')));
-  expect(ok?.harnesses['claude-acp']?.mode).toBe('default');
+test('harness mode auto loads: the blocklist hook guards its sessions (backstube.md §3.32)', async () => {
+  const text = `{ "human": "spw", "harnesses": { "claude-acp": { "runtime": "acp", "command": ["x"], "mode": "auto" } } }`;
+  const cfg = await readLoopConfig(await write(text));
+  expect(cfg?.harnesses['claude-acp']?.mode).toBe('auto');
 });
 
 test('a triage_harness missing from harnesses is a validation error, in both languages', async () => {

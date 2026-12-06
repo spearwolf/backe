@@ -54,12 +54,14 @@ export type SetupInput = {
 
 /**
  * Ein bekannter Harness: sein Kommando und was die Einrichtung dazu in die Config schreibt
- * (`session_meta`, `skills_dir`, `backstube.md §2.3.5`).
+ * (`mode`, `session_meta`, `skills_dir`, `backstube.md §2.3.5`).
  */
 export type HarnessCandidate = {
   command: readonly string[];
   /** Frühere Fassungen des Kommandos, die `backe loop doctor` erkennt und mit `--fix` ersetzt. */
   supersedes?: readonly (readonly string[])[];
+  /** Permission-Modus, in dem der Harness als Worker läuft (`backstube.md §3.32`). */
+  mode?: string;
   sessionMeta?: Record<string, unknown>;
   skillsDir?: string;
 };
@@ -67,6 +69,7 @@ export type HarnessCandidate = {
 /**
  * Geprüfte Kommandos des ACP-Adapters von Claude Code, in Vorrangreihenfolge (`backstube.md §3.23`).
  * Die Version steht fest, damit ein neues Release des Adapters erst nach erneuter Prüfung greift.
+ * `mode` ist `auto`: Der Worker nutzt die Werkzeuge des Hosts, ohne an der Allowlist zu scheitern.
  * `session_meta` schaltet Remote Control in Worker-Sessions ab (`backstube.md §2.11.2`);
  * `skills_dir` bleibt mit `~` stehen und wird erst beim Gebrauch aufgelöst.
  */
@@ -86,6 +89,8 @@ export const HARNESS_CANDIDATES: readonly HarnessCandidate[] = [
       'claude-agent-acp',
     ],
     supersedes: [['npx', '--yes', '@agentclientprotocol/claude-agent-acp@0.113.0']],
+    // Ohne Permission-Anfragen; die feste Sperrliste kommt als Hook (`backstube.md §3.32`).
+    mode: 'auto',
     sessionMeta: { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } },
     skillsDir: '~/.claude/skills',
   },
@@ -347,7 +352,7 @@ async function adoptContextRepo(
 
 /**
  * Harness-Eintrag: ein Kandidat vom `PATH`, sonst das erfragte Kommando. Gleicht es einem
- * Kandidaten, bekommt es dessen `session_meta` und `skills_dir`; ein unbekanntes Kommando bleibt
+ * Kandidaten, bekommt es dessen `mode`, `session_meta` und `skills_dir`; ein unbekanntes Kommando bleibt
  * ohne, und der Schritt `skills` warnt. Liefert neben dem Config-Write das `skills_dir`.
  */
 async function setupHarness(
@@ -366,6 +371,7 @@ async function setupHarness(
   const value = {
     runtime: 'acp',
     command,
+    ...(known?.mode === undefined ? {} : { mode: known.mode }),
     ...(known?.sessionMeta === undefined ? {} : { session_meta: known.sessionMeta }),
     ...(known?.skillsDir === undefined ? {} : { skills_dir: known.skillsDir }),
   };
