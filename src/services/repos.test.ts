@@ -1,4 +1,4 @@
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -133,6 +133,20 @@ describe('addRepoAt (repos.md §2.7)', () => {
       path: dir,
       commit: null,
     });
+  });
+
+  test('a binding on a missing path counts as unbound: repo add binds without force (repos.md §2.4)', async () => {
+    const gone = await clone('notes');
+    await add({ path: gone });
+    await rm(gone, { recursive: true });
+    const here = await clone('notes');
+    expect(await add({ path: here, name: 'notes' })).toEqual({
+      status: 'bound',
+      name: 'notes',
+      path: here,
+      commit: null,
+    });
+    expect(await bindings()).toEqual(new Map([['notes', here]]));
   });
 
   test('a binding on another existing path is a conflict, force rebinds', async () => {

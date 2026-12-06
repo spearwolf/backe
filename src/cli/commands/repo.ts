@@ -1,4 +1,4 @@
-/** `backe repo add | list | rm | check | where | scan` (backe.md §2.11, §2.17). */
+/** `backe repo add | list | rm | check | where | scan` (repos.md §2.7; `check` backe.md §2.11). */
 import type { Command } from 'commander';
 import { checkRepoResult, type RepoCheck, repoCheckExit } from '../../services/repo-check.ts';
 import { locateRepo, type ScanEntry, scanRepos } from '../../services/repo-local.ts';

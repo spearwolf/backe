@@ -58,7 +58,7 @@ test('bindRepo refuses another existing path unless forced', async () => {
   expect(await stored()).toEqual({ webapp: b });
 });
 
-test('a binding on a missing path counts as unbound and is rebound without force', async () => {
+test('a binding on a missing path counts as unbound: binding the nick again is bound, without force', async () => {
   const gone = await dir('gone');
   const here = await dir('here');
   await bindRepo(homes, 'default', 'webapp', gone);
@@ -66,7 +66,7 @@ test('a binding on a missing path counts as unbound and is rebound without force
   const cfg = await readUserConfig(homes.backeHome);
   expect(await bindingOf(cfg, homes, 'default', 'webapp')).toBeUndefined();
   expect(boundNick(cfg, homes, 'default', gone)).toBeUndefined();
-  expect(await bindRepo(homes, 'default', 'webapp', here)).toBe('rebound');
+  expect(await bindRepo(homes, 'default', 'webapp', here)).toBe('bound');
   expect(await stored()).toEqual({ webapp: here });
 });
 

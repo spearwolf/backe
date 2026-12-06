@@ -127,7 +127,7 @@ Die Entität sagt allen Hosts, dass es das Project-Repo gibt und wie es heißt; 
 
 **Kontextwert `repo`** — erster Treffer gewinnt:
 
-1. `"repo"` in `.backlog.local.jsonc` / `.backlog.jsonc`: ein Nick legt es fest, `null` schaltet es ab. Einen Nick, den das Backlog kennt, nimmt `backe` ohne git-Aufruf; eine Wurzel bestimmt es dafür nicht, sein Pfad kommt allein aus der Bindung (§2.4).
+1. `"repo"` in `.backlog.local.jsonc` / `.backlog.jsonc`: ein Nick legt es fest, `null` schaltet es ab. Einen Nick, den das Backlog kennt, nimmt `backe` ohne weiteren git-Aufruf; eine Wurzel bestimmt es dafür nicht, sein Pfad kommt allein aus der Bindung (§2.4).
 2. **Bindung:** ein Nick des aktiven Backlogs, dessen Pfad die Wurzel ist.
 3. **Remote:** ein Remote des Clones, dessen kanonische URL die `url` einer Entität ist; `origin` zuerst, dann die übrigen nach Name. So findet ein zweiter Host oder ein zweiter Clone den Nick.
 4. **Kandidat:** sonst ist die Wurzel ein noch unbekanntes Project-Repo mit einem abgeleiteten Nick.
@@ -275,7 +275,7 @@ Keine.
 - **Abgeleiteter Nick:** Property-Test, dass jedes Ergebnis die Nick-Grammatik erfüllt und die Ableitung auf einem gültigen Nick idempotent ist; Kollision mit gebundenem, mit ungebundenem und mit URL-tragendem Eintrag; Elternpräfix; beide vergeben.
 - **Automatische Registrierung:** `issue create`, `issue link` ohne Ziel und `loop start` in einem Clone mit und ohne Remote ergeben je einen Commit mit `repo.add` und der Operation, danach die Bindung; eine gescheiterte Operation hinterlässt weder Entität noch Bindung; Lesebefehle ändern weder Backlog noch User-Config (Bytevergleich).
 - **Replay:** gleiche Registrierung auf zwei Hosts ist erfüllt; gleicher Nick mit anderer URL und gleiche URL unter anderem Nick sind Konflikte samt Folgeoperationen.
-- **Auflösung des Backlogs:** jede Stufe aus §2.3 einzeln und in Reihenfolge; Pfad als Wert ist `validation`; Backlog-Repo außerhalb `BACKE_HOME` bricht mit dem Hinweis auf `import` ab; Project-Repo in zwei Backlogs gebunden fällt auf `current`.
+- **Auflösung des Backlogs:** jede Stufe aus §2.3 einzeln und in Reihenfolge; ein Pfad als Wert gilt nur aus Flag oder Env und nur unter `<BACKE_HOME>/backlogs/`, jeder andere ist `validation` mit dem Hinweis auf `import`; Backlog-Repo außerhalb `BACKE_HOME` bricht mit dem Hinweis auf `import` ab; Project-Repo in zwei Backlogs gebunden fällt auf `current`.
 - **`backlog import`:** gleiches und fremdes Dateisystem (Kopierpfad über eine eingeschobene Kopierfunktion, kein zweites Dateisystem im Test), Ziel vorhanden, gehaltener Lock, laufender Rebase, Worktree, schon am Zielort.
 - **Umstellung:** Config mit `repos` wird einmal übertragen und ist danach byte-stabil; Config mit `path` meldet `datei:zeile` und `import` repariert sie.
 - **Backstube:** ein Worker im Worktree legt ein Issue an und bekommt den Nick des Haupt-Clones; `start` ohne Terminal in einem Clone ohne Remote trägt das Project-Repo ein und läuft.

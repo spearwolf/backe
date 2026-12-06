@@ -13,23 +13,23 @@ function holdDe(r: HoldReason): string {
     case 'unknown_harness':
       return `Unbekannter Harness »${d.harness}«; er steht nicht unter harnesses`;
     case 'repo_missing':
-      return 'Der Workflow braucht ein Repository; repos oder backstube.repo setzen oder backe loop start in seinem Clone ausführen';
+      return 'Der Workflow braucht ein Project-Repo; den Schlüssel "repos" oder backstube.repo setzen oder backe loop start in seinem Clone ausführen';
     case 'repo_not_local':
-      return `Repository »${d.repo}« hat auf diesem Host keinen lokalen Pfad; ${d.url === undefined ? '' : 'backe repo scan <verzeichnis> oder '}backe repo add <pfad> --name ${d.repo}`;
+      return `Project-Repo »${d.repo}« hat auf diesem Host keinen lokalen Pfad; ${d.url === undefined ? '' : 'backe repo scan <verzeichnis> oder '}backe repo add <pfad> --name ${d.repo}`;
     case 'verify_missing':
-      return `Repository »${d.repo}« hat keine verify-Kommandos; die Merge-Phase braucht sie`;
+      return `Project-Repo »${d.repo}« hat keine verify-Kommandos; die Merge-Phase braucht sie`;
     case 'target_missing':
-      return `Repository »${d.repo}« hat keinen default_ref; ein Worktree zweigt vom Zielbranch ab`;
+      return `Project-Repo »${d.repo}« hat keinen default_ref; ein Worktree zweigt vom Zielbranch ab`;
     case 'target_sprint':
       return 'backstube.target »sprint« gibt es noch nicht (backstube.md §2.6.1); entfernen oder auf »default« setzen';
     case 'worktree_failed':
-      return `Der Worktree für Repository »${d.repo}« ließ sich nicht anlegen: ${d.message}`;
+      return `Der Worktree für Project-Repo »${d.repo}« ließ sich nicht anlegen: ${d.message}`;
     case 'dir_outside':
-      return `backstube.dir »${d.dir}« führt aus Repository »${d.repo}« hinaus; einen Pfad darin angeben`;
+      return `backstube.dir »${d.dir}« führt aus Project-Repo »${d.repo}« hinaus; einen Pfad darin angeben`;
     case 'dir_missing':
-      return `backstube.dir »${d.dir}« gibt es in Repository »${d.repo}« nicht`;
+      return `backstube.dir »${d.dir}« gibt es in Project-Repo »${d.repo}« nicht`;
     case 'local_file_outside':
-      return `Der Eintrag »${d.file}« in local_files von Repository »${d.repo}« führt aus dem Worktree hinaus`;
+      return `Der Eintrag »${d.file}« in local_files von Project-Repo »${d.repo}« führt aus dem Worktree hinaus`;
     case 'prepare_failed':
       return `Das Vorbereiten des Arbeitsverzeichnisses ist ${d.attempts}-mal in Folge gescheitert; letzter Fehler: ${d.message}`;
     case 'proposal_not_specified':

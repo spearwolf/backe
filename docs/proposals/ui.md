@@ -439,7 +439,7 @@ Verworfen: WebSocket (siehe oben); Polling (Latenz oder Last, und widerspricht d
 
 ### 3.2 Ref-Watch statt Git-Hooks
 
-`backe` committet per `commit-tree` und `update-ref`. Commit-Hooks laufen dabei nicht (BK §2.16.1, Schritt 4), ein `post-commit`- oder `post-merge`-Hook sähe also keinen einzigen `backe`-Write. Der `reference-transaction`-Hook sähe ihn, müsste aber in jede verwaltete Arbeitskopie installiert werden — BK greift dort bewusst nicht ein —, und in vom Nutzer gebundenen Arbeitskopien käme er dessen eigenen Hooks in die Quere. Ein Hook auf einem anderen Rechner hilft der lokalen UI ohnehin nicht.
+`backe` committet per `commit-tree` und `update-ref`. Commit-Hooks laufen dabei nicht (BK §2.16.1, Schritt 4), ein `post-commit`- oder `post-merge`-Hook sähe also keinen einzigen `backe`-Write. Der `reference-transaction`-Hook sähe ihn, müsste aber in jede Arbeitskopie unter `BACKE_HOME` (RP §2.2) installiert werden, und dort greift BK bewusst nicht ein. Ein Hook auf einem anderen Rechner hilft der lokalen UI ohnehin nicht.
 
 Das Beobachten der Ref-Dateien erfasst jeden Weg, der den Stand bewegt — CLI, MCP, UI, Sync, manuelles `git` —, ohne ein Repo anzufassen. Agents auf derselben Maschine schreiben in dieselbe Arbeitskopie (§2.4.1, Punkt 3); entfernte Änderungen holt der periodische Sync.
 

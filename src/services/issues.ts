@@ -1,6 +1,6 @@
 /**
  * Issues anlegen, bearbeiten, verschieben, zuweisen, ranken, verknüpfen und löschen (backe.md §2.4,
- * §2.6, §2.11, §2.14, §2.17, §2.22, §2.23, §2.24). Jede Operation wird
+ * §2.6, §2.14, §2.17, §2.22, §2.23, §2.24; `issue link` repos.md §2.6, §2.7). Jede Operation wird
  * unter dem Write-Lock gegen den gesperrten Snapshot abgeleitet; Vorbedingungen (`from`) stammen
  * von dort, nicht aus einem früheren Lesen.
  */
@@ -453,7 +453,7 @@ export async function rankIssue(
 }
 
 /**
- * Zerlegt das Ziel von `issue link` (backe.md §2.11): ein registrierter Repo-Name oder der Nick des
+ * Zerlegt das Ziel von `issue link` (repos.md §2.7): ein bekannter Nick oder der Nick des
  * Kandidaten `candidate` (repos.md §2.6) mit optionalem `@ref`, sonst eine URL, deren Ref nach dem
  * letzten `@` steht, wenn dahinter kein `:` folgt und der Teil davor eine normalisierbare URL
  * ungleich `git` ist (`git@host:pfad` bleibt ganz).

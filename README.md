@@ -108,8 +108,10 @@ The first write in a clone the backlog does not know yet registers it as a
 default branch from the clone, and `~/.backe/config.jsonc` remembers where it
 lives on this host. `backe ls` in that clone then shows only its issues.
 `backe repo add [<path>]` registers a clone up front, under another nick with
-`--name`; `backe repo add --url <url>` registers a project repo that is not
-cloned on this host.
+`--name`. In a clone, `--url` replaces the URL taken from its remote for a new
+entry, and the clone is bound as usual; outside a clone, or with a path that is
+no clone, `backe repo add --url <url>` only registers a project repo that is not
+cloned on this host, without binding a path.
 
 An agent asks for work and owns it in one step:
 

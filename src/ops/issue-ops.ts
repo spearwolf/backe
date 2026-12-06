@@ -244,9 +244,9 @@ function repoNameForUrl(d: Draft, url: string): string {
 }
 
 /**
- * `issue.link`: ein Eintrag `name[@ref]` ersetzt den vorhandenen mit gleichem Namen an derselben
- * Stelle, sonst wird er angehängt. Mit `url` wird ein unbekanntes Repo implizit registriert
- * (backe.md §2.11).
+ * `issue.link`: ein Eintrag `nick[@ref]` ersetzt den vorhandenen mit gleichem Nick an derselben
+ * Stelle, sonst wird er angehängt. Eine `url`, die keine Entität trägt, trägt im selben Commit ein
+ * Project-Repo ein, mit einem aus der URL abgeleiteten Nick (repos.md §2.7).
  */
 export function issueLink(d: Draft, op: OpOf<'issue.link'>): OpOf<'issue.link'> {
   const before = d.issue(op.id).data;

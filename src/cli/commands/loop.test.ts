@@ -241,7 +241,7 @@ test('previewLines marks a repo that comes from the context, not from the issue'
 test('previewLines speaks German with a German locale, obstacles included', () => {
   setLocale('de');
   const out = previewLines(preview, previewHold);
-  expect(out[2]).toContain('Der Workflow braucht ein Repository');
+  expect(out[2]).toContain('Der Workflow braucht ein Project-Repo');
   expect(out[2]).toContain('oder backe loop start in seinem Clone ausführen');
   expect(out.at(-1)).toBe('1 zurückgestellt');
 });

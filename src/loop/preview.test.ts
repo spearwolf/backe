@@ -515,7 +515,7 @@ describe('holdText of repo obstacles', () => {
         `Project repo 'web' has no local path on this host; ${en[key]('web')}`,
       );
       expect(previewHold(reason)).toBe(
-        `Repository »web« hat auf diesem Host keinen lokalen Pfad; ${de[key]('web')}`,
+        `Project-Repo »web« hat auf diesem Host keinen lokalen Pfad; ${de[key]('web')}`,
       );
     },
   );

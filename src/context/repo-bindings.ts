@@ -86,10 +86,11 @@ export function planBinding(
     });
   }
   const current = repoBindings(cfg, homes, backlog).get(nick);
-  if (current === undefined) return 'bound';
-  const target = real(current);
+  // Eine Bindung auf einen fehlenden Pfad zählt als ungebunden (repos.md §2.4).
+  const target = current === undefined ? undefined : real(current);
+  if (current === undefined || target === undefined) return 'bound';
   if (target === path) return 'unchanged';
-  if (target !== undefined && !force) {
+  if (!force) {
     throw new BackeError('conflict', m.nickBoundElsewhere(nick, current), {
       hint: m.setHint(backlog, nick),
     });
@@ -100,7 +101,7 @@ export function planBinding(
 /**
  * Bindet `nick` an `root`, geschrieben als absoluter physischer Pfad. Ist ein anderer Nick an
  * `root` gebunden, ist das `conflict`; bindet `nick` schon einen anderen existierenden Pfad, ohne
- * `force` ebenso. Eine Bindung auf einen fehlenden Pfad wird ohne `force` ersetzt.
+ * `force` ebenso. Eine Bindung auf einen fehlenden Pfad wird ohne `force` ersetzt (`bound`).
  */
 export async function bindRepo(
   homes: Homes,

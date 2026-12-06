@@ -1,4 +1,7 @@
-/** `repo check` (backe.md §2.11): lokale Prüfung, mit `remote` Erreichbarkeit, Refs und GitHub-Status. */
+/**
+ * `repo check` (backe.md §2.11, Bindungen repos.md §2.7): lokale Prüfung, mit `remote` Erreichbarkeit,
+ * Refs und GitHub-Status.
+ */
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

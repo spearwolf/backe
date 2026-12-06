@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { CATALOG_TEXTS } from '../src/i18n/catalog.ts';
 import * as backlogTexts from '../src/loop/backlog-texts.ts';
 import type { OrderReport } from '../src/loop/order-end.ts';
+import { m as workflowMessages } from '../src/loop/workflows.messages.ts';
 import type { HoldReason } from '../src/loop/workflows.ts';
 import { TOOLS } from '../src/tools/catalog.ts';
 import { findGermanLiterals, germanVocabulary } from './helpers/german-literals.ts';
@@ -522,6 +523,22 @@ function repoWordHits(text: string): string[] {
   return REPO_FORBIDDEN.some((forbidden) => forbidden.test(rest)) ? [text] : [];
 }
 
+test('a text function that returns nothing for the placeholder counts as a fallback', () => {
+  const byCode = (r: { code: string }): string => {
+    switch (r.code) {
+      case 'a':
+        return 'Repository';
+    }
+    return undefined as unknown as string;
+  };
+  expect(callWithPlaceholders(byCode).fellBack).toBe(true);
+  expect(callWithPlaceholders(() => '').fellBack).toBe(true);
+  expect(callWithPlaceholders((x: string) => `text ${x}`)).toEqual({
+    text: 'text <x>',
+    fellBack: false,
+  });
+});
+
 test('the repo-term check catches every form it names', () => {
   expect(repoWordHits('Unknown repo »x«')).toHaveLength(1);
   expect(repoWordHits('no code repo here')).toHaveLength(1);
@@ -567,8 +584,10 @@ function anything(): unknown {
 /**
  * Ruft eine Textfunktion mit Platzhaltern auf: erst Strings, dann Listen, dann beliebige Objekte.
  * Je Parameter ein Platzhalter; eine Funktion mit `length` 0 (Rest- oder Default-Parameter) bekommt
- * keinen und läuft mit ihren Defaults. Ruft keiner der Versuche die Funktion erfolgreich auf, zählen
- * nur die Literale ihres Quelltexts, und `fellBack` ist gesetzt.
+ * keinen und läuft mit ihren Defaults. Ein Versuch zählt nur, wenn er einen nicht leeren Text liefert:
+ * Eine Funktion, die per `switch` auf einen Code verzweigt, liefert für den Platzhalter `undefined`
+ * und hätte sonst keinen ihrer Texte gezeigt. Gelingt keiner, zählen nur die Literale ihres
+ * Quelltexts, und `fellBack` ist gesetzt.
  */
 function callWithPlaceholders(entry: (...args: never[]) => string): {
   text: string;
@@ -577,7 +596,8 @@ function callWithPlaceholders(entry: (...args: never[]) => string): {
   for (const placeholder of ['<x>', ['<x>'], anything()]) {
     try {
       const args = Array.from({ length: entry.length }, () => placeholder);
-      return { text: String((entry as (...args: unknown[]) => string)(...args)), fellBack: false };
+      const text: unknown = (entry as (...args: unknown[]) => unknown)(...args);
+      if (text !== undefined && text !== '') return { text: String(text), fellBack: false };
     } catch {
       // nächster Platzhalter
     }
@@ -596,7 +616,17 @@ function callWithPlaceholders(entry: (...args: never[]) => string): {
  */
 const NOTIFY_STRUCTURED =
   'bekommt einen OrderReport bzw. eine Liste von Hanging und delegiert an Helfer; die Literale der Funktion prüft der Test aus dem Quelltext';
+const HOLD_BY_CODE =
+  'verzweigt per switch auf HoldReason.code; der Test ruft sie je Code aus HOLD_CODES (»repo in the hold texts …«)';
+const STATUS_TABLE =
+  'schlägt den Status in einem Objektliteral nach; dessen Literale aus dem Quelltext sind alle Texte der Funktion';
 const FALLBACK_ALLOWED: Record<string, string> = {
+  'src/cli/commands/repo.messages.ts en addStatus': STATUS_TABLE,
+  'src/cli/commands/repo.messages.ts de addStatus': STATUS_TABLE,
+  'src/cli/commands/repo.messages.ts en scanStatus': STATUS_TABLE,
+  'src/cli/commands/repo.messages.ts de scanStatus': STATUS_TABLE,
+  'src/loop/workflows.messages.ts en hold': HOLD_BY_CODE,
+  'src/loop/workflows.messages.ts de hold': HOLD_BY_CODE,
   'src/loop/notify.messages.ts en done': NOTIFY_STRUCTURED,
   'src/loop/notify.messages.ts de done': NOTIFY_STRUCTURED,
   'src/loop/notify.messages.ts de stuck': NOTIFY_STRUCTURED,
@@ -726,5 +756,23 @@ test('repo in the backlog texts of the Backstube only ever means a Project-Repo'
   // Textfunktionen, die der Test nur aus dem Quelltext lesen kann: zurzeit keine;
   // `orderReportComment` bekommt oben einen echten Bericht.
   expect(fellBack).toEqual([]);
+  expect(hits).toEqual([]);
+});
+
+/** `hold` in `loop/workflows.messages.ts` verzweigt auf den Code: je Sprache einmal je Code. */
+test('repo in the hold texts of both languages only ever means a Project-Repo', () => {
+  const texts = workflowMessages[CATALOG_TEXTS as never] as Record<
+    'en' | 'de',
+    { hold: (r: HoldReason) => string }
+  >;
+  const hits: string[] = [];
+  for (const locale of ['en', 'de'] as const) {
+    for (const code of Object.keys(HOLD_CODES)) {
+      // `detail` ist gefüllt: jedes Feld liefert den Platzhalter, auch `url`.
+      const text = texts[locale].hold({ code, detail: anything() } as unknown as HoldReason);
+      expect(text, `${locale} ${code}`).toEqual(expect.any(String));
+      for (const hit of repoWordHits(text)) hits.push(`${locale} ${code}: ${hit}`);
+    }
+  }
   expect(hits).toEqual([]);
 });
