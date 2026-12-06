@@ -60,13 +60,26 @@ export function assertNamed(ctx: ResolvedContext): void {
 }
 
 /**
+ * Hat `nick` eine Entität in der Arbeitskopie? Lässt sie sich nicht lesen (`BackeError`,
+ * Systemfehler), gilt nein: Der Write steht schon, und die Warnung nennt dann `--unset`. Jeder
+ * andere Fehler geht weiter.
+ */
+async function hasEntity(workingCopy: string, nick: string): Promise<boolean> {
+  try {
+    return (await loadRepoRegistry(workingCopy)).has(nick);
+  } catch (err) {
+    if (err instanceof BackeError || isSystemError(err)) return false;
+    throw err;
+  }
+}
+
+/**
  * Bindet nach dem Write die Wurzel des Clones an den Nick des Kontexts, wenn er als Kandidat
  * (`new`) oder über einen Remote gefunden wurde und hier ungebunden ist. Bindet die Wurzel schon
  * einen anderen Nick, nennt eine Warnung ihn, wie der Pfad frei wird und dass danach `repo add`
- * bindet. Scheitert das Binden mit
- * einem `BackeError` oder einem Systemfehler (`code` wie `EACCES`), ist das eine Warnung: Der Write
- * steht, und der nächste im Clone bindet. Jeder andere Fehler geht weiter. `deps.bind` ersetzt
- * `bindRepo` in Tests.
+ * bindet. Scheitert das Binden mit einem `BackeError` oder einem Systemfehler (`code` wie
+ * `EACCES`), ist das eine Warnung: Der Write steht, und der nächste im Clone bindet. Jeder andere
+ * Fehler geht weiter. `deps.bind` ersetzt `bindRepo` in Tests.
  */
 export async function bindContextRepo(
   ctx: ResolvedContext,
@@ -83,7 +96,7 @@ export async function bindContextRepo(
   // `repo rm`, solange der andere Nick eine Entität hat, sonst mit `--unset`; danach `repo add`.
   const other = boundNick(ctx.userConfig, ctx.homes, backlog, root);
   if (other !== undefined && other !== nick) {
-    const free = (await loadRepoRegistry(ctx.backlog.workingCopy)).has(other)
+    const free = (await hasEntity(ctx.backlog.workingCopy, other))
       ? `backe repo rm ${other}`
       : `backe config set backlogs.${backlog}.repos.${other} --unset`;
     return { notices: [], warnings: [m.rootBoundToOther(nick, root, other, free)] };

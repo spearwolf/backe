@@ -8,6 +8,7 @@ import { repoBindings } from '../context/repo-bindings.ts';
 import { readUserConfig, updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
+import * as snapshotModule from '../store/snapshot.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
 import { listIssues } from './issue-list.ts';
 import { createIssue, linkIssue } from './issues.ts';
@@ -400,6 +401,30 @@ describe('bindContextRepo errors', () => {
       expect(await bindings()).toEqual(new Map([['fresh', dir]]));
     },
   );
+
+  test('an unreadable registry while naming the way to free the path still warns, the commit stands', async () => {
+    const dir = await boundToAlt();
+    const ctx = await b.context({}, dir);
+    const again = await b.context({}, dir);
+    const head = await revParse(b.root, 'HEAD');
+    // Erst nach dem Auflösen der Kontexte: Das Lesen der Entitäten scheitert beim Binden.
+    const spy = vi
+      .spyOn(snapshotModule, 'loadRepoRegistry')
+      .mockRejectedValue(new BackeError('validation', 'repos/alt.md ist kaputt'));
+    try {
+      const out = await createIssue(ctx, { title: 'Neu' });
+      expect(await revParse(b.root, 'HEAD')).not.toBe(head);
+      expect(out.warnings).toEqual([
+        `Project-Repo »fresh« ist nicht an ${dir} gebunden, denn dort ist schon »alt« gebunden; ` +
+          `backe config set backlogs.${b.name}.repos.alt --unset gibt den Pfad frei, ` +
+          `danach bindet backe repo add ${dir} --name fresh es`,
+      ]);
+      spy.mockRejectedValue(new TypeError('Programmfehler'));
+      await expect(createIssue(again, { title: 'Zwei' })).rejects.toThrow('Programmfehler');
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   test('a programming error with an ERR_ code is not a warning', async () => {
     const dir = await clone({ origin: URL });
