@@ -153,7 +153,6 @@ export async function setupSandbox(
   backe(['config', 'set', 'user', HUMAN]);
   backe([
     'init',
-    join(root, 'backlog'),
     '--name',
     'abnahme',
     '--prefix',

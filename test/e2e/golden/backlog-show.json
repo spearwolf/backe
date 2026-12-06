@@ -1,1 +1,1 @@
-{"entry":{"name":"acme","remote":"<remote>","current":false},"working_copy":{"path":"<root>","managed":true,"exists":true,"anchor":"<anchor>"}}
+{"entry":{"name":"acme","remote":"<remote>","current":false},"working_copy":{"path":"<root>","exists":true,"anchor":"<anchor>"}}

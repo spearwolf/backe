@@ -1,6 +1,6 @@
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
-import { type Env, type Homes, physicalPath } from '../context/paths.ts';
+import { join } from 'node:path';
+import type { Env, Homes } from '../context/paths.ts';
 import { managedClonePath, registerBacklog, setIdentity } from '../context/registry.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
@@ -20,9 +20,8 @@ import { m } from './init.messages.ts';
 export type InitInput = {
   homes: Homes;
   env: Env;
-  dir?: string;
-  name: string;
-  prefix: string;
+  name?: string;
+  prefix?: string;
   remote?: string;
   handle: string;
   key: string;
@@ -62,11 +61,13 @@ export function firstStderrLine(error: unknown): string {
 }
 
 /**
- * Legt einen Backlog mit signiertem Vertrauensanker an (backe.md §5): Config, Admin-User und eine
+ * Legt einen Backlog unter `<BACKE_HOME>/backlogs/<name>/clone/` mit signiertem Vertrauensanker an (backe.md §5): Config, Admin-User und eine
  * `.gitignore` für Editor- und Systemdateien in einem Commit, lokaler Anker- und Verified-Stand, Registrierung samt Identität.
  */
 export async function initBacklog(input: InitInput): Promise<{ root: string; anchor: string }> {
-  const { homes, env, name, prefix, remote, handle, key } = input;
+  const { homes, env, remote, handle, key } = input;
+  const name = input.name ?? 'default';
+  const prefix = input.prefix ?? 'bk';
   if (!BACKLOG_NAME_RE.test(name)) {
     throw new BackeError('validation', m.invalidBacklogName(name), {
       hint: m.backlogNameRules,
@@ -89,11 +90,7 @@ export async function initBacklog(input: InitInput): Promise<{ root: string; anc
     });
   }
 
-  if (input.dir !== undefined && !isAbsolute(input.dir)) {
-    throw new BackeError('usage', m.targetNotAbsolute(input.dir));
-  }
-  const root =
-    input.dir === undefined ? managedClonePath(homes, name) : await physicalPath(input.dir);
+  const root = managedClonePath(homes, name);
   const existed = await exists(root);
   if (!(await isEmptyOrMissing(root))) {
     throw new BackeError('conflict', m.targetNotEmpty(root));
@@ -163,7 +160,6 @@ export async function initBacklog(input: InitInput): Promise<{ root: string; anc
   await registerBacklog(homes, {
     name,
     ...(remote === undefined ? {} : { remote }),
-    ...(input.dir === undefined ? {} : { path: root }),
   });
   await setIdentity(homes, name, handle, key);
 

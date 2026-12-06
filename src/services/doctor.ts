@@ -3,9 +3,8 @@ import { execFile } from 'node:child_process';
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { type Env, expandPath, findOnPath, type Homes, resolveHomes } from '../context/paths.ts';
-import { listBacklogs } from '../context/registry.ts';
-import type { ResolvedContext } from '../context/resolve.ts';
+import { type Env, findOnPath, type Homes, resolveHomes } from '../context/paths.ts';
+import { managedClones, type ResolvedContext } from '../context/resolve.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
@@ -104,33 +103,10 @@ async function listDir(dir: string): Promise<string[]> {
   }
 }
 
-/**
- * Verzeichnisse unter `<BACKE_HOME>/backlogs/<name>/`: die verwaltete Arbeitskopie und Reste
- * älterer Installationen.
- */
-async function managedClones(homes: Homes): Promise<string[]> {
-  const base = join(homes.backeHome, 'backlogs');
-  const out: string[] = [];
-  for (const name of (await listDir(base)).sort()) {
-    for (const entry of (await listDir(join(base, name))).sort()) out.push(join(base, name, entry));
-  }
-  return out;
-}
-
-function boundPaths(cfg: UserConfig, homes: Homes): { backlog: string; path: string }[] {
-  const out: { backlog: string; path: string }[] = [];
-  for (const entry of listBacklogs(cfg)) {
-    if (entry.path === undefined) continue;
-    try {
-      out.push({
-        backlog: entry.name,
-        path: expandPath(entry.path, { home: homes.home, base: homes.backeHome }),
-      });
-    } catch {
-      out.push({ backlog: entry.name, path: entry.path });
-    }
-  }
-  return out;
+/** Die Arbeitskopien unter `<BACKE_HOME>/backlogs/<name>/`: die eigene und Reste älterer Installationen. */
+async function allManagedClones(homes: Homes): Promise<string[]> {
+  const names = (await listDir(join(homes.backeHome, 'backlogs'))).sort(compareCodeUnits);
+  return (await Promise.all(names.map((name) => managedClones(homes, name)))).flat();
 }
 
 function checkNode(version: string): DoctorCheck {
@@ -201,7 +177,7 @@ async function backlogProblem(
     const remote = ctx.userConfig.backlogs?.[name]?.remote;
     return {
       detail: m.noWorkingCopy(name),
-      hint: remote === undefined ? m.addBacklogHint(name) : m.cloneBacklogHint(remote),
+      hint: remote === undefined ? m.removeBacklogHint(name) : m.cloneBacklogHint(remote),
     };
   }
   if (snapshot === undefined) return { detail: m.snapshotNotLoadable(loadError ?? '') };
@@ -268,18 +244,6 @@ async function checkLfsRule(snapshot: BacklogSnapshot, root: string): Promise<Do
   return filter
     ? check('lfs-rule', 'ok', m.lfsRuleOk)
     : check('lfs-rule', 'warn', m.lfsFilterMissing, m.lfsFilterMissingHint);
-}
-
-async function checkBindings(cfg: UserConfig | undefined, homes: Homes): Promise<DoctorCheck[]> {
-  if (cfg === undefined) return [check('bindings', 'warn', m.bindingsSkipped)];
-  const out: DoctorCheck[] = [];
-  for (const { backlog, path } of boundPaths(cfg, homes)) {
-    if (await exists(path)) continue;
-    out.push(
-      check('bindings', 'warn', m.bindingMissing(backlog, path), m.bindingMissingHint(backlog)),
-    );
-  }
-  return out.length === 0 ? [check('bindings', 'ok', m.bindingsOk)] : out;
 }
 
 /** Temp-Reste: alte Clone-Temps und Lock-Temps toter PIDs dieses Hosts. */
@@ -383,9 +347,9 @@ export async function runDoctor(input: DoctorInput, deps: DoctorDeps = {}): Prom
   const checks: DoctorCheck[] = [checkNode(deps.nodeVersion ?? process.versions.node)];
   checks.push(...(await checkTools(run, snapshot?.config.attachments.lfs ?? false)));
 
-  let cfg: UserConfig | undefined;
+  let _cfg: UserConfig | undefined;
   try {
-    cfg = await readUserConfig(homes.backeHome);
+    _cfg = await readUserConfig(homes.backeHome);
     checks.push(check('user-config', 'ok', m.userConfigValid));
   } catch (error) {
     checks.push(check('user-config', 'fail', message(error), 'backe config edit'));
@@ -412,10 +376,7 @@ export async function runDoctor(input: DoctorInput, deps: DoctorDeps = {}): Prom
     checks.push(await checkLfsRule(snapshot, root));
   }
 
-  checks.push(...(await checkBindings(cfg, homes)));
-
-  const roots = new Set(await managedClones(homes));
-  for (const { path } of cfg === undefined ? [] : boundPaths(cfg, homes)) roots.add(path);
+  const roots = new Set(await allManagedClones(homes));
   if (root !== undefined) roots.add(root);
   checks.push(
     await checkTemp(await findLeftovers(homes, [...roots], now, host, isAlive), input.fix === true),

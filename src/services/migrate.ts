@@ -151,8 +151,8 @@ async function retireHub(homes: Homes, name: string, target: string): Promise<vo
 /**
  * Führt die Clones einer älteren Installation unter `<BACKE_HOME>/backlogs/<backlog>/` in die
  * Arbeitskopie `target` des Hosts über, unter dem Config-Lock. Fehlt die verwaltete Arbeitskopie,
- * wird der erste Clone zu ihr; jeder weitere geht per `absorb` in sie über. Gebundene Clones
- * (`backlog add`) liegen woanders und bleiben immer. Ohne ältere Clones und ohne Hub kostet das
+ * wird der erste Clone zu ihr; jeder weitere geht per `absorb` in sie über. Clones außerhalb
+ * von `target` bleiben immer. Ohne ältere Clones und ohne Hub kostet das
  * ein `readdir` und ein `stat`.
  */
 export async function mergeOlderClones(ctx: ResolvedContext, target: string): Promise<void> {

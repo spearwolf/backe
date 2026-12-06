@@ -1,9 +1,8 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import pkg from '../../package.json' with { type: 'json' };
 import type { Env } from '../../src/context/paths.ts';
 import { updateUserConfig } from '../../src/context/user-config.ts';
-import { git } from '../../src/git/exec.ts';
 import { executeWrite } from '../../src/services/write.ts';
 import { listIssueIds } from '../../src/store/snapshot.ts';
 import { tempDir } from '../helpers/backlog.ts';
@@ -210,34 +209,27 @@ test('no color in pipes', async () => {
   expect(forced.stdout).toContain('\x1b[');
 });
 
-test('init and backlog add expand relative and ~ paths', async () => {
+test('init takes no path and backlog add is gone', async () => {
   const { env, cwd } = await emptyHome();
   const key = await testKey('spw');
   const as = { env: { ...env, BACKE_USER: 'spw' }, cwd };
-  const rel = await cli(
+  const path = await cli(
     ['init', './acme', '--name', 'acme', '--prefix', 'bk', '--key', key.priv],
     as,
   );
-  expect(rel).toEqual({ stdout: `${join(cwd, 'acme')}\n`, stderr: '', code: 0 });
-
-  const home = await cli(
-    ['init', '~/beta', '--name', 'beta', '--prefix', 'bt', '--key', key.priv],
-    as,
-  );
-  expect(home).toEqual({ stdout: `${join(env.HOME as string, 'beta')}\n`, stderr: '', code: 0 });
-
-  // Ein zweites Home bindet einen Clone von `acme` einmal über `~`, einmal relativ.
-  const other = await tempDir();
-  const otherEnv = { HOME: join(other, 'home'), BACKE_HOME: join(other, 'backe') };
-  const copy = join(other, 'home', 'copy');
-  await mkdir(join(other, 'home'), { recursive: true });
-  await git(['clone', '-q', join(cwd, 'acme'), copy], { cwd: other });
-  const opts = { env: otherEnv, cwd: join(other, 'home') };
-  const viaHome = await cli(['backlog', 'add', 'acme', '~/copy', '--as', 'spw'], opts);
-  expect(viaHome).toEqual({ stdout: `${copy}\n`, stderr: '', code: 0 });
-  expect((await cli(['backlog', 'remove', 'acme'], opts)).code).toBe(0);
-  const viaRel = await cli(['--as', 'spw', 'backlog', 'add', 'acme', './copy'], opts);
-  expect(viaRel).toEqual({ stdout: `${copy}\n`, stderr: '', code: 0 });
+  expect(path.code).toBe(2);
+  const add = await cli(['backlog', 'add', 'x', 'y'], as);
+  expect(add.code).toBe(2);
+  expect(add.stderr).toContain('add');
+  const bare = await cli(['init', '--key', key.priv], as);
+  expect(bare).toEqual({
+    stdout: `${join(env.BACKE_HOME as string, 'backlogs/default/clone')}\n`,
+    stderr: '',
+    code: 0,
+  });
+  const shown = await cli(['backlog', 'show'], as);
+  expect(shown.code).toBe(0);
+  expect(shown.stdout).not.toMatch(/verwaltet|managed|gebunden|bound/);
 });
 
 test('init without handle or key is a usage error', async () => {

@@ -105,7 +105,6 @@ describe('runDoctor', () => {
       'backlog',
       'identity',
       'lfs-rule',
-      'bindings',
       'temp',
       'problems',
       'references',
@@ -194,7 +193,6 @@ describe('runDoctor', () => {
       status: 'fail',
       hint: 'backe config edit',
     });
-    expect(one(checks, 'bindings').status).toBe('warn');
   });
 
   test('doctor without a backlog still checks the environment', async () => {
@@ -288,22 +286,16 @@ describe('runDoctor', () => {
     expect(one(checks, 'lfs-rule').status).toBe('warn');
   });
 
-  test('missing bound paths warn', async () => {
-    const gone = join(await tempDir(), 'gone');
+  test('a legacy backlogs.<n>.path is reported with file and line', async () => {
     await mkdir(b.homes.backeHome, { recursive: true });
-    await writeFile(
-      join(b.homes.backeHome, 'config.jsonc'),
-      JSON.stringify({
-        current: 'acme',
-        backlogs: { acme: { path: gone }, beta: { path: '/nonexistent/amy' } },
-        identities: { acme: { spw: { key: b.key.priv } } },
-      }),
-    );
-    const checks = await runDoctor(await input(), deps());
-    const bindings = find(checks, 'bindings');
-    expect(bindings.map((c) => c.status)).toEqual(['warn', 'warn']);
-    expect(bindings[0]?.detail).toBe(`acme: ${gone} existiert nicht`);
-    expect(bindings[1]?.hint).toBe('backe backlog remove beta oder backe backlog add');
+    const file = join(b.homes.backeHome, 'config.jsonc');
+    await writeFile(file, '{\n  "backlogs": {\n    "acme": { "path": "/old/acme" }\n  }\n}\n');
+    const checks = await runDoctor({ env: b.env, cwd: b.root }, deps());
+    expect(one(checks, 'user-config')).toMatchObject({
+      status: 'fail',
+      detail: expect.stringContaining(`${file}:3: backlogs.acme.path`),
+    });
+    expect(find(checks, 'bindings')).toEqual([]);
   });
 
   test('leftover temp files are reported and removed with fix', async () => {

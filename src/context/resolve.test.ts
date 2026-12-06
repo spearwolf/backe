@@ -201,18 +201,6 @@ test('identity maps to an expanded key, a handle without identity may only read'
   ]);
 });
 
-test('a bound path of the user wins over the managed clone', async () => {
-  const s = await setup({
-    'home/.backe/config.jsonc': `{ "current": "acme", "user": "spw", "backlogs": { "acme": { "paths": { "spw": "~/code/acme" } } } }`,
-    'home/code/acme/.backe/backlog.jsonc': BACKLOG('acme'),
-  });
-  const ctx = await s.run();
-  expect([ctx.backlog.workingCopy, ctx.backlog.root]).toEqual([
-    join(s.home, 'code/acme'),
-    join(s.home, 'code/acme'),
-  ]);
-});
-
 test('read root falls back to a clone of an older installation', async () => {
   const s = await setup({
     'home/.backe/backlogs/acme/claude-1/.backe/backlog.jsonc': BACKLOG('acme'),
@@ -221,19 +209,6 @@ test('read root falls back to a clone of an older installation', async () => {
   expect([ctx.backlog.workingCopy, ctx.backlog.root]).toEqual([
     join(s.home, '.backe/backlogs/acme/clone'),
     join(s.home, '.backe/backlogs/acme/claude-1'),
-  ]);
-});
-
-test('the older form paths with one path is the bound working copy', async () => {
-  const s = await setup({
-    'home/.backe/config.jsonc': `{ "current": "acme", "user": "spw", "backlogs": { "acme": { "paths": { "zed": "~/code/zed" } } } }`,
-    'home/code/zed/.backe/backlog.jsonc': BACKLOG('acme'),
-    'home/.backe/backlogs/acme/aaa/.backe/backlog.jsonc': BACKLOG('acme'),
-  });
-  const ctx = await s.run();
-  expect([ctx.backlog.workingCopy, ctx.backlog.root]).toEqual([
-    join(s.home, 'code/zed'),
-    join(s.home, 'code/zed'),
   ]);
 });
 

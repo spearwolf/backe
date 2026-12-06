@@ -4,15 +4,18 @@ import { issueDetailText } from '../../src/cli/render-issue.ts';
 import { run } from '../../src/cli/run.ts';
 import { setLocale } from '../../src/i18n/locale.ts';
 import type { IssueDetail } from '../../src/services/issue-show.ts';
+import { tempDir } from '../helpers/backlog.ts';
 
 type Result = { code: number; stdout: string; stderr: string };
 
 async function backe(...argv: string[]): Promise<Result> {
   let stdout = '';
   let stderr = '';
+  // Ein leeres Home, damit der Lauf nie die User-Config des Hosts liest.
+  const home = await tempDir();
   const io: CliIo = {
     argv,
-    env: { NO_COLOR: '1', COLUMNS: '100' },
+    env: { NO_COLOR: '1', COLUMNS: '100', HOME: home, BACKE_HOME: home },
     cwd: '/',
     stdout: (s) => {
       stdout += s;

@@ -12,7 +12,7 @@ import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { loadRepoRegistry } from '../store/snapshot.ts';
 import { type Env, envValue, expandPath, type Homes, physicalPath, resolveHomes } from './paths.ts';
 import { findProjectConfig, type ProjectConfigLevel } from './project-config.ts';
-import { findBacklogByRemote, managedDir, workingCopyPath } from './registry.ts';
+import { findBacklogByRemote, managedClonePath, managedDir } from './registry.ts';
 import { m } from './resolve.messages.ts';
 import { readUserConfig, userConfigPath } from './user-config.ts';
 
@@ -392,7 +392,7 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
     workingCopy = found.bound;
     root = found.bound;
   } else {
-    workingCopy = workingCopyPath(userConfig, homes, found.name);
+    workingCopy = managedClonePath(homes, found.name);
     // Bis der erste Write oder Sync die Clones einer älteren Installation zusammenführt, liest
     // der Kontext aus einem von ihnen (`ensureWorkingCopy`).
     root = (await exists(join(workingCopy, BACKLOG_CONFIG)))

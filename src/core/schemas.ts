@@ -524,12 +524,6 @@ export const UserConfigSchema = z.strictObject({
         user: Handle.optional(),
         project: ProjectPath.optional(),
         sprint: SprintSlug.optional(),
-        path: LocalPath.optional(),
-        /**
-         * Ältere Form je Handle; gilt, solange alle Einträge denselben Pfad nennen (backe.md
-         * §2.15.1).
-         */
-        paths: z.record(Handle, LocalPath).optional(),
         sync: z.strictObject({ mode: z.enum(['auto', 'manual']) }).optional(),
       }),
     )

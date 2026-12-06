@@ -19,24 +19,12 @@ export const m = catalog({
       `The backlog is named '${actual}', not '${requested}'`,
     backlogNameMismatchHint: 'Omit --name; there are no local alias names in v1.',
     workingCopyMissing: (wc: string) => `Working copy ${wc} is missing`,
-    workingCopyMissingHint: (name: string, configPath: string) =>
-      `backe backlog add ${name} <path> or remove backlogs.${name}.path in ${configPath}`,
+    workingCopyMissingHint: (name: string, remote: string | undefined) =>
+      remote === undefined ? `backe backlog remove ${name}` : `backe backlog clone ${remote}`,
     noCloneSource: (name: string) => `No source to clone backlog ${name} from`,
     noCloneSourceHint: 'backe backlog clone <url>',
     urlBelongsToOtherBacklog: (url: string, actual: string, expected: string) =>
       `${url}: belongs to backlog '${actual}', expected '${expected}'`,
-    pathMustBeAbsolute: (path: string) => `Path must be absolute: ${path}`,
-    notAWorkingCopyOf: (
-      path: string,
-      name: string,
-      toplevel: string | undefined,
-      actual: string | undefined,
-      wanted: string,
-    ) =>
-      `${path} is not a working copy of backlog '${name}' (git toplevel: ${toplevel ?? 'none'}, backlog: ${actual ?? 'none'}, expected: ${wanted})`,
-    boundInManagedDir: (path: string) => `${path} is bound and lies in the managed directory`,
-    boundInManagedDirHint: (name: string, configPath: string) =>
-      `Remove backlogs.${name}.path in ${configPath} or move the clone`,
     managedCloneRefused: (clone: string, what: string) => `The managed clone '${clone}' ${what}`,
     purgeForceHint: (name: string) =>
       `backe backlog remove ${name} --purge --force deletes it anyway`,
@@ -66,25 +54,12 @@ export const m = catalog({
       `Der Backlog heißt »${actual}«, nicht »${requested}«`,
     backlogNameMismatchHint: '--name weglassen; lokale Aliasnamen gibt es in v1 nicht.',
     workingCopyMissing: (wc: string) => `Arbeitskopie ${wc} fehlt`,
-    workingCopyMissingHint: (name: string, configPath: string) =>
-      `backe backlog add ${name} <pfad> oder backlogs.${name}.path in ${configPath} entfernen`,
+    workingCopyMissingHint: (name: string, remote: string | undefined) =>
+      remote === undefined ? `backe backlog remove ${name}` : `backe backlog clone ${remote}`,
     noCloneSource: (name: string) => `Keine Quelle zum Klonen von Backlog ${name}`,
     noCloneSourceHint: 'backe backlog clone <url>',
     urlBelongsToOtherBacklog: (url: string, actual: string, expected: string) =>
       `${url}: gehört zum Backlog »${actual}«, erwartet wurde »${expected}«`,
-    pathMustBeAbsolute: (path: string) => `Pfad muss absolut sein: ${path}`,
-    notAWorkingCopyOf: (
-      path: string,
-      name: string,
-      toplevel: string | undefined,
-      actual: string | undefined,
-      wanted: string,
-    ) =>
-      `${path} ist keine Arbeitskopie des Backlogs »${name}« (Git-Toplevel: ${toplevel ?? 'keines'}, Backlog: ${actual ?? 'keiner'}, erwartet: ${wanted})`,
-    boundInManagedDir: (path: string) =>
-      `${path} ist gebunden und liegt im verwalteten Verzeichnis`,
-    boundInManagedDirHint: (name: string, configPath: string) =>
-      `backlogs.${name}.path in ${configPath} entfernen oder den Clone verschieben`,
     managedCloneRefused: (clone: string, what: string) => `Der verwaltete Clone »${clone}« ${what}`,
     purgeForceHint: (name: string) =>
       `backe backlog remove ${name} --purge --force löscht trotzdem`,

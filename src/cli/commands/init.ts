@@ -1,4 +1,4 @@
-/** `backe init [pfad] --name n --prefix p [--remote url] [--key pfad] [--user-name name]` (backe.md §2.14). */
+/** `backe init [--name n] [--prefix p] [--remote url] [--key pfad] [--user-name name]` (repos.md §2.2). */
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { BackeError } from '../../core/errors.ts';
@@ -8,7 +8,7 @@ import { absPath, action, type CommandEnv, emit, type Runtime, subcommand } from
 import { safeText } from '../output.ts';
 import { m } from './init.messages.ts';
 
-type Opts = { name: string; prefix: string; remote?: string; key?: string; userName?: string };
+type Opts = { name?: string; prefix?: string; remote?: string; key?: string; userName?: string };
 
 /** Signing-Key: `--key`, sonst `~/.ssh/id_ed25519.pub`, falls vorhanden. */
 async function signingKey(env: CommandEnv, given: string | undefined): Promise<string> {
@@ -22,21 +22,20 @@ async function signingKey(env: CommandEnv, given: string | undefined): Promise<s
 
 export function initCommand(program: Command, rt: Runtime): void {
   subcommand(program, m.command, m.description)
-    .requiredOption('--name <name>', m.nameOption)
-    .requiredOption(m.prefixFlags, m.prefixOption)
+    .option('--name <name>', m.nameOption)
+    .option(m.prefixFlags, m.prefixOption)
     .option('--remote <url>', m.remoteOption)
     .option(m.keyFlags, m.keyOption)
     .option('--user-name <name>', m.userNameOption)
     .action(
-      action(rt, async (env, dir: string | undefined, opts: Opts) => {
+      action(rt, async (env, opts: Opts) => {
         const handle = env.handle();
         const key = await signingKey(env, opts.key);
         const r = await initBacklog({
           homes: env.homes,
           env: env.io.env,
-          ...(dir === undefined ? {} : { dir: absPath(dir, env.io) }),
-          name: opts.name,
-          prefix: opts.prefix,
+          ...(opts.name === undefined ? {} : { name: opts.name }),
+          ...(opts.prefix === undefined ? {} : { prefix: opts.prefix }),
           ...(opts.remote === undefined ? {} : { remote: opts.remote }),
           handle,
           key,

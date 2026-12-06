@@ -3,7 +3,7 @@ import { catalog } from '../i18n/catalog.ts';
 export const m = catalog({
   en: {
     noWorkingCopy: (name: string) => `No working copy of '${name}' available`,
-    addBacklogHint: (name: string) => `backe backlog add ${name} <path>`,
+    removeBacklogHint: (name: string) => `backe backlog remove ${name}`,
     cloneBacklogHint: (remote: string) => `backe backlog clone ${remote}`,
     meNeedsIdentity: "'me' needs an identity",
     identityHint: 'pass --as <handle> or set an identity',
@@ -13,7 +13,7 @@ export const m = catalog({
   },
   de: {
     noWorkingCopy: (name: string) => `Keine Arbeitskopie von »${name}« vorhanden`,
-    addBacklogHint: (name: string) => `backe backlog add ${name} <pfad>`,
+    removeBacklogHint: (name: string) => `backe backlog remove ${name}`,
     cloneBacklogHint: (remote: string) => `backe backlog clone ${remote}`,
     meNeedsIdentity: '»me« braucht eine Identität',
     identityHint: 'mit --as <handle> angeben oder eine Identität setzen',

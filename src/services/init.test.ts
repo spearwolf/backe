@@ -1,13 +1,4 @@
-import {
-  chmod,
-  copyFile,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -20,7 +11,7 @@ import {
   testKey,
 } from '../../test/helpers/git.ts';
 import { resolveHomes } from '../context/paths.ts';
-import { workingCopyPath } from '../context/registry.ts';
+import { managedClonePath } from '../context/registry.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { git, sshKeygen } from '../git/exec.ts';
 import { readLocalState } from '../git/local-state.ts';
@@ -86,28 +77,20 @@ test('the backlog is registered with identity; a managed init needs no path entr
   expect(b.root).toBe(join(b.homes.backeHome, 'backlogs', 'acme', 'clone'));
 });
 
-test('init into a given dir registers its path', async () => {
-  const { tmp, input } = await inputFor();
-  const dir = join(tmp, 'work', 'acme');
-  const { root } = await initBacklog({ ...input, dir });
-  expect(root).toBe(dir);
-  const cfg = await readUserConfig(input.homes.backeHome);
-  expect(cfg.backlogs?.acme?.path).toBe(dir);
+test('init without name and prefix creates default/bk under BACKE_HOME', async () => {
+  const { input } = await inputFor();
+  const { name: _name, prefix: _prefix, ...bare } = input;
+  const { root } = await initBacklog(bare);
+  expect(root).toBe(managedClonePath(input.homes, 'default'));
+  const config = JSON.parse(await readFile(join(root, '.backe/backlog.jsonc'), 'utf8'));
+  expect(config).toMatchObject({ name: 'default', id_prefix: 'bk' });
+  expect((await readUserConfig(input.homes.backeHome)).current).toBe('default');
 });
 
-test('a non-empty target dir is a conflict', async () => {
-  const { tmp, input } = await inputFor();
-  const dir = join(tmp, 'full');
-  await mkdir(dir);
-  await writeFile(join(dir, 'x'), 'x');
-  const err = await catchErrAsync(() => initBacklog({ ...input, dir }));
-  expect(err.code).toBe('conflict');
-});
-
-test('an already registered name is a conflict', async () => {
-  const { tmp, input } = await inputFor();
-  await initBacklog({ ...input, dir: join(tmp, 'one') });
-  const err = await catchErrAsync(() => initBacklog({ ...input, dir: join(tmp, 'two') }));
+test('init with an existing name is a conflict', async () => {
+  const { input } = await inputFor();
+  await initBacklog(input);
+  const err = await catchErrAsync(() => initBacklog(input));
   expect(err.code).toBe('conflict');
 });
 
@@ -147,10 +130,11 @@ test('an rsa key is refused before anything is written', async () => {
   const { tmp, input } = await inputFor();
   const rsa = join(tmp, 'rsa');
   await sshKeygen(['-q', '-t', 'rsa', '-b', '2048', '-N', '', '-f', rsa], { cwd: tmp });
-  const dir = join(tmp, 'target');
-  const err = await catchErrAsync(() => initBacklog({ ...input, key: rsa, dir }));
+  const err = await catchErrAsync(() => initBacklog({ ...input, key: rsa }));
   expect(err.code).toBe('validation');
-  await expect(readFile(join(dir, '.backe/backlog.jsonc'))).rejects.toThrow();
+  await expect(
+    readFile(join(managedClonePath(input.homes, 'acme'), '.backe/backlog.jsonc')),
+  ).rejects.toThrow();
   expect((await readUserConfig(input.homes.backeHome)).backlogs).toBeUndefined();
 });
 
@@ -165,27 +149,6 @@ test('bareRemote creates an empty bare repository', async () => {
   expect(out.stdout.trim()).toBe('true');
 });
 
-test('a relative dir is a usage error and nothing is written or registered', async () => {
-  const { input } = await inputFor();
-  const err = await catchErrAsync(() => initBacklog({ ...input, dir: 'rel/acme' }));
-  expect(err.code).toBe('usage');
-  expect(err.message).toBe('Zielverzeichnis muss absolut sein: rel/acme');
-  expect((await readUserConfig(input.homes.backeHome)).backlogs).toBeUndefined();
-});
-
-test('a symlinked dir registers the physical path, which workingCopyPath resolves to root', async () => {
-  const { tmp, input } = await inputFor();
-  const real = join(tmp, 'real');
-  await mkdir(real);
-  const link = join(tmp, 'link');
-  await symlink(real, link);
-  const { root } = await initBacklog({ ...input, dir: join(link, 'acme') });
-  expect(root).toBe(join(await realpath(real), 'acme'));
-  const cfg = await readUserConfig(input.homes.backeHome);
-  expect(cfg.backlogs?.acme?.path).toBe(root);
-  expect(workingCopyPath(cfg, input.homes, 'acme')).toBe(root);
-});
-
 /** Öffentlicher Key lesbar (über die .pub), privater Key zum Signieren unbrauchbar. */
 async function unsignableKey(tmp: string): Promise<string> {
   const good = await testKey('spw');
@@ -197,29 +160,30 @@ async function unsignableKey(tmp: string): Promise<string> {
 
 test('a failure while creating the anchor cleans up and a retry succeeds', async () => {
   const { tmp, input } = await inputFor();
-  const dir = join(tmp, 'target');
   const bad = await unsignableKey(tmp);
-  const err = await catchErrAsync(() => initBacklog({ ...input, key: bad, dir }));
+  const target = managedClonePath(input.homes, 'acme');
+  const err = await catchErrAsync(() => initBacklog({ ...input, key: bad }));
   expect(err.code).toBe('usage');
-  await expect(readdir(dir)).rejects.toThrow();
+  await expect(readdir(target)).rejects.toThrow();
   expect((await readUserConfig(input.homes.backeHome)).backlogs).toBeUndefined();
-  await initBacklog({ ...input, dir });
+  await initBacklog(input);
 });
 
 test('an existing empty target keeps its directory but loses the created contents', async () => {
   const { tmp, input } = await inputFor();
-  const dir = join(tmp, 'empty');
-  await mkdir(dir);
+  const target = managedClonePath(input.homes, 'acme');
+  await mkdir(target, { recursive: true });
   const bad = await unsignableKey(tmp);
-  await catchErrAsync(() => initBacklog({ ...input, key: bad, dir }));
-  expect(await readdir(dir)).toEqual([]);
+  await catchErrAsync(() => initBacklog({ ...input, key: bad }));
+  expect(await readdir(target)).toEqual([]);
 });
 
 test('a target that is a file is refused with its fs error and nothing is registered', async () => {
-  const { tmp, input } = await inputFor();
-  const dir = join(tmp, 'file');
-  await writeFile(dir, 'x');
-  await expect(initBacklog({ ...input, dir })).rejects.toMatchObject({ code: 'ENOTDIR' });
+  const { input } = await inputFor();
+  const target = managedClonePath(input.homes, 'acme');
+  await mkdir(join(target, '..'), { recursive: true });
+  await writeFile(target, 'x');
+  await expect(initBacklog(input)).rejects.toMatchObject({ code: 'ENOTDIR' });
   expect((await readUserConfig(input.homes.backeHome)).backlogs).toBeUndefined();
 });
 
@@ -231,7 +195,7 @@ test.skipIf(process.getuid?.() === 0)(
     await mkdir(locked, { recursive: true });
     await chmod(locked, 0o000);
     try {
-      const target = workingCopyPath({}, input.homes, input.name);
+      const target = managedClonePath(input.homes, input.name);
       const err = await catchErrAsync(() => initBacklog(input));
       expect([err.code, err.message]).toEqual(['unexpected', `${target}: EACCES`]);
     } finally {

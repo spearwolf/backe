@@ -721,7 +721,7 @@ test('a writer without key or working copy fails before the lock', async () => {
       executeWrite(
         {
           ...ctx,
-          userConfig: { ...ctx.userConfig, backlogs: { acme: { paths: { spw: missing } } } },
+          userConfig: { ...ctx.userConfig, backlogs: { acme: {} } },
           backlog: { ...ctx.backlog, workingCopy: missing },
         },
         CREATE,

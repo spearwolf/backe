@@ -9,7 +9,6 @@ import {
   setIdentity,
   unregisterBacklog,
   useBacklog,
-  workingCopyPath,
 } from './registry.ts';
 
 const homes = async () => {
@@ -27,12 +26,10 @@ test('first registration becomes current, list is sorted', async () => {
   ]);
 });
 
-test('list exposes remote and the bound path', async () => {
+test('list exposes name, remote and current', async () => {
   const h = await homes();
-  const cfg = await registerBacklog(h, { name: 'acme', remote: 'gh:acme/backlog', path: '/x' });
-  expect(listBacklogs(cfg)).toEqual([
-    { name: 'acme', remote: 'gh:acme/backlog', current: true, path: '/x' },
-  ]);
+  const cfg = await registerBacklog(h, { name: 'acme', remote: 'gh:acme/backlog' });
+  expect(listBacklogs(cfg)).toEqual([{ name: 'acme', remote: 'gh:acme/backlog', current: true }]);
   expect(listBacklogs({})).toEqual([]);
 });
 
@@ -66,43 +63,11 @@ test('register adds to an existing entry and keeps current', async () => {
   const h = await homes();
   await registerBacklog(h, { name: 'acme' });
   await registerBacklog(h, { name: 'beta' });
-  const cfg = await registerBacklog(h, { name: 'beta', remote: 'gh:acme/beta', path: '~/b' });
+  const cfg = await registerBacklog(h, { name: 'beta', remote: 'gh:acme/beta' });
   expect(cfg.current).toBe('acme');
-  expect(cfg.backlogs?.beta).toEqual({ remote: 'gh:acme/beta', path: '~/b' });
+  expect(cfg.backlogs?.beta).toEqual({ remote: 'gh:acme/beta' });
   const same = await registerBacklog(h, { name: 'beta', remote: 'https://github.com/acme/beta' });
   expect(same.backlogs?.beta?.remote).toBe('gh:acme/beta');
-});
-
-test('working copy: the bound path, otherwise the managed clone of the host', async () => {
-  const h = await homes();
-  const cfg = await registerBacklog(h, { name: 'acme', path: '~/code/acme' });
-  expect(workingCopyPath(cfg, h, 'acme')).toBe(join(h.home, 'code/acme'));
-  expect(workingCopyPath(cfg, h, 'beta')).toBe(join(h.backeHome, 'backlogs/beta/clone'));
-});
-
-test('relative bound path resolves against backeHome', async () => {
-  const h = await homes();
-  const cfg = await registerBacklog(h, { name: 'acme', path: 'wc/acme' });
-  expect(workingCopyPath(cfg, h, 'acme')).toBe(join(h.backeHome, 'wc/acme'));
-});
-
-test('a second, different path for the same backlog is a conflict; the same one is accepted', async () => {
-  const h = await homes();
-  await registerBacklog(h, { name: 'acme', path: '/x' });
-  expect((await registerBacklog(h, { name: 'acme', path: '/x' })).backlogs?.acme?.path).toBe('/x');
-  const err = await catchErrAsync(() => registerBacklog(h, { name: 'acme', path: '/y' }));
-  expect(err.code).toBe('conflict');
-});
-
-test('the older form paths counts while all entries name the same path', async () => {
-  const h = await homes();
-  const one = { backlogs: { acme: { paths: { spw: '/x', 'claude-1': '/x' } } } };
-  expect(workingCopyPath(one, h, 'acme')).toBe('/x');
-  expect(listBacklogs(one)[0]?.path).toBe('/x');
-  const two = { backlogs: { acme: { paths: { spw: '/x', 'claude-1': '/y' } } } };
-  expect(() => workingCopyPath(two, h, 'acme')).toThrow(
-    expect.objectContaining({ code: 'conflict' }),
-  );
 });
 
 test('use switches current', async () => {

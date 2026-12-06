@@ -154,23 +154,64 @@ test('an invalid result is rejected and nothing is written', async () => {
   expect(await readFile(userConfigPath(home), 'utf8')).toBe(HAND);
 });
 
+test('backlogs.<n>.path is invalid with file:line and an import hint', async () => {
+  const home = await tempDir();
+  const text =
+    '{\n  "backlogs": {\n    "acme": {\n      "remote": "git@github.com:acme/a.git",\n      "path": "~/code/acme"\n    }\n  }\n}\n';
+  await writeFile(userConfigPath(home), text);
+  const err = await catchErrAsync(() => readUserConfig(home));
+  expect(err.code).toBe('validation');
+  expect(err.message).toContain(`${userConfigPath(home)}:5`);
+  expect(err.message).toContain('backlogs.acme.path');
+  expect(err.hint).toBe('backe backlog import ~/code/acme');
+});
+
+test('backlogs.<n>.paths is invalid with file:line and the first path in the import hint', async () => {
+  const home = await tempDir();
+  const text =
+    '{\n  "backlogs": {\n    "acme": {\n      "paths": { "amy": "~/a/acme", "bob": "~/b/acme" }\n    }\n  }\n}\n';
+  await writeFile(userConfigPath(home), text);
+  const err = await catchErrAsync(() => readUserConfig(home));
+  expect(err.code).toBe('validation');
+  expect(err.message).toContain(`${userConfigPath(home)}:4`);
+  expect(err.message).toContain('backlogs.acme.paths');
+  expect(err.hint).toBe('backe backlog import ~/a/acme');
+});
+
+test('allowLegacy lets the edit see the config; the result is still checked', async () => {
+  const home = await tempDir();
+  const text =
+    '{ "backlogs": { "acme": { "remote": "git@github.com:acme/a.git", "path": "/x/acme" } } }\n';
+  await writeFile(userConfigPath(home), text);
+  await expect(
+    updateUserConfig(home, () => [{ path: ['user'], value: 'spw' }]),
+  ).rejects.toMatchObject({
+    code: 'validation',
+  });
+  const seen: unknown[] = [];
+  await updateUserConfig(
+    home,
+    (cfg) => {
+      seen.push(cfg.backlogs?.acme?.remote);
+      return [
+        { path: ['backlogs', 'acme', 'path'], value: undefined },
+        { path: ['user'], value: 'spw' },
+      ];
+    },
+    { allowLegacy: true },
+  );
+  expect(seen).toEqual(['git@github.com:acme/a.git']);
+  expect((await readUserConfig(home)).user).toBe('spw');
+  await writeFile(userConfigPath(home), text);
+  await expect(
+    updateUserConfig(home, () => [{ path: ['user'], value: 'spw' }], { allowLegacy: true }),
+  ).rejects.toMatchObject({ code: 'validation' });
+});
+
 test('a typo key names its path', async () => {
   const home = await tempDir();
   await writeFile(userConfigPath(home), '{ "backlogs": { "acme": { "remte": "x" } } }\n');
   expect((await catchErrAsync(() => readUserConfig(home))).message).toContain('backlogs.acme');
-});
-
-test('a ~name path names file and key path', async () => {
-  const home = await tempDir();
-  await writeFile(
-    userConfigPath(home),
-    '{ "backlogs": { "acme": { "paths": { "bob": "~bob/acme" } } } }',
-  );
-  const err = await catchErrAsync(() => readUserConfig(home));
-  expect([err.code, err.message]).toEqual([
-    'validation',
-    expect.stringMatching(/config\.jsonc: backlogs\.acme\.paths\.bob: .*~name/),
-  ]);
 });
 
 test('a syntax error names file and line', async () => {

@@ -21,7 +21,7 @@ test('openSnapshot loads the working copy', async () => {
   expect(snapshot.issues.size).toBe(0);
 });
 
-test('openSnapshot without working copy names the add command', async () => {
+test('openSnapshot without working copy names the remove command without a remote', async () => {
   const b = await testBacklog();
   const ctx = await b.context();
   const err = await catchErrAsync(() =>
@@ -29,7 +29,7 @@ test('openSnapshot without working copy names the add command', async () => {
   );
   expect(err.code).toBe('not_found');
   expect(err.message).toBe('Keine Arbeitskopie von »acme« vorhanden');
-  expect(err.hint).toBe('backe backlog add acme <pfad>');
+  expect(err.hint).toBe('backe backlog remove acme');
 });
 
 test('openSnapshot without working copy names the clone command when a remote is configured', async () => {

@@ -3,33 +3,27 @@ import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import type { UserConfig } from '../core/schemas.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
-import { expandPath, type Homes } from './paths.ts';
+import type { Homes } from './paths.ts';
 import { m } from './registry.messages.ts';
-import { type ConfigEdit, updateUserConfig, userConfigPath } from './user-config.ts';
+import { type ConfigEdit, updateUserConfig } from './user-config.ts';
 
 export type BacklogEntry = {
   name: string;
   remote?: string;
   user?: string;
   current: boolean;
-  /** Gebundene Arbeitskopie (`backlog add`), wie sie in der Config steht. */
-  path?: string;
 };
 
 /** Alle registrierten Backlogs nach Name sortiert; `current` markiert den Eintrag aus `cfg.current`. */
 export function listBacklogs(cfg: UserConfig): BacklogEntry[] {
   return Object.entries(cfg.backlogs ?? {})
     .sort(([a], [b]) => compareCodeUnits(a, b))
-    .map(([name, entry]) => {
-      const path = entry.path ?? Object.values(entry.paths ?? {})[0];
-      return {
-        name,
-        ...(entry.remote === undefined ? {} : { remote: entry.remote }),
-        ...(entry.user === undefined ? {} : { user: entry.user }),
-        current: cfg.current === name,
-        ...(path === undefined ? {} : { path }),
-      };
-    });
+    .map(([name, entry]) => ({
+      name,
+      ...(entry.remote === undefined ? {} : { remote: entry.remote }),
+      ...(entry.user === undefined ? {} : { user: entry.user }),
+      current: cfg.current === name,
+    }));
 }
 
 /** Name des Backlogs mit dieser Remote (kanonischer Vergleich); `validation`, wenn `url` nicht normalisierbar ist. */
@@ -40,38 +34,14 @@ export function findBacklogByRemote(cfg: UserConfig, url: string): string | unde
   )?.[0];
 }
 
-/**
- * `<BACKE_HOME>/backlogs/<backlog>`: die verwaltete Arbeitskopie und Reste älterer Installationen.
- */
+/** `<BACKE_HOME>/backlogs/<backlog>`: die Arbeitskopie und Reste älterer Installationen. */
 export function managedDir(homes: Homes, backlog: string): string {
   return join(homes.backeHome, 'backlogs', backlog);
 }
 
-/** Die verwaltete Arbeitskopie des Backlogs auf diesem Host (backe.md §2.16.1). */
+/** Die Arbeitskopie des Backlogs auf diesem Host (repos.md §2.2). */
 export function managedClonePath(homes: Homes, backlog: string): string {
   return join(managedDir(homes, backlog), 'clone');
-}
-
-/**
- * Der gebundene Pfad aus der Config, expandiert (`~` → Home, relativ → `backeHome`): `path`, sonst
- * die ältere Form `paths` je Handle, solange alle Einträge denselben Pfad nennen.
- */
-export function boundPath(cfg: UserConfig, homes: Homes, backlog: string): string | undefined {
-  const entry = cfg.backlogs?.[backlog];
-  const expand = (p: string) => expandPath(p, { home: homes.home, base: homes.backeHome });
-  if (entry?.path !== undefined) return expand(entry.path);
-  const legacy = [...new Set(Object.values(entry?.paths ?? {}).map(expand))];
-  if (legacy.length > 1) {
-    throw new BackeError('conflict', m.severalBoundPaths(backlog, legacy), {
-      hint: m.severalBoundPathsHint(backlog),
-    });
-  }
-  return legacy[0];
-}
-
-/** Die Arbeitskopie des Backlogs auf diesem Host: der gebundene Pfad, sonst die verwaltete. */
-export function workingCopyPath(cfg: UserConfig, homes: Homes, backlog: string): string {
-  return boundPath(cfg, homes, backlog) ?? managedClonePath(homes, backlog);
 }
 
 function unknownBacklog(name: string): BackeError {
@@ -83,7 +53,7 @@ function unknownBacklog(name: string): BackeError {
 /** Legt `backlogs.<name>` an oder ergänzt ihn; alle Prüfungen laufen auf dem frisch gelesenen Stand. */
 export async function registerBacklog(
   homes: Homes,
-  entry: { name: string; remote?: string; path?: string },
+  entry: { name: string; remote?: string },
 ): Promise<UserConfig> {
   return (await registerBacklogTracked(homes, entry)).config;
 }
@@ -94,9 +64,9 @@ export async function registerBacklog(
  */
 export async function registerBacklogTracked(
   homes: Homes,
-  entry: { name: string; remote?: string; path?: string },
+  entry: { name: string; remote?: string },
 ): Promise<{ config: UserConfig; before: UserConfig }> {
-  const { name, remote, path } = entry;
+  const { name, remote } = entry;
   let before: UserConfig = {};
   const config = await updateUserConfig(homes.backeHome, (cfg) => {
     before = cfg;
@@ -113,16 +83,6 @@ export async function registerBacklogTracked(
       }
       if (existing?.remote === undefined)
         edits.push({ path: ['backlogs', name, 'remote'], value: remote });
-    }
-    if (path !== undefined) {
-      const bound = boundPath(cfg, homes, name);
-      const expanded = expandPath(path, { home: homes.home, base: homes.backeHome });
-      if (bound !== undefined && bound !== expanded) {
-        throw new BackeError('conflict', m.alreadyBound(name, bound), {
-          hint: m.alreadyBoundHint(name, userConfigPath(homes.backeHome)),
-        });
-      }
-      if (bound === undefined) edits.push({ path: ['backlogs', name, 'path'], value: path });
     }
     if (existing === undefined && edits.length === 0) {
       edits.push({ path: ['backlogs', name], value: {} });

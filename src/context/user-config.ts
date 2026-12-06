@@ -1,5 +1,6 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import { applyConfigEdit } from '../core/config-edit.ts';
 import { BackeError, schemaError } from '../core/errors.ts';
 import { type UserConfig, UserConfigSchema } from '../core/schemas.ts';
@@ -29,9 +30,57 @@ export async function readConfigText(file: string): Promise<string | undefined> 
   }
 }
 
-/** Parst Text als User-Config; Syntaxfehler mit `datei:zeile`, Schemafehler je Issue eine Zeile. */
-export function parseUserConfigText(text: string, file: string): UserConfig {
-  const result = UserConfigSchema.safeParse(readJsonc(text, file));
+/**
+ * Der erste Key `backlogs.<n>.path` oder `backlogs.<n>.paths` (repos.md §2.2, §2.8): `validation`
+ * mit `datei:zeile` und dem Hinweis, den Pfad zu importieren; bei `paths` gilt der erste Wert.
+ */
+export function legacyKeyError(text: string, file: string): BackeError | undefined {
+  const root = parseTree(text);
+  const names = root && findNodeAtLocation(root, ['backlogs'])?.children;
+  for (const name of names?.map((n) => n.children?.[0]?.value) ?? []) {
+    for (const key of ['path', 'paths']) {
+      const node = root && findNodeAtLocation(root, ['backlogs', name, key]);
+      if (node === undefined || node.parent === undefined) continue;
+      const line = text.slice(0, node.parent.offset).split('\n').length;
+      const value = key === 'path' ? node.value : node.children?.[0]?.children?.[1]?.value;
+      return new BackeError('validation', m.legacyKey(file, line, `backlogs.${name}.${key}`), {
+        hint: `backe backlog import ${typeof value === 'string' ? value : '<path>'}`,
+      });
+    }
+  }
+  return undefined;
+}
+
+/** Entfernt die Legacy-Keys, damit ein Aufrufer die Config trotzdem sehen kann. */
+function withoutLegacyKeys(value: unknown): unknown {
+  const backlogs = (value as { backlogs?: Record<string, Record<string, unknown>> } | null)
+    ?.backlogs;
+  for (const entry of Object.values(backlogs ?? {})) {
+    if (entry !== null && typeof entry === 'object') {
+      delete entry.path;
+      delete entry.paths;
+    }
+  }
+  return value;
+}
+
+/**
+ * Parst Text als User-Config; Syntaxfehler mit `datei:zeile`, Legacy-Keys mit `legacyKeyError`,
+ * Schemafehler je Issue eine Zeile. Mit `allowLegacy` werden die Legacy-Keys übergangen.
+ */
+export function parseUserConfigText(
+  text: string,
+  file: string,
+  opts: { allowLegacy?: true } = {},
+): UserConfig {
+  const parsed = readJsonc(text, file);
+  if (opts.allowLegacy === undefined) {
+    const legacy = legacyKeyError(text, file);
+    if (legacy !== undefined) throw legacy;
+  }
+  const result = UserConfigSchema.safeParse(
+    opts.allowLegacy === undefined ? parsed : withoutLegacyKeys(parsed),
+  );
   if (result.success) return result.data;
   throw schemaError(file, result.error);
 }
@@ -52,17 +101,19 @@ export async function readUserConfigFile(
 /**
  * Ändert die User-Config unter Datei-Lock und erhält Kommentare und Formatierung.
  * `edit` sieht die frisch gelesene Config; ein Edit mit `value: undefined` entfernt den Key.
- * Das Ergebnis wird gegen das Schema geprüft, bevor etwas geschrieben wird.
+ * Das Ergebnis wird gegen das Schema geprüft, bevor etwas geschrieben wird. Mit `allowLegacy` sieht
+ * `edit` die Config trotz `backlogs.<n>.path`; geprüft wird erst das Ergebnis.
  */
 export async function updateUserConfig(
   backeHome: string,
   edit: (current: UserConfig) => readonly ConfigEdit[],
+  opts: { allowLegacy?: true } = {},
 ): Promise<UserConfig> {
   await mkdir(backeHome, { recursive: true, mode: 0o700 });
   return withFileLock(configLockPath(backeHome), async () => {
     const file = userConfigPath(backeHome);
     const text = (await readConfigText(file)) ?? '{}\n';
-    const current = parseUserConfigText(text, file);
+    const current = parseUserConfigText(text, file, opts);
     const edits = edit(current);
     if (edits.length === 0) return current;
     let next = text;

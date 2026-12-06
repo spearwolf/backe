@@ -10,7 +10,6 @@ ok  user-config  gültig
 ok  backlog  acme in <root>
 ok  identity  spw
 ok  lfs-rule  attachments.lfs ist aus
-ok  bindings  alle gebundenen Pfade existieren
 ok  temp  keine Temp-Reste
 ok  problems  keine Problem-Dateien
 ok  references  alle Verweise zeigen auf Users

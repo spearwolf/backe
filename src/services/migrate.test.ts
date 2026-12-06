@@ -29,7 +29,7 @@ import { issueFile } from '../store/layout.ts';
 import { hubPath } from './migrate.ts';
 import { syncNow } from './sync.ts';
 import { verifyRange } from './verify.ts';
-import { addBacklog, ensureWorkingCopy } from './working-copy.ts';
+import { ensureWorkingCopy } from './working-copy.ts';
 import { executeWrite } from './write.ts';
 
 let b: TestBacklog;
@@ -164,22 +164,6 @@ describe('older managed clones per identity', () => {
     // Der erste Clone ist schon die Arbeitskopie des Hosts.
     expect(await exists(claudeOld as string)).toBe(false);
     expect(await exists(managedClonePath(host.homes, 'acme'))).toBe(true);
-  });
-
-  test('a bound clone of the user takes them in and is never removed', async () => {
-    const mine = join(await tempDir(), 'mine');
-    await cp(template, mine, { recursive: true });
-    await addBacklog({ homes: host.homes, env: host.env, name: 'acme', path: mine });
-    const [claudeOld] = await legacyClones(host.homes.backeHome, template, ['claude-1']);
-    const fromClaude = await writeIn(claudeOld as string, host.env, 'claude-1', 'von claude');
-
-    const { root } = await ensureWorkingCopy(await host.context());
-
-    expect(await exists(join(mine, '.backe'))).toBe(true);
-    expect(await revParse(root, 'HEAD')).toBe(await revParse(mine, 'HEAD'));
-    expect(await titleOf(mine, fromClaude)).toBe('von claude');
-    expect(await exists(claudeOld as string)).toBe(false);
-    expect((await verifyRange(mine)).invalid).toEqual([]);
   });
 });
 

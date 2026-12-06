@@ -10,14 +10,14 @@ import { normalizeStateInput, type State } from '../core/state.ts';
 import { type BacklogSnapshot, loadSnapshot } from '../store/snapshot.ts';
 import { m } from './read.messages.ts';
 
-/** Arbeitskopie des Kontexts; ohne eine `not_found` mit Clone-/Add-Hinweis. */
+/** Arbeitskopie des Kontexts; ohne eine `not_found` mit Clone-/Remove-Hinweis. */
 export function requireRoot(ctx: ResolvedContext): string {
   const root = ctx.backlog.root;
   const name = ctx.backlog.value;
   if (root === undefined) {
     const remote = ctx.userConfig.backlogs?.[name]?.remote;
     throw new BackeError('not_found', m.noWorkingCopy(name), {
-      hint: remote === undefined ? m.addBacklogHint(name) : m.cloneBacklogHint(remote),
+      hint: remote === undefined ? m.removeBacklogHint(name) : m.cloneBacklogHint(remote),
     });
   }
   return root;

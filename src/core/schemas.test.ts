@@ -389,7 +389,6 @@ describe('user and project config', () => {
         acme: {
           remote: 'git@github.com:acme/backlog.git',
           user: 'spw',
-          paths: { spw: '~/code/x' },
           sync: { mode: 'manual' },
         },
       },
@@ -403,7 +402,8 @@ describe('user and project config', () => {
     [{ identities: { acme: { Bad: { key: 'k' } } } }],
     [{ identities: { acme: { spw: {} } } }],
     [{ backlogs: { acme: { nope: 1 } } }],
-    [{ backlogs: { acme: { paths: { Bad: '/x' } } } }],
+    [{ backlogs: { acme: { path: '/x' } } }],
+    [{ backlogs: { acme: { paths: { spw: '/x' } } } }],
     [{ backlogs: { acme: { sync: { mode: 'x' } } } }],
     [{ output: { format: 'xml' } }],
     [{ output: { color: 'sometimes' } }],
@@ -509,7 +509,6 @@ describe('config schemas carry their patterns and reject malformed values', () =
     { repos: { 'GitHub.com/acme/webapp': '/x' } },
     { project: 'Web' },
     { backlogs: { acme: { sprint: 'w 47' } } },
-    { backlogs: { acme: { paths: { bob: '~bob/acme' } } } },
     { identities: { acme: { spw: { key: '~spw/.ssh/id.pub' } } } },
     { repos: { 'github.com/acme/webapp': '~bob/webapp' } },
   ])('user config rejects %o', (d) => expect(UserConfigSchema.safeParse(d).success).toBe(false));

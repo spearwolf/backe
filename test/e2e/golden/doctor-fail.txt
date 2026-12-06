@@ -10,7 +10,6 @@ fail  user-config  <backe>/config.jsonc:1: InvalidSymbol
   → backe config edit
 warn  backlog  <backe>/config.jsonc:1: InvalidSymbol
   → backe backlog list
-warn  bindings  übersprungen, die User-Config ist ungültig
 ok  temp  keine Temp-Reste
 [stderr]
 Fehler: doctor: 1 Prüfung(en) fehlgeschlagen

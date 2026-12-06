@@ -1,10 +1,9 @@
-/** `backe backlog list | use | clone | add | remove | show` (backe.md §2.14). */
+/** `backe backlog list | use | clone | remove | show` (backe.md §2.14, repos.md §2.2). */
 import type { Command } from 'commander';
 import { listBacklogs, useBacklog } from '../../context/registry.ts';
 import { BackeError } from '../../core/errors.ts';
 import { shortSha } from '../../core/ids.ts';
 import {
-  addBacklog,
   cloneBacklog,
   removeBacklog,
   showBacklog,
@@ -14,21 +13,20 @@ import { absPath, action, type CommandEnv, emit, type Runtime, subcommand } from
 import { columns, lines, paint, renderHints, safeText } from '../output.ts';
 import { m } from './backlog.messages.ts';
 
-/** Lokale Pfade (`./…`, `../…`, `~/…`) werden wie bei `add` expandiert; URLs bleiben, wie sie sind. */
+/** Lokale Pfade (`./…`, `../…`, `~/…`) werden expandiert; URLs bleiben, wie sie sind. */
 const PATH_LIKE = /^(?:\.\.?(?:\/|$)|~(?:\/|$))/;
 
-/** Hinweise eines Clones oder `add` (etwa Verify-Gründe im Modus `warn`) im Text-Modus nach stderr. */
+/** Hinweise eines Clones (etwa Verify-Gründe im Modus `warn`) im Text-Modus nach stderr. */
 function hints(env: CommandEnv, notices: readonly string[]): void {
   if (env.format !== 'json' && notices.length > 0) env.io.stderr(renderHints(notices));
 }
 
-/** `working copy: <pfad> (verwaltet|gebunden, Anker <sha7>|fehlt)`. */
+/** `working copy: <pfad> (Anker <sha7>|fehlt)`. */
 function workingCopyLine(wc: WorkingCopyInfo): string {
-  const kind = wc.managed ? m.kindManaged : m.kindBound;
   const state = wc.exists
     ? m.anchor(wc.anchor === undefined ? '-' : shortSha(wc.anchor))
     : m.missing;
-  return m.workingCopyLine(wc.path, `${kind}, ${state}`);
+  return m.workingCopyLine(wc.path, state);
 }
 
 export function backlogCommands(program: Command, rt: Runtime): void {
@@ -71,19 +69,6 @@ export function backlogCommands(program: Command, rt: Runtime): void {
         hints(env, r.notices);
       }),
     );
-
-  subcommand(backlog, m.addCommand, m.addDescription).action(
-    action(rt, async (env, name: string, path: string) => {
-      const r = await addBacklog({
-        homes: env.homes,
-        env: env.io.env,
-        name,
-        path: absPath(path, env.io),
-      });
-      emit(env, r, () => safeText(`${r.root}\n`));
-      hints(env, r.notices);
-    }),
-  );
 
   subcommand(backlog, 'remove <name>', m.removeDescription)
     .option('--purge', m.purgeOption)

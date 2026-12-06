@@ -24,7 +24,7 @@ $ backe backlog show acme
 name: acme
 remote: <remote>
 aktuell: nein
-arbeitskopie: <root> (verwaltet, Anker <anchor7>)
+arbeitskopie: <root> (Anker <anchor7>)
 [stderr]
 
 $ backe backlog show
@@ -32,7 +32,7 @@ $ backe backlog show
 [stdout]
 name: beta
 aktuell: ja
-arbeitskopie: <beta> (verwaltet, Anker <beta-anchor7>)
+arbeitskopie: <beta> (Anker <beta-anchor7>)
 [stderr]
 
 $ backe backlog use nope

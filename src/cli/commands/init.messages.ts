@@ -2,11 +2,11 @@ import { catalog } from '../../i18n/catalog.ts';
 
 export const m = catalog({
   en: {
-    command: 'init [path]',
-    description: 'Create a new backlog with a signed trust anchor',
-    nameOption: 'Name of the backlog',
+    command: 'init',
+    description: 'Create a new backlog under BACKE_HOME with a signed trust anchor',
+    nameOption: "Name of the backlog (default 'default')",
     prefixFlags: '--prefix <prefix>',
-    prefixOption: 'Prefix of the issue IDs (2 to 6 lowercase letters)',
+    prefixOption: "Prefix of the issue IDs (2 to 6 lowercase letters, default 'bk')",
     remoteOption: 'Remote the anchor is pushed to',
     keyFlags: '--key <path>',
     keyOption: 'SSH signing key (default ~/.ssh/id_ed25519.pub)',
@@ -15,11 +15,11 @@ export const m = catalog({
     noSigningKeyHint: (fallback: string) => `--key <path> or a key at '${fallback}'`,
   },
   de: {
-    command: 'init [pfad]',
-    description: 'neuen Backlog mit signiertem Vertrauensanker anlegen',
-    nameOption: 'Name des Backlogs',
+    command: 'init',
+    description: 'neuen Backlog unter BACKE_HOME mit signiertem Vertrauensanker anlegen',
+    nameOption: 'Name des Backlogs (Default »default«)',
     prefixFlags: '--prefix <präfix>',
-    prefixOption: 'Präfix der Issue-IDs (2 bis 6 Kleinbuchstaben)',
+    prefixOption: 'Präfix der Issue-IDs (2 bis 6 Kleinbuchstaben, Default »bk«)',
     remoteOption: 'Remote, auf die der Anker gepusht wird',
     keyFlags: '--key <pfad>',
     keyOption: 'SSH-Signing-Key (Default ~/.ssh/id_ed25519.pub)',

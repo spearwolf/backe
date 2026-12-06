@@ -80,7 +80,6 @@ describe('parseConfigKey', () => {
     ['identities.acme.claude-1.key', ['identities', 'acme', 'claude-1', 'key']],
     ['repos.gh:acme/api', ['repos', 'github.com/acme/api']],
     ['repos.github.com/acme/web.app', ['repos', 'github.com/acme/web.app']],
-    ['backlogs.acme.paths.spw', ['backlogs', 'acme', 'paths', 'spw']],
     ['backlogs.acme.sync.mode', ['backlogs', 'acme', 'sync', 'mode']],
     ['$schema', ['$schema']],
   ])('parseConfigKey(%s)', (k, p) => expect(parseConfigKey(k)).toEqual(p));
