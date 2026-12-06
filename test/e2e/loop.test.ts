@@ -216,6 +216,8 @@ test('workflows lists built-in and configured workflows; without a config the de
   expect(text.code).toBe(0);
   expect(text.stdout).toContain('superpowers');
   expect(text.stdout).toContain('execution');
+  // Der Wert `repo` des Workflows heißt in Prosa Project-Repo (repos.md §2.1).
+  expect(text.stdout).toContain('  project repo required  cwd ');
 });
 
 test('queue lists running job with base and step, waiting jobs and the last merge', async () => {

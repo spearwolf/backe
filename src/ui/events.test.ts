@@ -159,6 +159,7 @@ test('a client gone before the watcher stands is no subscriber', async () => {
     boot: '0123abcd',
     rev: 0,
     deps: { watch: fw.watch },
+    stderr: () => {},
   });
   let served!: () => void;
   const done = new Promise<void>((resolve) => {
@@ -230,6 +231,7 @@ test('a client that does not read gets reset instead of a growing buffer', async
     boot: '0123abcd',
     rev: 0,
     deps: { watch: fw.watch },
+    stderr: () => {},
   });
   const res = new SlowResponse();
   try {

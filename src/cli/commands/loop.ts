@@ -496,7 +496,7 @@ function workflowLines(w: WorkflowListing): string[] {
     return `  ${m.workflowChoice} ${c.name}: ${c.policy}, default ${c.default}; ${values.join(' / ')}`;
   };
   return [
-    `${w.name} (${m.workflowSource(w.source)})  repo ${w.repo}  cwd ${w.cwd}`,
+    `${w.name} (${m.workflowSource(w.source)})  ${m.workflowRepo(w.repo)}  cwd ${w.cwd}`,
     ...w.phases.map(phase),
     ...w.choices.map(choice),
   ];

@@ -2,6 +2,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { join, posix, relative, sep } from 'node:path';
 import { z } from 'zod';
+import type { CliIo } from '../src/cli/io.ts';
+import { buildProgram } from '../src/cli/run.ts';
 import { CATALOG_TEXTS } from '../src/i18n/catalog.ts';
 import * as backlogTexts from '../src/loop/backlog-texts.ts';
 import type { OrderReport } from '../src/loop/order-end.ts';
@@ -483,13 +485,19 @@ test('web sources import only the pure closure from src', async () => {
   expect(hits).toEqual([]);
 });
 
+/** Die Unterbefehle von `backe repo`, wie das Programm sie registriert; gebaut wird es ohne Ausgabe. */
+const REPO_SUBCOMMANDS =
+  buildProgram({ io: {} as CliIo, stdin: { taken: false }, state: {} })
+    .commands.find((c) => c.name() === 'repo')
+    ?.commands.map((c) => c.name()) ?? [];
+
 /**
  * Erlaubte Formen, in denen »repo« in einem Text vorkommt; sie werden vor der Suche entfernt.
  * Ohne `i`-Flag: Groß- und Kleinschreibung gehören zur Form. Alles darunter außer den Begriffen
  * ist ein Bezeichner, keine Prosa.
  */
 const REPO_ALLOWED_FORMS = [
-  /backe repo (?:add|list|rm|check|where|scan)\b/g,
+  new RegExp(`backe repo (?:${REPO_SUBCOMMANDS.join('|')})\\b`, 'g'),
   /--repo\b/g,
   /\brepo=/g,
   /`repos:`/g,
@@ -540,6 +548,8 @@ test('a text function that returns nothing for the placeholder counts as a fallb
 });
 
 test('the repo-term check catches every form it names', () => {
+  expect(REPO_SUBCOMMANDS).toContain('add');
+  expect(repoWordHits(REPO_SUBCOMMANDS.map((c) => `backe repo ${c}`).join(', '))).toEqual([]);
   expect(repoWordHits('Unknown repo »x«')).toHaveLength(1);
   expect(repoWordHits('no code repo here')).toHaveLength(1);
   expect(repoWordHits('Code-Repository')).toHaveLength(1);
@@ -621,8 +631,6 @@ const HOLD_BY_CODE =
 const STATUS_TABLE =
   'schlägt den Status in einem Objektliteral nach; dessen Literale aus dem Quelltext sind alle Texte der Funktion';
 const FALLBACK_ALLOWED: Record<string, string> = {
-  'src/cli/commands/repo.messages.ts en addStatus': STATUS_TABLE,
-  'src/cli/commands/repo.messages.ts de addStatus': STATUS_TABLE,
   'src/cli/commands/repo.messages.ts en scanStatus': STATUS_TABLE,
   'src/cli/commands/repo.messages.ts de scanStatus': STATUS_TABLE,
   'src/loop/workflows.messages.ts en hold': HOLD_BY_CODE,

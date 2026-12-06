@@ -323,6 +323,7 @@ describe('inside LiveBacklog', () => {
       boot: '0123abcd',
       rev: 0,
       deps: { watch: fw.watch, sync: noSpawn },
+      stderr: () => {},
     });
     lives.push(l);
     return l;

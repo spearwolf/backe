@@ -59,6 +59,7 @@ export const m = catalog({
     workflowSource: (source: 'builtin' | 'config'): string =>
       source === 'builtin' ? 'built-in' : 'config',
     workflowChoice: 'choice',
+    workflowRepo: (value: string) => `project repo ${value}`,
     queueRepoOption: 'Only the queues of this project repo',
     noQueues: 'No merge queues',
     queueStep: 'step',
@@ -179,6 +180,7 @@ export const m = catalog({
     workflowSource: (source: 'builtin' | 'config') =>
       source === 'builtin' ? 'eingebaut' : 'Config',
     workflowChoice: 'Prozessfrage',
+    workflowRepo: (value: string) => `Project-Repo ${value}`,
     queueRepoOption: 'Nur die Queues dieses Project-Repos',
     noQueues: 'Keine Merge-Queues',
     queueStep: 'Schritt',

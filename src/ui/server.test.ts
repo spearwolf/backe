@@ -23,6 +23,7 @@ beforeAll(async () => {
     env: { BACKE_HOME: join(dir, 'home') },
     flags: {},
     start: undefined,
+    stderr: () => {},
   };
 });
 afterAll(() => rm(dir, { recursive: true, force: true }));

@@ -8,8 +8,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import type { ResolvedContext } from '../context/resolve.ts';
-import { userConfigPath } from '../context/user-config.ts';
+import { identityKey, type ResolvedContext } from '../context/resolve.ts';
+import { readUserConfig, userConfigPath } from '../context/user-config.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError, isSystemError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
@@ -138,15 +138,33 @@ export type LiveStartOptions = {
   /**
    * Löst die Bindungen der Project-Repos (Nick → Pfad, nur mit Schreibrecht) frisch auf; jede Runde
    * ruft es neu, damit `path` im Patch dem Stand der User-Config folgt (repos.md §2.10). Ohne
-   * Angabe gilt der Kontext, mit dem der Watcher startete.
+   * Angabe liest es nur die User-Config neu (`freshBindings`), mit Homes, Backlog und Handle des
+   * Kontexts, mit dem der Watcher startete.
    */
   bindings?: () => Promise<Map<string, string> | undefined>;
+  /** Wohin Meldungen des Watchers gehen, in der CLI `env.io.stderr`. */
+  stderr: (text: string) => void;
   /**
    * Synchron, sobald der Watcher endet (ohne Abonnenten nach `lingerMs`, oder per `stop`), mit dem
    * letzten `rev`: Danach entsteht kein Patch mehr.
    */
   onStop?: (rev: number) => void;
 };
+
+/**
+ * Die Bindungen aus der frisch gelesenen User-Config: Homes, Backlog und Handle bleiben die des
+ * Startkontexts, ohne erneutes Auflösen samt git; den Key liest es wie `resolveContext` aus
+ * `identities`, sodass die Schreibrechte-Schranke von `uiBindings` dem Stand der Config folgt.
+ */
+async function freshBindings(ctx: ResolvedContext): Promise<Map<string, string> | undefined> {
+  const userConfig = await readUserConfig(ctx.homes.backeHome);
+  const handle = ctx.user.value;
+  const key =
+    handle === undefined
+      ? undefined
+      : identityKey(userConfig, ctx.homes, ctx.backlog.value, handle);
+  return uiBindings({ ...ctx, userConfig, user: { ...ctx.user, key } });
+}
 
 export class LiveBacklog {
   readonly #ctx: ResolvedContext;
@@ -156,6 +174,7 @@ export class LiveBacklog {
   #shown: Map<string, string> | undefined;
   #configWatch: { close(): void } | undefined;
   readonly #bindingsOf: () => Promise<Map<string, string> | undefined>;
+  readonly #stderr: (text: string) => void;
   readonly #root: string;
   readonly #boot: string;
   readonly #onStop: (rev: number) => void;
@@ -200,7 +219,8 @@ export class LiveBacklog {
 
   private constructor(ctx: ResolvedContext, root: string, opts: LiveStartOptions) {
     this.#ctx = ctx;
-    this.#bindingsOf = opts.bindings ?? (() => uiBindings(ctx));
+    this.#bindingsOf = opts.bindings ?? (() => freshBindings(ctx));
+    this.#stderr = opts.stderr;
     this.#root = root;
     this.#boot = opts.boot;
     this.#rev = opts.rev;
@@ -543,7 +563,7 @@ export class LiveBacklog {
    * Die Bindungen dieser Runde. Ist die User-Config nicht lesbar (etwa mitten in einem Hand-Edit),
    * bleiben die zuletzt gezeigten Pfade stehen und die Runde läuft weiter; sonst käme sie nie zum
    * Zurücksetzen ihrer Flags und liefe in einer Schleife. Der Fehler geht je neuer Meldung einmal
-   * auf stderr. Jeder andere Fehler ist ein Programmfehler und geht weiter.
+   * an `stderr`. Jeder andere Fehler ist ein Programmfehler und geht weiter.
    */
   async #resolveBindings(): Promise<Map<string, string> | undefined> {
     try {
@@ -555,7 +575,7 @@ export class LiveBacklog {
       if (!(err instanceof BackeError) && !isSystemError(err)) throw err;
       if (this.#bindingsError !== err.message) {
         this.#bindingsError = err.message;
-        process.stderr.write(`${m.bindingsUnreadable(err.message)}\n`);
+        this.#stderr(`${m.bindingsUnreadable(err.message)}\n`);
       }
       return this.#shown;
     }
@@ -736,14 +756,16 @@ export class LiveBacklog {
 export class LiveHub {
   readonly boot: string;
   readonly #deps: LiveDeps;
+  readonly #stderr: (text: string) => void;
   readonly #live = new Map<string, Promise<LiveBacklog>>();
   readonly #current = new Map<string, LiveBacklog>();
   readonly #lastRev = new Map<string, number>();
   #closed = false;
 
-  constructor(opts: { boot?: string; deps?: LiveDeps } = {}) {
+  constructor(opts: { boot?: string; deps?: LiveDeps; stderr: (text: string) => void }) {
     this.boot = opts.boot ?? randomBytes(4).toString('hex');
     this.#deps = opts.deps ?? {};
+    this.#stderr = opts.stderr;
   }
 
   /** Der laufende Watcher des Backlogs, sonst ein neu gestarteter; ein Startfehler geht weiter. */
@@ -758,7 +780,7 @@ export class LiveHub {
         boot: this.boot,
         rev: last === undefined ? 0 : last + 1,
         deps: this.#deps,
-        bindings: async () => uiBindings(await context()),
+        stderr: this.#stderr,
         onStop: (rev) => {
           this.#lastRev.set(backlog, rev);
           if (this.#live.get(backlog) === started) {

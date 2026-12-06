@@ -67,7 +67,7 @@ $ backe repo where webapp
 $ backe repo add --url https://example.org/team/mine --name mine
 [exit 0]
 [stdout]
-repo add mine
+Project-Repo »mine« angelegt
 [stderr]
 
 $ backe config set backlogs.acme.repos.webapp --unset

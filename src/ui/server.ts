@@ -46,6 +46,8 @@ export type UiOptions = {
   tools?: ToolDeps;
   /** Test-Hook: ersetzt das Temp-Verzeichnis der Uploads (Default `uploadDir()`). */
   uploads?: UploadDir;
+  /** Wohin Meldungen der Live-Updates gehen, in der CLI `env.io.stderr`. */
+  stderr: (text: string) => void;
 };
 
 export type UiServer = {
@@ -125,7 +127,10 @@ export function createUiServer(opts: UiOptions): UiServer {
   const input = { cwd: opts.cwd, env: opts.env, flags: opts.flags };
   /** Arbeitsphasen laufender Handler; eine endet mit dem Handler oder mit `streaming(res)`. */
   const working = new Set<Promise<void>>();
-  const hub = new LiveHub(opts.live === undefined ? {} : { deps: opts.live });
+  const hub = new LiveHub({
+    stderr: opts.stderr,
+    ...(opts.live === undefined ? {} : { deps: opts.live }),
+  });
   const tools = new UiTools(input, opts.start, opts.tools);
   const uploads = opts.uploads ?? uploadDir();
   let closing: Promise<void> | undefined;

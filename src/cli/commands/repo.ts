@@ -151,10 +151,9 @@ export function repoCommands(program: Command, rt: Runtime): void {
     );
 }
 
-/** `repo add webapp  /pfad`; außer bei `added` mit dem Stand davor (`unverändert: …`). */
+/** `Project-Repo »webapp« gebunden  /pfad`: Nick, Stand und, mit Clone, der Pfad der Bindung. */
 function addLine(r: RepoAddResult): string {
-  const text = `repo add ${r.name}${r.path === undefined ? '' : `  ${r.path}`}`;
-  return safeText(r.status === 'added' ? text : `${m.addStatus(r.status)}: ${text}`);
+  return safeText(`${m.addLine(r.status, r.name)}${r.path === undefined ? '' : `  ${r.path}`}`);
 }
 
 function scanLine(e: ScanEntry): string {

@@ -292,10 +292,10 @@ test('repo add, list, rm', async () => {
         'Haupt-Webanwendung.',
       ]),
     ),
-  ).toBe('repo add webapp\n');
+  ).toBe('Project-Repo »webapp« angelegt\n');
   expect(
     ok(await run(s, ['repo', 'add', '--url', 'git@github.com:acme/api.git', '--name', 'backend'])),
-  ).toBe('repo add backend\n');
+  ).toBe('Project-Repo »backend« angelegt\n');
   ok(await run(s, ['repo', 'add', '--url', 'gh:acme/docs', '-d', '-'], { input: 'Doku.\n' }));
   ok(await run(s, ['new', '-t', 'Login', '--repo', 'webapp@feat/sso']));
   ok(await run(s, ['new', '-t', 'Logout', '--repo', 'webapp']));
@@ -311,7 +311,7 @@ test('repo add, list, rm', async () => {
   // referenziertes Repo bleibt.
   expect(
     ok(await run(s, ['repo', 'add', '--url', 'https://github.com/acme/api', '--name', 'backend'])),
-  ).toBe('unverändert: repo add backend\n');
+  ).toBe('Project-Repo »backend« unverändert\n');
   await fails(
     s,
     ['repo', 'add', '--url', 'https://github.com/acme/api', '--name', 'other'],
@@ -341,11 +341,11 @@ test('repo add binds a clone, follows the repo where hint, list shows the path, 
   expect(where.code).toBe(3);
   expect(errorOf(where).hint).toContain('backe repo add <pfad> --name web');
   expect(ok(await run(s, ['repo', 'add', clone, '--name', 'web']))).toBe(
-    `gebunden: repo add web  ${clone}\n`,
+    `Project-Repo »web« gebunden  ${clone}\n`,
   );
   expect(ok(await run(s, ['repo', 'where', 'web']))).toBe(`${clone}\n`);
   expect(ok(await run(s, ['repo', 'add', clone, '--name', 'web']))).toBe(
-    `unverändert: repo add web  ${clone}\n`,
+    `Project-Repo »web« unverändert  ${clone}\n`,
   );
 
   await expect(

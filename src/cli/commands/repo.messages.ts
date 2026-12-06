@@ -7,8 +7,8 @@ export const m = catalog({
       'Register the project repo of a clone and bind it on this host; without a clone, --url registers only the entry',
     urlOption: "URL of the remote (default: the clone's first remote)",
     rebindOption: 'Move an existing binding of the nick to this clone',
-    addStatus: (status: 'bound' | 'unchanged' | 'rebound') =>
-      ({ bound: 'bound', unchanged: 'unchanged', rebound: 'rebound' })[status],
+    addLine: (status: 'added' | 'bound' | 'unchanged' | 'rebound', name: string) =>
+      `Project repo '${name}' ${{ added: 'added', bound: 'bound', unchanged: 'unchanged', rebound: 'rebound' }[status]}`,
     nameOption: 'Nick in the backlog (default: derived from the clone directory)',
     refOption: 'Default ref (such as main)',
     descriptionOption: "Description; '-' reads stdin, which must not be empty (for no text: -d '')",
@@ -75,8 +75,8 @@ export const m = catalog({
       'Project-Repo eines Clones registrieren und auf diesem Host binden; ohne Clone trägt --url nur den Eintrag ein',
     urlOption: 'URL des Remotes (Default: der erste Remote des Clones)',
     rebindOption: 'Bestehende Bindung des Nicks auf diesen Clone verschieben',
-    addStatus: (status: 'bound' | 'unchanged' | 'rebound') =>
-      ({ bound: 'gebunden', unchanged: 'unverändert', rebound: 'umgebunden' })[status],
+    addLine: (status: 'added' | 'bound' | 'unchanged' | 'rebound', name: string) =>
+      `Project-Repo »${name}« ${{ added: 'angelegt', bound: 'gebunden', unchanged: 'unverändert', rebound: 'umgebunden' }[status]}`,
     nameOption: 'Nick im Backlog (Default: aus dem Clone-Verzeichnis abgeleitet)',
     refOption: 'Default-Ref (etwa main)',
     descriptionOption: "Beschreibung; »-« liest stdin, das nicht leer sein darf (ohne Text: -d '')",

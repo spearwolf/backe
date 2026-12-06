@@ -89,7 +89,12 @@ export function uiCommand(program: Command, rt: Runtime): void {
             },
           };
           const start = await resolveStart(input);
-          const server = createUiServer({ ...input, start, port });
+          const server = createUiServer({
+            ...input,
+            start,
+            port,
+            stderr: (s) => env.io.stderr(s),
+          });
           const { url } = await server.listen();
           // Die Listener stehen vor der Startzeile: Wer auf sie hin sofort SIGTERM schickt, trifft
           // nie auf Nodes Default, der den Prozess ohne Exit-Code beendet.

@@ -251,9 +251,14 @@ export type UiHarness = {
   close(): Promise<void>;
 };
 
-/** Startet `createUiServer` auf Port 0, tauscht das Token und hält das Cookie; `close` nach jedem Test. */
-export async function startUi(opts: Omit<UiOptions, 'port'>): Promise<UiHarness> {
-  const server = createUiServer({ ...opts, port: 0 });
+/**
+ * Startet `createUiServer` auf Port 0, tauscht das Token und hält das Cookie; `close` nach jedem Test.
+ * Ohne `stderr` verwirft er die Meldungen der Live-Updates.
+ */
+export async function startUi(
+  opts: Omit<UiOptions, 'port' | 'stderr'> & { stderr?: UiOptions['stderr'] },
+): Promise<UiHarness> {
+  const server = createUiServer({ stderr: () => {}, ...opts, port: 0 });
   const { port, url } = await server.listen();
   const token = new URL(url).searchParams.get('token') ?? '';
   const session = await rawRequest(port, { path: `/?token=${token}` });

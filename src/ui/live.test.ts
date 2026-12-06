@@ -47,6 +47,11 @@ let ctx: ResolvedContext;
 /** Quelle aller Datei-Ereignisse; Tests unter einem Profil ersetzen ihn in ihrem `beforeEach`. */
 let fw: FakeWatcher;
 const running: LiveBacklog[] = [];
+/** Was die Watcher eines Tests an stderr gemeldet hätten. */
+let errors: string[] = [];
+const stderr = (text: string) => {
+  errors.push(text);
+};
 /** Hintergrund-Syncs, die ein Test in-process gestartet hat; das Aufräumen wartet sie ab. */
 const syncs: Promise<unknown>[] = [];
 
@@ -54,12 +59,14 @@ beforeEach(async () => {
   b = await testBacklog();
   ctx = await b.context();
   fw = fakeWatcher();
+  errors = [];
   fakeTimers();
 });
 afterEach(async () => {
   for (const l of running.splice(0)) await l.stop();
   await Promise.all(syncs.splice(0));
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 /** Ein Watch, der nie etwas meldet: Es läuft nur das Sicherheitsnetz. */
@@ -77,6 +84,7 @@ async function start(
     boot: BOOT,
     rev: opts.rev ?? 0,
     deps: { watch: opts.watch ?? fw.watch },
+    stderr,
     ...(opts.bindings === undefined ? {} : { bindings: opts.bindings }),
     ...(opts.onStop === undefined ? {} : { onStop: opts.onStop }),
   });
@@ -558,7 +566,7 @@ test('the initial sync state is read after HEAD', async () => {
 test('a failed start leaves no watcher or timer', async () => {
   await writeFile(join(b.root, BACKLOG_CONFIG), '{ kaputt');
   await expect(
-    LiveBacklog.start(ctx, { boot: BOOT, rev: 0, deps: { watch: fw.watch } }),
+    LiveBacklog.start(ctx, { boot: BOOT, rev: 0, deps: { watch: fw.watch }, stderr }),
   ).rejects.toThrow();
   expect(fw.watches.length).toBeGreaterThan(0);
   expect(fw.watches.every((w) => w.closed)).toBe(true);
@@ -685,6 +693,7 @@ test('periodic sync runs at pull_interval while watched', async () => {
       boot: BOOT,
       rev: 0,
       deps: { watch: fw.watch, sync: { spawn } },
+      stderr,
     });
     running.push(live);
     collect(live);
@@ -732,12 +741,12 @@ describe('other identities', () => {
 });
 
 describe('LiveHub', () => {
-  const hubOf = () => new LiveHub({ boot: BOOT, deps: { watch: fw.watch } });
+  const hubOf = () => new LiveHub({ boot: BOOT, deps: { watch: fw.watch }, stderr });
 
   test('acquire shares one watcher, a restart continues after the last rev', async () => {
     const hub = hubOf();
     expect(hub.boot).toBe(BOOT);
-    expect(new LiveHub().boot).toMatch(/^[0-9a-f]{8}$/);
+    expect(new LiveHub({ stderr }).boot).toMatch(/^[0-9a-f]{8}$/);
     const ctxFn = () => b.context();
     const [l1, l2] = await Promise.all([hub.acquire('acme', ctxFn), hub.acquire('acme', ctxFn)]);
     expect(l1).toBe(l2);
@@ -781,6 +790,20 @@ describe('LiveHub', () => {
     await hub.close();
   });
 
+  test('a round reads only the user config, not the whole context (repos.md §2.10)', async () => {
+    await writeOp(ctx, { op: 'repo.add', name: 'web' });
+    const hub = hubOf();
+    const ctxFn = vi.fn(() => b.context());
+    const live = await hub.acquire('acme', ctxFn);
+    const c = collect(live);
+    const clone = await mkdtemp(join(tmpdir(), 'backe-clone-'));
+    await bindRepo(b.homes, b.name, 'web', clone);
+    await tick(live);
+    expect(repoPaths(c.patches().at(-1) as never)).toEqual([['web', await physicalPath(clone)]]);
+    expect(ctxFn).toHaveBeenCalledTimes(1);
+    await hub.close();
+  });
+
   test('revOf is 0 for an unknown backlog, a failed start is not kept', async () => {
     const hub = hubOf();
     expect(hub.revOf('acme')).toBe(0);
@@ -804,7 +827,7 @@ describe('LiveHub', () => {
   });
 });
 
-/** Wie `LiveHub` verdrahtet: Bindungen werden je Runde frisch aus der User-Config aufgelöst. */
+/** Bindungen aus einem frisch aufgelösten Kontext; ein Test kann sie so zeitweise scheitern lassen. */
 const freshBindings = async () => uiBindings(await b.context());
 
 const repoPaths = (patch: { upsert: { repos?: { name: string; path?: string }[] } }) =>
@@ -812,7 +835,8 @@ const repoPaths = (patch: { upsert: { repos?: { name: string; path?: string }[] 
 
 test('a binding added or removed after start reaches the viewer through a round', async () => {
   await writeOp(ctx, { op: 'repo.add', name: 'web' });
-  const live = await start({ bindings: freshBindings });
+  // Ohne `bindings`: Jede Runde liest die User-Config frisch, wie im `LiveHub`.
+  const live = await start();
   const c = collect(live);
   const clone = await mkdtemp(join(tmpdir(), 'backe-clone-'));
   await bindRepo(b.homes, b.name, 'web', clone);
@@ -826,7 +850,7 @@ test('a binding added or removed after start reaches the viewer through a round'
 
 test('the safety net finds a binding change whose event was lost', async () => {
   await writeOp(ctx, { op: 'repo.add', name: 'web' });
-  const live = await start({ watch: deaf, bindings: freshBindings });
+  const live = await start({ watch: deaf });
   const c = collect(live);
   await bindRepo(b.homes, b.name, 'web', await mkdtemp(join(tmpdir(), 'backe-clone-')));
   await safetyNet(live);
@@ -855,15 +879,13 @@ describe('an unreadable user config', () => {
   };
 
   test('start survives it and shows no path', async () => {
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     await writeOp(ctx, { op: 'repo.add', name: 'web' });
     const live = await start({ bindings: async () => broken() });
     expect(live.snapshot.repos.has('web')).toBe(true);
-    stderr.mockRestore();
+    expect(errors).toEqual([expect.stringContaining('config.jsonc is broken')]);
   });
 
   test('a round keeps the old paths, resets its flags and does not spin', async () => {
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     await writeOp(ctx, { op: 'repo.add', name: 'web' });
     await bindRepo(b.homes, b.name, 'web', await mkdtemp(join(tmpdir(), 'backe-clone-')));
     let down = false;
@@ -883,8 +905,7 @@ describe('an unreadable user config', () => {
     await safetyNet(live);
     expect(calls.mock.calls.length - afterWrite).toBeLessThanOrEqual(1);
     // Nur einmal gemeldet, nicht je Runde.
-    expect(stderr).toHaveBeenCalledTimes(1);
-    stderr.mockRestore();
+    expect(errors).toHaveLength(1);
   });
 
   test('anything but a backe or system error still fails the round', async () => {
