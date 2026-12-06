@@ -19,8 +19,7 @@ export const m = catalog({
       `The backlog is named '${actual}', not '${requested}'`,
     backlogNameMismatchHint: 'Omit --name; there are no local alias names in v1.',
     workingCopyMissing: (wc: string) => `Working copy ${wc} is missing`,
-    workingCopyMissingHint: (name: string, remote: string | undefined) =>
-      remote === undefined ? `backe backlog remove ${name}` : `backe backlog clone ${remote}`,
+    workingCopyMissingHint: (name: string) => `backe --backlog ${name} sync`,
     noCloneSource: (name: string) => `No source to clone backlog ${name} from`,
     noCloneSourceHint: 'backe backlog clone <url>',
     urlBelongsToOtherBacklog: (url: string, actual: string, expected: string) =>
@@ -54,8 +53,7 @@ export const m = catalog({
       `Der Backlog heißt »${actual}«, nicht »${requested}«`,
     backlogNameMismatchHint: '--name weglassen; lokale Aliasnamen gibt es in v1 nicht.',
     workingCopyMissing: (wc: string) => `Arbeitskopie ${wc} fehlt`,
-    workingCopyMissingHint: (name: string, remote: string | undefined) =>
-      remote === undefined ? `backe backlog remove ${name}` : `backe backlog clone ${remote}`,
+    workingCopyMissingHint: (name: string) => `backe --backlog ${name} sync`,
     noCloneSource: (name: string) => `Keine Quelle zum Klonen von Backlog ${name}`,
     noCloneSourceHint: 'backe backlog clone <url>',
     urlBelongsToOtherBacklog: (url: string, actual: string, expected: string) =>

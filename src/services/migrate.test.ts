@@ -80,9 +80,9 @@ async function legacyClones(
   return out;
 }
 
-/** Ein Write als `as` direkt in den Clone `wc`, ohne Zusammenführung. */
+/** Ein Write als `as` direkt in den Clone `wc`, per Pfad genannt (repos.md §2.3), ohne Zusammenführung. */
 async function writeIn(wc: string, env: Env, as: string, title: string): Promise<string> {
-  return writeOp(await resolveContext({ cwd: wc, env, flags: { as } }), {
+  return writeOp(await resolveContext({ cwd: wc, env, flags: { backlog: wc, as } }), {
     op: 'issue.create',
     title,
   });
@@ -158,6 +158,13 @@ describe('older managed clones per identity', () => {
     expect(err.code).toBe('conflict');
     expect(err.message).toContain(spwOld);
     expect(err.hint).toContain(`backe --backlog ${spwOld} sync`);
+    // Der Hinweis bleibt gangbar: Ein Clone je Handle unter BACKE_HOME ist als Pfad erlaubt (repos.md §2.3).
+    const there = await resolveContext({
+      cwd: host.homes.backeHome,
+      env: host.env,
+      flags: { backlog: spwOld as string },
+    });
+    expect(there.backlog.workingCopy).toBe(spwOld);
     expect(await revParse(spwOld as string, 'HEAD')).toBe(head);
     expect(await titleOf(spwOld as string, fromSpw)).toBe('von spw');
     expect(await exists(join(spwOld as string, 'notes.md'))).toBe(true);

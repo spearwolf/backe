@@ -13,6 +13,7 @@ import {
 } from '../../test/helpers/git.ts';
 import { setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
+import * as resolveModule from '../context/resolve.ts';
 import { readUserConfig, updateUserConfig, userConfigPath } from '../context/user-config.ts';
 import { setLocale } from '../i18n/locale.ts';
 import { declareProps } from '../services/props-declare.ts';
@@ -634,6 +635,17 @@ test('setupPending names what start sets up with a config in place', async () =>
       config: { ...withoutOne, props_strict: true },
     }),
   ).toBe(true);
+});
+
+test('setup re-resolves the context by the backlog name, never by a path', async () => {
+  const spy = vi.spyOn(resolveModule, 'resolveContext');
+  try {
+    await runSetup({ ctx, homes: b.homes, repos: [], ask: fakeAsk() });
+    expect(spy).toHaveBeenCalled();
+    for (const [input] of spy.mock.calls) expect(input.flags.backlog).toBe('acme');
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test('with a config in place and nothing missing nothing is written', async () => {

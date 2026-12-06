@@ -7,6 +7,10 @@ export const m = catalog({
       `Invalid user handle '${handle}' (source: ${source})`,
     notAWorkingCopy: (path: string, source: string) =>
       `${path} is not a working copy of a backlog (source: ${source})`,
+    backlogPathNotAllowed: (path: string, source: string) =>
+      `${path}: a backlog is given by name or remote URL, not by path (source: ${source})`,
+    backlogRepoOutsideHome: (top: string, backeHome: string) =>
+      `${top} is a backlog repo outside ${backeHome}; backlogs live only under BACKE_HOME`,
     backlogNotRegistered: (name: string, source: string) =>
       `Backlog '${name}' is not registered (source: ${source})`,
     invalidProjectPath: (value: string, source: string) =>
@@ -33,6 +37,10 @@ export const m = catalog({
       `Ungültiger User-Handle »${handle}« (Quelle: ${source})`,
     notAWorkingCopy: (path: string, source: string) =>
       `${path} ist keine Arbeitskopie eines Backlogs (Quelle: ${source})`,
+    backlogPathNotAllowed: (path: string, source: string) =>
+      `${path}: Ein Backlog wird per Name oder Remote-URL angegeben, nicht per Pfad (Quelle: ${source})`,
+    backlogRepoOutsideHome: (top: string, backeHome: string) =>
+      `${top} ist ein Backlog-Repo außerhalb von ${backeHome}; Backlogs liegen nur unter BACKE_HOME`,
     backlogNotRegistered: (name: string, source: string) =>
       `Backlog »${name}« ist nicht registriert (Quelle: ${source})`,
     invalidProjectPath: (value: string, source: string) =>

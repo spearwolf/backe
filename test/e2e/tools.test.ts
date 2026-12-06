@@ -151,7 +151,7 @@ test('doctor --json lists checks', async () => {
   expect(r.stdout.trimEnd().split('\n')).toHaveLength(1);
   // Ohne auflösbaren Backlog läuft doctor trotzdem und warnt.
   const none = await run(t, ['doctor', '--json'], {
-    env: { BACKE_BACKLOG: join(t.cwd, 'nirgends') },
+    env: { BACKE_BACKLOG: 'nirgends' },
   });
   const checks = (JSON.parse(none.stdout) as { checks: { id: string; status: string }[] }).checks;
   expect(checks.find((c) => c.id === 'backlog')?.status).toBe('warn');

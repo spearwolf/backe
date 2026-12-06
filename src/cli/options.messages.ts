@@ -2,8 +2,8 @@ import { catalog } from '../i18n/catalog.ts';
 
 export const m = catalog({
   en: {
-    backlogFlags: '-B, --backlog <name|path>',
-    backlogDescription: 'Backlog (name, path or remote URL)',
+    backlogFlags: '-B, --backlog <name>',
+    backlogDescription: 'Backlog (name or remote URL)',
     asDescription: 'Identity for this invocation',
     formatDescription: 'Output format: text, json or md',
     jsonDescription: 'Shorthand for --format json',
@@ -28,8 +28,8 @@ export const m = catalog({
     bodyAndFile: '-d and -F are mutually exclusive',
   },
   de: {
-    backlogFlags: '-B, --backlog <name|pfad>',
-    backlogDescription: 'Backlog (Name, Pfad oder Remote-URL)',
+    backlogFlags: '-B, --backlog <name>',
+    backlogDescription: 'Backlog (Name oder Remote-URL)',
     asDescription: 'Identität für diesen Aufruf',
     formatDescription: 'Ausgabeformat: text, json oder md',
     jsonDescription: 'Kurzform für --format json',

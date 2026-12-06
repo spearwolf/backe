@@ -266,6 +266,16 @@ test('an existing working copy is returned without cloning', async () => {
   expect(await ensureWorkingCopy(offline)).toEqual({ root: b.root, notices: [] });
 });
 
+test('a vanished per-handle clone named by path points to the backlog by name', async () => {
+  const clone = join(b.homes.backeHome, 'backlogs', 'acme', 'spw');
+  await git(['clone', '-q', b.root, clone], { cwd: b.homes.backeHome });
+  const ctx = await resolveContext({ cwd: await tempDir(), env: b.env, flags: { backlog: clone } });
+  expect(ctx.backlog.workingCopy).toBe(clone);
+  await rm(join(clone, BACKLOG_CONFIG));
+  const err = await catchErrAsync(() => ensureWorkingCopy(ctx));
+  expect([err.code, err.hint]).toEqual(['not_found', 'backe --backlog acme sync']);
+});
+
 test('a backlog without remote or working copy has no clone source', async () => {
   await registerBacklog(other.homes, { name: 'acme' });
   const err = await catchErrAsync(async () => ensureWorkingCopy(await hostContext(other)));

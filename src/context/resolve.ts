@@ -1,5 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { BACKLOG_NAME_RE, isHandle, isProjectPath, isSprintSlug } from '../core/names.ts';
@@ -12,7 +12,14 @@ import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { loadRepoRegistry } from '../store/snapshot.ts';
 import { type Env, envValue, expandPath, type Homes, physicalPath, resolveHomes } from './paths.ts';
 import { findProjectConfig, type ProjectConfigLevel } from './project-config.ts';
-import { checkedClonePath, findBacklogByRemote, leavesHome, managedDir } from './registry.ts';
+import {
+  checkedClonePath,
+  findBacklogByRemote,
+  leavesHome,
+  managedClonePath,
+  managedDir,
+  underBacklogsDir,
+} from './registry.ts';
 import { m } from './resolve.messages.ts';
 import { readUserConfig, userConfigPath } from './user-config.ts';
 
@@ -55,11 +62,15 @@ const PATH_PREFIXES = ['/', './', '../', '~'];
 
 type Ref = { kind: 'name' | 'path' | 'url'; value: string };
 
-export function classifyBacklogRef(value: string, allowPath: boolean): Ref {
+/**
+ * Ein Backlog-Wert aus Flag oder Env: Name, Remote-URL oder Pfad. Einen Pfad nimmt `resolveRef`
+ * nur unter `<BACKE_HOME>/backlogs/` (repos.md §2.3).
+ */
+export function classifyBacklogRef(value: string): Ref {
   if (BACKLOG_NAME_RE.test(value)) return { kind: 'name', value };
   const pathLike =
     value === '.' || value === '..' || PATH_PREFIXES.some((prefix) => value.startsWith(prefix));
-  if (allowPath && pathLike) return { kind: 'path', value };
+  if (pathLike) return { kind: 'path', value };
   return { kind: 'url', value: normalizeRepoUrl(value) };
 }
 
@@ -115,16 +126,26 @@ function levelBacklog(level: Level): Resolved<string> | undefined {
 function levelFor(level: Level, cfg: UserConfig, backlog: string): Level {
   const named = levelBacklog(level);
   if (named === undefined) return level;
-  const ref = classifyBacklogRef(named.value, false);
-  if (ref.kind === 'name') return ref.value === backlog ? level : undefined;
+  if (BACKLOG_NAME_RE.test(named.value)) return named.value === backlog ? level : undefined;
+  // Kein Name, also eine Remote-URL; das Schema der Projekt-Config lässt nur normalisierbare zu.
   const remote = cfg.backlogs?.[backlog]?.remote;
-  return remote !== undefined && canonicalOrUndefined(remote) === ref.value ? level : undefined;
+  const wanted = normalizeRepoUrl(named.value);
+  return remote !== undefined && canonicalOrUndefined(remote) === wanted ? level : undefined;
 }
 
 type Found = { name: string; source: Source; bound?: string };
 
-/** Bindet eine Arbeitskopie direkt über ihr Git-Toplevel; der Name kommt aus `.backe/backlog.jsonc`. */
-async function bindPath(path: string, source: Source): Promise<Found> {
+/**
+ * Bindet einen Clone je Handle älterer Versionen unter `<BACKE_HOME>/backlogs/` direkt über sein
+ * Git-Toplevel (repos.md §2.3); der Name kommt aus `.backe/backlog.jsonc`. Jeder andere Pfad ist
+ * `validation` mit dem Hinweis auf `backe backlog import`.
+ */
+async function bindPath(path: string, source: Source, homes: Homes): Promise<Found> {
+  if (!(await underBacklogsDir(homes, path))) {
+    throw new BackeError('validation', m.backlogPathNotAllowed(path, describe(source)), {
+      hint: `backe backlog import ${path}`,
+    });
+  }
   const top = (await exists(path)) ? await gitToplevel(path) : undefined;
   const name = top === undefined ? undefined : await readBacklogName(top);
   if (top === undefined || name === undefined) {
@@ -142,20 +163,26 @@ function byName(cfg: UserConfig, name: string, source: Source): Found {
   return { name, source };
 }
 
+function byRemote(cfg: UserConfig, url: string, source: Source): Found {
+  const name = findBacklogByRemote(cfg, url);
+  if (name === undefined) {
+    throw new BackeError('not_found', m.backlogNotRegistered(url, describe(source)), {
+      hint: `backe backlog clone ${url}`,
+    });
+  }
+  return { name, source };
+}
+
 /** Git-Toplevel von `cwd`; höchstens ein Aufruf je `resolveContext`, jeder weitere liest das Ergebnis. */
 type Toplevel = () => Promise<string | undefined>;
 
 type RefContext = { cfg: UserConfig; homes: Homes; cwd: string; cwdTop: Toplevel };
 
-async function resolveRef(
-  value: string,
-  allowPath: boolean,
-  source: Source,
-  ctx: RefContext,
-): Promise<Found> {
+/** Ein Backlog-Wert aus Flag oder Env (repos.md §2.3). */
+async function resolveRef(value: string, source: Source, ctx: RefContext): Promise<Found> {
   let ref: Ref;
   try {
-    ref = classifyBacklogRef(value, allowPath);
+    ref = classifyBacklogRef(value);
   } catch (error) {
     // normalizeRepoUrl wirft nur `validation`; die Quelle gehört in die Meldung.
     const e = error as BackeError;
@@ -165,31 +192,57 @@ async function resolveRef(
   }
   if (ref.kind === 'name') return byName(ctx.cfg, ref.value, source);
   if (ref.kind === 'path') {
-    return bindPath(expandPath(ref.value, { home: ctx.homes.home, base: ctx.cwd }), source);
+    const path = expandPath(ref.value, { home: ctx.homes.home, base: ctx.cwd });
+    return bindPath(path, source, ctx.homes);
   }
-  const name = findBacklogByRemote(ctx.cfg, value);
-  if (name === undefined) {
-    throw new BackeError('not_found', m.backlogNotRegistered(value, describe(source)), {
-      hint: `backe backlog clone ${value}`,
-    });
-  }
-  return { name, source };
+  return byRemote(ctx.cfg, value, source);
 }
 
+/**
+ * Der registrierte Backlog, dessen Arbeitskopie (`managedClonePath`) `cwdPhysical` enthält;
+ * physisch verglichen, ohne git.
+ */
+export async function inManagedClone(
+  homes: Homes,
+  cfg: UserConfig,
+  cwdPhysical: string,
+): Promise<string | undefined> {
+  for (const name of Object.keys(cfg.backlogs ?? {})) {
+    const clone = await physicalPath(managedClonePath(homes, name));
+    if (cwdPhysical === clone || cwdPhysical.startsWith(clone + sep)) return name;
+  }
+  return undefined;
+}
+
+/** Erster Treffer gewinnt (repos.md §2.3). */
 async function findBacklog(input: ContextInput, ctx: RefContext, level: Level): Promise<Found> {
   const { flags, env } = input;
-  if (flags.backlog !== undefined) return resolveRef(flags.backlog, true, { kind: 'flag' }, ctx);
+  if (flags.backlog !== undefined) return resolveRef(flags.backlog, { kind: 'flag' }, ctx);
   const fromEnv = envValue(env, 'BACKE_BACKLOG');
   if (fromEnv !== undefined) {
-    return resolveRef(fromEnv, true, { kind: 'env', detail: 'BACKE_BACKLOG' }, ctx);
+    return resolveRef(fromEnv, { kind: 'env', detail: 'BACKE_BACKLOG' }, ctx);
   }
+  const own = await inManagedClone(ctx.homes, ctx.cfg, await physicalPath(ctx.cwd));
+  if (own !== undefined) return { name: own, source: { kind: 'backlog-repo' } };
+  // Ein Backlog-Repo außerhalb von BACKE_HOME wählt nie still einen anderen Backlog (repos.md §2.2).
   const top = await ctx.cwdTop();
-  const repoName = top === undefined ? undefined : await readBacklogName(top);
-  if (top !== undefined && repoName !== undefined) {
-    return { name: repoName, source: { kind: 'backlog-repo' }, bound: top };
+  if (
+    top !== undefined &&
+    (await exists(join(top, BACKLOG_CONFIG))) &&
+    (await leavesHome(ctx.homes, top))
+  ) {
+    throw new BackeError('validation', m.backlogRepoOutsideHome(top, ctx.homes.backeHome), {
+      hint: `backe backlog import ${top}`,
+    });
   }
   const fromLevel = levelBacklog(level);
-  if (fromLevel !== undefined) return resolveRef(fromLevel.value, false, fromLevel.source, ctx);
+  if (fromLevel !== undefined) {
+    // Die Projekt-Config nennt einen Namen oder eine Remote-URL, nie einen Pfad (Schema).
+    return BACKLOG_NAME_RE.test(fromLevel.value)
+      ? byName(ctx.cfg, fromLevel.value, fromLevel.source)
+      : byRemote(ctx.cfg, fromLevel.value, fromLevel.source);
+  }
+  // Platz für repos.md §2.3 Stufe 5: Bindung des Project-Repos, zwischen Projekt-Config und `current`.
   if (ctx.cfg.current !== undefined) {
     return byName(ctx.cfg, ctx.cfg.current, { kind: 'user-current' });
   }

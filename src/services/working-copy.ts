@@ -320,12 +320,13 @@ export async function ensureWorkingCopy(
     await mergeOlderClones(ctx, own);
   }
   if (present || (await exists(join(wc, BACKLOG_CONFIG)))) return { root: wc, notices: [] };
-  const remote = ctx.userConfig.backlogs?.[name]?.remote;
   if (wc !== own) {
+    // Nur ein per Pfad genannter Clone je Handle (repos.md §2.3); per Name greift die eigene Arbeitskopie.
     throw new BackeError('not_found', m.workingCopyMissing(wc), {
-      hint: m.workingCopyMissingHint(name, remote),
+      hint: m.workingCopyMissingHint(name),
     });
   }
+  const remote = ctx.userConfig.backlogs?.[name]?.remote;
   if (remote === undefined) {
     throw new BackeError('not_found', m.noCloneSource(name), { hint: m.noCloneSourceHint });
   }

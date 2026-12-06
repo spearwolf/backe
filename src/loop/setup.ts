@@ -202,17 +202,17 @@ export async function findHarness(
 
 /**
  * Der Kontext neu aufgelöst, wie `roleContexts` in `engine.ts` es für die Rollen tut: derselbe
- * Backlog und derselbe Handle, alles Übrige (User-Config samt Identitäten, Key, Arbeitskopie) liest
- * `resolveContext` von der Platte. Liegt der Backlog in der eigenen oder einer gebundenen
- * Arbeitskopie, geht sie als Pfad mit, damit die Writes dort bleiben; sonst geht der Name mit.
+ * Backlog per Name (repos.md §2.3) und derselbe Handle, alles Übrige (User-Config samt
+ * Identitäten, Key, Arbeitskopie) liest `resolveContext` von der Platte.
  */
 function reresolve(ctx: ResolvedContext): Promise<ResolvedContext> {
-  const { root, workingCopy, value } = ctx.backlog;
-  const backlog = root !== undefined && root === workingCopy ? root : value;
   return resolveContext({
     cwd: ctx.homes.backeHome,
     env: ctx.env,
-    flags: { backlog, ...(ctx.user.value === undefined ? {} : { as: ctx.user.value }) },
+    flags: {
+      backlog: ctx.backlog.value,
+      ...(ctx.user.value === undefined ? {} : { as: ctx.user.value }),
+    },
   });
 }
 

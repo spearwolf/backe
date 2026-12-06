@@ -90,7 +90,7 @@ Jeder Aufruf hat genau einen Backlog. Erster Treffer gewinnt:
 6. `current` in der User-Config
 7. sonst Fehler (Exit-Code 2) mit dem Hinweis `backe init` bzw. `backe backlog use <name>`
 
-Ein Backlog-Wert ist ein Name oder die Remote-URL eines registrierten Backlogs, nie ein Pfad. Stufe 5 hält ein Project-Repo bei dem Backlog, in dem es schon geführt wird: Wer mehrere Backlogs hat, nennt den abweichenden einmal (`backe -B work repo add`), danach folgt er aus dem Verzeichnis. Ist das Project-Repo in mehreren Backlogs gebunden, entscheidet Stufe 6. `backe context` nennt die Quelle (`binding`).
+Ein Backlog-Wert ist ein Name oder die Remote-URL eines registrierten Backlogs. Einen Pfad nehmen nur `--backlog` und `BACKE_BACKLOG`, und nur, wenn er physisch unter `<BACKE_HOME>/backlogs/` liegt: So bleibt ein Clone je Handle älterer Versionen erreichbar, den die Überführung aus BK §2.16.1 nicht übernehmen kann (`backe --backlog <clone> sync`). Jeder andere Pfad ist `validation` mit dem Hinweis `backe backlog import <pfad>`. Zwischen Stufe 3 und 4 greift »Kein Backlog-Repo außerhalb« aus §2.2: Ohne Flag und Env bricht ein Backlog-Repo außerhalb von `BACKE_HOME` die Auflösung ab, bevor eine Projekt-Config oder `current` einen anderen Backlog wählt. Stufe 5 hält ein Project-Repo bei dem Backlog, in dem es schon geführt wird: Wer mehrere Backlogs hat, nennt den abweichenden einmal (`backe -B work repo add`), danach folgt er aus dem Verzeichnis. Ist das Project-Repo in mehreren Backlogs gebunden, entscheidet Stufe 6. `backe context` nennt die Quelle (`binding`).
 
 ### 2.4 Project-Repos: Entität und Bindung
 
@@ -258,10 +258,11 @@ Diese Stellen löst dieses Proposal ab; jede trägt einen Verweis hierher:
 
 ### 4.2 Offene Entscheidungen
 
-- **Hinweis für liegengebliebene Clones je Handle.** BK §2.16.1 nennt für einen Clone älterer Versionen, der sich nicht überführen lässt, `backe --backlog <clone> sync`. Ohne Pfad-Werte fehlt dieser Weg. Vorschlag: `--backlog` nimmt einen Pfad genau dann, wenn er physisch unter `<BACKE_HOME>/backlogs/` liegt. Kipp-Punkt: Gibt es solche Clones auf keinem Host mehr, fällt die Überführung samt Hinweis aus BK §2.16.1 weg, und die Frage mit ihr.
+Keine.
 
 ### 4.3 Späterer Ausbau
 
+- **Pfad als Backlog-Wert entfällt:** `--backlog` und `BACKE_BACKLOG` nehmen nur noch Name und Remote-URL (§2.3). Bedingung: Auf keinem Host liegt mehr ein Clone je Handle älterer Versionen; dann fallen auch die Überführung und ihr Hinweis aus BK §2.16.1 weg.
 - **`backe repo mv <alt> <neu>`:** Ein Nick benennt außer der Entität und den Issues auch `backstube.repo`, die Host-Config der Backstube, Merge-Jobs, Queue-Schlüssel und Worktree-Pfade. Bis dahin wählt der Mensch den Nick vor dem ersten Write (`backe repo add --name`, `"repo"` in der Projekt-Config). Bedingung: Ein automatisch vergebener Nick muss im Betrieb geändert werden, nachdem Issues ihn tragen.
 
 ## 5. Tests

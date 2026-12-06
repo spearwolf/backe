@@ -13,9 +13,10 @@ import type { BacklogEntryJson, BacklogsJson } from './api.ts';
 export type StartInput = { cwd: string; env: Env; flags: { backlog?: string; as?: string } };
 
 /**
- * Name des Start-Backlogs aus den Start-Eingaben (backe.md §2.14). Wirft `resolveContext` `usage`
+ * Name des Start-Backlogs aus den Start-Eingaben (repos.md §2.3). Wirft `resolveContext` `usage`
  * (kein Backlog angegeben) und ist mindestens ein Backlog registriert, `undefined`. Jeder andere
- * Fehler — und `usage` ohne registrierten Backlog — geht unverändert weiter (Startfehler wie im CLI).
+ * Fehler — und `usage` ohne registrierten Backlog — geht unverändert weiter (Startfehler wie im CLI),
+ * auch `validation` für einen Start in einem Backlog-Repo außerhalb von `BACKE_HOME`.
  */
 export async function resolveStart(input: StartInput): Promise<string | undefined> {
   try {
@@ -30,9 +31,9 @@ export async function resolveStart(input: StartInput): Promise<string | undefine
 }
 
 /**
- * Kontext einer Anfrage: Für `start` die Start-Eingaben unverändert (so gilt eine gebundene
- * Arbeitskopie im Startverzeichnis); löst das inzwischen einen anderen Namen auf, oder ist `backlog`
- * ein anderer, `{ backlog, as: input.flags.as }`.
+ * Kontext einer Anfrage: Für `start` die Start-Eingaben unverändert (so gilt ein per Pfad genannter
+ * Clone je Handle unter `<BACKE_HOME>/backlogs/`, repos.md §2.3); löst das inzwischen einen anderen
+ * Namen auf, oder ist `backlog` ein anderer, `{ backlog, as: input.flags.as }`.
  */
 export async function uiContext(
   input: StartInput,

@@ -84,6 +84,15 @@ export async function checkedClonePath(homes: Homes, backlog: string): Promise<s
   return path;
 }
 
+/**
+ * Liegt `path` physisch unter `<BACKE_HOME>/backlogs/` (repos.md §2.3)? Ein fehlender Rest zählt
+ * nach seinem nächsten existierenden Vorfahren.
+ */
+export async function underBacklogsDir(homes: Homes, path: string): Promise<boolean> {
+  const backlogs = join(await physicalPath(homes.backeHome), 'backlogs');
+  return insideHome(await physicalPath(path), backlogs);
+}
+
 /** Führt `path` physisch aus `BACKE_HOME` hinaus? Nicht Auflösbares gilt als ja. */
 export async function leavesHome(homes: Homes, path: string): Promise<boolean> {
   try {

@@ -9,6 +9,7 @@ import { type Env, resolveHomes } from './paths.ts';
 import {
   type ContextFlags,
   classifyBacklogRef,
+  inManagedClone,
   managedClones,
   readBacklogName,
   requireWriter,
@@ -91,24 +92,111 @@ test('an unusable backlog value names its source', async () => {
   expect([err.code, err.message]).toEqual(['validation', expect.stringContaining('BACKE_BACKLOG')]);
 });
 
-test('cwd inside a backlog repo binds that working copy', async () => {
-  const s = await setup({ 'repo/.backe/backlog.jsonc': BACKLOG('acme'), 'repo/issues/.keep': '' });
-  await gitInit(s.at('repo'));
-  const ctx = await s.run({}, {}, s.at('repo/issues'));
+const CLONE = (name: string) => `home/.backe/backlogs/${name}/clone`;
+
+test('cwd inside the working copy of a registered backlog resolves it', async () => {
+  const s = await setup({
+    [`${CLONE('beta')}/.backe/backlog.jsonc`]: BACKLOG('beta'),
+    [`${CLONE('beta')}/sub/.keep`]: '',
+  });
+  const ctx = await s.run({}, {}, s.at(`${CLONE('beta')}/sub`));
   expect(ctx.backlog).toMatchObject({
-    value: 'acme',
+    value: 'beta',
     source: { kind: 'backlog-repo' },
-    root: s.at('repo'),
-    workingCopy: s.at('repo'),
+    root: s.at(CLONE('beta')),
+    workingCopy: s.at(CLONE('beta')),
   });
 });
 
-test('backlog repo with a newer format still resolves', async () => {
+test('inManagedClone matches the working copy physically and without git', async () => {
+  const s = await setup({ [`${CLONE('beta')}/sub/.keep`]: '' });
+  // BACKE_HOME über einen Symlink: verglichen wird mit dem physischen Pfad.
+  await symlink(s.at('home/.backe'), s.at('linked-home'));
+  const homes = resolveHomes({ ...s.env, BACKE_HOME: s.at('linked-home') }, s.at('work'));
+  const cfg = { backlogs: { acme: {}, beta: {} } };
+  const spy = vi.spyOn(query, 'gitToplevel');
+  try {
+    expect(await inManagedClone(homes, cfg, s.at(`${CLONE('beta')}/sub`))).toBe('beta');
+    expect(await inManagedClone(homes, cfg, s.at(CLONE('beta')))).toBe('beta');
+    expect(await inManagedClone(homes, cfg, `${s.at(CLONE('beta'))}2`)).toBeUndefined();
+    expect(await inManagedClone(homes, { backlogs: { acme: {} } }, s.at(CLONE('beta')))).toBe(
+      undefined,
+    );
+    expect(spy).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test('the working copy of a backlog with a newer format still resolves', async () => {
   const s = await setup({
-    'repo/.backe/backlog.jsonc': '{ "version": 2, "name": "acme", "future": true }',
+    [`${CLONE('acme')}/.backe/backlog.jsonc`]: '{ "version": 2, "name": "acme", "future": true }',
+  });
+  expect((await s.run({}, {}, s.at(CLONE('acme')))).backlog.value).toBe('acme');
+});
+
+test('a backlog repo outside BACKE_HOME hints at backlog import', async () => {
+  const s = await setup({
+    'repo/.backe/backlog.jsonc': BACKLOG('acme'),
+    'repo/issues/.backlog.jsonc': '{ "backlog": "beta" }',
   });
   await gitInit(s.at('repo'));
-  expect((await s.run({}, {}, s.at('repo'))).backlog.value).toBe('acme');
+  const err = await catchErrAsync(() => s.run({}, {}, s.at('repo/issues')));
+  expect([err.code, err.hint]).toEqual(['validation', `backe backlog import ${s.at('repo')}`]);
+  expect(err.message).toContain(s.at('repo'));
+});
+
+test.each<[string, ContextFlags, Env, string, SourceKind]>([
+  ['a flag', { backlog: 'acme' }, {}, 'acme', 'flag'],
+  ['the env', {}, { BACKE_BACKLOG: 'beta' }, 'beta', 'env'],
+])('%s overrides a backlog repo outside BACKE_HOME', async (_n, flags, env, name, kind) => {
+  const s = await setup({ 'repo/.backe/backlog.jsonc': BACKLOG('gamma') });
+  await gitInit(s.at('repo'));
+  const ctx = await s.run(flags, env, s.at('repo'));
+  expect([ctx.backlog.value, ctx.backlog.source.kind, ctx.backlog.root]).toEqual([
+    name,
+    kind,
+    undefined,
+  ]);
+});
+
+test.each<[string, ContextFlags, Env, string, string, SourceKind]>([
+  [
+    'flag beats env and working copy',
+    { backlog: 'acme' },
+    { BACKE_BACKLOG: 'beta' },
+    'clone/sub',
+    'acme',
+    'flag',
+  ],
+  ['env beats working copy', {}, { BACKE_BACKLOG: 'acme' }, 'clone/sub', 'acme', 'env'],
+  ['working copy beats project config and current', {}, {}, 'clone/sub', 'gamma', 'backlog-repo'],
+  ['project config beats current', {}, {}, 'work', 'beta', 'project'],
+  ['current comes last', {}, {}, 'plain', 'acme', 'user-current'],
+])('backlog order (repos.md §2.3): %s', async (_n, flags, env, where, name, kind) => {
+  const s = await setup({
+    'home/.backe/config.jsonc': CFG.replace('"beta": {', '"gamma": {}, "beta": {'),
+    [`${CLONE('gamma')}/.backe/backlog.jsonc`]: BACKLOG('gamma'),
+    [`${CLONE('gamma')}/sub/.backlog.jsonc`]: '{ "backlog": "beta" }',
+    'work/.backlog.jsonc': '{ "backlog": "beta" }',
+    'plain/.keep': '',
+  });
+  const cwd = where.startsWith('clone') ? s.at(`${CLONE('gamma')}${where.slice(5)}`) : s.at(where);
+  const ctx = await s.run(flags, env, cwd);
+  expect([ctx.backlog.value, ctx.backlog.source.kind]).toEqual([name, kind]);
+});
+
+test('a path in the project config is a schema error', async () => {
+  const s = await setup({ 'work/.backlog.jsonc': '{ "backlog": "./x" }' });
+  expect((await catchErrAsync(() => s.run())).code).toBe('validation');
+});
+
+test('an absolute file remote in the project config maps to the registered name', async () => {
+  const s = await setup({
+    'home/.backe/config.jsonc': CFG.replace('"gh:acme/beta"', '"/srv/beta.git"'),
+    'work/.backlog.jsonc': '{ "backlog": "/srv/beta.git" }',
+  });
+  expect((await s.run()).backlog).toMatchObject({ value: 'beta', source: { kind: 'project' } });
 });
 
 test('a git repo without a backlog falls through', async () => {
@@ -117,19 +205,58 @@ test('a git repo without a backlog falls through', async () => {
   expect((await s.run()).backlog.source.kind).toBe('user-current');
 });
 
-test('a path flag binds the working copy without registration', async () => {
-  const s = await setup({ 'other/.backe/backlog.jsonc': BACKLOG('gamma') });
-  await gitInit(s.at('other'));
-  const ctx = await s.run({ backlog: '../other' });
-  expect([ctx.backlog.value, ctx.backlog.root]).toEqual(['gamma', s.at('other')]);
+const HANDLE_CLONE = 'home/.backe/backlogs/acme/spw';
+
+test.each<[string, ContextFlags, Env]>([
+  ['flag', { backlog: `../${HANDLE_CLONE}` }, {}],
+  ['env', {}, { BACKE_BACKLOG: `~/.backe/backlogs/acme/spw` }],
+])('a %s path to a per-handle clone under BACKE_HOME binds that clone', async (_n, flags, env) => {
+  const s = await setup({ [`${HANDLE_CLONE}/.backe/backlog.jsonc`]: BACKLOG('acme') });
+  await gitInit(s.at(HANDLE_CLONE));
+  const ctx = await s.run(flags, env);
+  expect(ctx.backlog).toMatchObject({
+    value: 'acme',
+    root: s.at(HANDLE_CLONE),
+    workingCopy: s.at(HANDLE_CLONE),
+  });
+  expect(requireWriter(ctx).workingCopy).toBe(s.at(HANDLE_CLONE));
 });
 
-test.each([
+test.each<[string, string]>([
+  ['a backlog repo', '../other'],
   ['a missing directory', '../missing'],
-  ['a directory that is no backlog', '.'],
-])('a path flag to %s is not_found', async (_n, path) => {
+  ['the current directory', '.'],
+])('a path flag to %s outside BACKE_HOME hints at backlog import', async (_n, path) => {
+  const s = await setup({ 'other/.backe/backlog.jsonc': BACKLOG('gamma') });
+  await gitInit(s.at('other'));
+  const err = await catchErrAsync(() => s.run({ backlog: path }));
+  expect([err.code, err.hint]).toEqual([
+    'validation',
+    `backe backlog import ${join(s.at('work'), path)}`,
+  ]);
+  expect(err.message).toContain('flag');
+});
+
+test('a path under BACKE_HOME that leaves it through a symlink is refused', async () => {
+  const s = await setup({
+    'other/.backe/backlog.jsonc': BACKLOG('acme'),
+    'home/.backe/backlogs/acme/.keep': '',
+  });
+  await gitInit(s.at('other'));
+  await symlink(s.at('other'), s.at('home/.backe/backlogs/acme/spw'));
+  const err = await catchErrAsync(() => s.run({ backlog: s.at('home/.backe/backlogs/acme/spw') }));
+  expect([err.code, err.hint]).toEqual([
+    'validation',
+    `backe backlog import ${s.at('home/.backe/backlogs/acme/spw')}`,
+  ]);
+});
+
+test('a missing directory under BACKE_HOME/backlogs is not_found', async () => {
   const s = await setup();
-  expect((await catchErrAsync(() => s.run({ backlog: path }))).code).toBe('not_found');
+  const err = await catchErrAsync(() =>
+    s.run({ backlog: s.at('home/.backe/backlogs/acme/missing') }),
+  );
+  expect(err.code).toBe('not_found');
 });
 
 test.each([
@@ -237,15 +364,8 @@ test.each([
   ['~/x', { kind: 'path', value: '~/x' }],
   ['/abs', { kind: 'path', value: '/abs' }],
   ['gh:acme/beta', { kind: 'url', value: 'github.com/acme/beta' }],
-])('classifyBacklogRef(%s, path allowed)', (value, expected) => {
-  expect(classifyBacklogRef(value, true)).toEqual(expected);
-});
-
-test('classifyBacklogRef reads /… as a file URL when paths are not allowed', () => {
-  expect(classifyBacklogRef('/srv/backlog.git', false)).toEqual({
-    kind: 'url',
-    value: 'file:/srv/backlog',
-  });
+])('classifyBacklogRef(%s)', (value, expected) => {
+  expect(classifyBacklogRef(value)).toEqual(expected);
 });
 
 test('readBacklogName reads only the name', async () => {
@@ -414,11 +534,11 @@ describe('any identity of the host writes into its working copy', () => {
     );
   });
 
-  test('a working copy not registered on the host', async () => {
-    const s = await setup({ 'repo/.backe/backlog.jsonc': BACKLOG('acme') });
-    await gitInit(s.at('repo'));
-    const ctx = await s.run({}, { BACKE_BACKLOG: s.at('repo') });
-    expect(requireWriter(ctx).workingCopy).toBe(s.at('repo'));
+  test('the managed clone of a backlog not registered on the host', async () => {
+    const s = await setup({ [`${CLONE('gamma')}/.backe/backlog.jsonc`]: BACKLOG('gamma') });
+    await gitInit(s.at(CLONE('gamma')));
+    const ctx = await s.run({}, { BACKE_BACKLOG: s.at(CLONE('gamma')) });
+    expect([ctx.backlog.value, ctx.backlog.workingCopy]).toEqual(['gamma', s.at(CLONE('gamma'))]);
   });
 });
 
@@ -429,13 +549,13 @@ test('the resolved context carries its input env', async () => {
 });
 
 test('resolveContext asks git for the toplevel once', async () => {
-  const t = await setup({ 'repo/.backe/backlog.jsonc': BACKLOG('acme') });
-  await gitInit(t.at('repo'));
+  const t = await withBacklog({ 'code/webapp/.keep': '' });
+  await gitInit(t.at('code/webapp'), { origin: 'gh:acme/webapp' });
   const spy = vi.spyOn(query, 'gitToplevel');
   try {
-    const ctx = await t.run({}, {}, t.at('repo'));
-    expect(ctx.backlog.source.kind).toBe('backlog-repo');
-    expect(spy.mock.calls.filter(([dir]) => dir === t.at('repo'))).toHaveLength(1);
+    const ctx = await t.run({}, {}, t.at('code/webapp'));
+    expect([ctx.backlog.source.kind, ctx.repo.value]).toEqual(['user-current', 'webapp']);
+    expect(spy).toHaveBeenCalledOnce();
   } finally {
     spy.mockRestore();
   }
@@ -463,12 +583,13 @@ test('the repo registry is not loaded without a repo to match', async () => {
 });
 
 test('a backlog path without backlog config names the path, not backlog list', async () => {
-  const s = await setup({ 'plain/.keep': '' });
-  await gitInit(s.at('plain'));
-  const err = await catchErrAsync(() => s.run({ backlog: s.at('plain') }));
+  const plain = 'home/.backe/backlogs/acme/plain';
+  const s = await setup({ [`${plain}/.keep`]: '' });
+  await gitInit(s.at(plain));
+  const err = await catchErrAsync(() => s.run({ backlog: s.at(plain) }));
   expect([err.code, err.message]).toEqual([
     'not_found',
-    expect.stringContaining(`${s.at('plain')} ist keine Arbeitskopie eines Backlogs`),
+    expect.stringContaining(`${s.at(plain)} ist keine Arbeitskopie eines Backlogs`),
   ]);
   expect(err.hint).toBeUndefined();
 });

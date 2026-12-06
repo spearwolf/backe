@@ -44,18 +44,21 @@ test('an unregistered backlog flag fails the start', async () => {
   expect([err.code, err.exitCode]).toEqual(['not_found', 3]);
 });
 
-test('a bound working copy outside the registry is the start backlog', async () => {
+test('a start in a backlog repo outside BACKE_HOME fails like the cli', async () => {
   const t = await testBacklog();
   const f = await freshEnv();
   const clone = join(f.cwd, 'clone');
   await git(['clone', '-q', t.root, clone], { cwd: f.cwd });
-  const input: StartInput = { cwd: clone, env: f.env, flags: {} };
+  const err = await catchErrAsync(() => resolveStart({ cwd: clone, env: t.env, flags: {} }));
+  expect([err.code, err.hint]).toEqual(['validation', `backe backlog import ${clone}`]);
+});
+
+test('a start in the working copy of a backlog makes it the start backlog', async () => {
+  const t = await testBacklog();
+  await updateUserConfig(t.homes.backeHome, () => [{ path: ['current'], value: undefined }]);
+  const input: StartInput = { cwd: t.root, env: t.env, flags: {} };
   expect(await resolveStart(input)).toBe('acme');
-  const json = await backlogsJson(input, 'acme');
-  expect(json.backlogs).toEqual([
-    { name: 'acme', current: true, can_write: false, user: null, prefix: 'bk' },
-  ]);
-  expect((await uiContext(input, 'acme', 'acme')).backlog.root).toBe(clone);
+  expect((await uiContext(input, 'acme', 'acme')).backlog.root).toBe(t.root);
 });
 
 test('another backlog is resolved by name with the start identity', async () => {
