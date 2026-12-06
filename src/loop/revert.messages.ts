@@ -13,7 +13,7 @@ export const m = catalog({
     noTarget: (repo: string) =>
       `Project repo ${repo} has no default_ref; there is no target branch`,
     noSquash: (id: string, repo: string, ref: string) =>
-      `No commit of issue ${id} found on ${ref} of project repo ${repo} (neither in »repos« nor by its Backe-Issue trailer)`,
+      `No commit of issue ${id} found on ${ref} of project repo ${repo} (neither in "repos" nor by its Backe-Issue trailer)`,
     notSquash: (strategy: string) =>
       `merge.strategy is ${strategy}; backe loop revert only reverts issues merged with squash`,
     notSquashHint: 'Revert the commits of the issue by hand',
@@ -38,7 +38,7 @@ export const m = catalog({
     noTarget: (repo: string) =>
       `Das Project-Repo ${repo} hat keinen default_ref und damit keinen Ziel-Branch`,
     noSquash: (id: string, repo: string, ref: string) =>
-      `Kein Commit des Issues ${id} auf ${ref} im Project-Repo ${repo} gefunden (weder in »repos« noch über seinen Trailer Backe-Issue)`,
+      `Kein Commit des Issues ${id} auf ${ref} im Project-Repo ${repo} gefunden (weder in "repos" noch über seinen Trailer Backe-Issue)`,
     notSquash: (strategy: string) =>
       `merge.strategy ist ${strategy}; backe loop revert macht nur mit squash gemergte Issues rückgängig`,
     notSquashHint: 'Die Commits des Issues von Hand rückgängig machen',

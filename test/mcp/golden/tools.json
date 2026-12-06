@@ -581,7 +581,7 @@
   },
   {
     "name": "repo_locate",
-    "description": "Local path of a repo from the user config (like backe repo where)",
+    "description": "Local path of a project repo from the user config (like backe repo where)",
     "inputSchema": {
       "type": "object",
       "properties": {

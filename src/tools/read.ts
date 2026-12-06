@@ -231,7 +231,7 @@ export const READ_TOOLS: readonly ToolDef[] = [
   }),
   tool({
     name: 'repo_locate',
-    description: 'Local path of a repo from the user config (like backe repo where)',
+    description: 'Local path of a project repo from the user config (like backe repo where)',
     input: z.strictObject({ name: z.string() }),
     kind: 'read',
     surfaces: ALL_SURFACES,

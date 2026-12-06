@@ -1,7 +1,9 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { join, posix, relative, sep } from 'node:path';
+import { z } from 'zod';
 import { CATALOG_TEXTS } from '../src/i18n/catalog.ts';
+import { TOOLS } from '../src/tools/catalog.ts';
 import { findGermanLiterals, germanVocabulary } from './helpers/german-literals.ts';
 import {
   allImports,
@@ -477,22 +479,32 @@ test('web sources import only the pure closure from src', async () => {
   expect(hits).toEqual([]);
 });
 
-/** Erlaubte Formen, in denen »repo« in einem Text vorkommt; sie werden vor der Suche entfernt. */
+/**
+ * Erlaubte Formen, in denen »repo« in einem Text vorkommt; sie werden vor der Suche entfernt.
+ * Ohne `i`-Flag: Groß- und Kleinschreibung gehören zur Form. Alles darunter außer den Begriffen
+ * ist ein Bezeichner, keine Prosa.
+ */
 const REPO_ALLOWED_FORMS = [
-  /backe repo [\w-]+/gi,
-  /--repo\b/gi,
-  /\brepo=/gi,
-  /\brepos:/gi,
-  /\brepo_\w+/gi,
-  /\bProject-Repos?\b/gi,
-  /\bproject repos?\b/gi,
-  /\bBacklog-Repos?\b/gi,
-  /\bbacklog repos?\b/gi,
-  /<nick>/gi,
-  // Bezeichner, keine Prosa: Config-Pfade (`repos.<x>.verify`), Operationen (`repo.add`), Schlüssel (`"repo"`), Pfade (`repos/<nick>.md`).
-  /\brepos?\.(?=[a-z<])/gi,
-  /["'`»]repos?["'`«]/gi,
-  /\brepos\//gi,
+  /backe repo [\w-]+/g,
+  /--repo\b/g,
+  /\brepo=/g,
+  /`repos:`/g,
+  /\brepo_\w+/g,
+  /\bProject-Repos?\b/g,
+  /\b[Pp]roject repos?\b/g,
+  /\bBacklog-Repos?\b/g,
+  /\b[Bb]acklog repos?\b/g,
+  // Datei eines Project-Repos im Backlog; vor `<nick>`, das sonst zuerst wegfiele (Platzhalter in Texten: `<nick>` oder `<x>`).
+  /\brepos\/<[^>]*>\.md/g,
+  /<nick>/g,
+  // Config-Pfade: `repos.<x>.verify`, `backlogs.<x>.repos.<x>`.
+  /\brepos\.<[^>]*>/g,
+  // Operationen: `repo.add`, `repo.rm`.
+  /\brepo\.(?:add|rm)\b/g,
+  // Schlüssel in JSON: `"repo"`, `"repos"`.
+  /"repos?"/g,
+  // Die Werte von `backe loop guard --mode`.
+  /worktree, repo, scratch/g,
 ];
 /** Verbotene Formen: »repo« allein, »Code-Repo« und »Repository« (repos.md §2.1, §5 »Sprache«). */
 const REPO_FORBIDDEN = [/\brepos?\b/i, /\bcode[- ]repos?\b/i, /\brepositor(?:y|ies)\b/i];
@@ -511,7 +523,22 @@ test('the repo-term check catches every form it names', () => {
   expect(repoWordHits('Project-Repo and project repos and Backlog-Repo and backlog repo')).toEqual(
     [],
   );
-  expect(repoWordHits('see backe repo add, --repo, repo=<nick>, repos: and repo_add')).toEqual([]);
+  expect(
+    repoWordHits('see backe repo add, --repo, repo=<nick>, `repos:` and repo_add, "repo", "repos"'),
+  ).toEqual([]);
+  expect(repoWordHits('repos.<x>.verify, repo.add, repo.rm, repos/<nick>.md')).toEqual([]);
+  // Die Ausnahmen sind eng: Prosa, die nur so aussieht, bleibt ein Treffer.
+  for (const prose of [
+    'the repo.The',
+    'das »repo« fehlt',
+    'Known repos: a',
+    'the repos/ folder',
+    "'repo' is missing",
+    'Repo is archived',
+    'Project REPO',
+  ]) {
+    expect(repoWordHits(prose), prose).toHaveLength(1);
+  }
 });
 
 /** Platzhalter für beliebige Argumente: jede Eigenschaft und jeder Aufruf liefert wieder einen, als Text ist er `<x>`. */
@@ -523,28 +550,47 @@ function anything(): unknown {
   });
 }
 
-/** Ruft eine Textfunktion mit Platzhaltern auf: erst Strings, dann Listen, dann beliebige Objekte. */
-function callWithPlaceholders(entry: (...args: never[]) => string): string {
+/**
+ * Ruft eine Textfunktion mit Platzhaltern auf: erst Strings, dann Listen, dann beliebige Objekte.
+ * Je Parameter ein Platzhalter; eine Funktion mit `length` 0 (Rest- oder Default-Parameter) bekommt
+ * keinen und läuft mit ihren Defaults. Ruft keiner der Versuche die Funktion erfolgreich auf, zählen
+ * nur die Literale ihres Quelltexts, und `fellBack` ist gesetzt.
+ */
+function callWithPlaceholders(entry: (...args: never[]) => string): {
+  text: string;
+  fellBack: boolean;
+} {
   for (const placeholder of ['<x>', ['<x>'], anything()]) {
     try {
-      return String(
-        (entry as (...args: unknown[]) => string)(
-          ...Array.from({ length: entry.length }, () => placeholder),
-        ),
-      );
+      const args = Array.from({ length: entry.length }, () => placeholder);
+      return { text: String((entry as (...args: unknown[]) => string)(...args)), fellBack: false };
     } catch {
       // nächster Platzhalter
     }
   }
-  // Eine Funktion, die an Code außerhalb des Katalogs delegiert: nur ihre Literale zählen.
-  return entry
+  const literals = entry
     .toString()
     .replace(/\$\{[^}]*\}/g, ' ')
     .replace(/^[^`'"]*/, '');
+  return { text: literals, fellBack: true };
 }
+
+/**
+ * Funktionen, die der Test nicht aufrufen kann und deren Literale er nur aus dem Quelltext liest,
+ * je `datei locale key` mit dem Grund. Eine neue Funktion, die so ausfällt, lässt den Test scheitern,
+ * statt still ungeprüft zu bleiben.
+ */
+const NOTIFY_STRUCTURED =
+  'bekommt einen OrderReport bzw. eine Liste von Hanging und delegiert an Helfer; die Literale der Funktion prüft der Test aus dem Quelltext';
+const FALLBACK_ALLOWED: Record<string, string> = {
+  'src/loop/notify.messages.ts en done': NOTIFY_STRUCTURED,
+  'src/loop/notify.messages.ts de done': NOTIFY_STRUCTURED,
+  'src/loop/notify.messages.ts de stuck': NOTIFY_STRUCTURED,
+};
 
 test('repo in texts only ever means a Project-Repo', async () => {
   const hits: string[] = [];
+  const fellBack: string[] = [];
   const files = [...(await sources(SRC)), ...(await webSources(WEB_SRC))];
   for (const file of files.filter((f) => f.endsWith('.messages.ts'))) {
     const rel = relative(join(SRC, '..'), file).split(sep).join('/');
@@ -555,9 +601,54 @@ test('repo in texts only ever means a Project-Repo', async () => {
     if (texts === undefined) continue;
     for (const locale of ['en', 'de'] as const) {
       for (const [key, entry] of Object.entries(texts[locale])) {
-        const text = typeof entry === 'string' ? entry : callWithPlaceholders(entry);
+        let text = entry as string;
+        if (typeof entry === 'function') {
+          const called = callWithPlaceholders(entry);
+          text = called.text;
+          if (called.fellBack) fellBack.push(`${rel} ${locale} ${key}`);
+        }
         for (const hit of repoWordHits(text)) hits.push(`${rel} ${locale} ${key}: ${hit}`);
       }
+    }
+  }
+  expect(fellBack.sort()).toEqual(Object.keys(FALLBACK_ALLOWED).sort());
+  expect(hits).toEqual([]);
+});
+
+/** Alle `description` in einem JSON-Schema, mit Pfad. */
+function schemaDescriptions(node: unknown, at: string): [string, string][] {
+  if (Array.isArray(node)) return node.flatMap((v, i) => schemaDescriptions(v, `${at}[${i}]`));
+  if (node === null || typeof node !== 'object') return [];
+  return Object.entries(node).flatMap(([k, v]) =>
+    k === 'description' && typeof v === 'string'
+      ? [[at, v] as [string, string]]
+      : schemaDescriptions(v, `${at}.${k}`),
+  );
+}
+
+test('the schema walk finds every .describe() text', () => {
+  const schema = z.object({
+    a: z.string().describe('one'),
+    b: z.array(z.string().describe('two')),
+  });
+  expect(
+    schemaDescriptions(z.toJSONSchema(schema, { io: 'input' }), 'input').map(([, t]) => t),
+  ).toEqual(['one', 'two']);
+});
+
+/** Die Tools tragen heute keine `.describe()`-Texte; kämen welche, prüft der Test sie mit. */
+test('repo in tool descriptions only ever means a Project-Repo', () => {
+  const hits: string[] = [];
+  for (const tool of TOOLS) {
+    const texts: [string, string][] = [
+      ['description', tool.description],
+      ...schemaDescriptions(
+        z.toJSONSchema(tool.input, { io: 'input', unrepresentable: 'any' }),
+        'input',
+      ),
+    ];
+    for (const [at, text] of texts) {
+      for (const hit of repoWordHits(text)) hits.push(`${tool.name} ${at}: ${hit}`);
     }
   }
   expect(hits).toEqual([]);

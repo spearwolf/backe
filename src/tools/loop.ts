@@ -38,11 +38,11 @@ export const LOOP_TOOLS: readonly ToolDef[] = [
   pauseTool(
     'loop_pause',
     true,
-    'Pause the Backstube dispatch and all merge queues, or only one repo (like backe loop pause)',
+    'Pause the Backstube dispatch and all merge queues, or only one project repo (like backe loop pause)',
   ),
   pauseTool(
     'loop_resume',
     false,
-    'Resume the Backstube dispatch and merge queues, or only one repo (like backe loop resume)',
+    'Resume the Backstube dispatch and merge queues, or only one project repo (like backe loop resume)',
   ),
 ];

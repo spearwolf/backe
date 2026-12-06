@@ -12,7 +12,7 @@ export const m = catalog({
     missingRefs: (id: string, list: string) => `${id}: reference to something nonexistent: ${list}`,
     fieldCycle: (field: string, cycle: string) => `Cycle in ${field}: ${cycle}`,
     repoRepeated: (id: string, name: string) =>
-      `${id}: project repo '${name}' appears more than once in »repos«`,
+      `${id}: project repo '${name}' appears more than once in "repos"`,
     repoRepeatedHint: 'Only one entry per project repo is allowed ("name" or "name@ref").',
   },
   de: {
@@ -26,7 +26,7 @@ export const m = catalog({
     missingRefs: (id: string, list: string) => `${id}: Referenz auf Nichtexistierendes: ${list}`,
     fieldCycle: (field: string, cycle: string) => `Zyklus in ${field}: ${cycle}`,
     repoRepeated: (id: string, name: string) =>
-      `${id}: Project-Repo »${name}« steht mehrfach in »repos«`,
+      `${id}: Project-Repo »${name}« steht mehrfach in "repos"`,
     repoRepeatedHint: 'Je Project-Repo ist nur ein Eintrag erlaubt ("name" oder "name@ref").',
   },
 });

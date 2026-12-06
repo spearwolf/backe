@@ -26,7 +26,7 @@ export const ADMIN_TOOLS: readonly ToolDef[] = [
   tool({
     name: 'issue_link',
     description:
-      'Link an issue to a repo or URL (like backe issue link); target is name[@ref] or URL',
+      'Link an issue to a project repo or URL (like backe issue link); target is name[@ref] or URL',
     input: z.strictObject({ id: z.string(), target: z.string() }),
     kind: 'write',
     surfaces: UI_ONLY,
@@ -34,7 +34,7 @@ export const ADMIN_TOOLS: readonly ToolDef[] = [
   }),
   tool({
     name: 'issue_unlink',
-    description: 'Remove the link from an issue to a repo (like backe issue unlink)',
+    description: 'Remove the link from an issue to a project repo (like backe issue unlink)',
     input: z.strictObject({ id: z.string(), repo: z.string() }),
     kind: 'write',
     surfaces: UI_ONLY,
@@ -183,7 +183,7 @@ export const ADMIN_TOOLS: readonly ToolDef[] = [
   }),
   tool({
     name: 'repo_rm',
-    description: 'Remove a repo (like backe repo rm)',
+    description: 'Remove a project repo (like backe repo rm)',
     input: z.strictObject({ name: z.string() }),
     kind: 'write',
     surfaces: UI_ONLY,
@@ -192,7 +192,7 @@ export const ADMIN_TOOLS: readonly ToolDef[] = [
   tool({
     name: 'repo_check',
     description:
-      'Check repos (like backe repo check); findings carry their level, errors are not a failure',
+      'Check project repos (like backe repo check); findings carry their level, errors are not a failure',
     input: z.strictObject({
       names: z.array(z.string()).optional(),
       remote: z.boolean().optional(),
