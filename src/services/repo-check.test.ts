@@ -6,6 +6,7 @@ import { gitInit } from '../../test/helpers/context.ts';
 import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { updateUserConfig } from '../context/user-config.ts';
+import { BackeError } from '../core/errors.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { git } from '../git/exec.ts';
 import { issueFile } from '../store/layout.ts';
@@ -104,6 +105,27 @@ describe('checkRepos', () => {
     ]);
     expect(byName(checks, 'vanished').findings[0]?.message).toContain('ungebunden');
     await rm(dir, { recursive: true });
+  });
+
+  test('a failing clone detection is a local finding for that binding only', async () => {
+    const dir = join(await realpath(await tempDir()), 'notes');
+    await gitInit(dir);
+    await addRepoAt(await b.context(), { path: dir });
+    await addRepo(await b.context(), { name: 'odd' });
+    const oddPath = await tempDir();
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', b.name, 'repos', 'odd'], value: oddPath },
+    ]);
+    const cloneRoot: NonNullable<RepoCheckDeps['cloneRoot']> = async (path) => {
+      if (path !== dir) throw new BackeError('unexpected', 'rev-parse kaputt');
+      return { top: dir, root: dir, bare: false };
+    };
+    const checks = await checkRepos(await b.context(), {}, { cloneRoot });
+    expect(byName(checks, 'notes').findings).toEqual([]);
+    expect(byName(checks, 'odd').findings).toEqual([
+      expect.objectContaining({ level: 'error', kind: 'local' }),
+    ]);
+    expect(byName(checks, 'odd').findings[0]?.message).toContain('rev-parse kaputt');
   });
 
   test('--remote skips an entry without url with a notice', async () => {

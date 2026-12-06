@@ -2,14 +2,20 @@
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { physicalPath } from '../context/paths.ts';
-import { bindingOf, bindRepo, planBinding, unbindRepo } from '../context/repo-bindings.ts';
-import { candidateFor, type ResolvedContext } from '../context/resolve.ts';
+import {
+  bindingOf,
+  bindRepo,
+  boundNick,
+  planBinding,
+  unbindRepo,
+} from '../context/repo-bindings.ts';
+import { byRemoteOf, candidateFor, detectClone, type ResolvedContext } from '../context/resolve.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
-import { cloneRoot } from '../git/query.ts';
 import { canonicalOf } from '../ops/issue-ops.ts';
+import type { Notice } from '../ops/notice.ts';
 import type { OpOf } from '../ops/operation.ts';
 import { type WriteOutcome, writeOp } from './outcome.ts';
 import { openSnapshot } from './read.ts';
@@ -54,14 +60,19 @@ export type RepoAddResult = {
   path?: string;
   /** `null`, wenn der Befehl keinen Commit gemacht hat. */
   commit: string | null;
+  notices?: Notice[];
+  warnings?: string[];
 };
 
 /**
- * `repo add` (repos.md §2.7): Entität und Bindung für den Clone unter `path` (Default das aktuelle
- * Verzeichnis). `added`: Entität angelegt (die Bindung steht danach auch); `bound`: Entität
- * vorhanden, Bindung neu; `rebound`: Bindung mit `force` verschoben (hat Vorrang vor `added`);
- * sonst `unchanged`. Ohne Clone braucht es eine `url` und es entsteht nur die Entität. Konflikte
- * der Bindung werden vor dem Commit geprüft, damit kein halber Zustand bleibt.
+ * `repo add` (repos.md §2.7): Entität und Bindung für den Clone unter `path`. Ohne `path`, ohne
+ * Clone oder in einem Backlog-Repo gibt es keinen Clone: Dann braucht es eine `url`, und es entsteht
+ * nur die Entität. Der Nick ist `name`, sonst die Bindung der Wurzel, dann der Eintrag mit einem
+ * Remote des Clones, zuletzt der abgeleitete Kandidat. Die Entität entsteht nur, wenn sie fehlt;
+ * eine vorhandene bleibt, wie sie ist, und abweichende ausdrückliche Angaben melden einen Hinweis.
+ * `added`: Entität angelegt; `bound`: Bindung neu; `rebound`: Bindung mit `force` verschoben (hat
+ * Vorrang vor `added`); sonst `unchanged`. Konflikte der Bindung werden vor dem Commit geprüft;
+ * scheitert das Binden danach doch, steht der Commit, und es bleibt eine Warnung.
  */
 export async function addRepoAt(
   ctx: ResolvedContext,
@@ -75,16 +86,20 @@ export async function addRepoAt(
   },
   deps?: WriteDeps,
 ): Promise<RepoAddResult> {
-  const path = resolve(input.path ?? '.');
-  try {
-    await stat(path);
-  } catch {
-    throw new BackeError('not_found', m.pathMissing(path));
+  let clone: Awaited<ReturnType<typeof detectClone>>;
+  if (input.path !== undefined) {
+    const path = resolve(input.path);
+    try {
+      await stat(path);
+    } catch {
+      throw new BackeError('not_found', m.pathMissing(path));
+    }
+    clone = await detectClone(path, ctx.homes);
   }
-  const clone = await cloneRoot(path);
-  if (clone === undefined) {
+  const root = clone?.root;
+  if (root === undefined) {
     if (input.url === undefined) {
-      throw new BackeError('usage', m.noCloneNoUrl(path), { hint: m.noCloneNoUrlHint });
+      throw new BackeError('usage', m.noCloneNoUrl(input.path ?? ''), { hint: m.noCloneNoUrlHint });
     }
     const out = await addRepo(ctx, { ...input, url: input.url }, deps);
     const name = (out.op as OpOf<'repo.add'>).name as string;
@@ -95,39 +110,26 @@ export async function addRepoAt(
     };
   }
 
-  const { root } = clone;
   const registry = (await openSnapshot(ctx)).snapshot.repos;
   const backlog = ctx.backlog.value;
-  let nick = input.name;
+  const nick =
+    input.name ??
+    boundNick(ctx.userConfig, ctx.homes, backlog, root) ??
+    (await byRemoteOf(root, registry))?.value ??
+    (await candidateFor(root, registry, ctx.userConfig, ctx.homes, backlog, clone?.bare === true))
+      .nick;
   if (nick === undefined) {
-    const candidate = await candidateFor(
-      root,
-      registry,
-      ctx.userConfig,
-      ctx.homes,
-      backlog,
-      clone.bare,
-    );
-    if (candidate.nick === undefined) {
-      throw new BackeError('conflict', registerMessages.unnamed, {
-        hint: registerMessages.unnamedHint,
-      });
-    }
-    nick = candidate.nick;
+    throw new BackeError('conflict', registerMessages.unnamed, {
+      hint: registerMessages.unnamedHint,
+    });
   }
-  const planned = planBinding(
-    ctx.userConfig,
-    ctx.homes,
-    backlog,
-    nick,
-    await physicalPath(root),
-    input.force === true,
-  );
+  const force = input.force === true;
+  planBinding(ctx.userConfig, ctx.homes, backlog, nick, await physicalPath(root), force);
 
-  const explicit =
-    input.url !== undefined || input.defaultRef !== undefined || input.body !== undefined;
   let commit: string | null = null;
-  if (input.name !== undefined || explicit || !registry.has(nick)) {
+  const notices: Notice[] = [];
+  const existing = registry.get(nick);
+  if (existing === undefined) {
     const fields = await repoAddFields(root);
     const op: OpOf<'repo.add'> = { op: 'repo.add', name: nick };
     const url = input.url ?? fields.url;
@@ -136,20 +138,54 @@ export async function addRepoAt(
     if (ref !== undefined) op.default_ref = ref;
     if (input.body !== undefined) op.body = input.body;
     commit = (await writeOp(ctx, () => op, deps)).commit ?? null;
+  } else {
+    const differs = [
+      ...(input.url !== undefined && canonicalOf(input.url) !== canonicalOf(existing.data.url)
+        ? ['url']
+        : []),
+      ...(input.defaultRef !== undefined && input.defaultRef !== existing.data.default_ref
+        ? ['default_ref']
+        : []),
+      ...(input.body !== undefined && input.body !== existing.body ? ['description'] : []),
+    ];
+    if (differs.length > 0) {
+      notices.push({
+        code: 'repo_entry_kept',
+        message: m.entryKept(nick, differs.join(', ')),
+        ids: [],
+        repo: nick,
+      });
+    }
   }
-  await (deps?.bindRepo ?? bindRepo)(ctx.homes, backlog, nick, root, {
-    ...(input.force === true ? { force: true } : {}),
-  });
+
+  let bound: 'bound' | 'unchanged' | 'rebound';
+  const warnings: string[] = [];
+  try {
+    bound = await (deps?.bindRepo ?? bindRepo)(ctx.homes, backlog, nick, root, { force });
+  } catch (error) {
+    // Nur ein Fehler der Sache wird zur Warnung, und nur, wenn der Commit schon steht.
+    const system = typeof (error as NodeJS.ErrnoException).code === 'string';
+    if (commit === null || !(error instanceof BackeError || (error instanceof Error && system))) {
+      throw error;
+    }
+    warnings.push(m.bindFailed(nick, root, error.message));
+    return { status: 'added', name: nick, path: root, commit, ...extras(notices, warnings) };
+  }
   const status =
-    planned === 'rebound'
+    bound === 'rebound'
       ? 'rebound'
       : commit !== null
         ? 'added'
-        : planned === 'bound'
+        : bound === 'bound'
           ? 'bound'
           : 'unchanged';
-  return { status, name: nick, path: root, commit };
+  return { status, name: nick, path: root, commit, ...extras(notices, warnings) };
 }
+
+const extras = (notices: Notice[], warnings: string[]) => ({
+  ...(notices.length === 0 ? {} : { notices }),
+  ...(warnings.length === 0 ? {} : { warnings }),
+});
 
 export async function listRepos(ctx: ResolvedContext): Promise<
   {

@@ -318,7 +318,14 @@ export function attachmentJson(
 
 /** `repo add --format json`: Stand, Nick, Pfad der Bindung (fehlt ohne Clone) und Commit (`null` ohne). */
 export function repoAddJson(r: RepoAddResult): Record<string, unknown> {
-  return { status: r.status, name: r.name, path: r.path, commit: r.commit };
+  return {
+    status: r.status,
+    name: r.name,
+    path: r.path,
+    commit: r.commit,
+    notices: r.notices,
+    warnings: r.warnings,
+  };
 }
 
 /** `repo check --format json`: je Repo Name, URL, Befunde und GitHub-Stand; `notices` nur, wenn es welche gibt. */

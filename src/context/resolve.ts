@@ -201,7 +201,7 @@ type RefContext = { cfg: UserConfig; homes: Homes; cwd: string; cwdClone: CwdClo
  * Ein Git-Repo mit `.backe/backlog.jsonc` ist ein Backlog-Repo und nie Project-Repo, ebenso alles
  * unter `<BACKE_HOME>/backlogs/` (repos.md §2.5).
  */
-async function detectClone(cwd: string, homes: Homes): ReturnType<CwdClone> {
+export async function detectClone(cwd: string, homes: Homes): ReturnType<CwdClone> {
   const clone = await cloneRoot(cwd);
   if (clone === undefined) return undefined;
   const backlogRepo =
@@ -425,7 +425,7 @@ export async function candidateFor(
 }
 
 /** Der erste Remote des Clones in `cwd`, dessen kanonische URL die `url` einer Entität ist. */
-async function byRemoteOf(
+export async function byRemoteOf(
   cwd: string,
   registry: Map<string, StoredEntity<Repo>>,
 ): Promise<Resolved<string> | undefined> {

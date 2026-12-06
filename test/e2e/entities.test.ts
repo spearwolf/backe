@@ -370,6 +370,25 @@ test('repo add binds a clone, follows the repo where hint, list shows the path, 
   expect(cfg.backlogs?.acme?.repos?.web).toBeUndefined();
 });
 
+test('the repo where hint also works for a clone without remote and for a fork', async () => {
+  const s = await setup();
+  ok(await run(s, ['repo', 'add', '--url', 'https://example.com/acme/web.git', '--name', 'web']));
+  const plain = join(await realpath(await tempDir()), 'plain');
+  await gitInit(plain);
+  const fork = join(await realpath(await tempDir()), 'fork');
+  await gitInit(fork, { origin: 'https://example.com/me/web.git' });
+  expect(JSON.parse(ok(await run(s, ['repo', 'add', plain, '--name', 'web', '--json'])))).toEqual({
+    status: 'bound',
+    name: 'web',
+    path: plain,
+    commit: null,
+  });
+  expect(
+    JSON.parse(ok(await run(s, ['repo', 'add', fork, '--name', 'web', '--force', '--json']))),
+  ).toMatchObject({ status: 'rebound', path: fork });
+  expect(ok(await run(s, ['repo', 'where', 'web']))).toBe(`${fork}\n`);
+});
+
 test('user add, list, show, revoke-key, rm', async () => {
   const s = await setup();
   const alice = await testKey('alice');

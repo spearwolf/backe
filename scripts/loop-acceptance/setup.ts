@@ -165,16 +165,7 @@ export async function setupSandbox(
     'Mensch',
   ]);
   const inBacklog = (args: string[]) => backe([...args, '--backlog', 'abnahme']);
-  inBacklog([
-    'repo',
-    'add',
-    '--url',
-    join(remotes, 'bakery.git'),
-    '--name',
-    'bakery',
-    '--ref',
-    'main',
-  ]);
+  inBacklog(['repo', 'add', bakery, '--name', 'bakery', '--ref', 'main']);
   inBacklog(['repo', 'scan', root]);
   inBacklog(['sprint', 'create', SPRINT, '-t', 'Abnahme der Backstube', '-d', '']);
 

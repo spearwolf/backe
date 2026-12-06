@@ -6,7 +6,8 @@ import { gitInit } from '../../test/helpers/context.ts';
 import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import { repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { readUserConfig } from '../context/user-config.ts';
+import { readUserConfig, updateUserConfig } from '../context/user-config.ts';
+import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
 import { createIssue, linkIssue } from './issues.ts';
 import { addRepo, addRepoAt, listRepos, removeRepo } from './repos.ts';
@@ -134,20 +135,31 @@ describe('addRepoAt (repos.md §2.7)', () => {
     });
   });
 
-  test('a binding on another existing path is a conflict before any commit, force rebinds', async () => {
+  test('a binding on another existing path is a conflict, force rebinds', async () => {
     const one = await clone('notes');
     const two = await clone('notes');
     await add({ path: one });
-    const head = await headOf();
     const err = await catchErrAsync(() => add({ path: two, name: 'notes' }));
     expect(err.code).toBe('conflict');
     expect(await bindings()).toEqual(new Map([['notes', one]]));
-    expect(await headOf()).toBe(head);
     expect(await add({ path: two, name: 'notes', force: true })).toMatchObject({
       status: 'rebound',
       path: two,
     });
     expect(await bindings()).toEqual(new Map([['notes', two]]));
+  });
+
+  test('a binding conflict is found before the commit that would create the entity', async () => {
+    const one = await clone('ghost');
+    const two = await clone('ghost');
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', b.name, 'repos', 'ghost'], value: one },
+    ]);
+    const head = await headOf();
+    const err = await catchErrAsync(() => add({ path: two, name: 'ghost' }));
+    expect(err.code).toBe('conflict');
+    expect(await headOf()).toBe(head);
+    expect(await list()).toEqual([]);
   });
 
   test('a binding conflict leaves no new entity behind', async () => {
@@ -189,6 +201,108 @@ describe('addRepoAt (repos.md §2.7)', () => {
     const dir = await clone('notes');
     await mkdir(join(dir, 'src'));
     expect(await add({ path: join(dir, 'src') })).toMatchObject({ path: dir });
+  });
+
+  test('a second clone of a registered repo binds under the existing nick, whatever its directory is called', async () => {
+    const url = 'https://example.com/acme/webapp.git';
+    await addRepo(ctx, { url, name: 'webapp' });
+    const other = await clone('code-webapp', { origin: url });
+    expect(await add({ path: other })).toMatchObject({
+      status: 'bound',
+      name: 'webapp',
+      commit: null,
+    });
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', b.name, 'repos', 'webapp'], value: undefined },
+    ]);
+    const same = await clone('webapp', { origin: url });
+    expect(await add({ path: same })).toMatchObject({ status: 'bound', name: 'webapp' });
+    expect((await list()).map((r) => r.name)).toEqual(['webapp']);
+  });
+
+  test('an existing entity is never written again: --name binds a clone without remote or with a fork', async () => {
+    await addRepo(ctx, { url: 'https://example.com/acme/web.git', name: 'web' });
+    const plain = await clone('plain');
+    expect(await add({ path: plain, name: 'web' })).toMatchObject({
+      status: 'bound',
+      commit: null,
+    });
+    const fork = await clone('fork', { origin: 'https://example.com/me/web.git' });
+    expect(await add({ path: fork, name: 'web', force: true })).toMatchObject({
+      status: 'rebound',
+      commit: null,
+    });
+    expect((await list()).map((r) => r.url)).toEqual(['https://example.com/acme/web.git']);
+  });
+
+  test('explicit values that differ from the existing entity leave it unchanged and give a notice', async () => {
+    await addRepo(ctx, {
+      url: 'https://example.com/acme/web.git',
+      name: 'web',
+      defaultRef: 'main',
+    });
+    const dir = await clone('web');
+    const out = await add({
+      path: dir,
+      name: 'web',
+      url: 'https://example.com/acme/web',
+      defaultRef: 'main',
+    });
+    expect(out.notices).toBeUndefined();
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', b.name, 'repos', 'web'], value: undefined },
+    ]);
+    const kept = await add({ path: dir, name: 'web', defaultRef: 'trunk', body: 'neu' });
+    expect(kept).toMatchObject({ status: 'bound', commit: null });
+    expect(kept.notices).toEqual([
+      expect.objectContaining({ code: 'repo_entry_kept', repo: 'web' }),
+    ]);
+    expect(kept.notices?.[0]?.message).toContain('repo rm');
+    expect((await list())[0]?.defaultRef).toBe('main');
+  });
+
+  test('without path the service has no clone: url only creates the entry', async () => {
+    const out = await add({ url: 'gh:acme/widgets' });
+    expect(out).toMatchObject({ status: 'added', name: 'widgets' });
+    expect(out.path).toBeUndefined();
+    expect(await bindings()).toEqual(new Map());
+    expect((await catchErrAsync(() => add({}))).code).toBe('usage');
+  });
+
+  test('a backlog repo is never a project repo', async () => {
+    expect((await catchErrAsync(() => add({ path: b.root }))).code).toBe('usage');
+    expect(await add({ path: b.root, url: 'gh:acme/widgets' })).toMatchObject({
+      status: 'added',
+      name: 'widgets',
+    });
+    expect(await bindings()).toEqual(new Map());
+  });
+
+  test('the status is what bindRepo returns under the lock', async () => {
+    await addRepo(ctx, { name: 'notes' });
+    const dir = await clone('notes');
+    const out = await addRepoAt(
+      await b.context(),
+      { path: dir },
+      { bindRepo: async () => 'rebound' },
+    );
+    expect(out.status).toBe('rebound');
+  });
+
+  test('a failing binding after the commit is a warning, the commit stands', async () => {
+    const dir = await clone('notes');
+    const failing = async (): Promise<never> => {
+      throw new BackeError('conflict', 'config locked');
+    };
+    const out = await addRepoAt(await b.context(), { path: dir }, { bindRepo: failing });
+    expect(out).toMatchObject({ status: 'added', name: 'notes', commit: expect.any(String) });
+    expect(out.warnings?.[0]).toContain('config locked');
+    expect(await bindings()).toEqual(new Map());
+    // Ohne Commit gibt es nichts, das steht: der Fehler geht weiter.
+    const again = await catchErrAsync(() =>
+      addRepoAt(ctx, { path: dir, name: 'notes' }, { bindRepo: failing }),
+    );
+    expect(again.code).toBe('conflict');
   });
 
   test('list shows the path of a bound nick only', async () => {

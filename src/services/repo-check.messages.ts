@@ -18,6 +18,8 @@ export const m = catalog({
     missingOnRemote: (label: string, ref: string, stale: string) =>
       `${label} '${ref}' does not exist on the remote${stale}`,
     errorCount: (count: number) => `repo check: ${count} ${count === 1 ? 'error' : 'errors'}`,
+    bindingUnreadable: (path: string, reason: string) =>
+      `Binding ${path} could not be checked: ${reason}`,
     bindingNotRoot: (path: string) => `Binding ${path} is not the root of a git clone`,
     bindingMissing: (path: string) =>
       `Binding ${path} does not exist, so the repo counts as unbound`,
@@ -40,6 +42,8 @@ export const m = catalog({
     missingOnRemote: (label: string, ref: string, stale: string) =>
       `${label} »${ref}« existiert im Remote nicht${stale}`,
     errorCount: (count: number) => `repo check: ${count} Fehler`,
+    bindingUnreadable: (path: string, reason: string) =>
+      `Bindung ${path} ließ sich nicht prüfen: ${reason}`,
     bindingNotRoot: (path: string) => `Bindung ${path} ist nicht die Wurzel eines Git-Clones`,
     bindingMissing: (path: string) =>
       `Bindung ${path} existiert nicht, das Repo gilt als ungebunden`,

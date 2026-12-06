@@ -50,6 +50,7 @@ export function repoCommands(program: Command, rt: Runtime): void {
             ...(opts.force === true ? { force: true } : {}),
           });
           emit(env, repoAddJson(r), () => `${addLine(r)}\n`);
+          emitNotices(env, r.notices ?? [], r.warnings ?? []);
           env.committed(r.commit ?? undefined);
         },
         { write: true },

@@ -40,6 +40,7 @@ export type RepoCheck = {
 type GithubInfo = { visibility: string; archived: boolean };
 
 export type RepoCheckDeps = {
+  cloneRoot?: typeof cloneRoot;
   now?: () => Date;
   github?: (owner: string, repo: string) => Promise<GithubInfo | undefined>;
   lsRemote?: (
@@ -257,7 +258,7 @@ export async function checkRepoResult(
   }
 
   const registered = selected.filter((i) => s.repos.has(i.name));
-  await checkBindings(ctx, registered);
+  await checkBindings(ctx, registered, deps.cloneRoot ?? cloneRoot);
   if (input.remote === true) {
     for (const i of registered) {
       if (i.canonical === undefined) {
@@ -287,7 +288,11 @@ export async function checkRepoResult(
  * ein Unterverzeichnis oder ein Verzeichnis ohne Clone ist ein Fehler, eine auf einen fehlenden
  * Pfad eine Warnung, denn das Repo zählt dann als ungebunden.
  */
-async function checkBindings(ctx: ResolvedContext, items: readonly RepoItem[]): Promise<void> {
+async function checkBindings(
+  ctx: ResolvedContext,
+  items: readonly RepoItem[],
+  detect: typeof cloneRoot,
+): Promise<void> {
   const bindings = repoBindings(ctx.userConfig, ctx.homes, ctx.backlog.value);
   for (const item of items) {
     const path = bindings.get(item.name);
@@ -300,8 +305,18 @@ async function checkBindings(ctx: ResolvedContext, items: readonly RepoItem[]): 
       item.findings.push({ level: 'warning', kind: 'local', message: m.bindingMissing(path) });
       continue;
     }
-    if ((await cloneRoot(path))?.root !== physical) {
-      item.findings.push({ level: 'error', kind: 'local', message: m.bindingNotRoot(path) });
+    try {
+      if ((await detect(path))?.root !== physical) {
+        item.findings.push({ level: 'error', kind: 'local', message: m.bindingNotRoot(path) });
+      }
+    } catch (error) {
+      // Ein Fehler bei einer Bindung bricht nicht die Prüfung der übrigen ab.
+      const reason = error instanceof Error ? error.message : String(error);
+      item.findings.push({
+        level: 'error',
+        kind: 'local',
+        message: m.bindingUnreadable(path, reason),
+      });
     }
   }
 }

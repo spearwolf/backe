@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
-import { realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { gitInit } from '../../test/helpers/context.ts';
 import { type TestBacklog, testBacklog, testKey } from '../../test/helpers/git.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { readUserConfig } from '../context/user-config.ts';
 import { setLocale } from '../i18n/locale.ts';
 import { createAgent } from '../services/agent.ts';
 import { addAttachment, removeAttachment } from '../services/attachments.ts';
@@ -232,7 +233,24 @@ test('repo_add and repo_rm match the cli', async () => {
   );
   expect({ ...(viaTool as object), commit: null }).toEqual({ ...viaService, commit: null });
   expect(viaTool).toMatchObject({ status: 'added', name: 'web' });
+  // Dieselben Dateien, also wurden ref und description richtig weitergereicht.
+  const file = (root: string) => readFile(join(root, 'repos', 'web.md'), 'utf8');
+  const written = await file(t.tool.root);
+  expect(written).toContain('default_ref: main');
+  expect(written).toContain('Doku');
+  expect(written).toBe(await file(t.service.root));
   await parity(t, 'repo_rm', { name: 'web' }, () => removeRepo(t.ctx, 'web'));
+});
+
+test('repo_add without path has no clone: no path in the result, no binding', async () => {
+  const t = await twin();
+  const out = (await invokeTool(defOf('repo_add'), t.env, {
+    url: 'https://example.com/acme/web.git',
+  })) as Record<string, unknown>;
+  expect(out).toMatchObject({ status: 'added', name: 'web' });
+  expect(out.path).toBeUndefined();
+  const cfg = await readUserConfig(t.tool.homes.backeHome);
+  expect(cfg.backlogs?.[t.tool.name]?.repos).toBeUndefined();
 });
 
 test('repo_add binds the clone under path, without path and url it is usage', async () => {
@@ -244,6 +262,11 @@ test('repo_add binds the clone under path, without path and url it is usage', as
     name: 'notes',
     path: dir,
   });
+  const other = join(await realpath(await tempDir()), 'notes');
+  await gitInit(other);
+  expect(
+    await invokeTool(defOf('repo_add'), t.env, { path: other, name: 'notes', force: true }),
+  ).toMatchObject({ status: 'rebound', path: other });
   const err = await catchErrAsync(() => invokeTool(defOf('repo_add'), t.env, { name: 'x' }));
   expect(err.code).toBe('usage');
 });
