@@ -5,7 +5,8 @@ import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { viaCli } from '../../test/helpers/git.ts';
 import { hasLfsFilter } from '../services/lfs.ts';
 import { git } from './exec.ts';
-import { branchesWithUnpushed, gitRemotes, gitToplevel, remoteUrl } from './query.ts';
+import { branchesWithUnpushed, cloneRoot, gitRemotes, gitToplevel, remoteUrl } from './query.ts';
+import * as profile from './store/profile.ts';
 
 /** Setzt für `fn` eine globale Git-Config mit `text` (sonst `/dev/null`, vitest.config.ts). */
 async function withGlobalConfig<T>(text: string, fn: () => Promise<T>): Promise<T> {
@@ -170,4 +171,23 @@ describe('branchesWithUnpushed', () => {
     await commit(dir, 'b');
     expect(await branchesWithUnpushed(dir)).toEqual(['x']);
   });
+});
+
+test('cloneRoot: an unreadable config of the git dir counts as not bare', async () => {
+  // EACCES lässt sich nicht portabel herstellen (root liest trotzdem); eingeschoben wird der Fehler
+  // beim Lesen der Config, den git selbst nicht sieht.
+  const dir = await realpath(await tempDir());
+  await git(['init', '-q', join(dir, 'tp')], { cwd: dir });
+  const spy = vi.spyOn(profile, 'readIfExists').mockImplementation(() => {
+    throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+  });
+  try {
+    expect(await cloneRoot(join(dir, 'tp'))).toEqual({
+      top: join(dir, 'tp'),
+      root: join(dir, 'tp'),
+      bare: false,
+    });
+  } finally {
+    spy.mockRestore();
+  }
 });

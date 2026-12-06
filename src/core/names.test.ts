@@ -185,12 +185,15 @@ test.each([
   ['x'.repeat(70), 'x'.repeat(64)],
 ])('deriveNick(%j) is %j', (raw, nick) => expect(deriveNick(raw)).toBe(nick));
 
-test('nickCandidates: directory name, then parent-directory, without a bare .git ending', () => {
-  expect(nickCandidates('/code/spearwolf/twopoint5d')).toEqual([
+test('nickCandidates: directory name, then parent-directory; .git dropped only when bare', () => {
+  expect(nickCandidates('/code/spearwolf/twopoint5d', false)).toEqual([
     'twopoint5d',
     'spearwolf-twopoint5d',
   ]);
-  expect(nickCandidates('/x/twopoint5d.git')[0]).toBe('twopoint5d');
-  expect(nickCandidates('/x/twopoint5d.git')[1]).toBe('x-twopoint5d');
-  expect(nickCandidates('/Home/My Repo')).toEqual(['my-repo', 'home-my-repo']);
+  expect(nickCandidates('/x/twopoint5d.git', true)).toEqual(['twopoint5d', 'x-twopoint5d']);
+  expect(nickCandidates('/x/twopoint5d.git', false)).toEqual([
+    'twopoint5d.git',
+    'x-twopoint5d.git',
+  ]);
+  expect(nickCandidates('/Home/My Repo', false)).toEqual(['my-repo', 'home-my-repo']);
 });

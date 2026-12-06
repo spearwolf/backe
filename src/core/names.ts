@@ -63,12 +63,13 @@ export function deriveNick(name: string): string {
 
 /**
  * Die beiden Nick-Kandidaten der Clone-Wurzel `root`: ihr Verzeichnisname, dann
- * `<elternverzeichnis>-<verzeichnis>`; bei einem Bare-Repo ohne die Endung `.git`.
+ * `<elternverzeichnis>-<verzeichnis>`; nur bei einem Bare-Repo (`bare`) ohne die Endung `.git`.
  */
-export function nickCandidates(root: string): [string, string] {
+export function nickCandidates(root: string, bare: boolean): [string, string] {
   // Ohne `node:path`: names.ts gehört auch zur Web-Oberfläche; `root` ist ein absoluter Pfad.
   const segments = root.split('/');
-  const base = (segments.at(-1) ?? '').replace(/\.git$/, '');
+  const name = segments.at(-1) ?? '';
+  const base = bare ? name.replace(/\.git$/, '') : name;
   return [deriveNick(base), deriveNick(`${segments.at(-2) ?? ''}-${base}`)];
 }
 

@@ -192,7 +192,7 @@ function byRemote(cfg: UserConfig, url: string, source: Source): Found {
  * Project-Repos. Höchstens ein `rev-parse` je `resolveContext`, jeder weitere Aufruf liest das
  * Ergebnis.
  */
-type CwdClone = () => Promise<{ top: string; root?: string } | undefined>;
+type CwdClone = () => Promise<{ top: string; root?: string; bare?: boolean } | undefined>;
 
 type RefContext = { cfg: UserConfig; homes: Homes; cwd: string; cwdClone: CwdClone };
 
@@ -401,7 +401,8 @@ type RepoContext = ResolvedContext['repo'];
  * »Derselbe Nick, dasselbe Repo?«). Ist `root` in `backlog` schon gebunden, ist es dieser Nick,
  * neu nur ohne Entität. Sonst gilt ein abgeleiteter Nick als frei, wenn es ihn nicht gibt oder sein
  * Eintrag hier ungebunden ist und keine `url` trägt; erst der Verzeichnisname, dann
- * `<elternverzeichnis>-<verzeichnis>`. Sind beide vergeben, bleibt der Kandidat ohne Nick.
+ * `<elternverzeichnis>-<verzeichnis>`, bei einem Bare-Repo (`bare`, aus `cloneRoot`) ohne `.git`.
+ * Sind beide vergeben, bleibt der Kandidat ohne Nick.
  */
 export async function candidateFor(
   root: string,
@@ -409,10 +410,11 @@ export async function candidateFor(
   cfg: UserConfig,
   homes: Homes,
   backlog: string,
+  bare: boolean,
 ): Promise<{ nick?: string; isNew: boolean }> {
   const bound = boundNick(cfg, homes, backlog, root);
   if (bound !== undefined) return { nick: bound, isNew: !registry.has(bound) };
-  for (const nick of nickCandidates(root)) {
+  for (const nick of nickCandidates(root, bare)) {
     const entry = registry.get(nick);
     if (entry === undefined) return { nick, isNew: true };
     const unbound = (await bindingOf(cfg, homes, backlog, nick)) === undefined;
@@ -475,7 +477,8 @@ async function findRepo(
     const source: Source = { kind: 'new', detail: configured.source.detail as string };
     return { value: configured.value, source, root, isNew: true };
   }
-  const root = (await cwdClone())?.root;
+  const clone = await cwdClone();
+  const root = clone?.root;
   if (root === undefined) return { value: undefined, source: NONE };
   const bound = boundNick(cfg, homes, backlog, root);
   const registry = await registryOf();
@@ -486,7 +489,7 @@ async function findRepo(
   if (registry === undefined) return { value: undefined, source: NONE, root };
   const remote = await byRemoteOf(cwd, registry);
   if (remote !== undefined) return { ...remote, root };
-  const { nick } = await candidateFor(root, registry, cfg, homes, backlog);
+  const { nick } = await candidateFor(root, registry, cfg, homes, backlog, clone?.bare === true);
   const source: Source = { kind: 'new' };
   return nick === undefined
     ? { value: undefined, source, root, isNew: true, unnamed: true }

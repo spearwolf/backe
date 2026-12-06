@@ -21,8 +21,14 @@ export async function gitToplevel(cwd: string): Promise<string | undefined> {
 
 /** Ist das Repo mit dem gemeinsamen Git-Verzeichnis `common` bare (`core.bare` wie `git_config_bool`)? */
 function isBare(common: string): boolean {
-  // Ohne lesbare Config gilt das Repo als nicht bare; dann entscheidet der Name `.git`.
-  const text = readIfExists(join(common, 'config'));
+  // Ohne lesbare Config gilt das Repo als nicht bare, gleich aus welchem Grund (auch `EACCES`);
+  // dann entscheidet der Name `.git`.
+  let text: string | undefined;
+  try {
+    text = readIfExists(join(common, 'config'));
+  } catch {
+    return false;
+  }
   const entries = text === undefined ? undefined : parseConfig(text);
   const entry = entries && lastEntry(entries, 'core', undefined, 'bare');
   return (
@@ -36,9 +42,12 @@ function isBare(common: string): boolean {
  * Ist das Repo bare (`core.bare` in der Config des gemeinsamen Git-Verzeichnisses), ist die Wurzel
  * das Git-Verzeichnis selbst; heißt es `.git`, sein Elternverzeichnis; sonst das Toplevel (etwa
  * ein Submodul oder `--separate-git-dir`). In einem verlinkten Worktree ist sie so die des
- * Haupt-Clones. `undefined` außerhalb eines Arbeitsverzeichnisses.
+ * Haupt-Clones. `bare` sagt, ob die Wurzel ein Bare-Repo ist (für den Nick, `nickCandidates`).
+ * `undefined` außerhalb eines Arbeitsverzeichnisses.
  */
-export async function cloneRoot(cwd: string): Promise<{ top: string; root: string } | undefined> {
+export async function cloneRoot(
+  cwd: string,
+): Promise<{ top: string; root: string; bare: boolean } | undefined> {
   const r = await git(
     ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'],
     { cwd, okExitCodes: [128] },
@@ -50,8 +59,9 @@ export async function cloneRoot(cwd: string): Promise<{ top: string; root: strin
     });
   }
   const [top = '', common = ''] = r.stdout.split('\n');
-  const root = isBare(common) ? common : basename(common) === '.git' ? dirname(common) : top;
-  return { top, root: await realpath(root) };
+  const bare = isBare(common);
+  const root = bare ? common : basename(common) === '.git' ? dirname(common) : top;
+  return { top, root: await realpath(root), bare };
 }
 
 /** Alle Remotes mit URL; `origin` zuerst, danach nach Name. */

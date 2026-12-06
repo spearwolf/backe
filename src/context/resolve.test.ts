@@ -666,7 +666,7 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
     ...(value === undefined ? { unnamed: true } : {}),
   });
 
-  test.each<[string, (s: S) => Promise<string>, string]>([
+  test.each<[string, (s: S) => Promise<string>, string, string?]>([
     [
       'a clone',
       async (s) => {
@@ -729,6 +729,34 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
         return s.at('home/code/super/tp.git');
       },
       'home/code/super/tp.git',
+      'tp.git',
+    ],
+    [
+      'a bare repo twopoint5d.git with a worktree (nick without .git)',
+      async (s) => {
+        await gitInit(s.at('seed'));
+        await commit(s.at('seed'));
+        const bare = s.at('home/code/twopoint5d.git');
+        await git(['clone', '-q', '--bare', s.at('seed'), bare], { cwd: s.at('seed') });
+        await git(['worktree', 'add', '-q', s.at('wt/t')], { cwd: bare });
+        return s.at('wt/t');
+      },
+      'home/code/twopoint5d.git',
+      'twopoint5d',
+    ],
+    [
+      'a linked worktree of a --separate-git-dir clone (its own toplevel)',
+      async (s) => {
+        await mkdir(s.at('gitdirs'), { recursive: true });
+        await git(['init', '-q', `--separate-git-dir=${s.at('gitdirs/x.git')}`, s.at(TP)], {
+          cwd: s.at('gitdirs'),
+        });
+        await commit(s.at(TP));
+        await git(['worktree', 'add', '-q', s.at('wt/sep'), '-b', 'side'], { cwd: s.at(TP) });
+        return s.at('wt/sep');
+      },
+      'wt/sep',
+      'sep',
     ],
     [
       'a clone with a separate git dir ending in .git (its work tree)',
@@ -741,10 +769,10 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
       },
       TP,
     ],
-  ])('the root of %s', async (_n, prepare, root) => {
+  ])('the root of %s', async (_n, prepare, root, nick = 'tp') => {
     const s = await repoSetup();
     const cwd = await prepare(s);
-    expect((await s.run({}, {}, cwd)).repo).toEqual(candidate(s, 'tp', root));
+    expect((await s.run({}, {}, cwd)).repo).toEqual(candidate(s, nick, root));
   });
 
   test('stage 2: a binding of the active backlog beats a registered remote', async () => {
