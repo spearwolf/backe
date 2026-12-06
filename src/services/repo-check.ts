@@ -17,7 +17,7 @@ import { normalizeRepoUrl } from '../core/url.ts';
 import { git, transportEnv } from '../git/exec.ts';
 import { cloneRoot } from '../git/query.ts';
 import type { Notice } from '../ops/notice.ts';
-import { writeFileAtomic } from '../store/files.ts';
+import { isMissing, writeFileAtomic } from '../store/files.ts';
 import { parseEntityFile } from '../store/frontmatter.ts';
 import type { Problem } from '../store/snapshot.ts';
 import { openSnapshot } from './read.ts';
@@ -244,6 +244,14 @@ export async function checkRepoResult(
       findings: [{ level: 'error', kind: 'local', message: p.message }],
     });
   }
+  // Jede Bindung wird geprüft (repos.md §2.7), auch eine ohne Entität, etwa nach einem `repo rm`
+  // auf einem anderen Host.
+  const backlog = ctx.backlog.value;
+  for (const [name, path] of repoBindings(ctx.userConfig, ctx.homes, backlog)) {
+    if (items.some((i) => i.name === name)) continue;
+    const message = m.bindingWithoutEntry(path, name, backlog);
+    items.push({ name, refs: [], findings: [{ level: 'warning', kind: 'local', message }] });
+  }
   const notices = await addInvalidIssueRefs(root, s.problems, items);
   items.sort((a, b) => compareCodeUnits(a.name, b.name));
 
@@ -288,8 +296,8 @@ export async function checkRepoResult(
 
 /**
  * Bindungen (repos.md §2.4, §2.7): eine auf die Wurzel eines Git-Clones ist in Ordnung; eine auf
- * ein Unterverzeichnis oder ein Verzeichnis ohne Clone ist ein Fehler, eine auf einen fehlenden
- * Pfad eine Warnung, denn das Repo zählt dann als ungebunden.
+ * ein Unterverzeichnis, ein Verzeichnis ohne Clone oder einen Pfad, der sich nicht prüfen lässt, ist
+ * ein Fehler, eine auf einen fehlenden Pfad eine Warnung, denn das Repo zählt dann als ungebunden.
  */
 async function checkBindings(
   ctx: ResolvedContext,
@@ -304,8 +312,19 @@ async function checkBindings(
     try {
       await stat(path);
       physical = await realpath(path);
-    } catch {
-      item.findings.push({ level: 'warning', kind: 'local', message: m.bindingMissing(path) });
+    } catch (error) {
+      // Nur ein fehlender Pfad zählt als ungebunden; einer, der sich nicht prüfen lässt, ist ein Fehler.
+      const finding: RepoFinding = isMissing(error)
+        ? { level: 'warning', kind: 'local', message: m.bindingMissing(path) }
+        : {
+            level: 'error',
+            kind: 'local',
+            message: m.bindingUnreadable(
+              path,
+              (error as NodeJS.ErrnoException).code ?? String(error),
+            ),
+          };
+      item.findings.push(finding);
       continue;
     }
     try {

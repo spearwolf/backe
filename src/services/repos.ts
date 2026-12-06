@@ -14,6 +14,7 @@ import {
   byRemoteOf,
   candidateFor,
   detectClone,
+  levelFor,
   levelRepo,
   type ResolvedContext,
 } from '../context/resolve.ts';
@@ -135,7 +136,8 @@ export async function addRepoAt(
 
   const backlog = ctx.backlog.value;
   // Wie `findRepo` (repos.md §2.5): Projekt-Config, Bindung, Remote, Kandidat.
-  const configured = levelRepo(await findProjectConfig(dir as string))?.value;
+  const level = levelFor(await findProjectConfig(dir as string), ctx.userConfig, backlog);
+  const configured = levelRepo(level)?.value;
   const nick =
     input.name ??
     (typeof configured === 'string' ? configured : undefined) ??
@@ -253,13 +255,23 @@ export async function listRepos(ctx: ResolvedContext): Promise<
   );
 }
 
-/** Entfernt Entität und, nach dem Commit, die Bindung. */
+/**
+ * Entfernt Entität und, nach dem Commit, die Bindung. Scheitert das Entfernen der Bindung an der
+ * Sache (`BackeError`, Systemfehler), steht der Commit, und es bleibt eine Warnung wie in
+ * repos.md §2.6; ein Programmfehler geht weiter.
+ */
 export async function removeRepo(
   ctx: ResolvedContext,
   name: string,
   deps?: WriteDeps,
 ): Promise<WriteOutcome> {
   const out = await writeOp(ctx, () => ({ op: 'repo.rm', name }), deps);
-  await unbindRepo(ctx.homes, ctx.backlog.value, name);
+  const backlog = ctx.backlog.value;
+  try {
+    await (deps?.unbindRepo ?? unbindRepo)(ctx.homes, backlog, name);
+  } catch (error) {
+    if (!(error instanceof BackeError || isSystemError(error))) throw error;
+    return { ...out, warnings: [...out.warnings, m.unbindFailed(name, error.message, backlog)] };
+  }
   return out;
 }

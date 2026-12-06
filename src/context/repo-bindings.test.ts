@@ -1,4 +1,4 @@
-import { mkdir, rm, symlink } from 'node:fs/promises';
+import { chmod, mkdir, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -69,6 +69,23 @@ test('a binding on a missing path counts as unbound: binding the nick again is b
   expect(await bindRepo(homes, 'default', 'webapp', here)).toBe('bound');
   expect(await stored()).toEqual({ webapp: here });
 });
+
+// Als root greift der Modus 000 nicht; dann gibt es nichts zu prüfen.
+test.skipIf(process.getuid?.() === 0)(
+  'only a missing path is unbound: a path that cannot be searched stays bound',
+  async () => {
+    const locked = await dir('locked');
+    const webapp = await dir('locked', 'webapp');
+    await bindRepo(homes, 'default', 'webapp', webapp);
+    const cfg = await readUserConfig(homes.backeHome);
+    await chmod(locked, 0o000);
+    try {
+      expect(await bindingOf(cfg, homes, 'default', 'webapp')).toBe(webapp);
+    } finally {
+      await chmod(locked, 0o755);
+    }
+  },
+);
 
 test('a second nick on the same root is a conflict, even with force', async () => {
   const clone = await dir('clone');

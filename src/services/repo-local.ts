@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { physicalPath } from '../context/paths.ts';
 import { repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { updateUserConfig } from '../context/user-config.ts';
+import { type ConfigEdit, updateUserConfig } from '../context/user-config.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
+import type { UserConfig } from '../core/schemas.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { gitRemotes } from '../git/query.ts';
 import { isMissing } from '../store/files.ts';
@@ -159,11 +160,13 @@ async function existing(path: string): Promise<string | undefined> {
  * bindet sie (repos.md §2.7, eine Änderung der User-Config je Lauf). Eine Bindung auf einen anderen
  * existierenden Pfad bleibt, außer mit `force`; eine auf einen fehlenden zählt als ungebunden. Ein
  * Clone, den schon ein anderer Nick bindet, bleibt, wie er ist (`taken`). `dryRun` schreibt nichts.
+ * `hooks.beforeLock` ist ein Testhaken zwischen dem Suchen und dem Config-Lock.
  */
 export async function scanRepos(
   ctx: ResolvedContext,
   dir: string,
   input: { force?: boolean; dryRun?: boolean },
+  hooks: { beforeLock?: () => Promise<void> } = {},
 ): Promise<ScanEntry[]> {
   const { snapshot: s } = await openSnapshot(ctx);
   const registered = new Map<string, string>(); // kanonisch → erster Name
@@ -185,16 +188,36 @@ export async function scanRepos(
   }
   matches.sort((a, b) => compareCodeUnits(a.name, b.name) || compareCodeUnits(a.path, b.path));
 
+  const force = input.force === true;
+  if (input.dryRun === true) return (await scanPlan(ctx, ctx.userConfig, matches, force)).entries;
+  // Entschieden wird unter dem Config-Lock auf dem frischen Stand, wie bei `bindRepo`.
+  let entries: ScanEntry[] = [];
+  await hooks.beforeLock?.();
+  await updateUserConfig(ctx.homes.backeHome, async (cfg) => {
+    const planned = await scanPlan(ctx, cfg, matches, force);
+    entries = planned.entries;
+    return planned.edits;
+  });
+  return entries;
+}
+
+/** Status je Treffer und die Edits der User-Config `cfg` für einen Lauf von `scanRepos`. */
+async function scanPlan(
+  ctx: ResolvedContext,
+  cfg: UserConfig,
+  matches: { name: string; path: string }[],
+  force: boolean,
+): Promise<{ entries: ScanEntry[]; edits: ConfigEdit[] }> {
   const backlog = ctx.backlog.value;
   // Nick → physischer Pfad der Bindung, soweit es ihn gibt.
   const current = new Map<string, string>();
-  for (const [nick, path] of repoBindings(ctx.userConfig, ctx.homes, backlog)) {
+  for (const [nick, path] of repoBindings(cfg, ctx.homes, backlog)) {
     const target = await existing(path);
     if (target !== undefined) current.set(nick, target);
   }
   const chosen = new Set<string>();
   const entries: ScanEntry[] = [];
-  const edits: { path: string[]; value: string }[] = [];
+  const edits: ConfigEdit[] = [];
   for (const { name, path } of matches) {
     const old = current.get(name);
     if (chosen.has(name)) {
@@ -215,7 +238,7 @@ export async function scanRepos(
     }
     if (old === undefined) {
       entries.push({ name, path, status: 'new' });
-    } else if (input.force === true) {
+    } else if (force) {
       entries.push({ name, path, status: 'overwritten', previous: old });
     } else {
       entries.push({ name, path, status: 'differs', previous: old });
@@ -225,8 +248,5 @@ export async function scanRepos(
     chosen.add(name);
     edits.push({ path: ['backlogs', backlog, 'repos', name], value: path });
   }
-  if (edits.length > 0 && input.dryRun !== true) {
-    await updateUserConfig(ctx.homes.backeHome, () => edits);
-  }
-  return entries;
+  return { entries, edits };
 }

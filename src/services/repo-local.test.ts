@@ -218,6 +218,23 @@ describe('scanRepos', () => {
     expect(await readFile(cfgFile, 'utf8')).toBe(before);
   });
 
+  test('scan decides under the config lock: a binding written meanwhile wins', async () => {
+    await gitInit(join(dir, 'a'), { origin: 'https://github.com/acme/webapp' });
+    const a = await realpath(join(dir, 'a'));
+    const other = join(await tempDir(), 'old');
+    await mkdir(other);
+    // `ctx` kennt noch keine Bindung; ein anderer Prozess bindet `webapp` vor dem Lock woandershin.
+    const beforeLock = async () => {
+      await updateUserConfig(b.homes.backeHome, () => [
+        { path: ['backlogs', b.name, 'repos', 'webapp'], value: other },
+      ]);
+    };
+    expect(await scanRepos(ctx, dir, {}, { beforeLock })).toEqual([
+      { name: 'webapp', path: a, status: 'differs', previous: other },
+    ]);
+    expect((await b.context()).userConfig.backlogs?.[b.name]?.repos).toEqual({ webapp: other });
+  });
+
   test('scan skips broken repos and rejects a missing directory', async () => {
     await mkdir(join(dir, 'fake'));
     await writeFile(join(dir, 'fake', '.git'), 'not a repo');

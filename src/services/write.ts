@@ -6,7 +6,7 @@ import { lstat, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { type LockOptions, withFileLock } from '../context/lock.ts';
-import type { bindRepo } from '../context/repo-bindings.ts';
+import type { bindRepo, unbindRepo } from '../context/repo-bindings.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
@@ -182,6 +182,8 @@ export type WriteDeps = {
   raise?: (signal: NodeJS.Signals) => void;
   /** Nur für Tests: ersetzt `bindRepo` beim Binden des Project-Repos nach dem Write (repos.md §2.6). */
   bindRepo?: typeof bindRepo;
+  /** Nur für Tests: ersetzt `unbindRepo` nach dem Commit von `repo rm` (repos.md §2.7). */
+  unbindRepo?: typeof unbindRepo;
 };
 
 type ResolvedInput = Exclude<WriteInput, { kind: 'derive' }>;

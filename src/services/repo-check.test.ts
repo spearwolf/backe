@@ -107,6 +107,55 @@ describe('checkRepos', () => {
     await rm(dir, { recursive: true });
   });
 
+  test('a binding without entry is a local warning with the hint to remove it (repos.md §2.7)', async () => {
+    const dir = await tempDir();
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', b.name, 'repos', 'orphan'], value: dir },
+    ]);
+    const expected = {
+      name: 'orphan',
+      findings: [
+        {
+          level: 'warning',
+          kind: 'local',
+          message:
+            `Bindung ${dir} gehört zu keinem Project-Repo »orphan« im Backlog; ` +
+            `backe config set backlogs.${b.name}.repos.orphan --unset entfernt sie`,
+        },
+      ],
+    };
+    const fresh = await b.context();
+    expect(byName(await checkRepos(fresh, {}, {}), 'orphan')).toEqual(expected);
+    expect(await checkRepos(fresh, { names: ['orphan'] }, {})).toEqual([expected]);
+  });
+
+  // Als root greift der Modus 000 nicht; dann gibt es nichts zu prüfen.
+  test.skipIf(process.getuid?.() === 0)(
+    'a binding that cannot be searched is a local error, not a missing path',
+    async () => {
+      const locked = await tempDir();
+      const dir = join(locked, 'notes');
+      await mkdir(dir);
+      await addRepo(ctx, { name: 'notes' });
+      await updateUserConfig(b.homes.backeHome, () => [
+        { path: ['backlogs', b.name, 'repos', 'notes'], value: dir },
+      ]);
+      const fresh = await b.context();
+      await chmod(locked, 0o000);
+      try {
+        expect(byName(await checkRepos(fresh, {}, {}), 'notes').findings).toEqual([
+          {
+            level: 'error',
+            kind: 'local',
+            message: `Bindung ${dir} ließ sich nicht prüfen: EACCES`,
+          },
+        ]);
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    },
+  );
+
   test('a failing clone detection is a local finding for that binding only', async () => {
     const dir = join(await realpath(await tempDir()), 'notes');
     await gitInit(dir);

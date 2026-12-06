@@ -23,6 +23,8 @@ export const m = catalog({
     bindingNotRoot: (path: string) => `Binding ${path} is not the root of a git clone`,
     bindingMissing: (path: string) =>
       `Binding ${path} does not exist, so the project repo counts as unbound`,
+    bindingWithoutEntry: (path: string, nick: string, backlog: string) =>
+      `Binding ${path} belongs to no project repo '${nick}' in the backlog; backe config set backlogs.${backlog}.repos.${nick} --unset removes it`,
     skippedWithoutUrl: (name: string) => `Project repo '${name}' has no url; --remote skips it`,
   },
   de: {
@@ -47,6 +49,8 @@ export const m = catalog({
     bindingNotRoot: (path: string) => `Bindung ${path} ist nicht die Wurzel eines Git-Clones`,
     bindingMissing: (path: string) =>
       `Bindung ${path} existiert nicht, das Project-Repo gilt als ungebunden`,
+    bindingWithoutEntry: (path: string, nick: string, backlog: string) =>
+      `Bindung ${path} gehört zu keinem Project-Repo »${nick}« im Backlog; backe config set backlogs.${backlog}.repos.${nick} --unset entfernt sie`,
     skippedWithoutUrl: (name: string) =>
       `Project-Repo »${name}« hat keine url; --remote überspringt es`,
   },

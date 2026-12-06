@@ -7,6 +7,7 @@ import { realpathSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { BackeError } from '../core/errors.ts';
 import type { UserConfig } from '../core/schemas.ts';
+import { isMissing } from '../store/files.ts';
 import { expandPath, type Homes, physicalPath } from './paths.ts';
 import { m } from './repo-bindings.messages.ts';
 import { updateUserConfig } from './user-config.ts';
@@ -45,7 +46,11 @@ export function boundNick(
   return undefined;
 }
 
-/** Der gebundene Pfad von `nick`, nur wenn es ihn gibt. */
+/**
+ * Der gebundene Pfad von `nick`, außer es gibt ihn nicht (`ENOENT`, `ENOTDIR`): Nur dann zählt der
+ * Nick als ungebunden (repos.md §2.4). Lässt sich der Pfad nur nicht durchsuchen (etwa `EACCES`),
+ * bleibt er gebunden; `repo where` meldet ihn als `validation`, `repo check` als Fehler.
+ */
 export async function bindingOf(
   cfg: UserConfig,
   homes: Homes,
@@ -56,10 +61,10 @@ export async function bindingOf(
   if (path === undefined) return undefined;
   try {
     await stat(path);
-    return path;
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (isMissing(error)) return undefined;
   }
+  return path;
 }
 
 /**

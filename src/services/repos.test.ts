@@ -285,6 +285,12 @@ describe('addRepoAt (repos.md §2.7)', () => {
     expect((await list()).map((r) => r.name)).toEqual(['cfgnick']);
   });
 
+  test('a project config for another backlog does not name the nick (repos.md §2.5, stage 1)', async () => {
+    const dir = await clone('somedir');
+    await writeFile(join(dir, '.backlog.jsonc'), '{ "backlog": "work", "repo": "cfgnick" }');
+    expect(await add({ path: dir })).toMatchObject({ status: 'added', name: 'somedir' });
+  });
+
   test('a fork with an unbound nick binds without --force (the repo where hint)', async () => {
     await addRepo(ctx, { url: 'https://example.com/acme/web.git', name: 'web' });
     const fork = await clone('fork', { origin: 'https://example.com/me/web.git' });
@@ -400,5 +406,33 @@ describe('addRepoAt (repos.md §2.7)', () => {
     await add({ path: dir });
     await removeRepo(ctx, 'notes');
     expect(await bindings()).toEqual(new Map());
+  });
+
+  test('rm: a failing unbind after the commit is a warning, the commit stands', async () => {
+    const dir = await clone('notes');
+    await add({ path: dir });
+    const failing = async (): Promise<never> => {
+      throw new BackeError('conflict', 'config locked');
+    };
+    const out = await removeRepo(await b.context(), 'notes', { unbindRepo: failing });
+    expect(out.commit).toEqual(expect.any(String));
+    expect(out.warnings).toEqual([
+      `Project-Repo »notes« ist entfernt, seine Bindung blieb aber stehen: config locked; ` +
+        `backe config set backlogs.${b.name}.repos.notes --unset entfernt sie`,
+    ]);
+    expect((await list()).map((r) => r.name)).toEqual([]);
+    const eacces = async (): Promise<never> => {
+      throw Object.assign(new Error('denied'), { code: 'EACCES', errno: -13 });
+    };
+    await add({ path: dir });
+    const again = await removeRepo(await b.context(), 'notes', { unbindRepo: eacces });
+    expect(again.warnings).toEqual([expect.stringContaining('denied')]);
+    const typeError = async (): Promise<never> => {
+      throw new TypeError('bad arg');
+    };
+    await add({ path: dir });
+    await expect(removeRepo(await b.context(), 'notes', { unbindRepo: typeError })).rejects.toThrow(
+      'bad arg',
+    );
   });
 });

@@ -138,7 +138,7 @@ function levelBacklog(level: Level): Resolved<string> | undefined {
  * Die Ebene gilt nur für den Backlog, den sie nennt (als Name oder über die kanonische URL);
  * ohne `backlog`-Key gilt sie für jeden Backlog.
  */
-function levelFor(level: Level, cfg: UserConfig, backlog: string): Level {
+export function levelFor(level: Level, cfg: UserConfig, backlog: string): Level {
   const named = levelBacklog(level);
   if (named === undefined) return level;
   if (BACKLOG_NAME_RE.test(named.value)) return named.value === backlog ? level : undefined;
