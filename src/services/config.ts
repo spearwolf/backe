@@ -12,13 +12,13 @@ import {
 } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { type UserConfig, UserConfigSchema } from '../core/schemas.ts';
-import { normalizeRepoUrl } from '../core/url.ts';
 import { writeFileAtomic } from '../store/files.ts';
 import { m } from './config.messages.ts';
 
 /**
- * Spec backe.md §2.15.1 (`config`-Pfade): `a.b.c`; unter `repos.` ist der ganze Rest ein Key und
- * wird kanonisiert. Die Struktur kommt aus `UserConfigSchema`, nicht aus einer Parallel-Tabelle.
+ * Spec backe.md §2.15.1 (`config`-Pfade): `a.b.c`; unter `backlogs.<n>.repos.` ist der ganze Rest
+ * ein Nick, der Punkte tragen darf (repos.md §2.8). Die Struktur kommt aus `UserConfigSchema`,
+ * nicht aus einer Parallel-Tabelle.
  */
 
 type Level =
@@ -51,9 +51,11 @@ export function configKeyShape(): Record<string, true> {
 type Resolved = { path: string[]; leaf: boolean };
 
 function splitKey(key: string): string[] {
-  // Nur `repos` behält den Rest als einen Key; das schließt Punkte in URLs ein.
-  if (key === 'repos' || !key.startsWith('repos.')) return key.split('.');
-  return ['repos', key.slice('repos.'.length)];
+  const segments = key.split('.');
+  if (segments[0] !== 'backlogs' || segments[2] !== 'repos' || segments.length <= 4) {
+    return segments;
+  }
+  return [...segments.slice(0, 3), segments.slice(3).join('.')];
 }
 
 function resolveKey(key: string, schema: z.core.$ZodType = UserConfigSchema): Resolved {
@@ -62,7 +64,7 @@ function resolveKey(key: string, schema: z.core.$ZodType = UserConfigSchema): Re
   const path: string[] = [];
   const unsupported = (type: string) =>
     new BackeError('validation', m.unsupportedType(path.join('.'), type));
-  for (const [i, segment] of segments.entries()) {
+  for (const segment of segments) {
     if (level.kind === 'unsupported') throw unsupported(level.type);
     if (level.kind === 'leaf') {
       throw new BackeError('validation', m.noSubkeys(path.join('.')));
@@ -83,9 +85,7 @@ function resolveKey(key: string, schema: z.core.$ZodType = UserConfigSchema): Re
           'validation',
           m.emptyKey(path.length === 0 ? undefined : path.join('.')),
         );
-      path.push(
-        path.length === 1 && path[0] === 'repos' && i === 1 ? normalizeRepoUrl(segment) : segment,
-      );
+      path.push(segment);
       level = levelOf(level.value);
     }
   }

@@ -7,8 +7,12 @@ $ backe config get
   "output": {
     "color": "never"
   },
-  "repos": {
-    "github.com/acme/webapp": "~/code/webapp"
+  "backlogs": {
+    "acme": {
+      "repos": {
+        "three.js": "~/code/three.js"
+      }
+    }
   }
 }
 [stderr]
@@ -16,7 +20,7 @@ $ backe config get
 $ backe config get --json
 [exit 0]
 [stdout]
-{"user":"spw","repos":{"github.com/acme/webapp":"~/code/webapp"},"output":{"color":"never"}}
+{"user":"spw","backlogs":{"acme":{"repos":{"three.js":"~/code/three.js"}}},"output":{"color":"never"}}
 [stderr]
 
 $ backe config get output.color
@@ -25,23 +29,23 @@ $ backe config get output.color
 never
 [stderr]
 
-$ backe config get repos
+$ backe config get backlogs.acme.repos
 [exit 0]
 [stdout]
-{"github.com/acme/webapp":"~/code/webapp"}
+{"three.js":"~/code/three.js"}
 [stderr]
 
-$ backe config get repos.github.com/acme/webapp
+$ backe config get backlogs.acme.repos.three.js
 [exit 0]
 [stdout]
-~/code/webapp
+~/code/three.js
 [stderr]
 
 $ backe config get nope
 [exit 2]
 [stdout]
 [stderr]
-Fehler: Unbekannter Key »nope«; erlaubt: $schema, current, user, project, sprint, identities, backlogs, repos, output
+Fehler: Unbekannter Key »nope«; erlaubt: $schema, current, user, project, sprint, identities, backlogs, output
 
 $ backe config set output.color bunt
 [exit 2]

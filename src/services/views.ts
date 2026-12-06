@@ -14,7 +14,7 @@ import type { IssueDetail } from './issue-show.ts';
 import type { NextOutcome } from './next.ts';
 import type { WriteOpsOutcome, WriteOutcome } from './outcome.ts';
 import type { RepoCheck } from './repo-check.ts';
-import type { locateRepo } from './repo-local.ts';
+import type { LocalRepo } from './repo-local.ts';
 import type { showSprint } from './sprints.ts';
 import type { SyncOutcome } from './sync.ts';
 import type { ConflictEntry } from './sync-state.ts';
@@ -286,8 +286,8 @@ export const syncJson = (out: SyncOutcome): Record<string, unknown> => ({
   notices: nonEmpty(out.notices),
 });
 
-/** Ein registriertes Repo mit lokalem Pfad (`repo where`). */
-export function repoLocateJson(r: Awaited<ReturnType<typeof locateRepo>>): Record<string, unknown> {
+/** Ein Project-Repo mit seiner Bindung (`repo where`); `url` und `canonical` fehlen ohne Remote. */
+export function repoLocateJson(r: LocalRepo): Record<string, unknown> {
   return {
     name: r.name,
     url: r.url,

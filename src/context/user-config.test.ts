@@ -208,6 +208,15 @@ test('allowLegacy lets the edit see the config; the result is still checked', as
   ).rejects.toMatchObject({ code: 'validation' });
 });
 
+test('top-level repos of older versions is passed over until the conversion removes it', async () => {
+  const home = await tempDir();
+  const text = '{\n  "user": "spw",\n  "repos": { "github.com/acme/webapp": "~/code/webapp" }\n}\n';
+  await writeFile(userConfigPath(home), text);
+  expect(await readUserConfig(home)).toEqual({ user: 'spw' });
+  await updateUserConfig(home, () => [{ path: ['current'], value: 'acme' }]);
+  expect(await readFile(userConfigPath(home), 'utf8')).toContain('"repos": {');
+});
+
 test('a typo key names its path', async () => {
   const home = await tempDir();
   await writeFile(userConfigPath(home), '{ "backlogs": { "acme": { "remte": "x" } } }\n');

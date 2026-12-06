@@ -71,7 +71,7 @@ describe('findContextRepo: a clone no remote of which is registered', () => {
   test('keeps a local path the user config already has', async () => {
     await remote();
     await updateUserConfig(b.homes.backeHome, () => [
-      { path: ['repos', CANONICAL], value: '~/elsewhere' },
+      { path: ['backlogs', b.name, 'repos', 'webapp'], value: '~/elsewhere' },
     ]);
 
     expect(await found()).toMatchObject({
@@ -118,7 +118,9 @@ describe('findContextRepo: a registered repo', () => {
   });
 
   test('with a local path needs nothing', async () => {
-    await updateUserConfig(b.homes.backeHome, () => [{ path: ['repos', CANONICAL], value: clone }]);
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', b.name, 'repos', 'web'], value: clone },
+    ]);
 
     expect(await found()).toEqual({
       name: 'web',

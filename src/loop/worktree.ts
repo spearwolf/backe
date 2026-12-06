@@ -24,12 +24,14 @@ function tryNormalize(url: string): string | undefined {
 
 /**
  * Der Remote des Clones, dessen URL zum Repo passt: bei mehreren `origin`, sonst der erste in der
- * Reihenfolge von `gitRemotes`; `undefined` ohne passenden.
+ * Reihenfolge von `gitRemotes`; `undefined` ohne passenden. Ein Project-Repo ohne `url`
+ * (repos.md §2.4) hat keinen passenden Remote und arbeitet wie ein Clone ohne Remote.
  */
 export async function matchingRemote(
   clone: string,
-  canonical: string,
+  canonical: string | undefined,
 ): Promise<string | undefined> {
+  if (canonical === undefined) return undefined;
   const wanted = tryNormalize(canonical) ?? canonical;
   const matching = (await gitRemotes(clone)).filter((r) => tryNormalize(r.url) === wanted);
   return (matching.find((r) => r.name === 'origin') ?? matching[0])?.name;
@@ -43,7 +45,7 @@ export async function matchingRemote(
  */
 export async function resolveBase(
   clone: string,
-  repo: { canonical: string; defaultRef: string },
+  repo: { canonical?: string | undefined; defaultRef: string },
 ): Promise<Base> {
   const remote = await matchingRemote(clone, repo.canonical);
   if (remote === undefined) return { ref: `refs/heads/${repo.defaultRef}` };

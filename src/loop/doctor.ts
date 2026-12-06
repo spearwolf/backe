@@ -377,7 +377,7 @@ async function missingContext(
 }
 
 /** Was die Merge-Checks eines Repos brauchen. */
-type MergeRepo = { name: string; clone: string; canonical: string; target: string };
+type MergeRepo = { name: string; clone: string; canonical?: string; target: string };
 
 const firstLine = (text: string): string => text.split('\n').find((l) => l.trim() !== '') ?? '';
 

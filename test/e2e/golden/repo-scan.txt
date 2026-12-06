@@ -9,7 +9,7 @@ $ backe repo where webapp
 [stdout]
 [stderr]
 Fehler: Kein lokaler Pfad für »webapp«
-Hinweis: backe repo scan <verzeichnis> oder backe config set repos.file:<remote-dir>/webapp <pfad>
+Hinweis: backe repo scan <verzeichnis> oder backe repo add <pfad> --name webapp
 
 $ backe repo scan <src>
 [exit 0]
@@ -35,7 +35,7 @@ $ backe repo scan <src> --json
 {"entries":[{"name":"webapp","path":"<clone>","status":"unchanged"}]}
 [stderr]
 
-$ backe config set repos.<bare> <anderswo>
+$ backe config set backlogs.acme.repos.webapp <anderswo>
 [exit 0]
 [stdout]
 [stderr]
@@ -47,11 +47,10 @@ webapp  <clone>  abweichend (<anderswo>)
 [stderr]
 
 $ backe repo where webapp
-[exit 3]
+[exit 0]
 [stdout]
+<anderswo>
 [stderr]
-Fehler: <anderswo> existiert nicht
-Hinweis: backe config set repos.file:<remote-dir>/webapp <pfad>
 
 $ backe repo scan <src> --force
 [exit 0]

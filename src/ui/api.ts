@@ -146,11 +146,11 @@ export type BatchResultJson = {
   notices?: NoticeJson[];
   warnings?: string[];
 };
-/** `repoLocateJson`: der lokale Pfad eines Repos aus der User-Config. */
+/** `repoLocateJson`: die Bindung eines Project-Repos; `url` und `canonical` nur mit Remote. */
 export type RepoLocateJson = {
   name: string;
-  url: string;
-  canonical: string;
+  url?: string;
+  canonical?: string;
   default_ref?: string;
   path: string;
 };

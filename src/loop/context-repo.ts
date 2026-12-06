@@ -4,7 +4,8 @@
  * (`backstube.md §2.3.2`, Punkt 3). Liest nur; eingetragen wird in der Einrichtung (`setup.ts`).
  */
 import { basename, dirname } from 'node:path';
-import { expandPath, physicalPath } from '../context/paths.ts';
+import { physicalPath } from '../context/paths.ts';
+import { repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
 import { git } from '../git/exec.ts';
@@ -18,11 +19,11 @@ export type ContextRepo = {
   /** URL, mit der die Einrichtung das Repo registriert; fehlt bei einem registrierten Repo. */
   register?: string;
   /**
-   * Lokaler Pfad eines Repos, dem Registrierung oder Pfad noch fehlt: der aus der User-Config,
+   * Lokaler Pfad eines Repos, dem Registrierung oder Bindung noch fehlt: die Bindung seines Nicks,
    * sonst die Wurzel des Clones im aktuellen Verzeichnis.
    */
   path?: string;
-  /** Die User-Config kennt keinen Pfad für das Repo; die Einrichtung trägt `path` ein. */
+  /** Das Repo ist im Backlog des Kontexts nicht gebunden; die Einrichtung bindet `path`. */
   locate: boolean;
 };
 
@@ -72,11 +73,6 @@ export async function findContextRepo(
   cwd: string,
   snapshot: BacklogSnapshot,
 ): Promise<ContextRepo | undefined> {
-  const home = ctx.homes.home;
-  const configured = (canonical: string): string | undefined => {
-    const path = ctx.userConfig.repos?.[canonical];
-    return path === undefined ? undefined : expandPath(path, { home, base: home });
-  };
   const name = ctx.repo.value;
   if (name === null) return undefined;
   if (name !== undefined) {
@@ -90,7 +86,8 @@ export async function findContextRepo(
       ...(entry.default_ref ? { defaultRef: entry.default_ref } : {}),
     };
     // Nur ein Repo, das über den Remote des Clones gefunden wurde, liegt sicher in `cwd`.
-    const here = ctx.repo.source.kind === 'remote' && configured(canonical) === undefined;
+    const bindings = repoBindings(ctx.userConfig, ctx.homes, ctx.backlog.value);
+    const here = ctx.repo.source.kind === 'remote' && !bindings.has(name);
     const path = here ? await cloneRoot(cwd) : undefined;
     return path === undefined ? { ...known, locate: false } : { ...known, path, locate: true };
   }
@@ -103,9 +100,10 @@ export async function findContextRepo(
     const canonical = canonicalOrUndefined(remote.url);
     if (canonical === undefined) continue;
     const defaultRef = await defaultBranch(cwd, remote.name);
-    const path = configured(canonical);
+    const name = deriveRepoName(canonical, new Set(snapshot.repos.keys()));
+    const path = repoBindings(ctx.userConfig, ctx.homes, ctx.backlog.value).get(name);
     return {
-      name: deriveRepoName(canonical, new Set(snapshot.repos.keys())),
+      name,
       canonical,
       ...(defaultRef === undefined ? {} : { defaultRef }),
       register: remote.url,

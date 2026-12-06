@@ -1,8 +1,9 @@
-/** Lokale Pfade der Repos (backe.md §2.11): `repo where` und `repo scan`. */
+/** Lokale Pfade der Project-Repos (repos.md §2.4, §2.7): `repo where` und `repo scan`. */
 import type { Dirent } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expandPath, physicalPath } from '../context/paths.ts';
+import { physicalPath } from '../context/paths.ts';
+import { repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { compareCodeUnits } from '../core/compare.ts';
@@ -15,11 +16,21 @@ import { m } from './repo-local.messages.ts';
 
 const SCAN_DEPTH = 4;
 
-/** Name → Registry → kanonische URL → `repos[<kanonisch>]` der User-Config (expandiert). */
-export async function locateRepo(
-  ctx: ResolvedContext,
-  name: string,
-): Promise<{ name: string; url: string; canonical: string; defaultRef?: string; path: string }> {
+/** Ein Project-Repo mit seiner Bindung auf diesem Host; `url` und `canonical` nur mit Remote. */
+export type LocalRepo = {
+  name: string;
+  url?: string;
+  canonical?: string;
+  defaultRef?: string;
+  path: string;
+};
+
+/**
+ * Nick → Entität im Backlog → Bindung im aktiven Backlog (repos.md §2.7, `repo where`). Ohne
+ * Bindung oder ohne Verzeichnis `not_found` mit dem Hinweis, wie sie entsteht: `repo scan` nur für
+ * ein Project-Repo mit `url`, denn der Scan erkennt Clones an ihrem Remote.
+ */
+export async function locateRepo(ctx: ResolvedContext, name: string): Promise<LocalRepo> {
   const { snapshot: s } = await openSnapshot(ctx);
   const repo = s.repos.get(name);
   if (repo === undefined) {
@@ -28,38 +39,41 @@ export async function locateRepo(
     });
   }
   const { url, default_ref: defaultRef } = repo.data;
-  if (url === undefined) throw new BackeError('not_found', m.noLocalPath(name));
-  const canonical = normalizeRepoUrl(url);
-  const configured = ctx.userConfig.repos?.[canonical];
-  if (configured === undefined) {
+  const known = {
+    name,
+    ...(url === undefined ? {} : { url, canonical: normalizeRepoUrl(url) }),
+    ...(defaultRef === undefined ? {} : { defaultRef }),
+  };
+  const hint = url === undefined ? m.addHint(name) : m.scanOrAddHint(name);
+  const path = repoBindings(ctx.userConfig, ctx.homes, ctx.backlog.value).get(name);
+  if (path === undefined) {
+    const details = {
+      ...(known.url === undefined ? {} : { url: known.url, canonical: known.canonical }),
+      ...(defaultRef === undefined ? {} : { default_ref: defaultRef }),
+    };
     throw new BackeError('not_found', m.noLocalPath(name), {
-      hint: m.noLocalPathHint(canonical),
-      details: { url, canonical, ...(defaultRef === undefined ? {} : { default_ref: defaultRef }) },
+      hint,
+      ...(Object.keys(details).length === 0 ? {} : { details }),
     });
   }
-  const path = expandPath(configured, { home: ctx.homes.home, base: ctx.homes.home });
-  if (!(await present(path, canonical))) {
-    throw new BackeError('not_found', m.pathMissing(path), {
-      hint: m.pathMissingHint(canonical),
-    });
+  if (!(await present(path, hint))) {
+    throw new BackeError('not_found', m.pathMissing(path), { hint });
   }
-  return { name, url, canonical, ...(defaultRef === undefined ? {} : { defaultRef }), path };
+  return { ...known, path };
 }
 
 /**
- * Gibt es den eingetragenen Pfad? Fehlt er, `false`. Scheitert schon das Nachsehen (etwa ohne
- * Suchrecht im Elternverzeichnis), ist der Eintrag unbrauchbar: `validation` wie bei `repo scan`.
+ * Gibt es den gebundenen Pfad? Fehlt er, `false`. Scheitert schon das Nachsehen (etwa ohne
+ * Suchrecht im Elternverzeichnis), ist die Bindung unbrauchbar: `validation` wie bei `repo scan`.
  */
-async function present(path: string, canonical: string): Promise<boolean> {
+async function present(path: string, hint: string): Promise<boolean> {
   try {
     await stat(path);
     return true;
   } catch (error) {
     if (isMissing(error)) return false;
     const code = (error as NodeJS.ErrnoException).code ?? String(error);
-    throw new BackeError('validation', m.notSearchable(path, code), {
-      hint: m.pathMissingHint(canonical),
-    });
+    throw new BackeError('validation', m.notSearchable(path, code), { hint });
   }
 }
 
@@ -126,9 +140,21 @@ async function canonicalRemotes(path: string): Promise<Set<string>> {
   return out;
 }
 
+/** Physischer Pfad, oder `undefined`, wenn es ihn nicht gibt. */
+async function existing(path: string): Promise<string | undefined> {
+  try {
+    await stat(path);
+    return await physicalPath(path);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Sucht Clones registrierter Repos unter `dir` und trägt ihren Pfad in `repos` der User-Config ein
- * (eine Änderung je Lauf). Ein abweichender Eintrag bleibt, außer mit `force`; `dryRun` schreibt nichts.
+ * Sucht Clones der Project-Repos des aktiven Backlogs unter `dir` (Remote passt zu `url`) und
+ * bindet sie (repos.md §2.7, eine Änderung der User-Config je Lauf). Eine Bindung auf einen anderen
+ * existierenden Pfad bleibt, außer mit `force`; eine auf einen fehlenden zählt als ungebunden. Ein
+ * Clone, den schon ein anderer Nick bindet, bleibt, wie er ist. `dryRun` schreibt nichts.
  */
 export async function scanRepos(
   ctx: ResolvedContext,
@@ -145,43 +171,50 @@ export async function scanRepos(
     if (!registered.has(canonical)) registered.set(canonical, name);
   }
 
-  const matches: { name: string; canonical: string; path: string }[] = [];
+  const matches: { name: string; path: string }[] = [];
   for (const clone of await findClones(dir)) {
     const path = await physicalPath(clone);
     for (const canonical of await canonicalRemotes(clone)) {
       const name = registered.get(canonical);
-      if (name !== undefined) matches.push({ name, canonical, path });
+      if (name !== undefined) matches.push({ name, path });
     }
   }
   matches.sort((a, b) => compareCodeUnits(a.name, b.name) || compareCodeUnits(a.path, b.path));
 
-  const current = new Map<string, string>(Object.entries(ctx.userConfig.repos ?? {}));
-  const home = ctx.homes.home;
+  const backlog = ctx.backlog.value;
+  // Nick → physischer Pfad der Bindung, soweit es ihn gibt.
+  const current = new Map<string, string>();
+  for (const [nick, path] of repoBindings(ctx.userConfig, ctx.homes, backlog)) {
+    const target = await existing(path);
+    if (target !== undefined) current.set(nick, target);
+  }
   const chosen = new Set<string>();
   const entries: ScanEntry[] = [];
   const edits: { path: string[]; value: string }[] = [];
-  for (const { name, canonical, path } of matches) {
-    const old = current.get(canonical);
-    if (chosen.has(canonical)) {
+  for (const { name, path } of matches) {
+    const old = current.get(name);
+    if (chosen.has(name)) {
       // Weiterer Clone desselben Repos in diesem Lauf: der erste (nach Pfad) gilt.
       entries.push({ name, path, status: 'differs', previous: old as string });
       continue;
     }
+    if (old === path) {
+      entries.push({ name, path, status: 'unchanged' });
+      chosen.add(name);
+      continue;
+    }
+    if ([...current].some(([nick, bound]) => nick !== name && bound === path)) continue;
     if (old === undefined) {
       entries.push({ name, path, status: 'new' });
-    } else if ((await physicalPath(expandPath(old, { home, base: home }))) === path) {
-      entries.push({ name, path, status: 'unchanged' });
-      chosen.add(canonical);
-      continue;
     } else if (input.force === true) {
       entries.push({ name, path, status: 'overwritten', previous: old });
     } else {
       entries.push({ name, path, status: 'differs', previous: old });
       continue;
     }
-    current.set(canonical, path);
-    chosen.add(canonical);
-    edits.push({ path: ['repos', canonical], value: path });
+    current.set(name, path);
+    chosen.add(name);
+    edits.push({ path: ['backlogs', backlog, 'repos', name], value: path });
   }
   if (edits.length > 0 && input.dryRun !== true) {
     await updateUserConfig(ctx.homes.backeHome, () => edits);

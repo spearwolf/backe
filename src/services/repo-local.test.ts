@@ -18,16 +18,18 @@ beforeEach(async () => {
   ctx = await b.context();
 });
 
-const setPath = async (canonical: string, path: string) => {
-  await updateUserConfig(b.homes.backeHome, () => [{ path: ['repos', canonical], value: path }]);
+const setPath = async (nick: string, path: string) => {
+  await updateUserConfig(b.homes.backeHome, () => [
+    { path: ['backlogs', b.name, 'repos', nick], value: path },
+  ]);
   ctx = await b.context();
 };
 
 describe('locateRepo', () => {
-  test('where resolves name to the configured local path, expanding ~', async () => {
+  test('where resolves the nick to its binding, expanding ~', async () => {
     const dir = join(b.homes.home, 'code', 'webapp');
     await mkdir(dir, { recursive: true });
-    await setPath('github.com/acme/webapp', '~/code/webapp');
+    await setPath('webapp', '~/code/webapp');
     expect(await locateRepo(ctx, 'webapp')).toEqual({
       name: 'webapp',
       url: 'https://github.com/acme/webapp',
@@ -37,7 +39,24 @@ describe('locateRepo', () => {
     });
   });
 
-  test('where without a local path names url and scan hint', async () => {
+  test('a repo without url has a path and no canonical', async () => {
+    await addRepo(ctx, { name: 'notes' });
+    const dir = join(b.homes.home, 'notes');
+    await mkdir(dir, { recursive: true });
+    await setPath('notes', dir);
+    expect(await locateRepo(ctx, 'notes')).toEqual({ name: 'notes', path: dir });
+  });
+
+  test('a binding of another backlog does not count', async () => {
+    await mkdir(join(b.homes.home, 'webapp'), { recursive: true });
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', 'other', 'repos', 'webapp'], value: '~/webapp' },
+    ]);
+    const err = await catchErrAsync(async () => locateRepo(await b.context(), 'webapp'));
+    expect(err.code).toBe('not_found');
+  });
+
+  test('where without a binding names the repo add and scan hints', async () => {
     const err = await catchErrAsync(() => locateRepo(ctx, 'webapp'));
     expect(err.code).toBe('not_found');
     expect(err.message).toBe('Kein lokaler Pfad für »webapp«');
@@ -46,8 +65,15 @@ describe('locateRepo', () => {
       canonical: 'github.com/acme/webapp',
       default_ref: 'main',
     });
-    expect(err.hint).toContain('backe repo scan <verzeichnis>');
-    expect(err.hint).toContain('backe config set repos.github.com/acme/webapp <pfad>');
+    expect(err.hint).toBe('backe repo scan <verzeichnis> oder backe repo add <pfad> --name webapp');
+  });
+
+  test('without url the hint is repo add alone, and there are no details', async () => {
+    await addRepo(ctx, { name: 'notes' });
+    const err = await catchErrAsync(() => locateRepo(ctx, 'notes'));
+    expect(err.code).toBe('not_found');
+    expect(err.hint).toBe('backe repo add <pfad> --name notes');
+    expect(err.details).toBeUndefined();
   });
 
   test('where without default ref omits it from the details', async () => {
@@ -59,29 +85,32 @@ describe('locateRepo', () => {
     });
   });
 
-  test('where reports a configured path that is gone, and an unknown name', async () => {
+  test('where reports a bound path that is gone, and an unknown name', async () => {
     const gone = join(b.homes.home, 'nowhere');
-    await setPath('github.com/acme/webapp', gone);
+    await setPath('webapp', gone);
     const err = await catchErrAsync(() => locateRepo(ctx, 'webapp'));
     expect(err.code).toBe('not_found');
     expect(err.message).toBe(`${gone} existiert nicht`);
+    expect(err.hint).toBe('backe repo scan <verzeichnis> oder backe repo add <pfad> --name webapp');
     expect((await catchErrAsync(() => locateRepo(ctx, 'nope'))).code).toBe('not_found');
   });
 
   // Als root greift der Modus 000 nicht; dann gibt es nichts zu prüfen.
   test.skipIf(process.getuid?.() === 0)(
-    'where reports a configured path it cannot search as validation with the config hint',
+    'where reports a bound path it cannot search as validation with the hint',
     async () => {
       const locked = join(b.homes.home, 'locked');
       const dir = join(locked, 'webapp');
       await mkdir(dir, { recursive: true });
-      await setPath('github.com/acme/webapp', dir);
+      await setPath('webapp', dir);
       await chmod(locked, 0o000);
       try {
         const err = await catchErrAsync(() => locateRepo(ctx, 'webapp'));
         expect(err.code).toBe('validation');
         expect(err.message).toBe(`${dir} lässt sich nicht durchsuchen (EACCES)`);
-        expect(err.hint).toBe('backe config set repos.github.com/acme/webapp <pfad>');
+        expect(err.hint).toBe(
+          'backe repo scan <verzeichnis> oder backe repo add <pfad> --name webapp',
+        );
       } finally {
         await chmod(locked, 0o755);
       }
@@ -109,8 +138,10 @@ describe('scanRepos', () => {
     expect(await scanRepos(ctx, dir, {})).toEqual([
       { name: 'webapp', path: await realpath(join(dir, 'a')), status: 'new' },
     ]);
-    const cfg = await readFile(join(b.homes.backeHome, 'config.jsonc'), 'utf8');
-    expect(cfg).toContain(await realpath(join(dir, 'a')));
+    const fresh = await b.context();
+    expect(fresh.userConfig.backlogs?.[b.name]?.repos).toEqual({
+      webapp: await realpath(join(dir, 'a')),
+    });
     const again = await scanRepos(await b.context(), dir, {});
     expect(again.map((e) => e.status)).toEqual(['unchanged']);
   });
@@ -129,7 +160,7 @@ describe('scanRepos', () => {
   test('scan keeps a differing path unless forced; dry-run writes nothing', async () => {
     const other = join(await tempDir(), 'old');
     await mkdir(other);
-    await setPath('github.com/acme/webapp', other);
+    await setPath('webapp', other);
     await gitInit(join(dir, 'a'), { origin: 'https://github.com/acme/webapp' });
     const a = await realpath(join(dir, 'a'));
     const cfgFile = join(b.homes.backeHome, 'config.jsonc');
@@ -149,7 +180,7 @@ describe('scanRepos', () => {
       { name: 'webapp', path: a, status: 'overwritten', previous: other },
     ]);
     const fresh = await resolveContext({ cwd: b.root, env: b.env, flags: { as: b.handle } });
-    expect(fresh.userConfig.repos?.['github.com/acme/webapp']).toBe(a);
+    expect(fresh.userConfig.backlogs?.[b.name]?.repos?.webapp).toBe(a);
   });
 
   test('scan makes one config change per run and sorts by name, then path', async () => {
@@ -163,6 +194,21 @@ describe('scanRepos', () => {
       { name: 'webapp', path: await real('m'), status: 'new' },
       { name: 'webapp', path: await real('n'), status: 'differs', previous: await real('m') },
     ]);
+  });
+
+  test('scan treats a binding on a missing path as unbound', async () => {
+    await setPath('webapp', join(dir, 'gone'));
+    await gitInit(join(dir, 'a'), { origin: 'https://github.com/acme/webapp' });
+    expect(await scanRepos(ctx, dir, {})).toEqual([
+      { name: 'webapp', path: await realpath(join(dir, 'a')), status: 'new' },
+    ]);
+  });
+
+  test('scan leaves a clone that another nick already binds', async () => {
+    await gitInit(join(dir, 'a'), { origin: 'https://github.com/acme/webapp' });
+    await addRepo(ctx, { name: 'mine' });
+    await setPath('mine', join(dir, 'a'));
+    expect(await scanRepos(ctx, dir, {})).toEqual([]);
   });
 
   test('scan skips broken repos and rejects a missing directory', async () => {

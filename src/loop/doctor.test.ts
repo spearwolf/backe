@@ -102,7 +102,7 @@ beforeEach(async () => {
   await writeFile(join(repoDir, 'CLAUDE.md'), '');
   await writeFile(join(repoDir, '.env'), '');
   await updateUserConfig(b.homes.backeHome, () => [
-    { path: ['repos', 'github.com/acme/webapp'], value: repoDir },
+    { path: ['backlogs', b.name, 'repos', 'webapp'], value: repoDir },
   ]);
   config = {
     human: 'spw',
@@ -349,7 +349,7 @@ describe('loop.repo', () => {
 
   test('a repo without a local path fails', async () => {
     await updateUserConfig(b.homes.backeHome, () => [
-      { path: ['repos', 'github.com/acme/webapp'], value: undefined },
+      { path: ['backlogs', b.name, 'repos', 'webapp'], value: undefined },
     ]);
     const checks = await run();
     expect(byId(checks, 'loop.repo.webapp.path')[0]?.status).toBe('fail');

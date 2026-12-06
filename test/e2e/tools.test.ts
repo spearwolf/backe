@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import { normalizeRepoUrl } from '../../src/core/url.ts';
 import { git } from '../../src/git/exec.ts';
 import { tempDir } from '../helpers/backlog.ts';
 import { transcript } from './cli.ts';
@@ -84,9 +85,11 @@ test('repo where prints the path; without path exits 3 with hint', async () => {
   ok(await run(t, ['repo', 'add', bare, '--name', 'webapp']));
   const none = await run(t, ['repo', 'where', 'webapp', '--json']);
   expect(none.code).toBe(3);
-  expect(errorOf(none).hint).toContain('backe repo scan');
+  expect(errorOf(none).hint).toBe(
+    'backe repo scan <verzeichnis> oder backe repo add <pfad> --name webapp',
+  );
   expect(errorOf(none).message).toBe('Kein lokaler Pfad für »webapp«');
-  ok(await run(t, ['config', 'set', `repos.${bare}`, clone]));
+  ok(await run(t, ['config', 'set', 'backlogs.acme.repos.webapp', clone]));
   expect(norm(t, ok(await run(t, ['repo', 'where', 'webapp'])))).toBe('<clone>\n');
   const asJson = JSON.parse(ok(await run(t, ['repo', 'where', 'webapp', '--json']))) as Record<
     string,
@@ -103,6 +106,7 @@ test('repo scan registers a clone and repo where finds it', async () => {
   const src = join(dir, 'src');
   t.names[src] = '<src>';
   const elsewhere = join(dir, 'anderswo');
+  await mkdir(elsewhere);
   t.names[elsewhere] = '<anderswo>';
   await expect(
     await session(t, [
@@ -112,7 +116,7 @@ test('repo scan registers a clone and repo where finds it', async () => {
       ['repo', 'where', 'webapp'],
       ['repo', 'scan', src],
       ['repo', 'scan', src, '--json'],
-      ['config', 'set', `repos.${bare}`, elsewhere],
+      ['config', 'set', 'backlogs.acme.repos.webapp', elsewhere],
       ['repo', 'scan', src],
       ['repo', 'where', 'webapp'],
       ['repo', 'scan', src, '--force'],
@@ -120,6 +124,34 @@ test('repo scan registers a clone and repo where finds it', async () => {
     ]),
   ).toMatchFileSnapshot('golden/repo-scan.txt');
   expect((await run(t, ['repo', 'scan', join(dir, 'nope')])).code).toBe(3);
+});
+
+test('the first call moves old repos paths into the bindings and names what was dropped', async () => {
+  const t = await setupTools();
+  const { bare, clone } = await remoteWithClone(t);
+  ok(await run(t, ['repo', 'add', bare, '--name', 'webapp']));
+  const file = join(t.b.homes.backeHome, 'config.jsonc');
+  const old = JSON.stringify({ [normalizeRepoUrl(bare)]: clone, 'github.com/acme/gone': '/weg' });
+  const write = async () =>
+    writeFile(file, (await readFile(file, 'utf8')).replace(/^\{/, `{"repos": ${old},`));
+  const dropped =
+    'Hinweis: Lokale Pfade ohne passendes Project-Repo sind aus der User-Config entfallen: github.com/acme/gone\n';
+
+  await write();
+  const text = await run(t, ['repo', 'where', 'webapp']);
+  expect({ code: text.code, stdout: norm(t, text.stdout), stderr: text.stderr }).toEqual({
+    code: 0,
+    stdout: '<clone>\n',
+    stderr: dropped,
+  });
+  expect(ok(await run(t, ['repo', 'where', 'webapp']))).toBe(`${clone}\n`);
+
+  ok(await run(t, ['config', 'set', 'backlogs.acme.repos.webapp', '--unset']));
+  await write();
+  const asJson = await run(t, ['repo', 'where', 'webapp', '--json']);
+  expect(asJson.code).toBe(0);
+  expect(asJson.stderr).toBe(dropped);
+  expect(JSON.parse(asJson.stdout)).toMatchObject({ name: 'webapp', path: clone });
 });
 
 const doctorLines = (t: Tools, text: string): string =>
@@ -189,16 +221,16 @@ test('config set, get and unset', async () => {
   const file = join(t.env.BACKE_HOME as string, 'config.jsonc');
   await writeFile(file, '// meine Config\n{\n  "user": "spw"\n}\n');
   expect(ok(await run(t, ['config', 'set', 'output.color', 'never']))).toBe('');
-  expect(ok(await run(t, ['config', 'set', 'repos.github.com/Acme/WebApp', '~/code/webapp']))).toBe(
-    '',
-  );
+  expect(
+    ok(await run(t, ['config', 'set', 'backlogs.acme.repos.three.js', '~/code/three.js'])),
+  ).toBe('');
   await expect(
     await session(t, [
       ['config', 'get'],
       ['config', 'get', '--json'],
       ['config', 'get', 'output.color'],
-      ['config', 'get', 'repos'],
-      ['config', 'get', 'repos.github.com/acme/webapp'],
+      ['config', 'get', 'backlogs.acme.repos'],
+      ['config', 'get', 'backlogs.acme.repos.three.js'],
       ['config', 'get', 'nope'],
       ['config', 'set', 'output.color', 'bunt'],
       ['config', 'set', '--unset', 'output.color'],

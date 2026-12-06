@@ -68,7 +68,7 @@ async function localRepo(name: string, files: Record<string, string> = {}): Prom
   await gitInit(dir);
   for (const [rel, content] of Object.entries(files)) await writeFile(join(dir, rel), content);
   await updateUserConfig(b.homes.backeHome, () => [
-    { path: ['repos', `github.com/acme/${name}`], value: dir },
+    { path: ['backlogs', b.name, 'repos', name], value: dir },
   ]);
   ctx = await b.context();
   return dir;
@@ -409,8 +409,8 @@ describe('the repo of the context (backstube.md §2.3.2, item 3)', () => {
       url: URL,
       default_ref: 'main',
     });
-    expect((await readUserConfig(b.homes.backeHome)).repos).toEqual({
-      [CANONICAL]: contextRepo.path,
+    expect((await readUserConfig(b.homes.backeHome)).backlogs?.[b.name]?.repos).toEqual({
+      webapp: contextRepo.path,
     });
     expect(config.repos.webapp?.verify).toEqual(['pnpm run lint', 'pnpm run test']);
     expect(ask.verify).not.toHaveBeenCalled();
@@ -445,7 +445,7 @@ describe('the repo of the context (backstube.md §2.3.2, item 3)', () => {
     ).rejects.toThrow('aborted');
 
     expect(await revParse(b.root, 'HEAD')).toBe(head);
-    expect((await readUserConfig(b.homes.backeHome)).repos).toBeUndefined();
+    expect((await readUserConfig(b.homes.backeHome)).backlogs?.[b.name]?.repos).toBeUndefined();
   });
 
   test('with a config in place a registered repo without a local path gets one; nothing is registered', async () => {
@@ -463,8 +463,8 @@ describe('the repo of the context (backstube.md §2.3.2, item 3)', () => {
     });
 
     expect(await revParse(b.root, 'HEAD')).toBe(head);
-    expect((await readUserConfig(b.homes.backeHome)).repos).toEqual({
-      [CANONICAL]: contextRepo.path,
+    expect((await readUserConfig(b.homes.backeHome)).backlogs?.[b.name]?.repos).toEqual({
+      webapp: contextRepo.path,
     });
     expect(config.repos.webapp?.verify).toEqual(['pnpm run lint', 'pnpm run test']);
     expect(byStep(steps, 'repos').map((x) => x.detail)).toEqual([

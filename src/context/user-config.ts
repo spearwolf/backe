@@ -74,6 +74,9 @@ export function parseUserConfigText(
   opts: { allowLegacy?: true } = {},
 ): UserConfig {
   const parsed = readJsonc(text, file);
+  // Top-level `repos` (kanonische URL → Pfad) überträgt die Umstellung beim nächsten Aufruf in die
+  // Bindungen (repos.md §2.11); bis dahin wird er übergangen, statt jeden Befehl zu blockieren.
+  if (parsed !== null && typeof parsed === 'object') delete (parsed as { repos?: unknown }).repos;
   if (opts.allowLegacy === undefined) {
     const legacy = legacyKeyError(text, file);
     if (legacy !== undefined) throw legacy;

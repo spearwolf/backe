@@ -4,10 +4,13 @@ import { join } from 'node:path';
 import { parse } from 'jsonc-parser';
 import { z } from 'zod';
 import { catchErr, catchErrAsync } from '../../test/helpers/catch.ts';
+import { testBacklog } from '../../test/helpers/git.ts';
 import type { Homes } from '../context/paths.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { UserConfigSchema } from '../core/schemas.ts';
 import { configKeyShape, editConfigText, getConfig, parseConfigKey, setConfig } from './config.ts';
+import { locateRepo } from './repo-local.ts';
+import { addRepo } from './repos.ts';
 
 const readSpy = vi.hoisted(() => vi.fn());
 vi.mock('node:fs/promises', async (orig) => {
@@ -36,16 +39,27 @@ afterEach(() => rm(dir, { recursive: true, force: true }));
 const parseText = (text: string) => parse(text) as Record<string, unknown>;
 
 describe('setConfig', () => {
-  test('config set keeps comments, canonicalizes repo keys and refuses invalid values', async () => {
+  test('config set keeps comments and refuses invalid values', async () => {
     await writeFile(cfgPath, '{\n  // Standard\n  "user": "spw"\n}\n');
-    await setConfig(homes, 'repos.https://github.com/Acme/WebApp.git', '~/code/webapp');
+    await setConfig(homes, 'backlogs.acme.repos.webapp', '~/code/webapp');
     const text = await readFile(cfgPath, 'utf8');
     expect(text).toContain('// Standard');
-    expect(parseText(text).repos).toEqual({ 'github.com/acme/webapp': '~/code/webapp' });
+    expect(parseText(text).backlogs).toEqual({ acme: { repos: { webapp: '~/code/webapp' } } });
     expect((await catchErrAsync(() => setConfig(homes, 'output.color', 'bunt'))).code).toBe(
       'validation',
     );
     expect(await readFile(cfgPath, 'utf8')).toBe(text);
+  });
+
+  // Review Focus 5 (repos.md §2.8): der Rest nach `repos.` ist ein Nick, auch mit Punkt.
+  test('a binding set by hand keeps its nick with a dot and resolves ~ against the home', async () => {
+    const b = await testBacklog({ name: 'default' });
+    await addRepo(await b.context(), { name: 'three.js' });
+    const clone = join(b.homes.home, 'code', 'three.js');
+    await mkdir(clone, { recursive: true });
+    const cfg = await setConfig(b.homes, 'backlogs.default.repos.three.js', '~/code/three.js');
+    expect(cfg.backlogs?.default?.repos?.['three.js']).toBe('~/code/three.js');
+    expect((await locateRepo(await b.context(), 'three.js')).path).toBe(clone);
   });
 
   test('set creates the file when missing and returns the config', async () => {
@@ -78,8 +92,9 @@ describe('parseConfigKey', () => {
   test.each([
     ['backlogs.acme.user', ['backlogs', 'acme', 'user']],
     ['identities.acme.claude-1.key', ['identities', 'acme', 'claude-1', 'key']],
-    ['repos.gh:acme/api', ['repos', 'github.com/acme/api']],
-    ['repos.github.com/acme/web.app', ['repos', 'github.com/acme/web.app']],
+    ['backlogs.acme.repos.api', ['backlogs', 'acme', 'repos', 'api']],
+    ['backlogs.acme.repos.three.js', ['backlogs', 'acme', 'repos', 'three.js']],
+    ['backlogs.acme.repos.a.b.c', ['backlogs', 'acme', 'repos', 'a.b.c']],
     ['backlogs.acme.sync.mode', ['backlogs', 'acme', 'sync', 'mode']],
     ['$schema', ['$schema']],
   ])('parseConfigKey(%s)', (k, p) => expect(parseConfigKey(k)).toEqual(p));
@@ -93,6 +108,8 @@ describe('parseConfigKey', () => {
     'backlogs..user',
     '',
     'repos',
+    'repos.gh:acme/api',
+    'backlogs.acme.repos',
   ])('parseConfigKey(%s) refuses', (k) =>
     expect(catchErr(() => parseConfigKey(k)).code).toBe('validation'),
   );

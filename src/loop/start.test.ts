@@ -230,7 +230,7 @@ describe('startOrder: setup', () => {
     await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
     await gitInit(dir);
     await updateUserConfig(f.b.homes.backeHome, () => [
-      { path: ['repos', 'github.com/acme/webapp'], value: dir },
+      { path: ['backlogs', f.b.name, 'repos', 'webapp'], value: dir },
     ]);
     owner = await f.b.context();
     await issue([TASK], ['webapp']);
@@ -339,7 +339,7 @@ describe('startOrder: setup', () => {
       await gitInit(dir);
       await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
       await updateUserConfig(f.b.homes.backeHome, () => [
-        { path: ['repos', 'github.com/acme/webapp'], value: dir },
+        { path: ['backlogs', f.b.name, 'repos', 'webapp'], value: dir },
       ]);
       owner = await f.b.context();
       await issue([TASK], ['webapp']);
@@ -368,7 +368,7 @@ describe('startOrder: setup', () => {
       await gitInit(dir);
       await addRepo(owner, { url: 'https://github.com/acme/webapp', name: 'webapp' });
       await updateUserConfig(f.b.homes.backeHome, () => [
-        { path: ['repos', 'github.com/acme/webapp'], value: dir },
+        { path: ['backlogs', f.b.name, 'repos', 'webapp'], value: dir },
       ]);
       owner = await f.b.context();
       await issue([TASK], ['webapp']);
@@ -515,8 +515,8 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
 
       const { snapshot } = await openSnapshot(await f.b.context());
       expect(snapshot.repos.get('webapp')?.data).toEqual({ url: URL, default_ref: 'main' });
-      expect((await f.b.context()).userConfig.repos).toEqual({
-        'github.com/acme/webapp': await physicalPath(clone),
+      expect((await f.b.context()).userConfig.backlogs?.[f.b.name]?.repos).toEqual({
+        webapp: await physicalPath(clone),
       });
       expect((await readLoopConfig(f.paths.config))?.repos.webapp?.verify).toEqual(['make test']);
       expect(ui.log.indexOf('setup:repos')).toBeLessThan(ui.log.indexOf('preview'));
@@ -555,7 +555,7 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
         ['webapp', 'context', { code: 'verify_missing', detail: { repo: 'webapp' } }],
       ]);
       expect((await openSnapshot(await f.b.context())).snapshot.repos.size).toBe(0);
-      expect((await f.b.context()).userConfig.repos).toBeUndefined();
+      expect((await f.b.context()).userConfig.backlogs?.[f.b.name]?.repos).toBeUndefined();
       expect(await reposOf(id)).toBeUndefined();
     });
 
@@ -580,9 +580,9 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
 
     const outcome = await startOrder(await inDir(clone, { ui }));
 
-    expect(Object.values((await f.b.context()).userConfig.repos ?? {})).toEqual([
-      await physicalPath(clone),
-    ]);
+    expect((await f.b.context()).userConfig.backlogs?.[f.b.name]?.repos).toEqual({
+      webapp: await physicalPath(clone),
+    });
     expect(outcome.preview.items.map((i) => [i.repo, i.obstacle])).toEqual([['webapp', undefined]]);
   });
 });

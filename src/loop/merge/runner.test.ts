@@ -702,6 +702,29 @@ describe('runMergeJob', () => {
     expect((await f.read(f.id)).state).toBe('done');
   });
 
+  // repos.md §2.4: Ein Project-Repo ohne `url` hat keinen passenden Remote, auch wenn der Clone
+  // einen trägt. Gemerged wird lokal wie ohne Remote; der Remote bleibt unberührt.
+  test('a Project-Repo without url merges locally and never pushes to the remote of its clone', async () => {
+    const f = await mergeFixture({ url: false });
+    const remote = f.remote as string;
+    const pushed = await f.git(remote, 'rev-parse', 'refs/heads/main');
+    const before = await f.git(f.clone, 'rev-parse', 'refs/heads/main');
+
+    expect(await run(f)).toEqual({ status: 'held' });
+    const comments = await listIssueComments(await f.as('backstube'), f.id);
+    expect(comments.at(-1)?.body).toContain(`checked out in ${f.clone}`);
+
+    await f.git(f.clone, 'checkout', '-q', '--detach');
+    await resumeIssue(await f.b.context(), f.id);
+    const out = await run(f);
+
+    const tip = await f.git(f.clone, 'rev-parse', 'refs/heads/main');
+    expect(out).toEqual({ status: 'merged', newSha: tip });
+    expect(await f.git(f.clone, 'rev-parse', `${tip}^`)).toBe(before);
+    expect(await f.git(remote, 'rev-parse', 'refs/heads/main')).toBe(pushed);
+    expect((await f.read(f.id)).state).toBe('done');
+  });
+
   test('rebase without a remote, the change already on main: done after the review, the tip of main unchanged', async () => {
     const f = await mergeFixture({ remote: false, config: { merge: { strategy: 'rebase' } } });
     // Erst ein anderer Commit: Der Cherry-Pick bekommt so einen eigenen Commit statt der Spitze des Branches.

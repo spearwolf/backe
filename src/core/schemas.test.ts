@@ -390,9 +390,9 @@ describe('user and project config', () => {
           remote: 'git@github.com:acme/backlog.git',
           user: 'spw',
           sync: { mode: 'manual' },
+          repos: { webapp: '~/code/webapp' },
         },
       },
-      repos: { 'github.com/acme/webapp': '~/code/webapp' },
       output: { format: 'json', color: 'never' },
     };
     expect(UserConfigSchema.parse(full)).toEqual(full);
@@ -504,13 +504,13 @@ describe('config schemas carry their patterns and reject malformed values', () =
     { current: 'Acme' },
     { backlogs: { acme: { remote: '-x' } } },
     { backlogs: { acme: { remote: 'not a url' } } },
-    { repos: { 'git@github.com:acme/webapp.git': '/x' } },
-    { repos: { 'github.com/acme/webapp.git': '/x' } },
-    { repos: { 'GitHub.com/acme/webapp': '/x' } },
+    { repos: { 'github.com/acme/webapp': '/x' } },
+    { backlogs: { acme: { repos: { 'Web App': '/x' } } } },
+    { backlogs: { acme: { repos: { webapp: '' } } } },
     { project: 'Web' },
     { backlogs: { acme: { sprint: 'w 47' } } },
     { identities: { acme: { spw: { key: '~spw/.ssh/id.pub' } } } },
-    { repos: { 'github.com/acme/webapp': '~bob/webapp' } },
+    { backlogs: { acme: { repos: { webapp: '~bob/webapp' } } } },
   ])('user config rejects %o', (d) => expect(UserConfigSchema.safeParse(d).success).toBe(false));
   test('user config accepts project and sprint defaults', () =>
     expect(
@@ -520,12 +520,16 @@ describe('config schemas carry their patterns and reject malformed values', () =
         backlogs: { acme: { project: 'web/auth', sprint: '2026-w47' } },
       }).success,
     ).toBe(true));
-  test('user config accepts canonical repo keys and a normalizable remote', () =>
+  test('user config accepts bindings by nick and a normalizable remote', () =>
     expect(
       UserConfigSchema.safeParse({
-        repos: { 'github.com/acme/webapp': '~/x', 'file:/srv/x': '/y', 'github.com/a/b': '~' },
         identities: { acme: { spw: { key: 'keys/~x' } } },
-        backlogs: { acme: { remote: 'git@github.com:acme/backlog.git' } },
+        backlogs: {
+          acme: {
+            remote: 'git@github.com:acme/backlog.git',
+            repos: { webapp: '~/x', 'three.js': '/y', home: '~', rel: 'clones/rel' },
+          },
+        },
       }).success,
     ).toBe(true));
   test.each([

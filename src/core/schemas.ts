@@ -413,19 +413,6 @@ const LocalPath = nonEmpty.regex(/^(?!~[^/])/, { error: () => m.localPathTilde }
 /** Eine Repo-URL, die `normalizeRepoUrl` zur kanonischen Form auflösen kann. */
 const RepoUrl = GitArg.refine(normalizesWithoutError, { error: () => m.unrecognizedRepoUrl });
 
-/**
- * Kanonische Formen (`<host>/<pfad>`, `file:<abs-pfad>`) sind selbst keine gültigen Eingaben für
- * `normalizeRepoUrl`; ein Key ist kanonisch, wenn die Normalisierung ihn unverändert zurückgibt.
- */
-function isCanonicalRepoKey(k: string): boolean {
-  try {
-    const input = k.startsWith('file:') ? k.slice('file:'.length) : `https://${k}`;
-    return normalizeRepoUrl(input) === k;
-  } catch {
-    return false;
-  }
-}
-
 function normalizesWithoutError(s: string): boolean {
   try {
     normalizeRepoUrl(s);
@@ -528,11 +515,10 @@ export const UserConfigSchema = z.strictObject({
         project: ProjectPath.optional(),
         sprint: SprintSlug.optional(),
         sync: z.strictObject({ mode: z.enum(['auto', 'manual']) }).optional(),
+        /** Bindungen: Nick → Wurzel des Clones auf diesem Host (repos.md §2.4). */
+        repos: z.record(RepoName, LocalPath).optional(),
       }),
     )
-    .optional(),
-  repos: z
-    .record(z.string().refine(isCanonicalRepoKey, { error: () => m.canonicalRepoKey }), LocalPath)
     .optional(),
   output: z
     .strictObject({

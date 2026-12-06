@@ -141,7 +141,8 @@ type Run = {
   deps: JobDeps;
   id: string;
   clone: string;
-  canonical: string;
+  /** Fehlt bei einem Project-Repo ohne `url`: Basis und Veröffentlichung dann lokal. */
+  canonical?: string;
   target: string;
   worktree: string;
   verify: string[];

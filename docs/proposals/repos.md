@@ -119,7 +119,7 @@ default_ref: main
 }
 ```
 
-- Der Pfad ist die Wurzel des Clones, physisch aufgelöst.
+- Der Pfad ist die Wurzel des Clones. `backe` schreibt ihn als absoluten physischen Pfad. Von Hand gesetzte Werte (§2.8) expandieren `~` gegen das Home und relative Pfade gegen `BACKE_HOME` (BK §2.15.1).
 - Je Backlog hat ein Nick höchstens einen Pfad und ein Pfad höchstens einen Nick.
 - Zeigt eine Bindung auf einen Pfad, den es nicht mehr gibt, zählt der Nick als ungebunden.
 
@@ -197,7 +197,7 @@ backe issue link <id> [<ziel>]
 
 ### 2.11 Umstellung bestehender Hosts
 
-- **`repos` der User-Config:** Beim ersten Aufruf überträgt `backe` unter dem Config-Lock jeden Eintrag `kanonische URL → Pfad` in die Bindungen aller registrierten Backlogs, die eine Entität mit dieser URL führen, und entfernt den Key. Einträge ohne passende Entität fallen weg; ein Hinweis nennt sie.
+- **`repos` der User-Config:** Beim ersten Aufruf überträgt `backe` unter dem Config-Lock jeden Eintrag `kanonische URL → Pfad` in die Bindungen aller registrierten Backlogs, die eine Entität mit dieser URL führen, und entfernt den Key. Eine vorhandene Bindung des Nicks bleibt. Einträge ohne passende Entität fallen weg; ein Hinweis auf stderr nennt sie, in beiden Ausgabeformaten. Scheitert die Config an etwas anderem, etwa an `backlogs.<name>.path`, wartet die Umstellung bis nach der Reparatur bzw. dem `backlog import`; bis dahin übergeht `backe` den Key.
 - **`backlogs.<name>.path` und `paths`:** Eine Config mit einem dieser Keys ist ungültig; die Meldung nennt `datei:zeile` und den Befehl `backe backlog import <pfad>`. `backlog import` startet wie `config edit` auch mit dieser Config, verschiebt die Arbeitskopie und entfernt den Key.
 - **Entitäten** brauchen keine Umstellung: `url` und `default_ref` bleiben, wo sie stehen.
 

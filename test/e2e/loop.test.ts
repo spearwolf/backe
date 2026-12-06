@@ -827,7 +827,7 @@ const COMMITTER = {
 
 /**
  * Code-Repo `app`: Clone unter `<home>/code/app` mit einem Commit und Bare-Remote `origin`, über
- * das CLI im Backlog mit `default_ref: main` registriert und mit lokalem Pfad in der User-Config.
+ * das CLI im Backlog mit `default_ref: main` registriert und an seinen Clone gebunden.
  * Liefert den Pfad des Bare-Remotes.
  */
 async function codeRepo(s: Setup): Promise<string> {
@@ -842,7 +842,7 @@ async function codeRepo(s: Setup): Promise<string> {
   await g('remote', 'add', 'origin', remote);
   await g('push', '-q', 'origin', 'main');
   expect((await cli(['repo', 'add', remote, '--name', 'app', '--ref', 'main'], s)).code).toBe(0);
-  expect((await cli(['config', 'set', `repos.${remote}`, clone], s)).code).toBe(0);
+  expect((await cli(['config', 'set', `backlogs.${s.b.name}.repos.app`, clone], s)).code).toBe(0);
   return remote;
 }
 

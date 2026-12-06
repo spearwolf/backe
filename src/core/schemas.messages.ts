@@ -46,7 +46,6 @@ export const m = catalog({
     valuesUnique: 'values must be unique',
     enumOnly: 'only allowed for type "enum"',
     invalidPrefix: 'invalid prefix',
-    canonicalRepoKey: 'key is not a canonical repo URL',
   },
   de: {
     invalidBacklogName: 'ungültiger Backlog-Name',
@@ -92,6 +91,5 @@ export const m = catalog({
     valuesUnique: 'Werte müssen eindeutig sein',
     enumOnly: 'nur bei type "enum" erlaubt',
     invalidPrefix: 'ungültiges Präfix',
-    canonicalRepoKey: 'Key ist keine kanonische Repo-URL',
   },
 });

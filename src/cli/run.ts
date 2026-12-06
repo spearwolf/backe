@@ -5,10 +5,12 @@
  */
 import { Command, CommanderError } from 'commander';
 import pkg from '../../package.json' with { type: 'json' };
-import { resolveHomes } from '../context/paths.ts';
+import { type Homes, resolveHomes } from '../context/paths.ts';
 import { readUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import type { UserConfig } from '../core/schemas.ts';
+import { m as migrateMessages } from '../services/migrate-config.messages.ts';
+import { migrateRepoPaths } from '../services/migrate-config.ts';
 import { attachCommands } from './commands/attach.ts';
 import { backlogCommands } from './commands/backlog.ts';
 import { batchCommand } from './commands/batch.ts';
@@ -39,7 +41,14 @@ import {
   trackDispatch,
 } from './options.ts';
 import { m as outputMessages } from './output.messages.ts';
-import { exitCodeOf, type Format, renderError, resolveFormat, safeText } from './output.ts';
+import {
+  exitCodeOf,
+  type Format,
+  renderError,
+  renderHints,
+  resolveFormat,
+  safeText,
+} from './output.ts';
 import { m } from './run.messages.ts';
 
 /**
@@ -222,6 +231,22 @@ async function fallbackFormat(io: CliIo): Promise<Format> {
   }
 }
 
+/**
+ * Umstellung der User-Config vor jedem Befehl (repos.md §2.11). Der Hinweis auf weggefallene
+ * Einträge geht in jedem Ausgabeformat auf stderr. Ohne gültiges `BACKE_HOME` entfällt sie; das
+ * meldet der Befehl selbst, sobald er es braucht.
+ */
+async function migrateConfig(io: CliIo): Promise<void> {
+  let homes: Homes;
+  try {
+    homes = resolveHomes(io.env, io.cwd);
+  } catch {
+    return;
+  }
+  const dropped = await migrateRepoPaths(homes);
+  if (dropped.length > 0) io.stderr(renderHints([migrateMessages.dropped(dropped)]));
+}
+
 /** Exit-Code nach Ctrl-C wie beim Tod durch `SIGINT` (128 + 2). */
 const ABORT_EXIT = 130;
 
@@ -241,6 +266,7 @@ export async function run(io: CliIo): Promise<number> {
   let program: Command | undefined;
   try {
     program = buildProgram(rt);
+    await migrateConfig(io);
     await program.parseAsync(io.argv, { from: 'user' });
     return 0;
   } catch (caught) {

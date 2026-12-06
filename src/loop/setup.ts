@@ -7,8 +7,8 @@
  * Rückfrage-Sessions über Remote Control sind späterer Ausbau (`backstube.md §4.2`).
  */
 import { type Env, findOnPath, type Homes } from '../context/paths.ts';
+import { bindRepo } from '../context/repo-bindings.ts';
 import { type ResolvedContext, requireWriter, resolveContext } from '../context/resolve.ts';
-import { updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { sameValue } from '../core/same-value.ts';
 import type { PropDeclaration } from '../core/schemas.ts';
@@ -326,7 +326,7 @@ async function setupRepo(
 
 /**
  * Trägt ein, was dem Repo des Kontexts fehlt (`backstube.md §2.3.2`, Punkt 3): die Registrierung
- * im Backlog und den lokalen Pfad in der User-Config. Läuft nach den Fragen, wie jeder Write.
+ * im Backlog und die Bindung in der User-Config (repos.md §2.4). Läuft nach den Fragen, wie jeder Write.
  */
 async function adoptContextRepo(
   ctx: ResolvedContext,
@@ -343,9 +343,7 @@ async function adoptContextRepo(
     emit('repos', 'done', m.repoRegistered(name, register, defaultRef));
   }
   if (repo.locate && path !== undefined) {
-    await updateUserConfig(ctx.homes.backeHome, () => [
-      { path: ['repos', repo.canonical], value: path },
-    ]);
+    await bindRepo(ctx.homes, ctx.backlog.value, name, path);
     emit('repos', 'done', m.repoLocated(name, path));
   }
 }

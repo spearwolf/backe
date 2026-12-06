@@ -1,10 +1,9 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { bindRepo } from '../../src/context/repo-bindings.ts';
 import type { ResolvedContext } from '../../src/context/resolve.ts';
-import { updateUserConfig } from '../../src/context/user-config.ts';
 import type { Issue } from '../../src/core/schemas.ts';
-import { normalizeRepoUrl } from '../../src/core/url.ts';
 import { git } from '../../src/git/exec.ts';
 import type { LoopConfig } from '../../src/loop/config.ts';
 import { LoopConfigSchema } from '../../src/loop/config.ts';
@@ -145,8 +144,10 @@ export type CodeRepoOpts = {
   defaultRef?: string | null;
   /** Mit Bare-Remote `origin` (Default); ohne steht im Backlog eine URL, die kein Remote trägt. */
   remote?: boolean;
-  /** Lokaler Pfad in der User-Config (Default). */
+  /** Bindung in der User-Config (Default, repos.md §2.4). */
   local?: boolean;
+  /** `url` im Backlog (Default); ohne ist es ein Project-Repo ohne Remote (repos.md §2.4). */
+  url?: boolean;
   /** Weitere Dateien im ersten Commit, Pfad → Inhalt. */
   files?: Record<string, string>;
 };
@@ -160,7 +161,7 @@ const COMMITTER = {
 
 /**
  * Code-Repo `name` unter `<home>/code/<name>` mit einem Commit (`README` plus `files`), als Owner
- * im Backlog registriert und, sofern `local`, mit lokalem Pfad in der User-Config. Vor dem ersten
+ * im Backlog registriert und, sofern `local`, an seinen Clone gebunden. Vor dem ersten
  * `f.as(…)` aufrufen: Die Rollenkontexte lesen die User-Config einmal.
  */
 export async function addCodeRepo(
@@ -188,15 +189,11 @@ export async function addCodeRepo(
   }
   const defaultRef = opts.defaultRef === undefined ? 'main' : opts.defaultRef;
   await addRepo(await f.b.context(), {
-    url,
+    ...(opts.url === false ? {} : { url }),
     name,
     ...(defaultRef === null ? {} : { defaultRef }),
   });
-  if (opts.local !== false) {
-    await updateUserConfig(f.b.homes.backeHome, () => [
-      { path: ['repos', normalizeRepoUrl(url)], value: clone },
-    ]);
-  }
+  if (opts.local !== false) await bindRepo(f.b.homes, f.b.name, name, clone);
   return { clone, ...(remote === undefined ? {} : { remote }) };
 }
 
@@ -238,6 +235,8 @@ export async function mergeFixture(
     config?: Record<string, unknown>;
     limits?: Partial<LoopConfig['limits']>;
     remote?: boolean;
+    /** `url` des Repos im Backlog (Default); siehe `CodeRepoOpts.url`. */
+    url?: boolean;
     /** Dateien des Commits auf dem Issue-Branch; `{}` lässt den Branch ohne Commit. */
     files?: Record<string, string>;
     /** Assignee des Issues, etwa ein Slot, damit der Snapshot der Engine es sieht. */
@@ -258,7 +257,10 @@ export async function mergeFixture(
     ...(opts.limits === undefined ? {} : { limits: opts.limits }),
     config: { repos: { webapp: { verify: ['true'], ...opts.repo } }, ...opts.config },
   });
-  const { clone, remote } = await addCodeRepo(f, 'webapp', { remote: opts.remote ?? true });
+  const { clone, remote } = await addCodeRepo(f, 'webapp', {
+    remote: opts.remote ?? true,
+    ...(opts.url === undefined ? {} : { url: opts.url }),
+  });
   const g = async (cwd: string, ...args: string[]) =>
     (await git(args, { cwd, env: COMMITTER })).stdout.trim();
   const _owner = await f.b.context();
