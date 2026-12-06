@@ -16,6 +16,7 @@ import { type FakeWatcher, fakeWatcher, PROFILES } from '../../test/helpers/watc
 import { setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { git } from '../git/exec.ts';
+import { gitDirs } from '../git/query.ts';
 import { openStateDb } from '../loop/db/open.ts';
 import { kvSet } from '../loop/db/tables.ts';
 import { loopPaths } from '../loop/paths.ts';
@@ -24,7 +25,7 @@ import { addAttachment } from '../services/attachments.ts';
 import * as backgroundModule from '../services/background.ts';
 import { commitEdits } from '../services/commit.ts';
 import { writeSyncState } from '../services/sync-state.ts';
-import { gitDirs, type WatchFn } from '../services/watch.ts';
+import type { WatchFn } from '../services/watch.ts';
 import { executeWrite } from '../services/write.ts';
 import { atomicTempPath, writeFileAtomic } from '../store/files.ts';
 import { BACKLOG_CONFIG, commentsDir, issueFile } from '../store/layout.ts';

@@ -103,8 +103,9 @@ function unknownBacklog(name: string): BackeError {
 export async function registerBacklog(
   homes: Homes,
   entry: { name: string; remote?: string },
+  opts: { dropLegacyPaths?: true } = {},
 ): Promise<UserConfig> {
-  return (await registerBacklogTracked(homes, entry)).config;
+  return (await registerBacklogTracked(homes, entry, opts)).config;
 }
 
 /**
@@ -114,31 +115,42 @@ export async function registerBacklog(
 export async function registerBacklogTracked(
   homes: Homes,
   entry: { name: string; remote?: string },
+  opts: { dropLegacyPaths?: true } = {},
 ): Promise<{ config: UserConfig; before: UserConfig }> {
   const { name, remote } = entry;
   let before: UserConfig = {};
-  const config = await updateUserConfig(homes.backeHome, (cfg) => {
-    before = cfg;
-    const existing = cfg.backlogs?.[name];
-    const edits: ConfigEdit[] = [];
-    if (remote !== undefined) {
-      const canonical = normalizeRepoUrl(remote);
-      if (existing?.remote !== undefined && normalizeRepoUrl(existing.remote) !== canonical) {
-        throw new BackeError('conflict', m.backlogOtherRemote(name, existing.remote));
+  const drop = opts.dropLegacyPaths === undefined ? undefined : { allowLegacy: true as const };
+  const config = await updateUserConfig(
+    homes.backeHome,
+    (cfg) => {
+      before = cfg;
+      const existing = cfg.backlogs?.[name];
+      const edits: ConfigEdit[] = [];
+      if (remote !== undefined) {
+        const canonical = normalizeRepoUrl(remote);
+        if (existing?.remote !== undefined && normalizeRepoUrl(existing.remote) !== canonical) {
+          throw new BackeError('conflict', m.backlogOtherRemote(name, existing.remote));
+        }
+        const other = findBacklogByRemote(cfg, remote);
+        if (other !== undefined && other !== name) {
+          throw new BackeError('conflict', m.remoteAlreadyRegistered(other));
+        }
+        if (existing?.remote === undefined)
+          edits.push({ path: ['backlogs', name, 'remote'], value: remote });
       }
-      const other = findBacklogByRemote(cfg, remote);
-      if (other !== undefined && other !== name) {
-        throw new BackeError('conflict', m.remoteAlreadyRegistered(other));
+      if (existing === undefined && edits.length === 0) {
+        edits.push({ path: ['backlogs', name], value: {} });
       }
-      if (existing?.remote === undefined)
-        edits.push({ path: ['backlogs', name, 'remote'], value: remote });
-    }
-    if (existing === undefined && edits.length === 0) {
-      edits.push({ path: ['backlogs', name], value: {} });
-    }
-    if (cfg.current === undefined) edits.push({ path: ['current'], value: name });
-    return edits;
-  });
+      if (cfg.current === undefined) edits.push({ path: ['current'], value: name });
+      // Nur `backlog import` darf eine Config mit `path`/`paths` sehen; es entfernt beide Keys.
+      if (drop !== undefined) {
+        for (const key of ['path', 'paths'])
+          edits.push({ path: ['backlogs', name, key], value: undefined });
+      }
+      return edits;
+    },
+    drop,
+  );
   return { config, before };
 }
 

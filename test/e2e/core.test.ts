@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import pkg from '../../package.json' with { type: 'json' };
 import type { Env } from '../../src/context/paths.ts';
@@ -241,6 +241,26 @@ test('doctor starts with a legacy backlogs.<n>.path and names file and line', as
   expect(r.stdout).toContain(`fail  user-config  ${file}:3: backlogs.acme.path`);
   expect(r.stdout).toContain('→ backe config edit');
   expect(r.code).toBe(2);
+});
+
+test('backlog import moves a repo into BACKE_HOME and fixes a legacy path', async () => {
+  const s = await setup();
+  const old = join(await tempDir(), 'old-acme');
+  await rename(s.b.root, old);
+  const file = join(s.env.BACKE_HOME as string, 'config.jsonc');
+  await writeFile(
+    file,
+    `{\n  // keep\n  "backlogs": {\n    "acme": { "path": "${old}" }\n  }\n}\n`,
+  );
+  s.names[old] = '<old>';
+  const text = await session(s, [
+    ['issue', 'list'],
+    ['backlog', 'import', old],
+    ['--format=json', 'backlog', 'import', s.b.root],
+    ['issue', 'list'],
+  ]);
+  await expect(text).toMatchFileSnapshot('golden/backlog-import.txt');
+  expect(await readFile(file, 'utf8')).toContain('// keep');
 });
 
 test('init without handle or key is a usage error', async () => {

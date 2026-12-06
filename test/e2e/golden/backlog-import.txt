@@ -1,0 +1,23 @@
+$ backe issue list
+[exit 2]
+[stdout]
+[stderr]
+Fehler: <backe>/config.jsonc:4: backlogs.acme.path wird nicht mehr unterstützt; die Arbeitskopie liegt nur unter BACKE_HOME
+Hinweis: backe backlog import <old>
+
+$ backe backlog import <old>
+[exit 0]
+[stdout]
+<root>
+[stderr]
+
+$ backe --format=json backlog import <root>
+[exit 0]
+[stdout]
+{"name":"acme","root":"<root>","moved":false}
+[stderr]
+
+$ backe issue list
+[exit 0]
+[stdout]
+[stderr]

@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from './exec.ts';
@@ -89,4 +90,24 @@ export async function branchesWithUnpushed(cwd: string): Promise<string[]> {
     if (Number(r.stdout.trim()) > 0) out.push(name);
   }
   return out;
+}
+
+/** Git-Dir (`HEAD`) und Common-Dir (Refs, `packed-refs`), absolut; bei einem Worktree verschieden. */
+export async function gitDirs(root: string): Promise<{ gitDir: string; commonDir: string }> {
+  // Bedient der Store das Repo, stehen beide in seinem Profil (backe.md §2.26); physisch wie bei
+  // `--path-format=absolute`.
+  const profile = openRepo(resolve(root));
+  if (profile !== undefined) {
+    const [gitDir, commonDir] = await Promise.all([
+      realpath(profile.gitDir),
+      realpath(profile.commonDir),
+    ]);
+    return { gitDir, commonDir };
+  }
+  const { stdout } = await git(
+    ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'],
+    { cwd: root },
+  );
+  const [gitDir = '', commonDir = ''] = stdout.split('\n');
+  return { gitDir, commonDir };
 }

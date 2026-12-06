@@ -1,8 +1,9 @@
-/** `backe backlog list | use | clone | remove | show` (backe.md §2.14, repos.md §2.2). */
+/** `backe backlog list | use | clone | import | remove | show` (backe.md §2.14, repos.md §2.2). */
 import type { Command } from 'commander';
 import { listBacklogs, useBacklog } from '../../context/registry.ts';
 import { BackeError } from '../../core/errors.ts';
 import { shortSha } from '../../core/ids.ts';
+import { importBacklog } from '../../services/backlog-import.ts';
 import {
   cloneBacklog,
   removeBacklog,
@@ -69,6 +70,21 @@ export function backlogCommands(program: Command, rt: Runtime): void {
         hints(env, r.notices);
       }),
     );
+
+  subcommand(backlog, 'import <path>', m.importDescription).action(
+    action(
+      rt,
+      async (env, path: string) => {
+        const r = await importBacklog({
+          homes: env.homes,
+          env: env.io.env,
+          path: absPath(path, env.io),
+        });
+        emit(env, r, () => safeText(`${r.root}\n`));
+      },
+      { lenientConfig: true },
+    ),
+  );
 
   subcommand(backlog, 'remove <name>', m.removeDescription)
     .option('--purge', m.purgeOption)

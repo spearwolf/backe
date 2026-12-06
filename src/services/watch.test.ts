@@ -3,7 +3,8 @@ import { basename, join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { testBacklog, viaCli } from '../../test/helpers/git.ts';
 import { git } from '../git/exec.ts';
-import { BACKLOG_DIRS, fsWatch, gitDirs, type WatchFn, watchWorkingCopy } from './watch.ts';
+import { gitDirs } from '../git/query.ts';
+import { BACKLOG_DIRS, fsWatch, type WatchFn, watchWorkingCopy } from './watch.ts';
 
 type Recorded = {
   path: string;

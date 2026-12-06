@@ -6,10 +6,8 @@
  * Funktion durch, die Ereignisse unterdrückt, um verlorene Ereignisse nachzustellen.
  */
 import { watch } from 'node:fs';
-import { realpath } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
-import { git } from '../git/exec.ts';
-import { openRepo } from '../git/store/profile.ts';
+import { basename, join } from 'node:path';
+import { gitDirs } from '../git/query.ts';
 import { isAtomicTemp } from '../store/files.ts';
 import { isJunkFile } from '../store/layout.ts';
 
@@ -76,26 +74,6 @@ export type WatchSignals = {
 };
 
 export type Watched = { close(): void };
-
-/** Git-Dir (`HEAD`) und Common-Dir (Refs, `packed-refs`), absolut; bei einem Worktree verschieden. */
-export async function gitDirs(root: string): Promise<{ gitDir: string; commonDir: string }> {
-  // Bedient der Store das Repo, stehen beide in seinem Profil (backe.md §2.26); physisch wie bei
-  // `--path-format=absolute`.
-  const profile = openRepo(resolve(root));
-  if (profile !== undefined) {
-    const [gitDir, commonDir] = await Promise.all([
-      realpath(profile.gitDir),
-      realpath(profile.commonDir),
-    ]);
-    return { gitDir, commonDir };
-  }
-  const { stdout } = await git(
-    ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'],
-    { cwd: root },
-  );
-  const [gitDir = '', commonDir = ''] = stdout.split('\n');
-  return { gitDir, commonDir };
-}
 
 const HEAD_FILES = new Set(['HEAD', 'HEAD.lock']);
 /** Dateien im Common-Dir, deren Änderung gepackte Refs bewegt. */
