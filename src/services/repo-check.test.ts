@@ -126,6 +126,12 @@ describe('checkRepos', () => {
       expect.objectContaining({ level: 'error', kind: 'local' }),
     ]);
     expect(byName(checks, 'odd').findings[0]?.message).toContain('rev-parse kaputt');
+    const typeError: NonNullable<RepoCheckDeps['cloneRoot']> = async () => {
+      throw new TypeError('Programmfehler');
+    };
+    await expect(checkRepos(await b.context(), {}, { cloneRoot: typeError })).rejects.toThrow(
+      'Programmfehler',
+    );
   });
 
   test('--remote skips an entry without url with a notice', async () => {

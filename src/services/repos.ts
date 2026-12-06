@@ -2,6 +2,7 @@
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { physicalPath } from '../context/paths.ts';
+import { findProjectConfig } from '../context/project-config.ts';
 import {
   bindingOf,
   bindRepo,
@@ -9,14 +10,23 @@ import {
   planBinding,
   unbindRepo,
 } from '../context/repo-bindings.ts';
-import { byRemoteOf, candidateFor, detectClone, type ResolvedContext } from '../context/resolve.ts';
+import {
+  byRemoteOf,
+  candidateFor,
+  detectClone,
+  levelRepo,
+  type ResolvedContext,
+} from '../context/resolve.ts';
 import { compareCodeUnits } from '../core/compare.ts';
-import { BackeError } from '../core/errors.ts';
+import { BackeError, isSystemError } from '../core/errors.ts';
 import { parseRepoRef } from '../core/names.ts';
+import type { Repo } from '../core/schemas.ts';
 import { deriveRepoName, normalizeRepoUrl } from '../core/url.ts';
 import { canonicalOf } from '../ops/issue-ops.ts';
 import type { Notice } from '../ops/notice.ts';
 import type { OpOf } from '../ops/operation.ts';
+import { canonicalBody } from '../store/frontmatter.ts';
+import type { StoredEntity } from '../store/snapshot.ts';
 import { type WriteOutcome, writeOp } from './outcome.ts';
 import { openSnapshot } from './read.ts';
 import { m as registerMessages } from './repo-register.messages.ts';
@@ -87,19 +97,32 @@ export async function addRepoAt(
   deps?: WriteDeps,
 ): Promise<RepoAddResult> {
   let clone: Awaited<ReturnType<typeof detectClone>>;
+  let dir: string | undefined;
   if (input.path !== undefined) {
-    const path = resolve(input.path);
+    dir = resolve(input.path);
     try {
-      await stat(path);
+      await stat(dir);
     } catch {
-      throw new BackeError('not_found', m.pathMissing(path));
+      throw new BackeError('not_found', m.pathMissing(dir));
     }
-    clone = await detectClone(path, ctx.homes);
+    clone = await detectClone(dir, ctx.homes);
   }
   const root = clone?.root;
+  const registry = (await openSnapshot(ctx)).snapshot.repos;
   if (root === undefined) {
     if (input.url === undefined) {
-      throw new BackeError('usage', m.noCloneNoUrl(input.path ?? ''), { hint: m.noCloneNoUrlHint });
+      const message = clone === undefined ? m.noCloneNoUrl(dir ?? '') : m.backlogRepo(dir ?? '');
+      throw new BackeError('usage', message, { hint: m.noCloneNoUrlHint });
+    }
+    // Immer prüfen, auch wenn die Entität schon besteht.
+    const canonical = normalizeRepoUrl(input.url);
+    const existing =
+      input.name !== undefined
+        ? ([input.name, registry.get(input.name)] as const)
+        : [...registry].find(([, r]) => canonicalOf(r.data.url) === canonical);
+    if (existing?.[1] !== undefined) {
+      const notices = keptNotices(existing[0], existing[1], input);
+      return { status: 'unchanged', name: existing[0], commit: null, ...extras(notices, []) };
     }
     const out = await addRepo(ctx, { ...input, url: input.url }, deps);
     const name = (out.op as OpOf<'repo.add'>).name as string;
@@ -110,10 +133,12 @@ export async function addRepoAt(
     };
   }
 
-  const registry = (await openSnapshot(ctx)).snapshot.repos;
   const backlog = ctx.backlog.value;
+  // Wie `findRepo` (repos.md §2.5): Projekt-Config, Bindung, Remote, Kandidat.
+  const configured = levelRepo(await findProjectConfig(dir as string))?.value;
   const nick =
     input.name ??
+    (typeof configured === 'string' ? configured : undefined) ??
     boundNick(ctx.userConfig, ctx.homes, backlog, root) ??
     (await byRemoteOf(root, registry))?.value ??
     (await candidateFor(root, registry, ctx.userConfig, ctx.homes, backlog, clone?.bare === true))
@@ -139,23 +164,7 @@ export async function addRepoAt(
     if (input.body !== undefined) op.body = input.body;
     commit = (await writeOp(ctx, () => op, deps)).commit ?? null;
   } else {
-    const differs = [
-      ...(input.url !== undefined && canonicalOf(input.url) !== canonicalOf(existing.data.url)
-        ? ['url']
-        : []),
-      ...(input.defaultRef !== undefined && input.defaultRef !== existing.data.default_ref
-        ? ['default_ref']
-        : []),
-      ...(input.body !== undefined && input.body !== existing.body ? ['description'] : []),
-    ];
-    if (differs.length > 0) {
-      notices.push({
-        code: 'repo_entry_kept',
-        message: m.entryKept(nick, differs.join(', ')),
-        ids: [],
-        repo: nick,
-      });
-    }
+    notices.push(...keptNotices(nick, existing, input));
   }
 
   let bound: 'bound' | 'unchanged' | 'rebound';
@@ -164,10 +173,7 @@ export async function addRepoAt(
     bound = await (deps?.bindRepo ?? bindRepo)(ctx.homes, backlog, nick, root, { force });
   } catch (error) {
     // Nur ein Fehler der Sache wird zur Warnung, und nur, wenn der Commit schon steht.
-    const system = typeof (error as NodeJS.ErrnoException).code === 'string';
-    if (commit === null || !(error instanceof BackeError || (error instanceof Error && system))) {
-      throw error;
-    }
+    if (commit === null || !(error instanceof BackeError || isSystemError(error))) throw error;
     warnings.push(m.bindFailed(nick, root, error.message));
     return { status: 'added', name: nick, path: root, commit, ...extras(notices, warnings) };
   }
@@ -180,6 +186,35 @@ export async function addRepoAt(
           ? 'bound'
           : 'unchanged';
   return { status, name: nick, path: root, commit, ...extras(notices, warnings) };
+}
+
+/** Ausdrückliche Angaben, die vom vorhandenen Eintrag abweichen: Er bleibt, wie er ist (Hinweis). */
+function keptNotices(
+  nick: string,
+  existing: StoredEntity<Repo>,
+  input: { url?: string; defaultRef?: string; body?: string },
+): Notice[] {
+  const differs = [
+    ...(input.url !== undefined && canonicalOf(input.url) !== canonicalOf(existing.data.url)
+      ? ['url']
+      : []),
+    ...(input.defaultRef !== undefined && input.defaultRef !== existing.data.default_ref
+      ? ['default_ref']
+      : []),
+    ...(input.body !== undefined && canonicalBody(input.body) !== existing.body
+      ? ['description']
+      : []),
+  ];
+  return differs.length === 0
+    ? []
+    : [
+        {
+          code: 'repo_entry_kept',
+          message: m.entryKept(nick, differs.join(', ')),
+          ids: [],
+          repo: nick,
+        },
+      ];
 }
 
 const extras = (notices: Notice[], warnings: string[]) => ({

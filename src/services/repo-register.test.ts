@@ -338,3 +338,19 @@ test('the snapshot keeps the entity after registration', async () => {
   const s = await loadSnapshot(b.root);
   expect(s.repos.get('fresh')?.data).toEqual({ url: URL, default_ref: 'trunk' });
 });
+
+describe('bindContextRepo errors', () => {
+  test('a programming error with an ERR_ code is not a warning', async () => {
+    const dir = await clone({ origin: URL });
+    const ctx = await b.context({}, dir);
+    const typeError = async (): Promise<never> => {
+      throw Object.assign(new TypeError('bad arg'), { code: 'ERR_INVALID_ARG_TYPE' });
+    };
+    await expect(
+      bindContextRepo(
+        { ...ctx, repo: { ...ctx.repo, value: 'fresh', root: dir, source: { kind: 'new' } } },
+        { bind: typeError },
+      ),
+    ).rejects.toThrow('bad arg');
+  });
+});

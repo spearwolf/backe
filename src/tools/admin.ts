@@ -4,6 +4,7 @@
  * einen Service, die Ergebnisse sind die `outcomeJson` der CLI-Befehle mit `--format json`. MCP
  * bietet sie nicht an.
  */
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { BackeError } from '../core/errors.ts';
 import { createAgent } from '../services/agent.ts';
@@ -165,6 +166,10 @@ export const ADMIN_TOOLS: readonly ToolDef[] = [
       // Der Server hat kein Arbeitsverzeichnis, das ein Project-Repo meinte (repos.md §2.10).
       if (a.path === undefined && a.url === undefined) {
         throw new BackeError('usage', m.repoAddNeedsPathOrUrl);
+      }
+      // Der Server hat kein Arbeitsverzeichnis, gegen das ein relativer Pfad gälte.
+      if (a.path !== undefined && !isAbsolute(a.path)) {
+        throw new BackeError('usage', m.repoAddPathNotAbsolute(a.path));
       }
       const input: Parameters<typeof addRepoAt>[1] = {};
       if (a.path !== undefined) input.path = a.path;

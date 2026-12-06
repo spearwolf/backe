@@ -373,7 +373,7 @@ function findScoped(
 }
 
 /** `repo` einer Projekt-Config-Ebene; `null` schaltet den Repo-Kontext ab. */
-function levelRepo(level: Level): Resolved<string | null> | undefined {
+export function levelRepo(level: Level): Resolved<string | null> | undefined {
   const local = level?.local;
   if (local?.config.repo !== undefined) {
     return { value: local.config.repo, source: { kind: 'project-local', detail: local.file } };

@@ -1,4 +1,4 @@
-import { mkdir, realpath } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -240,6 +240,7 @@ describe('addRepoAt (repos.md §2.7)', () => {
       url: 'https://example.com/acme/web.git',
       name: 'web',
       defaultRef: 'main',
+      body: 'Text',
     });
     const dir = await clone('web');
     const out = await add({
@@ -249,6 +250,8 @@ describe('addRepoAt (repos.md §2.7)', () => {
       defaultRef: 'main',
     });
     expect(out.notices).toBeUndefined();
+    const sameBody = await add({ path: dir, name: 'web', body: 'Text' });
+    expect(sameBody.notices).toBeUndefined();
     await updateUserConfig(b.homes.backeHome, () => [
       { path: ['backlogs', b.name, 'repos', 'web'], value: undefined },
     ]);
@@ -257,8 +260,50 @@ describe('addRepoAt (repos.md §2.7)', () => {
     expect(kept.notices).toEqual([
       expect.objectContaining({ code: 'repo_entry_kept', repo: 'web' }),
     ]);
-    expect(kept.notices?.[0]?.message).toContain('repo rm');
+    expect(kept.notices?.[0]?.message).toContain('repos/web.md');
     expect((await list())[0]?.defaultRef).toBe('main');
+  });
+
+  test('the repo nick of the project config wins over the directory name', async () => {
+    const dir = await clone('somedir');
+    await writeFile(join(dir, '.backlog.jsonc'), '{ "repo": "cfgnick" }');
+    expect(await add({ path: dir })).toMatchObject({ status: 'added', name: 'cfgnick' });
+    expect((await list()).map((r) => r.name)).toEqual(['cfgnick']);
+  });
+
+  test('a fork with an unbound nick binds without --force (the repo where hint)', async () => {
+    await addRepo(ctx, { url: 'https://example.com/acme/web.git', name: 'web' });
+    const fork = await clone('fork', { origin: 'https://example.com/me/web.git' });
+    expect(await add({ path: fork, name: 'web' })).toMatchObject({ status: 'bound', commit: null });
+  });
+
+  test('a path without clone and an existing entity: differences give the notice, never exists', async () => {
+    await addRepo(ctx, {
+      url: 'https://example.com/acme/web.git',
+      name: 'web',
+      defaultRef: 'main',
+    });
+    const dir = await tempDir();
+    const out = await add({
+      path: dir,
+      name: 'web',
+      url: 'https://example.com/other/web.git',
+      defaultRef: 'x',
+    });
+    expect(out).toMatchObject({ status: 'unchanged', name: 'web', commit: null });
+    expect(out.notices).toEqual([expect.objectContaining({ code: 'repo_entry_kept' })]);
+    const byUrl = await add({ path: dir, url: 'https://example.com/acme/web', defaultRef: 'x' });
+    expect(byUrl).toMatchObject({ status: 'unchanged', name: 'web' });
+    expect(byUrl.notices).toHaveLength(1);
+    expect(
+      (await add({ url: 'https://example.com/acme/web', defaultRef: 'main' })).notices,
+    ).toBeUndefined();
+  });
+
+  test('--url is always validated, also for an existing entity without url', async () => {
+    await addRepo(ctx, { name: 'bare' });
+    const err = await catchErrAsync(() => add({ name: 'bare', url: 'nicht gültig' }));
+    expect(err.code).toBe('validation');
   });
 
   test('without path the service has no clone: url only creates the entry', async () => {
@@ -270,7 +315,9 @@ describe('addRepoAt (repos.md §2.7)', () => {
   });
 
   test('a backlog repo is never a project repo', async () => {
-    expect((await catchErrAsync(() => add({ path: b.root }))).code).toBe('usage');
+    const err = await catchErrAsync(() => add({ path: b.root }));
+    expect(err.code).toBe('usage');
+    expect(err.message).toMatch(/Backlog-Repo/);
     expect(await add({ path: b.root, url: 'gh:acme/widgets' })).toMatchObject({
       status: 'added',
       name: 'widgets',
@@ -303,6 +350,25 @@ describe('addRepoAt (repos.md §2.7)', () => {
       addRepoAt(ctx, { path: dir, name: 'notes' }, { bindRepo: failing }),
     );
     expect(again.code).toBe('conflict');
+  });
+
+  test('only system errors become a warning, a programming error goes on', async () => {
+    const dir = await clone('notes');
+    const typeError = async (): Promise<never> => {
+      throw Object.assign(new TypeError('bad arg'), { code: 'ERR_INVALID_ARG_TYPE' });
+    };
+    await expect(
+      addRepoAt(await b.context(), { path: dir }, { bindRepo: typeError }),
+    ).rejects.toThrow('bad arg');
+    const eacces = async (): Promise<never> => {
+      throw Object.assign(new Error('denied'), { code: 'EACCES', errno: -13 });
+    };
+    const out = await addRepoAt(
+      await b.context(),
+      { path: dir, name: 'other' },
+      { bindRepo: eacces },
+    );
+    expect(out.warnings).toHaveLength(1);
   });
 
   test('list shows the path of a bound nick only', async () => {

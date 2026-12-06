@@ -4,7 +4,7 @@
  */
 import { bindingOf, bindRepo } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { BackeError } from '../core/errors.ts';
+import { BackeError, isSystemError } from '../core/errors.ts';
 import { defaultBranch, gitRemotes } from '../git/query.ts';
 import { repoAddSatisfied } from '../ops/entity-ops.ts';
 import { canonicalOf } from '../ops/issue-ops.ts';
@@ -89,8 +89,7 @@ export async function bindContextRepo(
     return { notices: [notice], warnings: [] };
   } catch (err) {
     // Nur ein Fehler der Sache (Config, Lock, Dateisystem) wird zur Warnung; ein Programmfehler nicht.
-    const system = typeof (err as NodeJS.ErrnoException | undefined)?.code === 'string';
-    if (err instanceof BackeError || (err instanceof Error && system)) {
+    if (err instanceof BackeError || isSystemError(err)) {
       return { notices: [], warnings: [m.bindFailed(nick, root, err.message)] };
     }
     throw err;

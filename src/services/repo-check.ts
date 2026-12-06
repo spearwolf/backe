@@ -8,7 +8,7 @@ import { type Env, findOnPath } from '../context/paths.ts';
 import { repoBindings } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { compareCodeUnits } from '../core/compare.ts';
-import { BackeError } from '../core/errors.ts';
+import { BackeError, isSystemError } from '../core/errors.ts';
 import { isGitArg, isGitRef, parseRepoRef } from '../core/names.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { git, transportEnv } from '../git/exec.ts';
@@ -310,8 +310,9 @@ async function checkBindings(
         item.findings.push({ level: 'error', kind: 'local', message: m.bindingNotRoot(path) });
       }
     } catch (error) {
-      // Ein Fehler bei einer Bindung bricht nicht die Prüfung der übrigen ab.
-      const reason = error instanceof Error ? error.message : String(error);
+      // Ein Fehler der Sache bei einer Bindung bricht nicht die Prüfung der übrigen ab.
+      if (!(error instanceof BackeError || isSystemError(error))) throw error;
+      const reason = error.message;
       item.findings.push({
         level: 'error',
         kind: 'local',

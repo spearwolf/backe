@@ -52,3 +52,12 @@ export function schemaError(file: string, error: ZodError, hint?: string): Backe
   );
   return new BackeError('validation', lines.join('\n'), hint === undefined ? undefined : { hint });
 }
+
+/**
+ * Ein Fehler der Umgebung (Dateisystem, Lock, Config): ein Node-Fehler mit `code` wie `EACCES`.
+ * Die `ERR_*`-Codes sind Programmfehler (etwa `ERR_INVALID_ARG_TYPE`) und zählen nicht.
+ */
+export function isSystemError(error: unknown): error is NodeJS.ErrnoException {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return error instanceof Error && typeof code === 'string' && !code.startsWith('ERR_');
+}

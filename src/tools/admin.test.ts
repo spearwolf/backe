@@ -267,6 +267,10 @@ test('repo_add binds the clone under path, without path and url it is usage', as
   expect(
     await invokeTool(defOf('repo_add'), t.env, { path: other, name: 'notes', force: true }),
   ).toMatchObject({ status: 'rebound', path: other });
+  const relative = await catchErrAsync(() =>
+    invokeTool(defOf('repo_add'), t.env, { path: 'notes', url: 'gh:acme/notes' }),
+  );
+  expect(relative.code).toBe('usage');
   const err = await catchErrAsync(() => invokeTool(defOf('repo_add'), t.env, { name: 'x' }));
   expect(err.code).toBe('usage');
 });
