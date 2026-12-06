@@ -1,7 +1,8 @@
 import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { compareCodeUnits } from '../core/compare.ts';
-import { BackeError } from '../core/errors.ts';
+import { BackeError, isSystemError } from '../core/errors.ts';
+import { fsFailure } from '../store/files.ts';
 import { git } from './exec.ts';
 import { m } from './query.messages.ts';
 import { type ConfigEntry, openRepo, parseConfig, readIfExists } from './store/profile.ts';
@@ -97,11 +98,17 @@ export async function defaultBranch(cwd: string, remote?: string): Promise<strin
 /**
  * Einträge der Config des Repos selbst (`$GIT_DIR/config`, was `git config --local` liest), wenn
  * der Store das Repo bedient (backe.md §2.26); sonst `undefined`, und git muss gefragt werden.
+ * Ein Dateisystemfehler beim Lesen (etwa `EACCES`) wird `unexpected` mit der Datei (`fsFailure`).
  */
 export function localConfig(wc: string): ConfigEntry[] | undefined {
-  const profile = openRepo(wc);
-  const text = profile && readIfExists(join(profile.commonDir, 'config'));
-  return text === undefined ? undefined : parseConfig(text);
+  try {
+    const profile = openRepo(wc);
+    const text = profile && readIfExists(join(profile.commonDir, 'config'));
+    return text === undefined ? undefined : parseConfig(text);
+  } catch (error) {
+    if (!isSystemError(error)) throw error;
+    throw fsFailure(error.path ?? wc, error);
+  }
 }
 
 /** Wie `git config --get`: der letzte Eintrag gewinnt. */

@@ -829,6 +829,29 @@ describe('repo.add replay (repos.md §2.6)', () => {
     expect((await snapshotAt(r.head)).issues.size).toBe(0);
   });
 
+  test('a later entity.edit and repo.rm of the shelved nick follow it into the store', async () => {
+    await remote(op(add('x', 'gh:acme/x')));
+    await local(op(add('x', 'gh:acme/y')));
+    await local(
+      op({
+        op: 'entity.edit',
+        kind: 'repo',
+        key: 'x',
+        set: { default_ref: { from: null, to: 'main' } },
+      }),
+    );
+    await local(op({ op: 'repo.rm', name: 'x' }));
+    const r = await replay();
+    expect(r.replayed).toBe(0);
+    expect(r.conflicts[0]?.units.flatMap((u) => u.ops.map((o) => o.op))).toEqual([
+      'repo.add',
+      'entity.edit',
+      'repo.rm',
+    ]);
+    // Der Eintrag des Remotes bleibt, wie er ist: weder bearbeitet noch entfernt.
+    expect((await snapshotAt(r.head)).repos.get('x')?.data).toEqual({ url: 'gh:acme/x' });
+  });
+
   test('a later issue.link by url follows the shelved repo.add that carried the url', async () => {
     const id = await sharedIssue();
     await remote(op(add('x', 'gh:acme/x')));

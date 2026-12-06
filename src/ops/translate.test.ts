@@ -879,6 +879,24 @@ describe('translateEdits', () => {
       ]);
     });
 
+    test('a hand edit of an existing repo file that removes its url becomes entity.edit and applies', () => {
+      const withRepo = snap({ repos: { api: 'https://github.com/acme/api' } });
+      const text = textAt(withRepo, repoFile('api'));
+      const urlless = text.replace(/^url:.*\n/m, '');
+      expect(urlless).not.toBe(text);
+      const r = translateEdits(withRepo, [edit(repoFile('api'), () => urlless, withRepo)], asSpw);
+      expect(r.ops).toEqual([
+        {
+          op: 'entity.edit',
+          kind: 'repo',
+          key: 'api',
+          set: { url: { from: 'https://github.com/acme/api', to: null } },
+        },
+      ]);
+      const out = applyBatch(withRepo, r.ops, ctx());
+      expect(out.snapshot.repos.get('api')?.data.url).toBeUndefined();
+    });
+
     test('a field removed from an entity is set to null', () => {
       const r = translateEdits(
         s,

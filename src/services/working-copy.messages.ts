@@ -21,7 +21,7 @@ export const m = catalog({
     workingCopyMissing: (wc: string) => `Working copy ${wc} is missing`,
     workingCopyMissingHint: (name: string) => `backe --backlog ${name} sync`,
     restoreAndImportHint: (wc: string, file: string) =>
-      `git -C ${wc} checkout -- ${file}, then backe backlog import ${wc}`,
+      `git -C ${wc} checkout HEAD -- ${file}, then backe backlog import ${wc}`,
     noCloneSource: (name: string) => `No source to clone backlog ${name} from`,
     noCloneSourceHint: 'backe backlog clone <url>',
     urlBelongsToOtherBacklog: (url: string, actual: string, expected: string) =>
@@ -57,7 +57,7 @@ export const m = catalog({
     workingCopyMissing: (wc: string) => `Arbeitskopie ${wc} fehlt`,
     workingCopyMissingHint: (name: string) => `backe --backlog ${name} sync`,
     restoreAndImportHint: (wc: string, file: string) =>
-      `git -C ${wc} checkout -- ${file}, dann backe backlog import ${wc}`,
+      `git -C ${wc} checkout HEAD -- ${file}, dann backe backlog import ${wc}`,
     noCloneSource: (name: string) => `Keine Quelle zum Klonen von Backlog ${name}`,
     noCloneSourceHint: 'backe backlog clone <url>',
     urlBelongsToOtherBacklog: (url: string, actual: string, expected: string) =>

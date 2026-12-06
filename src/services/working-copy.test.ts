@@ -303,8 +303,18 @@ describe('a vanished per-handle clone of a backlog not registered here', () => {
     const err = await catchErrAsync(() => ensureWorkingCopy(ctx));
     expect([err.code, err.hint]).toEqual([
       'not_found',
-      `git -C ${clone} checkout -- ${BACKLOG_CONFIG}, dann backe backlog import ${clone}`,
+      `git -C ${clone} checkout HEAD -- ${BACKLOG_CONFIG}, dann backe backlog import ${clone}`,
     ]);
+  });
+
+  test('the restore hint also brings back a staged deletion', async () => {
+    const { clone, ctx } = await vanished();
+    await git(['remote', 'remove', 'origin'], { cwd: clone });
+    await git(['rm', '-q', '--cached', BACKLOG_CONFIG], { cwd: clone });
+    const hint = (await catchErrAsync(() => ensureWorkingCopy(ctx))).hint as string;
+    const args = hint.split(',', 1)[0]?.split(' ').slice(1) as string[];
+    await git(args, { cwd: clone });
+    expect(await exists(join(clone, BACKLOG_CONFIG))).toBe(true);
   });
 
   test('without any history left points to the backlog list', async () => {

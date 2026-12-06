@@ -191,3 +191,24 @@ test('cloneRoot: an unreadable config of the git dir counts as not bare', async 
     spy.mockRestore();
   }
 });
+
+test('remoteUrl: an unreadable repo config is an unexpected error naming the file, not a raw one', async () => {
+  const dir = await realpath(await tempDir());
+  await git(['init', '-q'], { cwd: dir });
+  // Eingeschoben wie oben: Nur das Lesen der Config in query.ts scheitert, openRepo nicht.
+  const spy = vi.spyOn(profile, 'readIfExists').mockImplementation((path: string) => {
+    throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), {
+      code: 'EACCES',
+      path,
+    });
+  });
+  try {
+    const err = await catchErrAsync(() => remoteUrl(dir, 'origin'));
+    expect([err.code, err.message]).toEqual([
+      'unexpected',
+      `${join(dir, '.git', 'config')}: EACCES`,
+    ]);
+  } finally {
+    spy.mockRestore();
+  }
+});

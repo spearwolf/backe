@@ -157,6 +157,7 @@ describe('registration', () => {
     const register = vi.fn().mockRejectedValue(new Error('boom'));
     const err = await catchErrAsync(() => run(source, { register }));
     const target = managedClonePath(host.homes, 'acme');
+    expect(err.code).toBe('unexpected');
     expect(err.message).toContain(target);
     expect(err.message).toContain('boom');
     expect(err.hint).toContain('backe backlog import');

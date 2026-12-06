@@ -9,6 +9,7 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { readUserConfig, updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { git } from '../git/exec.ts';
+import { setLocale } from '../i18n/locale.ts';
 import { createIssue, linkIssue } from './issues.ts';
 import { addRepo, addRepoAt, listRepos, removeRepo } from './repos.ts';
 
@@ -337,7 +338,14 @@ describe('addRepoAt (repos.md §2.7)', () => {
   test('a backlog repo is never a project repo', async () => {
     const err = await catchErrAsync(() => add({ path: b.root }));
     expect(err.code).toBe('usage');
-    expect(err.message).toMatch(/Backlog-Repo/);
+    expect(err.message).toMatch(/ist ein Backlog-Repo und nie ein Project-Repo/);
+    setLocale('en');
+    try {
+      const en = await catchErrAsync(() => add({ path: b.root }));
+      expect(en.message).toMatch(/is a backlog repo and never a project repo/);
+    } finally {
+      setLocale('de');
+    }
     expect(await add({ path: b.root, url: 'gh:acme/widgets' })).toMatchObject({
       status: 'added',
       name: 'widgets',
