@@ -1,5 +1,5 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { type TestBacklog, testBacklog } from '../../test/helpers/git.ts';
 import { bindRepo, unbindRepo } from '../context/repo-bindings.ts';
 import { readUserConfig, userConfigPath } from '../context/user-config.ts';
@@ -55,6 +55,18 @@ test('old repos become bindings of every backlog with a matching entity', async 
 
   expect(await migrateRepoPaths(b.homes)).toEqual({ unmatched: [], unresolvable: [] });
   expect(await readFile(file, 'utf8')).toBe(text);
+});
+
+test('a backlog with only a per-handle clone of an older version keeps its entries', async () => {
+  // Bis zum ersten Write oder Sync gibt es nur den Clone je Handle (repos.md §2.11, »Zeitpunkt«).
+  await rename(b.root, join(dirname(b.root), b.handle));
+  const clone = join(b.homes.home, 'code', 'webapp');
+  await mkdir(clone, { recursive: true });
+  await withOldRepos({ 'github.com/acme/webapp': '~/code/webapp' });
+
+  expect(await migrateRepoPaths(b.homes)).toEqual({ unmatched: [], unresolvable: [] });
+  const cfg = await readUserConfig(b.homes.backeHome);
+  expect(cfg.backlogs?.default?.repos).toEqual({ webapp: clone });
 });
 
 test('an existing binding of the nick stays', async () => {

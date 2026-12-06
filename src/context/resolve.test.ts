@@ -658,11 +658,17 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
   const commit = (cwd: string) =>
     git(['commit', '-q', '--allow-empty', '-m', 'init'], { cwd, env: COMMITTER });
   type S = Awaited<ReturnType<typeof repoSetup>>;
-  const candidate = (s: S, value: string | undefined, root = TP): ResolvedContext['repo'] => ({
+  /** `known`: der Nick steht schon als ungebundener Eintrag ohne `url` im Backlog, also nicht neu. */
+  const candidate = (
+    s: S,
+    value: string | undefined,
+    root = TP,
+    known = false,
+  ): ResolvedContext['repo'] => ({
     value,
     source: { kind: 'new' },
     root: s.at(root),
-    isNew: true,
+    ...(known ? {} : { isNew: true }),
     ...(value === undefined ? { unnamed: true } : {}),
   });
 
@@ -854,7 +860,7 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
       { tp: '~/code/gone' },
     );
     await gitInit(s.at(TP));
-    expect((await s.run({}, {}, s.at(TP))).repo).toEqual(candidate(s, 'tp'));
+    expect((await s.run({}, {}, s.at(TP))).repo).toEqual(candidate(s, 'tp', TP, true));
   });
 
   test.each<[string, Record<string, string>, Record<string, string>, string | undefined]>([
@@ -898,7 +904,8 @@ describe('Project-Repo from the working directory (repos.md §2.5)', () => {
   ])('the derived nick collides with %s', async (_n, files, acme, nick) => {
     const s = await repoSetup(files, acme);
     await gitInit(s.at(TP));
-    expect((await s.run({}, {}, s.at(TP))).repo).toEqual(candidate(s, nick));
+    const known = `${WC}/repos/${nick}.md` in files;
+    expect((await s.run({}, {}, s.at(TP))).repo).toEqual(candidate(s, nick, TP, known));
   });
 
   test('stage 5: the backlog in which the clone is bound', async () => {

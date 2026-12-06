@@ -401,7 +401,8 @@ type RepoContext = ResolvedContext['repo'];
  * Der Nick, unter dem die Clone-Wurzel `root` als Kandidat eingetragen würde (repos.md §2.5
  * »Derselbe Nick, dasselbe Repo?«). Ist `root` in `backlog` schon gebunden, ist es dieser Nick,
  * neu nur ohne Entität. Sonst gilt ein abgeleiteter Nick als frei, wenn er hier ungebunden ist und
- * es ihn nicht gibt oder sein Eintrag keine `url` trägt; erst der Verzeichnisname, dann
+ * es ihn nicht gibt oder sein Eintrag keine `url` trägt (dann ist er dieses Project-Repo, `isNew`
+ * falsch); erst der Verzeichnisname, dann
  * `<elternverzeichnis>-<verzeichnis>`, bei einem Bare-Repo (`bare`, aus `cloneRoot`) ohne `.git`.
  * Sind beide vergeben, bleibt der Kandidat ohne Nick.
  */
@@ -419,7 +420,7 @@ export async function candidateFor(
     // Gebunden an einen anderen, existierenden Pfad ist der Nick vergeben, auch ohne Entität:
     // Ein Pfad hat höchstens einen Nick, und die Bindung gewönne später gegen den Kandidaten.
     if ((await bindingOf(cfg, homes, backlog, nick)) !== undefined) continue;
-    if (registry.get(nick)?.data.url === undefined) return { nick, isNew: true };
+    if (registry.get(nick)?.data.url === undefined) return { nick, isNew: !registry.has(nick) };
   }
   return { isNew: true };
 }
@@ -490,11 +491,19 @@ async function findRepo(
   if (registry === undefined) return { value: undefined, source: NONE, root };
   const remote = await byRemoteOf(cwd, registry);
   if (remote !== undefined) return { ...remote, root };
-  const { nick } = await candidateFor(root, registry, cfg, homes, backlog, clone?.bare === true);
+  // Ein ungebundener Eintrag ohne `url` unter dem Nick ist dieses Project-Repo: Quelle `new`,
+  // damit der Write bindet, aber nicht neu, denn ein `repo.add` hätte nichts einzutragen.
+  const { nick, isNew } = await candidateFor(
+    root,
+    registry,
+    cfg,
+    homes,
+    backlog,
+    clone?.bare === true,
+  );
   const source: Source = { kind: 'new' };
-  return nick === undefined
-    ? { value: undefined, source, root, isNew: true, unnamed: true }
-    : { value: nick, source, root, isNew: true };
+  if (nick === undefined) return { value: undefined, source, root, isNew: true, unnamed: true };
+  return { value: nick, source, root, ...(isNew ? { isNew } : {}) };
 }
 
 /**
@@ -519,6 +528,21 @@ export async function managedClones(homes: Homes, backlog: string): Promise<stri
     }
   }
   return out;
+}
+
+/**
+ * Woraus `backlog` gelesen wird: die Arbeitskopie `workingCopy`, solange es sie gibt. Bis der erste
+ * Write oder Sync die Clones einer älteren Installation zusammenführt (`ensureWorkingCopy`), ist es
+ * der erste von ihnen; ohne beide `undefined`.
+ */
+export async function readRoot(
+  homes: Homes,
+  backlog: string,
+  workingCopy: string,
+): Promise<string | undefined> {
+  return (await exists(join(workingCopy, BACKLOG_CONFIG)))
+    ? workingCopy
+    : (await managedClones(homes, backlog))[0];
 }
 
 /** Der Key von `handle` aus `identities` der User-Config dieses Hosts, expandiert; sonst keiner. */
@@ -559,11 +583,7 @@ export async function resolveContext(input: ContextInput): Promise<ResolvedConte
     root = found.bound;
   } else {
     workingCopy = await checkedClonePath(homes, found.name);
-    // Bis der erste Write oder Sync die Clones einer älteren Installation zusammenführt, liest
-    // der Kontext aus einem von ihnen (`ensureWorkingCopy`).
-    root = (await exists(join(workingCopy, BACKLOG_CONFIG)))
-      ? workingCopy
-      : (await managedClones(homes, found.name))[0];
+    root = await readRoot(homes, found.name, workingCopy);
     if (root !== undefined) {
       const actual = await readBacklogName(root);
       if (actual !== undefined && actual !== found.name) {

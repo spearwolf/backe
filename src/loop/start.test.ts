@@ -674,6 +674,22 @@ describe('startOrder: the repo of the context (backstube.md §2.3.1)', () => {
       expect((await catchErrAsync(() => locateRepo(ctx, 'webapp'))).code).toBe('not_found');
     });
 
+    test('an unbound entry without url under its nick is this repo: linked and bound without repo.add', async () => {
+      await addRepo(owner, { name: 'webapp' });
+      const clone = await unknownClone();
+      const id = await issue([DIRECT]);
+      runningInstance();
+
+      const outcome = await startOrder(await inDir(clone, { ui: fakeUi({ tty: false }) }));
+
+      expect(await lastOps()).toEqual([{ op: 'issue.link', id, repo: 'webapp' }]);
+      const path = await physicalPath(clone);
+      expect(await bindings()).toEqual({ webapp: path });
+      expect(outcome.notices).toEqual([
+        expect.objectContaining({ code: 'repo_registered', repo: 'webapp', path }),
+      ]);
+    });
+
     test('an order that does not need it leaves it unregistered and unbound', async () => {
       const clone = await unknownClone();
       await issue([TASK]);

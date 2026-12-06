@@ -2,7 +2,7 @@
  * Automatische Registrierung des Project-Repos aus dem Kontext (repos.md §2.6): `repo.add` im
  * Batch mit dem Write, der den Kandidaten an ein Issue schreibt, und danach die Bindung der Wurzel.
  */
-import { bindingOf, bindRepo } from '../context/repo-bindings.ts';
+import { bindingOf, bindRepo, boundNick } from '../context/repo-bindings.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError, isSystemError } from '../core/errors.ts';
 import { defaultBranch, gitRemotes } from '../git/query.ts';
@@ -61,7 +61,8 @@ export function assertNamed(ctx: ResolvedContext): void {
 
 /**
  * Bindet nach dem Write die Wurzel des Clones an den Nick des Kontexts, wenn er als Kandidat
- * (`new`) oder über einen Remote gefunden wurde und hier ungebunden ist. Scheitert das Binden mit
+ * (`new`) oder über einen Remote gefunden wurde und hier ungebunden ist. Bindet die Wurzel schon
+ * einen anderen Nick, nennt eine Warnung ihn und wie er den Pfad freigibt. Scheitert das Binden mit
  * einem `BackeError` oder einem Systemfehler (`code` wie `EACCES`), ist das eine Warnung: Der Write
  * steht, und der nächste im Clone bindet. Jeder andere Fehler geht weiter. `deps.bind` ersetzt
  * `bindRepo` in Tests.
@@ -74,11 +75,16 @@ export async function bindContextRepo(
   const { value: nick, root, source } = ctx.repo;
   if (typeof nick !== 'string' || root === undefined) return none;
   if (source.kind !== 'new' && source.kind !== 'remote') return none;
-  if ((await bindingOf(ctx.userConfig, ctx.homes, ctx.backlog.value, nick)) !== undefined) {
-    return none;
+  const backlog = ctx.backlog.value;
+  if ((await bindingOf(ctx.userConfig, ctx.homes, backlog, nick)) !== undefined) return none;
+  // Ein Pfad hat höchstens einen Nick (repos.md §2.4): Bindet die Wurzel schon einen anderen,
+  // bindet auch der nächste Write nicht, bis jemand sie freigibt.
+  const other = boundNick(ctx.userConfig, ctx.homes, backlog, root);
+  if (other !== undefined && other !== nick) {
+    return { notices: [], warnings: [m.rootBoundToOther(nick, root, other, backlog)] };
   }
   try {
-    const result = await (deps.bind ?? bindRepo)(ctx.homes, ctx.backlog.value, nick, root);
+    const result = await (deps.bind ?? bindRepo)(ctx.homes, backlog, nick, root);
     if (result === 'unchanged') return none;
     const notice: Notice = {
       code: 'repo_registered',

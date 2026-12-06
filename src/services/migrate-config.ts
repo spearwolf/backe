@@ -6,6 +6,7 @@ import { findNodeAtLocation, getNodeValue, type ParseError, parseTree } from 'js
 import { expandPath, type Homes, physicalPath } from '../context/paths.ts';
 import { managedClonePath } from '../context/registry.ts';
 import { boundNick } from '../context/repo-bindings.ts';
+import { readRoot } from '../context/resolve.ts';
 import {
   type ConfigEdit,
   parseUserConfigText,
@@ -43,10 +44,15 @@ function pending(text: string, file: string): boolean {
   }
 }
 
-/** Kanonische URL → Nick der Project-Repos des Backlogs, gelesen aus seiner Arbeitskopie. */
+/**
+ * Kanonische URL → Nick der Project-Repos des Backlogs, gelesen, woraus auch der Kontext liest
+ * (`readRoot`): Die Umstellung läuft schon vor dem ersten Sync, wenn es nur Clones je Handle gibt.
+ */
 async function nicksByUrl(homes: Homes, backlog: string): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  for (const [nick, { data }] of await loadRepoRegistry(managedClonePath(homes, backlog))) {
+  const root = await readRoot(homes, backlog, managedClonePath(homes, backlog));
+  if (root === undefined) return out;
+  for (const [nick, { data }] of await loadRepoRegistry(root)) {
     if (data.url === undefined) continue;
     try {
       out.set(normalizeRepoUrl(data.url), nick);

@@ -1,4 +1,4 @@
-import { mkdir, realpath } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
@@ -154,6 +154,23 @@ describe('registration on the first write (repos.md §2.6)', () => {
     expect(await bindings()).toEqual(new Map([['web', dir]]));
   });
 
+  test('an unbound entry without url under the derived nick is this repo: bound, no repo.add (repos.md §2.5)', async () => {
+    const ctx0 = await b.context();
+    await createIssue(ctx0, { title: 'vorher' });
+    await executeWrite(ctx0, { kind: 'op', op: { op: 'repo.add', name: 'fresh' } });
+    const dir = await clone({ origin: URL });
+    const ctx = await b.context({}, dir);
+    expect(ctx.repo).toEqual({ value: 'fresh', source: { kind: 'new' }, root: dir });
+    const { header } = await listIssues(ctx, {});
+    expect([header.values.repo, header.repoNew]).toEqual(['fresh', undefined]);
+    const out = await createIssue(ctx, { title: 'Neu' });
+    expect((await lastCommit()).ops).toEqual([
+      expect.objectContaining({ op: 'issue.create', id: out.id, repos: ['fresh'] }),
+    ]);
+    expect(out.notices).toMatchObject([{ code: 'repo_registered', repo: 'fresh', path: dir }]);
+    expect(await bindings()).toEqual(new Map([['fresh', dir]]));
+  });
+
   test('issue link without target links the context repo in one batch', async () => {
     const dir = await clone({ origin: URL });
     const id = (await createIssue(await b.context(), { title: 'T' })).id as string;
@@ -228,9 +245,9 @@ describe('registration on the first write (repos.md §2.6)', () => {
     ]);
     expect(await bindings()).toEqual(new Map());
 
-    // Der Nick steht jetzt ohne URL und ungebunden im Backlog: wieder der Kandidat.
+    // Der Nick steht jetzt ohne URL und ungebunden im Backlog: wieder der Kandidat, nicht mehr neu.
     const ctx = await b.context({}, dir);
-    expect(ctx.repo).toMatchObject({ value: 'fresh', source: { kind: 'new' }, isNew: true });
+    expect(ctx.repo).toEqual({ value: 'fresh', source: { kind: 'new' }, root: dir });
     const next = await createIssue(ctx, { title: 'Zweites' });
     expect((await lastCommit()).ops.map((o) => o.op)).toEqual(['issue.create']);
     expect(next.notices).toMatchObject([{ code: 'repo_registered', repo: 'fresh', path: dir }]);
@@ -331,6 +348,27 @@ test('the snapshot keeps the entity after registration', async () => {
 });
 
 describe('bindContextRepo errors', () => {
+  test('a root bound to another nick names it and how to free it, instead of promising the next write (repos.md §2.6)', async () => {
+    const dir = await clone();
+    await updateUserConfig(b.homes.backeHome, () => [
+      { path: ['backlogs', b.name, 'repos', 'alt'], value: dir },
+    ]);
+    // Die Projekt-Config nennt einen Nick, den das Backlog nicht kennt: der Nick des Kandidaten.
+    await writeFile(join(dir, '.backlog.jsonc'), '{ "repo": "fresh" }\n');
+    const ctx = await b.context({}, dir);
+    expect(ctx.repo).toMatchObject({ value: 'fresh', isNew: true });
+    const bind = vi.fn();
+    const out = await createIssue(ctx, { title: 'Neu' }, { bindRepo: bind });
+    expect((await lastCommit()).ops.map((o) => o.op)).toEqual(['repo.add', 'issue.create']);
+    expect(bind).not.toHaveBeenCalled();
+    expect(out.notices).toEqual([]);
+    expect(out.warnings).toEqual([
+      `Project-Repo »fresh« ist nicht an ${dir} gebunden, denn dort ist schon »alt« gebunden; ` +
+        `backe config set backlogs.${b.name}.repos.alt --unset oder backe repo rm alt gibt den Pfad frei`,
+    ]);
+    expect(await bindings()).toEqual(new Map([['alt', dir]]));
+  });
+
   test('a programming error with an ERR_ code is not a warning', async () => {
     const dir = await clone({ origin: URL });
     const ctx = await b.context({}, dir);
