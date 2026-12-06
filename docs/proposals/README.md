@@ -7,6 +7,7 @@ steht in seinem Kopf, nicht hier.
 | --- | --- | --- |
 | [`backe.md`](./backe.md) | BK | Das gesamte `backe`-Tool: Datenmodell, Dateiformate, Signaturen, Kontext, Sync, CLI, MCP, Build und CI |
 | [`backstube.md`](./backstube.md) | BS | Die Backstube (`backe loop`): Orchestrator, Workflow-Engine und Ausführungsdatenbank, Worker-Vertrag, Harness-Anbindung, Merge-Queue, Rückfragen und Triage |
+| [`repos.md`](./repos.md) | RP | Backlog-Repos und Project-Repos: Begriffe, Ort der Backlog-Repos, Project-Repo als Entität und Bindung, Erkennung aus dem Arbeitsverzeichnis, automatische Registrierung |
 | [`ui.md`](./ui.md) | UI | `backe ui`: lokale Web-Oberfläche, HTTP-API, Live-Updates, Ansichten Backlog, Board, Issue, Settings |
 
 Ein Kürzel ist die einzige Definition und wird nie geändert oder neu vergeben.
@@ -27,6 +28,8 @@ aufnimmt.
 BS und UI berühren sich nur im Tab Loop (UI §2.18): Was der Zustand der
 Backstube bedeutet und welche Felder ihr Lesemodell trägt, regelt BS (§2.14);
 wie die UI ihn überträgt und darstellt, regelt UI.
+
+RP vor BK, BS und UI in den Abschnitten aus RP §4.1.
 
 Wird `backe.md` in Domains aufgeteilt (naheliegend: Datenmodell, Signaturen &
 Sync, CLI & MCP), legt dieser Abschnitt die Reihenfolge innerhalb von BK fest.

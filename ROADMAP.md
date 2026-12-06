@@ -8,6 +8,12 @@ sonst.
 
 ## Geplant
 
+### Repo-Modell (RP)
+
+Umbau nach RP §2: Backlog-Repos nur unter `BACKE_HOME` (RP §2.2, §2.3), Project-Repos als Nick mit
+Bindung, Erkennung und automatischer Registrierung (RP §2.4–§2.7), Backstube und UI (RP §2.9,
+§2.10), Umstellung bestehender Hosts (RP §2.11). Offene Entscheidung in RP §4.2.
+
 ### Backstube (BS)
 
 Offene Entscheidungen in BS §4.1.
@@ -24,6 +30,7 @@ Offene Entscheidungen in BS §4.1.
 | Bremse bei systemischen Harness-Fehlern      | BS §4.1       | Vorschlag                         |
 | `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |
 | Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf       |
+| `--backlog <pfad>` für Clones je Handle      | RP §4.2       | Vorschlag: nur unter `BACKE_HOME` |
 
 ## Später — mit Bedingung
 
@@ -47,6 +54,7 @@ Offene Entscheidungen in BS §4.1.
 | `backe loop stats`                                          | die Triage läuft im Betrieb, und der Mensch will ihre Entlastung messen                                 | BS §4.2       |
 | Ziel `sprint` mit `gates.sprint`                            | ein Zwischenstand, der `verify` besteht, gehört trotzdem nicht in den Hauptzweig                        | BS §4.2       |
 | `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                                           | BS §4.2       |
+| `backe repo mv`: Nick umbenennen                            | ein automatisch vergebener Nick muss geändert werden, nachdem Issues ihn tragen                         | RP §4.3       |
 
 ## Später — ohne Bedingung
 

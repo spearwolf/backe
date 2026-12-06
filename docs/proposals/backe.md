@@ -1,7 +1,7 @@
 # backe — Git-basiertes Backlog für Menschen und Agents
 
 > **Status: gebaut.** Verbindlicher Spec, beschreibt den gebauten Stand; veröffentlicht auf npm als `@spearwolf/backe`. Keine offenen Entscheidungen; späterer Ausbau und bekannte Grenzen in §4.2.
-> Bezug: —
+> Bezug: RP (`repos.md`) löst das Repo-Modell ab; die betroffenen Abschnitte tragen einen Verweis.
 
 ## 0. Problem & Abgrenzung
 
@@ -48,6 +48,8 @@ Verwandte Werkzeuge (Beschreibung ungeprüft): **git-bug** (Operationen als Git-
 ## 2. Soll-Zustand
 
 ### 2.1 Entitäten
+
+> **RP §2.1, §2.4 (`repos.md`) löst diesen Abschnitt ab:** Die Entität »Repository« heißt Project-Repo, `url` wird optional. Hier steht der gebaute Stand.
 
 | Entität | Datei im Backlog | Kern-Attribute |
 | --- | --- | --- |
@@ -252,6 +254,8 @@ Warte auf Freigabe der Redirect-URIs durch das IdP-Team.
 
 ### 2.11 Repositories
 
+> **RP §2.4–§2.7 (`repos.md`) löst diesen Abschnitt ab:** Entität, Bindung an einen lokalen Pfad, Erkennung, Registrierung und Befehle. URL-Normalisierung, Ref-Regeln und `repo check --remote` bleiben hier. Hier steht der gebaute Stand.
+
 **Registry im Backlog** — `repos/<name>.md`:
 
 ```markdown
@@ -355,6 +359,8 @@ Arbeitet Sprints im Projekt web ab.
 
 ### 2.14 Kontext-Auflösung
 
+> **RP §2.2, §2.3, §2.5 (`repos.md`) löst diesen Abschnitt ab:** Auflösung von backlog und repo, Backlog-Verwaltung. User, project, sprint und die Wirkung des Kontexts bleiben hier. Hier steht der gebaute Stand.
+
 Jeder Aufruf löst einen Kontext aus fünf Werten auf: **backlog**, **user** (Identität samt Key), **project**, **sprint**, **repo**. `backe context` zeigt alle fünf samt der Quelle, aus der jeder Wert stammt.
 
 **Backlog** — erster Treffer gewinnt:
@@ -400,6 +406,8 @@ backe init [pfad] --name n --prefix p [--remote url]
 
 #### 2.15.1 User-Config `~/.backe/config.jsonc`
 
+> **RP §2.8 (`repos.md`) löst diesen Abschnitt ab:** Die Keys `repos`, `backlogs.<name>.path` und `paths`. Hier steht der gebaute Stand.
+
 Ort überschreibbar mit `BACKE_HOME`. Wird nie eingecheckt.
 
 ```jsonc
@@ -437,6 +445,8 @@ Ort überschreibbar mit `BACKE_HOME`. Wird nie eingecheckt.
   - `config edit` öffnet eine Kopie im Editor (Regeln wie `issue edit`, §2.17) und schreibt sie nach der Prüfung atomar, sofern sich das Original seit dem Start nicht geändert hat (sonst `conflict`). Eine ungültige Kopie bleibt als Entwurf `config.jsonc.draft` liegen (`validation` mit `config.jsonc.draft:<zeile>`), das Original unberührt; der nächste `config edit` öffnet den Entwurf. Gelöscht wird er nach erfolgreichem Anwenden oder wenn das Ergebnis gleich der aktuellen Config ist. `config edit` startet auch mit ungültiger Config — der Reparaturweg.
 
 #### 2.15.2 Projekt-Config `.backlog.jsonc` / `.backlog.local.jsonc`
+
+> **RP §2.3, §2.5 (`repos.md`) löst diesen Abschnitt ab:** Wie `backlog` und `repo` aufgelöst werden; das Schema bleibt. Hier steht der gebaute Stand.
 
 Liegt in einem Code-Repo oder Arbeitsverzeichnis. `.backlog.jsonc` ist zum Einchecken gedacht, `.backlog.local.jsonc` (gleiches Schema, gewinnt) für persönliche Werte und gehört in `.gitignore`. Gesucht wird vom aktuellen Verzeichnis aufwärts bis `/`; die erste Fundstelle gewinnt, es wird nicht über Verzeichnisebenen gemergt (eine Ebene enthält beide Dateien, die dort gemergt werden).
 
@@ -490,6 +500,8 @@ Wirksamer Sync-Modus ist `backlogs.<name>.sync.mode` der User-Config, sonst `syn
 
 #### 2.16.1 Schreibpfad
 
+> **RP §2.2 (`repos.md`) löst diesen Abschnitt ab:** Der Ort der Arbeitskopie; die gebundene Arbeitskopie entfällt. Hier steht der gebaute Stand.
+
 **Eine Arbeitskopie je Backlog und Host.** Ein Host ist ein `BACKE_HOME`. Jeder Backlog hat dort genau eine Arbeitskopie: die per `backe backlog add <name> <pfad>` gebundene (`backlogs.<name>.path`, §2.15.1), sonst die verwaltete unter `~/.backe/backlogs/<backlog>/clone/`, die `backe` beim ersten Zugriff von der registrierten Remote klont. Alle Identitäten des Hosts — Menschen, Agents, die Rollen der Backstube — lesen und schreiben in dieser einen Arbeitskopie. Die Identität kommt aus dem Kontext (`--as`, `BACKE_USER`, `user`, §2.14), und jeder Write signiert mit ihrem Key aus `identities` (§2.15.1). Signaturen ordnen jeden Commit einem User oder Agent zu; eine Grenze zwischen den Identitäten eines Hosts sind sie nicht (§3.10). Fehlt eine gebundene Arbeitskopie, ist das `not_found` mit dem Hinweis `backe backlog add <name> <pfad>` oder den Eintrag zu entfernen; ein zweiter, anderer Pfad für denselben Backlog ist `conflict`.
 
 **Clones je Handle.** Liegen unter `~/.backe/backlogs/<backlog>/` weitere Clones in der Anordnung je Handle (`<backlog>/<handle>/`, so legen ältere Versionen sie an), führt der erste Write oder Sync sie in die Arbeitskopie des Hosts über, unter dem Config-Lock und den Write-Locks beider Seiten. Fehlt die verwaltete Arbeitskopie, wird der erste dieser Clones zu ihr. Die ungepushten Commits jedes weiteren kommen per Fast-Forward oder als Einheiten wie beim Replay (§2.16.2) dazu, jede mit dem Key ihres Akteurs; kennt der Clone schon einen neueren Remote-Stand, landen die lokalen Commits beider Seiten auf diesem. Danach wird der Clone gelöscht. Hält ein Clone Hand-Edits oder offene Konflikte oder passt eine seiner Einheiten nicht mehr, bleibt er unverändert liegen: `conflict` mit dem Hinweis, ihn zuerst selbst zu syncen (`backe --backlog <clone> sync`). Gebundene Clones löscht `backe` nie.
@@ -534,6 +546,8 @@ Writes sind damit local-first und schnell; die Verteilung passiert danach.
 Lesende Befehle arbeiten auf dem lokalen Stand. Bei `sync.mode: auto` stößt ein Read eine volle Hintergrund-Sync-Runde an (§2.16.2, inklusive Übernahme in die Arbeitskopie), wenn die letzte älter als `pull_interval` ist oder es noch keine gab (nicht blockierend; `pull_interval: 0` heißt bei jedem Read) — der nächste Read sieht dann den neuen Stand. `--sync` erzwingt eine blockierende Runde vor dem Lesen; scheitert sie, scheitert der Befehl. `next --claim --sync` ist `usage`; der Claim synchronisiert selbst (§2.16.5). Der MCP-Server (§2.19) synchronisiert zusätzlich periodisch im Takt von `pull_interval`.
 
 #### 2.16.4 Operationen und semantisches Replay
+
+> **RP §2.6 (`repos.md`) löst diesen Abschnitt ab:** Die Operation `repo.add` und ihr Replay. Hier steht der gebaute Stand.
 
 Jede Mutation ist eine serialisierbare Operation mit Vorbedingungen, z. B.:
 
@@ -590,6 +604,8 @@ Ein Audit legt Dutzende Findings auf einmal an, ein Folgelauf schließt und änd
 - MCP-Tool `batch` mit derselben Semantik, beschränkt auf die Operationen, die auch die MCP-Tools schreiben (§2.19).
 
 ### 2.17 CLI-Oberfläche
+
+> **RP §2.2, §2.7 (`repos.md`) löst diesen Abschnitt ab:** Die Signaturen von `init`, `backlog`, `repo` und `issue link`. Hier steht der gebaute Stand.
 
 Konventionen wie `gh`: `backe <nomen> <verb>`, für die häufigsten Befehle Top-Level-Aliase.
 
@@ -666,6 +682,8 @@ Regeln einzelner Befehle:
   Bei Operationen im Einzelnen: verletzte Vorbedingung, `done`-Sperre, fehlendes `--force`/`--orphan`/`--recursive`, Belegung, nicht claimbar, existiert schon, Admin entfernen → 4; fehlende Referenz → 3; Zyklus, Policy, Schema, Property, Übergang, Größe → 2.
 
 ### 2.19 MCP-Modus
+
+> **RP §2.7 (`repos.md`) löst diesen Abschnitt ab:** Das Ergebnis von `repo_locate` und `context_get`. Hier steht der gebaute Stand.
 
 `backe mcp [--allow-delete]` startet einen MCP-Server über stdio (offizielles TypeScript-SDK v2, Paket `@modelcontextprotocol/server`). Der Server bedient über `serveStdio` beide Protokoll-Generationen: Clients mit `initialize`-Handshake (Revisionen bis 2025-11-25) und Clients der Revision 2026-07-28. Die globalen Optionen `-B`/`--backlog` und `--as` dürfen vor oder nach `mcp` stehen.
 

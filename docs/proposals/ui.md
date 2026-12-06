@@ -1,7 +1,7 @@
 # backe ui — lokale Web-Oberfläche für ein Backlog
 
 > **Status: in Umsetzung.** Gebaut ist alles aus §2, auch der Tab Loop (§2.18) gegen das Lesemodell der Backstube (BS §2.14). Offen sind zwei Entscheidungen in §4.1 (Backlog-Config aus der UI, Fehlertexte in der UI-Sprache), der Wunsch an BK in §4.2 und der spätere Ausbau in §4.3.
-> Bezug: Adapter über den Service-Layer von BK (`backe.md`), vor allem BK §2.14 (Kontext), §2.16 (Schreibpfad und Sync), §2.18 (Ausgabe), §2.19 (MCP als Vorbild des Adapters), §2.22–§2.24 (Abhängigkeiten, Sub-Issues, Properties); für den Tab Loop das Lesemodell der Backstube (`backstube.md` §2.14).
+> Bezug: Adapter über den Service-Layer von BK (`backe.md`), vor allem BK §2.14 (Kontext), §2.16 (Schreibpfad und Sync), §2.18 (Ausgabe), §2.19 (MCP als Vorbild des Adapters), §2.22–§2.24 (Abhängigkeiten, Sub-Issues, Properties); für den Tab Loop das Lesemodell der Backstube (`backstube.md` §2.14). RP (`repos.md`) löst die Repo-Verwaltung ab; die betroffenen Abschnitte tragen einen Verweis.
 > Skizzen: [`layout-tabs.png`](../assets/layout-tabs.png), [`backlog.png`](../assets/backlog.png), [`board.png`](../assets/board.png), [`issue-details.png`](../assets/issue-details.png), [`settings.png`](../assets/settings.png).
 
 ## 0. Problem & Abgrenzung
@@ -94,6 +94,8 @@ Alle Endpunkte liegen unter `/api` und verlangen das Sitzungs-Cookie (§2.15). J
 | `GET /api/b/<b>/events` | Event-Stream (§2.4.3) |
 
 #### 2.3.2 Schreiben
+
+> **RP §2.10 (`repos.md`) löst diesen Abschnitt ab:** Die Parameter von `repo_add`. Hier steht der gebaute Stand.
 
 `POST /api/b/<b>/tools/<tool>` mit den Parametern des Tools als JSON-Body. Tool-Namen, Parameter und Ergebnis-JSON entsprechen den MCP-Tools (BK §2.19, Tabelle »Tools«), gebaut aus demselben Katalog `src/tools/`, damit es nur ein Vokabular gibt. Zusätzlich zu den MCP-Tools — die die UI für die Verwaltung braucht und die das CLI schon kann — gibt es:
 
@@ -297,6 +299,8 @@ Ein offenes Issue mit `kind: decision` (BK §2.25) zeigt in der rechten Spalte d
 Die Beschreibung einer offenen Entscheidung trägt die Marke »Entscheidungsvorlage« und, wenn es die eigene ist, denselben Bernstein-Rand, denn dort stehen Frage, Auslöser und Kipp-Punkt; der Block verlinkt auf sie (»Vorlage lesen«). Ein Issue, das auf offene Entscheidungen wartet (in `blocked_by`), zeigt an derselben Stelle je offene Entscheidung denselben Block mit deren ID und Titel, sodass der Mensch auch vom Arbeits-Issue aus antwortet. Ohne Schreibrecht zeigt der Block die Optionen ohne Knöpfe und Felder.
 
 ### 2.10 Tab Settings
+
+> **RP §2.10 (`repos.md`) löst diesen Abschnitt ab:** Den Abschnitt Repositories. Hier steht der gebaute Stand.
 
 Nach `settings.png`: einklappbare Abschnitte, auf breiten Bildschirmen mit Navigation links.
 

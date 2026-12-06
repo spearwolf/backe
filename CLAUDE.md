@@ -4,4 +4,4 @@
 - Offenes und Reihenfolge: `ROADMAP.md` (kein Spec).
 - `docs/adr/` nur lesen, wenn ein Plan einen Vertrag zwischen Domains, eine Runtime-Abhängigkeit oder ein Datenformat berührt.
 - Proposals führt der Agent transparent nach; ADRs, Zuständigkeiten und Vorrangregel nur nach Freigabe.
-- Kürzel (BK, BS, UI) nur in `docs/` und `ROADMAP.md`; Code, Tests und Commits schreiben den Dateinamen (`backe.md §2.8`).
+- Kürzel (BK, BS, RP, UI) nur in `docs/` und `ROADMAP.md`; Code, Tests und Commits schreiben den Dateinamen (`backe.md §2.8`).

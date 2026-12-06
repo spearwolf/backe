@@ -2,7 +2,7 @@
 
 > **Status: gebaut.** Offen sind das Ziel `sprint` mit `gates.sprint` (§2.6.1), `merge.via: github-pr` (§2.6.5) und `backe loop stats` (§2.10.3), jedes hinter seiner Bedingung in §4.2, der weitere Ausbau in §4.2 und die Entscheidungen in §4.1.
 > Ort: Befehl `backe loop` im Paket `@spearwolf/backe` (§2.14).
-> Bezug: baut auf BK auf (`backe.md`), vor allem BK §2.6 (Zustandsmodell), §2.12 (Identität), §2.16.5 (Claim), §2.16.6 (Batch), §2.19 (MCP), §2.22–§2.24 (Bereitschaft, Sub-Issues, Properties) und §2.25 (Entscheidungen als Issues).
+> Bezug: baut auf BK auf (`backe.md`), vor allem BK §2.6 (Zustandsmodell), §2.12 (Identität), §2.16.5 (Claim), §2.16.6 (Batch), §2.19 (MCP), §2.22–§2.24 (Bereitschaft, Sub-Issues, Properties) und §2.25 (Entscheidungen als Issues). RP (`repos.md`) löst Registrierung und Pfad der Repos ab; die betroffenen Abschnitte tragen einen Verweis.
 
 ## 0. Problem & Abgrenzung
 
@@ -162,6 +162,8 @@ Alle Rollen sind Agent-Identitäten mit dem Menschen als `operator`, angelegt pe
 
 #### 2.3.1 Aufträge
 
+> **RP §2.9 (`repos.md`) löst diesen Abschnitt ab:** Im Punkt »Repo des Kontexts« die Registrierung eines unbekannten Clones. Hier steht der gebaute Stand.
+
 Was die Backstube umsetzt, sagt ihr der Mensch mit einem Befehl:
 
 ```
@@ -177,6 +179,8 @@ backe loop stop  [<sprint> | <issue>] [-p <projekt>]
 - **Verlust:** Geht `state.db` verloren, gehen die Aufträge mit. Issues, die ein Slot hält, werden trotzdem fertig (§2.9.4); neue zieht die Backstube erst nach einem neuen `start`. `backe loop status` weist darauf hin.
 
 #### 2.3.2 Einrichtung beim ersten Start
+
+> **RP §2.9 (`repos.md`) löst diesen Abschnitt ab:** In Punkt 3 Registrierung und lokaler Pfad des Repos. Hier steht der gebaute Stand.
 
 Fehlt die Konfiguration des Backlogs, richtet der erste `start` die Backstube ein, bevor er den Auftrag annimmt; `backe loop init` tut dasselbe ohne Auftrag. Jeder Schritt zeigt, was er erkannt hat, und fragt nur, was er nicht erkennen kann. Erst prüft die Einrichtung die Rollen und stellt alle Fragen (Repos, Harness), dann schreibt sie Identitäten und Properties: Ein Abbruch bei einer Frage hinterlässt nichts im Backlog. Passen Identität und User einer Rolle nicht zusammen, weil sie User des Backlogs ohne Identität auf diesem Host ist oder hier eine Identität hat, aber kein User ist, bricht die Einrichtung mit `conflict` ab, bevor sie fragt oder schreibt; der Hinweis nennt die Rolle.
 
@@ -411,6 +415,8 @@ Die äußeren Kästen sind die `backe`-States, die inneren die Phasen. Ein Plans
 - **Plansatz:** Verlangt das Split-Kriterium mehr als einen Plan (§2.5.5), schreibt die Session mehrere aufeinander aufbauende Pläne, und jeder wird ein eigenes Sub-Issue mit eigenem Build, Review und Merge (§2.5.5). Ein Issue setzt höchstens einen Plan um.
 
 #### 2.5.3 Arbeitsverzeichnis und Projektkontext
+
+> **RP §2.9 (`repos.md`) löst diesen Abschnitt ab:** In Punkt 1 die Herkunft des lokalen Pfads. Hier steht der gebaute Stand.
 
 Jeder Harness lädt seinen Projektkontext aus dem Arbeitsverzeichnis (§1). Die Backstube bestimmt es deshalb ausdrücklich, statt es der Session zu überlassen:
 
