@@ -41,7 +41,7 @@ import {
   commentsNeeded,
 } from '../ops/apply.ts';
 import { applyBatch } from '../ops/batch.ts';
-import type { Notice } from '../ops/notice.ts';
+import { kindPropNotice, type Notice } from '../ops/notice.ts';
 import {
   decodeBatchBody,
   encodeBatchBody,
@@ -437,16 +437,16 @@ async function checkSigningKey(
  * Liest `version` aus HEAD roh, bevor das Schema greift: ein neueres Format schreibt dieses backe
  * nicht. Eine von Hand geänderte Config ist selbst erst ein Teil des Writes.
  */
-async function checkFormatVersion(wc: string): Promise<void> {
+async function checkFormatVersion(wc: string): Promise<number | undefined> {
   const head = await resolveCommit(wc, 'HEAD').catch((error: unknown) => {
     if (error instanceof BackeError && error.code === 'not_found') return undefined;
     throw error;
   });
   // Ohne Commit oder Config in HEAD scheitert schon `requireHeadConfig`.
-  if (head === undefined) return;
+  if (head === undefined) return undefined;
   const spec = `${head}:${BACKLOG_CONFIG}`;
   const text = (await readBlobs(wc, [spec])).get(spec)?.toString('utf8');
-  if (text === undefined) return;
+  if (text === undefined) return undefined;
   const raw = readJsonc(text, BACKLOG_CONFIG);
   const version = (raw as { version?: unknown } | null)?.version;
   if (typeof version === 'number' && version > BACKLOG_FORMAT_VERSION) {
@@ -454,6 +454,30 @@ async function checkFormatVersion(wc: string): Promise<void> {
       hint: m.updateBackeHint,
     });
   }
+  return typeof version === 'number' ? version : undefined;
+}
+
+/** Ob die Operation den Typ einführt: `type`, `decision` oder `issue.decide` (rueckfragen.md §2.11.6). */
+function introducesType(op: Operation): boolean {
+  switch (op.op) {
+    case 'issue.create':
+      return op.type !== undefined || op.decision !== undefined;
+    case 'issue.edit':
+      return op.set?.decision !== undefined;
+    case 'issue.decide':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Ein Backlog der Formatversion 1 kennt den Typ nicht: Writes, die ihn einführen, scheitern mit dem
+ * Hinweis auf `backe backlog migrate`; alles andere schreibt dort wie bisher.
+ */
+export function assertTypeAllowed(version: number, ops: readonly Operation[]): void {
+  if (version >= 2 || !ops.some(introducesType)) return;
+  throw new BackeError('validation', m.typeNeedsVersion2, { hint: m.migrateHint });
 }
 
 async function loadComments(
@@ -757,6 +781,20 @@ async function chainReasons(
   return reasons;
 }
 
+/** Die Operationen eines Writes; ein Write mit `manual` hat keine. */
+function opsOf(input: ResolvedInput, edits: HandEdits | undefined): readonly Operation[] {
+  switch (input.kind) {
+    case 'manual':
+      return [];
+    case 'edits':
+      return edits?.ops ?? [];
+    case 'op':
+      return [input.op];
+    case 'batch':
+      return input.ops;
+  }
+}
+
 /**
  * Plant die Commits: Operationen rein gegen den Snapshot, manuelle Änderungen direkt, Hand-Edits
  * als `manual`-Anteil vor den Operationen, die gegen den Stand danach laufen.
@@ -776,8 +814,7 @@ async function plan(
       ? none
       : { ...none, steps: [manualStep(input.subject, input.changes, handle)] };
   }
-  const ops =
-    input.kind === 'edits' ? (edits?.ops ?? []) : input.kind === 'op' ? [input.op] : input.ops;
+  const ops = opsOf(input, edits);
   const applyCtx: ApplyContext = {
     actor: handle,
     now: isoNow((deps.now ?? (() => new Date()))()),
@@ -940,7 +977,7 @@ export async function executeWrite(
 
   async function locked(): Promise<WriteResult> {
     await recoverJournal(wc);
-    await checkFormatVersion(wc);
+    const version = await checkFormatVersion(wc);
     // Hand-Edits gelten erst nach ihrer Prüfung; bis dahin regieren Config und Users aus HEAD.
     const config = await requireHeadConfig(wc);
     const head = await assertOnBranch(wc, config.sync.branch);
@@ -984,7 +1021,11 @@ export async function executeWrite(
       rewritten: [],
     };
     if (resolved === undefined) return empty;
+    if (version !== undefined) assertTypeAllowed(version, opsOf(resolved, edits));
     const planned = await plan(wc, snapshot, head, resolved, edits, handle, deps);
+    const kindProp =
+      version !== undefined && version >= 2 ? kindPropNotice(planned.recorded) : undefined;
+    if (kindProp !== undefined) planned.notices.push(kindProp);
     const { steps } = planned;
     await markRenormalization(wc, head, snapshot.attributes, steps);
     // Operationen prüft `apply` gegen HEAD; gegen den eingefrorenen Stand nur diese Prüfung.

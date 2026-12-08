@@ -587,7 +587,7 @@ const NEWER = BACKLOG_FORMAT_VERSION + 1;
 test('cloning a newer format succeeds with a read-only notice', async () => {
   const config = await readFile(join(b.root, BACKLOG_CONFIG), 'utf8');
   await rawCommit(b.root, {
-    files: { [BACKLOG_CONFIG]: config.replace(/"version":\s*1/, `"version": ${NEWER}`) },
+    files: { [BACKLOG_CONFIG]: config.replace(/"version":\s*\d+/, `"version": ${NEWER}`) },
     key: b.key,
     actor: 'spw',
     op: 'manual',

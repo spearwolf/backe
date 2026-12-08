@@ -41,7 +41,7 @@ test('init writes config and admin user in one signed anchor commit', async () =
   expect(await logTrailers(b.root)).toEqual([{ subject: 'init acme', actor: 'spw', op: 'init' }]);
   expect(await sigOf(b.root, 'HEAD', { spw: b.key })).toEqual(['G', 'spw']);
   expect(await readFile(join(b.root, '.backe/backlog.jsonc'), 'utf8')).toBe(
-    '{\n  "version": 1,\n  "name": "acme",\n  "id_prefix": "bk",\n  "admins": [\n    "spw"\n  ]\n}\n',
+    '{\n  "version": 2,\n  "name": "acme",\n  "id_prefix": "bk",\n  "admins": [\n    "spw"\n  ]\n}\n',
   );
   const s = await loadSnapshot(b.root);
   expect(s.users.get('spw')?.data).toEqual({ name: 'spw', kind: 'human', keys: [b.key.line] });

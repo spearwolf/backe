@@ -95,7 +95,8 @@ function createIssue(
       hint: m.creatorHint,
     });
   }
-  if (d.attachments !== undefined) return MANUAL;
+  // Eine von Hand angelegte Entscheidung prüft `verify`; `issue.create` übernimmt Typ und Optionen nicht.
+  if (d.attachments !== undefined || d.type !== undefined) return MANUAL;
   // Listen stehen immer da: fehlende würden sonst vom Parent geerbt.
   return defined<OpOf<'issue.create'>>({
     op: 'issue.create',
@@ -199,7 +200,7 @@ function changeIssue(
 ): Outcome {
   const b = before.data;
   const a = after.data;
-  for (const field of ['id', 'created', 'creator'] as const) {
+  for (const field of ['id', 'created', 'creator', 'type'] as const) {
     if (b[field] !== a[field]) {
       throw violation('policy', m.fieldImmutable(path, field, String(b[field]), String(a[field])), {
         ids: [b.id],
@@ -215,6 +216,8 @@ function changeIssue(
   }
   // Ein entfernter Rank und geänderte Anhänge haben keine Operation.
   if (extraChanged || !sameValue(b.attachments, a.attachments)) return MANUAL;
+  // Optionen und Antwort per Hand prüft `verify` (rueckfragen.md §2.11.6), eine Operation gibt es dafür nicht.
+  if (!sameValue(b.decision, a.decision) || !sameValue(b.answer, a.answer)) return MANUAL;
   if (b.rank !== undefined && a.rank === undefined) return MANUAL;
 
   const ops: Operation[] = [];

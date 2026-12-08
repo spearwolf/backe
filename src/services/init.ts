@@ -6,6 +6,7 @@ import { readUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import { PREFIX_RE } from '../core/ids.ts';
 import { BACKLOG_NAME_RE, isHandle } from '../core/names.ts';
+import { BACKLOG_FORMAT_VERSION } from '../core/schemas.ts';
 import { commitPaths } from '../git/commit.ts';
 import { git, transportEnv } from '../git/exec.ts';
 import { writeLocalState } from '../git/local-state.ts';
@@ -111,7 +112,7 @@ export async function initBacklog(input: InitInput): Promise<{ root: string; anc
   async function createAnchor(): Promise<string> {
     await mkdir(root, { recursive: true });
     await git(['init', '-q', '-b', 'main'], { cwd: root });
-    const config = `${JSON.stringify({ version: 1, name, id_prefix: prefix, admins: [handle] }, null, 2)}\n`;
+    const config = `${JSON.stringify({ version: BACKLOG_FORMAT_VERSION, name, id_prefix: prefix, admins: [handle] }, null, 2)}\n`;
     const userFile = serializeEntityFile(
       'user',
       { name: userName, kind: 'human', keys: [pub] },

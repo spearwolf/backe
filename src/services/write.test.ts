@@ -698,7 +698,7 @@ test('a newer backlog format refuses writes', async () => {
   await rawCommit(b.root, {
     files: {
       '.backe/backlog.jsonc': config.replace(
-        '"version": 1',
+        `"version": ${BACKLOG_FORMAT_VERSION}`,
         `"version": ${BACKLOG_FORMAT_VERSION + 1}`,
       ),
     },
@@ -711,6 +711,97 @@ test('a newer backlog format refuses writes', async () => {
   );
   expect(err.hint).toBe('backe aktualisieren; lesen geht weiter.');
   expect(await revParse(b.root, 'HEAD')).toBe(before);
+});
+
+describe('the type needs format version 2', () => {
+  const options = [
+    { key: 'a', title: 'A', consequence: '' },
+    { key: 'b', title: 'B', consequence: '' },
+  ];
+  const ASK: Operation = {
+    op: 'issue.create',
+    title: 'Q',
+    type: 'decision',
+    decision: { options },
+  };
+  const run = (input: WriteInput) =>
+    executeWrite(ctx, input, { now: () => NOW, randomBytes: seqBytes() });
+
+  async function setVersion(version: number): Promise<void> {
+    const config = await readFile(join(b.root, '.backe/backlog.jsonc'), 'utf8');
+    await executeWrite(ctx, {
+      kind: 'manual',
+      subject: `format ${version}`,
+      changes: [
+        {
+          path: '.backe/backlog.jsonc',
+          content: config.replace(/"version": \d+/, `"version": ${version}`),
+        },
+      ],
+    });
+  }
+
+  test('a fresh backlog is on the current version and takes the type', async () => {
+    const r = await run({ kind: 'op', op: ASK });
+    expect(r.commit).toBeDefined();
+  });
+
+  describe('on version 1', () => {
+    beforeEach(() => setVersion(1));
+
+    test.each([
+      ['issue.create with a type', ASK],
+      [
+        'issue.edit with set.decision',
+        {
+          op: 'issue.edit',
+          id: 'bk-t0001',
+          set: { decision: { from: { options }, to: { options } } },
+        } as Operation,
+      ],
+      [
+        'issue.decide',
+        { op: 'issue.decide', id: 'bk-t0001', answer: { chosen: 'a', at: NOW.toISOString() } },
+      ],
+    ] as [string, Operation][])('%s is refused with the migrate hint', async (_, op) => {
+      const before = await revParse(b.root, 'HEAD');
+      for (const input of [
+        { kind: 'op', op } as WriteInput,
+        { kind: 'batch', ops: [{ op: 'issue.create', title: 'A' }, op] } as WriteInput,
+      ]) {
+        const err = await catchErrAsync(() => run(input));
+        expect([err.code, err.hint]).toEqual([
+          'validation',
+          expect.stringContaining('backe backlog migrate'),
+        ]);
+      }
+      expect(await revParse(b.root, 'HEAD')).toBe(before);
+    });
+
+    test('an ordinary write and a kind property go through', async () => {
+      const id = await createdId();
+      const r = await run({
+        kind: 'op',
+        op: { op: 'issue.edit', id, props: { kind: { from: null, to: 'decision' } } },
+      });
+      expect([r.commit === undefined, r.notices]).toEqual([false, []]);
+    });
+  });
+
+  test('on version 2 a write with props.kind decision succeeds and hints at the type', async () => {
+    const r = await run({
+      kind: 'op',
+      op: { op: 'issue.create', title: 'Q', props: { kind: 'decision' } },
+    });
+    expect(r.commit).toBeDefined();
+    expect(r.notices).toEqual([expect.objectContaining({ code: 'kind_prop' })]);
+    expect(r.notices[0]?.message).toContain('--type decision');
+    const quiet = await run({
+      kind: 'op',
+      op: { op: 'issue.create', title: 'Q', props: { kind: 'bug' } },
+    });
+    expect(quiet.notices).toEqual([]);
+  });
 });
 
 test('a writer without key or working copy fails before the lock', async () => {
@@ -1566,7 +1657,9 @@ describe('edits', () => {
   });
 
   test('edits read the format version from HEAD', async () => {
-    await edit('.backe/backlog.jsonc', (s) => s.replace('"version": 1', '"version": 99'));
+    await edit('.backe/backlog.jsonc', (s) =>
+      s.replace(`"version": ${BACKLOG_FORMAT_VERSION}`, '"version": 99'),
+    );
     const r = await executeWrite(ctx, EDITS);
     expect(r.chain).toMatchObject([{ kind: 'manual', paths: ['.backe/backlog.jsonc'] }]);
     expect(await statusShort(b.root)).toEqual([]);

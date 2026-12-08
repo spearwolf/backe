@@ -2,6 +2,7 @@ import type { Issue } from '../core/schemas.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { isUnblockable } from './graph.ts';
 import { m } from './notice.messages.ts';
+import type { Operation } from './operation.ts';
 
 /** Hinweise, die eine Operation neben ihrem Ergebnis meldet. */
 export type NoticeCode =
@@ -16,7 +17,8 @@ export type NoticeCode =
   | 'unknown_repo'
   | 'repo_registered'
   | 'repo_without_url'
-  | 'repo_entry_kept';
+  | 'repo_entry_kept'
+  | 'kind_prop';
 
 /** `repo` und `path` trägt `repo_registered`: Nick und gebundener Pfad (repos.md §2.6). */
 export type Notice = {
@@ -64,4 +66,21 @@ export function unblockableNotice(
     message: m.allBlockersSettled(parts.join('; ')),
     ids: unblockable.map((i) => i.id),
   };
+}
+
+/**
+ * Hinweis auf Writes, die `props.kind: decision` setzen: Ab Formatversion 2 ist die Entscheidung
+ * ein Typ (rueckfragen.md §2.11.6).
+ */
+export function kindPropNotice(ops: readonly Operation[]): Notice | undefined {
+  const ids: string[] = [];
+  for (const op of ops) {
+    if (op.op === 'issue.create' && op.props?.kind === 'decision' && op.id !== undefined) {
+      ids.push(op.id);
+    } else if (op.op === 'issue.edit' && op.props?.kind?.to === 'decision') {
+      ids.push(op.id);
+    }
+  }
+  if (ids.length === 0) return undefined;
+  return { code: 'kind_prop', message: m.kindProp(ids.join(', ')), ids };
 }
