@@ -789,7 +789,7 @@ describe('the type needs format version 2', () => {
   });
 
   test('a config without a numeric version never reaches the type check', async () => {
-    for (const broken of ['"version": "2"', '"version": 0']) {
+    for (const broken of ['"version": "2"', '"version": 0', '"format": 2']) {
       const config = await readFile(join(b.root, '.backe/backlog.jsonc'), 'utf8');
       await rawCommit(b.root, {
         files: {
@@ -802,7 +802,7 @@ describe('the type needs format version 2', () => {
       // Das Schema der Config lehnt ein fehlendes oder nicht-numerisches `version` ab, bevor
       // `assertTypeAllowed` läuft; geschrieben wird nichts.
       const tip = await revParse(b.root, 'HEAD');
-      await expect(run({ kind: 'op', op: ASK })).rejects.toThrow();
+      await expect(run({ kind: 'op', op: ASK })).rejects.toThrow(/version/);
       expect(await revParse(b.root, 'HEAD')).toBe(tip);
       await git(['reset', '-q', '--hard', 'HEAD~1'], { cwd: b.root });
     }

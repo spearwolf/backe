@@ -73,14 +73,14 @@ export function unblockableNotice(
  * ein Typ (rueckfragen.md §2.11.6).
  */
 export function kindPropNotice(ops: readonly Operation[]): Notice | undefined {
-  const ids: string[] = [];
-  for (const op of ops) {
-    if (op.op === 'issue.create' && op.props?.kind === 'decision') {
-      ids.push(op.id as string);
-    } else if (op.op === 'issue.edit' && op.props?.kind?.to === 'decision') {
-      ids.push(op.id);
-    }
-  }
+  const ids = ops
+    .map((op) =>
+      (op.op === 'issue.create' && op.props?.kind === 'decision') ||
+      (op.op === 'issue.edit' && op.props?.kind?.to === 'decision')
+        ? op.id
+        : undefined,
+    )
+    .filter((id): id is string => id !== undefined);
   if (ids.length === 0) return undefined;
   return { code: 'kind_prop', message: m.kindProp(ids.join(', ')), ids };
 }
