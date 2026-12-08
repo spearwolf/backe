@@ -518,4 +518,30 @@ test('batch accepts issue.decide', () =>
       ops: [{ op: 'issue.decide', id, answer: { chosen: 'b', at: '2026-12-08T10:40:00Z' } }],
     });
     expect('ok' in r).toBe(true);
+    expect(await m.call('issue_get', { id })).toMatchObject({
+      ok: { state: 'done', answer: { chosen: 'b' } },
+    });
+  }));
+
+test('issue_list with only decided_by implies done and the decision type', () =>
+  withMcp(async (m) => {
+    await create(m, 'Plain');
+    await createDecision(m);
+    const id = await createDecision(m);
+    await m.call('issue_decide', { id, chosen: 'a' });
+    const r = await m.call('issue_list', { decided_by: 'human' });
+    if (!('ok' in r)) throw new Error(JSON.stringify(r));
+    expect((r.ok.issues as { id: string }[]).map((i) => i.id)).toEqual([id]);
+  }));
+
+test('issue_decide with chosen and own, or with neither, errors without a commit', () =>
+  withMcp(async (m, b) => {
+    const id = await createDecision(m, { decision: { ...decision, own: true } });
+    const before = await count(b);
+    for (const args of [{ chosen: 'a', own: 'x' }, {}]) {
+      expect(await m.call('issue_decide', { id, ...args })).toMatchObject({
+        error: { code: 'usage' },
+      });
+    }
+    expect(await count(b)).toBe(before);
   }));
