@@ -40,9 +40,12 @@ export const KEY_ORDER: Readonly<Record<EntityKind, readonly string[]>> = {
     'repos',
     'attachments',
     'created',
+    'type',
+    'decision',
+    'answer',
     'props',
   ],
-  comment: ['author', 'created', 'kind', 'from', 'to'],
+  comment: ['author', 'created', 'kind', 'from', 'to', 'answer'],
   user: ['name', 'kind', 'operator', 'keys', 'revoked_keys'],
   project: ['title', 'lead'],
   sprint: ['title', 'start', 'end', 'closed'],
@@ -166,6 +169,83 @@ const Title = z
   .refine((s) => s.length > 0 && [...s].length <= 200, { error: () => m.titleLength })
   .refine((s) => !/[\r\n]/.test(s), { error: () => m.titleSingleLine });
 
+// --- Entscheidungstyp (rueckfragen.md §2.11.1) -------------------------------------
+
+/** Schlüssel einer Option: der Wert, den die Antwort nach `answer.chosen` schreibt. */
+export const DECISION_KEY_RE = /^[A-Za-z0-9_-]{1,24}$/;
+
+export const DecisionOptionSchema = z.object({
+  key: z.string().regex(DECISION_KEY_RE),
+  title: z.string().trim().min(1),
+  consequence: z.string().trim(),
+});
+
+export const DecisionOptionsSchema = z
+  .array(DecisionOptionSchema)
+  .min(2)
+  .max(5)
+  .refine((list) => new Set(list.map((o) => o.key)).size === list.length, 'duplicate key');
+
+export const DecisionSchema = z.strictObject({
+  options: DecisionOptionsSchema,
+  recommended: z.string().optional(),
+  multi: z.literal(true).optional(),
+  own: z.literal(true).optional(),
+});
+
+const AnswerKey = z.string().regex(DECISION_KEY_RE);
+
+export const AnswerSchema = z.strictObject({
+  chosen: z.union([AnswerKey, z.array(AnswerKey).min(1)]).optional(),
+  own: nonEmpty.optional(),
+  by: Handle,
+  reason: z.string().optional(),
+  at: Timestamp,
+});
+
+export type Decision = z.infer<typeof DecisionSchema>;
+export type Answer = z.infer<typeof AnswerSchema>;
+
+/** States, die eine Entscheidung annehmen kann (rueckfragen.md §2.11.2). */
+export const DECISION_STATES: readonly State[] = [
+  'todo',
+  'on_hold',
+  'done',
+  'rejected',
+  'cancelled',
+];
+
+/** Kreuzregeln zwischen `decision` und `answer`; `path` zeigt auf das Feld der Antwort. */
+function checkAnswer(
+  decision: Decision,
+  answer: Answer,
+  ctx: z.RefinementCtx,
+  path: (string | number)[],
+): void {
+  const keys = decision.options.map((o) => o.key);
+  const at = (field: string, message: string) =>
+    ctx.addIssue({ code: 'custom', path: [...path, field], message });
+  if ((answer.chosen === undefined) === (answer.own === undefined)) {
+    at('chosen', m.answerChosenOrOwn);
+  }
+  if (answer.own !== undefined && decision.own !== true) at('own', m.answerOwnNotAllowed);
+  const { chosen } = answer;
+  if (chosen === undefined) return;
+  if (Array.isArray(chosen)) {
+    if (decision.multi !== true) at('chosen', m.answerListNeedsMulti);
+    if (new Set(chosen).size !== chosen.length) at('chosen', m.duplicates);
+    else if (!chosen.every((k) => keys.includes(k))) at('chosen', m.answerChosenUnknown);
+    else if (
+      chosen.some((k, i) => i > 0 && keys.indexOf(k) < keys.indexOf(chosen[i - 1] as string))
+    ) {
+      at('chosen', m.answerChosenOrder);
+    }
+  } else {
+    if (decision.multi === true) at('chosen', m.answerNeedsList);
+    if (!keys.includes(chosen)) at('chosen', m.answerChosenUnknown);
+  }
+}
+
 export const IssueSchema = z
   .object({
     id: IssueIdSchema,
@@ -207,9 +287,45 @@ export const IssueSchema = z
       })
       .optional(),
     created: Timestamp,
+    type: z.literal('decision').optional(),
+    decision: DecisionSchema.optional(),
+    answer: AnswerSchema.optional(),
     props: PropsSchema.optional(),
   })
   .superRefine((issue, ctx) => {
+    if (issue.type === 'decision') {
+      const { decision, answer } = issue;
+      if (decision === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['decision'], message: m.decisionRequired });
+      } else if (
+        decision.recommended !== undefined &&
+        !decision.options.some((o) => o.key === decision.recommended)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['decision', 'recommended'],
+          message: m.recommendedUnknown,
+        });
+      }
+      if (!DECISION_STATES.includes(issue.state)) {
+        ctx.addIssue({ code: 'custom', path: ['state'], message: m.decisionState });
+      }
+      if (issue.state === 'done' && answer === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['answer'], message: m.answerRequiredWhenDone });
+      } else if (issue.state !== 'done' && answer !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['answer'], message: m.answerOnlyWhenDone });
+      }
+      if (decision !== undefined && answer !== undefined) {
+        checkAnswer(decision, answer, ctx, ['answer']);
+      }
+    } else {
+      if (issue.type === undefined && issue.decision !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['decision'], message: m.decisionNeedsType });
+      }
+      if (issue.answer !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['answer'], message: m.decisionNeedsType });
+      }
+    }
     const paused = issue.state === 'blocked' || issue.state === 'on_hold';
     if (issue.state === 'blocked') {
       if (!issue.blocked_by || issue.blocked_by.length === 0) {
@@ -267,9 +383,13 @@ export const CommentSchema = z
     kind: z.enum(['comment', 'transition']).optional(),
     from: StateSchema.optional(),
     to: StateSchema.optional(),
+    answer: AnswerSchema.optional(),
   })
   .superRefine((c, ctx) => {
     const transition = c.kind === 'transition';
+    if (!transition && c.answer !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['answer'], message: m.transitionOnly });
+    }
     for (const k of ['from', 'to'] as const) {
       if (transition && c[k] === undefined) {
         ctx.addIssue({ code: 'custom', path: [k], message: m.transitionRequired });
@@ -482,7 +602,7 @@ export const BacklogConfigSchema = z.strictObject({
 });
 
 /** Formatversion, die `backe` in `.backe/backlog.jsonc` schreibt und lesen kann. */
-export const BACKLOG_FORMAT_VERSION = 1;
+export const BACKLOG_FORMAT_VERSION = 2;
 
 /** Entscheidungen zu quarantänierten Commits (`.backe/quarantine.jsonc`). */
 export const QuarantineSchema = z.strictObject({

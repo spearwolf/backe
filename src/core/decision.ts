@@ -3,26 +3,18 @@
  * `decision.recommended`, ersatzweise aus dem Body. CLI und UI zeigen und beantworten damit
  * dieselben Optionen.
  */
-import { z } from 'zod';
+import type { z } from 'zod';
 import { m } from './decision.messages.ts';
 import { BackeError } from './errors.ts';
-import type { Issue, PropValue } from './schemas.ts';
+import {
+  type DecisionOptionSchema,
+  DecisionOptionsSchema,
+  type Issue,
+  type PropValue,
+} from './schemas.ts';
 import { moveSteps, type State } from './state.ts';
 
-/** Schlüssel einer Option: der Wert, den die Antwort nach `decision.chosen` schreibt. */
-export const DECISION_KEY_RE = /^[A-Za-z0-9_-]{1,24}$/;
-
-export const DecisionOptionSchema = z.object({
-  key: z.string().regex(DECISION_KEY_RE),
-  title: z.string().trim().min(1),
-  consequence: z.string().trim(),
-});
-
-export const DecisionOptionsSchema = z
-  .array(DecisionOptionSchema)
-  .min(2)
-  .max(5)
-  .refine((list) => new Set(list.map((o) => o.key)).size === list.length, 'duplicate key');
+export { DECISION_KEY_RE, DecisionOptionSchema, DecisionOptionsSchema } from './schemas.ts';
 
 export type DecisionOption = z.infer<typeof DecisionOptionSchema>;
 

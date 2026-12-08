@@ -13,6 +13,7 @@ import {
 } from '../context/registry.ts';
 import { type ResolvedContext, resolveContext } from '../context/resolve.ts';
 import { readUserConfig } from '../context/user-config.ts';
+import { BACKLOG_FORMAT_VERSION } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
 import { readLocalState } from '../git/local-state.ts';
 import { attachmentsDir, BACKLOG_CONFIG } from '../store/layout.ts';
@@ -581,10 +582,12 @@ test('purge and show of a backlog without managed clones', async () => {
   });
 });
 
+const NEWER = BACKLOG_FORMAT_VERSION + 1;
+
 test('cloning a newer format succeeds with a read-only notice', async () => {
   const config = await readFile(join(b.root, BACKLOG_CONFIG), 'utf8');
   await rawCommit(b.root, {
-    files: { [BACKLOG_CONFIG]: config.replace(/"version":\s*1/, '"version": 2') },
+    files: { [BACKLOG_CONFIG]: config.replace(/"version":\s*1/, `"version": ${NEWER}`) },
     key: b.key,
     actor: 'spw',
     op: 'manual',
@@ -595,7 +598,9 @@ test('cloning a newer format succeeds with a read-only notice', async () => {
     env: other.env,
     url: b.remote as string,
   });
-  expect(r.notices).toEqual(['Backlog-Format 2 ist neuer als dieses backe (1); nur lesen']);
+  expect(r.notices).toEqual([
+    `Backlog-Format ${NEWER} ist neuer als dieses backe (${BACKLOG_FORMAT_VERSION}); nur lesen`,
+  ]);
   expect(await exists(join(r.root, BACKLOG_CONFIG))).toBe(true);
 });
 

@@ -30,6 +30,7 @@ import { managedClonePath, setIdentity } from '../context/registry.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { userConfigPath } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
+import { BACKLOG_FORMAT_VERSION } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
 import { readLocalState, stateDir } from '../git/local-state.ts';
 import { parseCommitMessage } from '../git/message.ts';
@@ -695,12 +696,19 @@ test('a detached HEAD is a conflict', async () => {
 test('a newer backlog format refuses writes', async () => {
   const config = await readFile(join(b.root, '.backe/backlog.jsonc'), 'utf8');
   await rawCommit(b.root, {
-    files: { '.backe/backlog.jsonc': config.replace('"version": 1', '"version": 2') },
+    files: {
+      '.backe/backlog.jsonc': config.replace(
+        '"version": 1',
+        `"version": ${BACKLOG_FORMAT_VERSION + 1}`,
+      ),
+    },
   });
   const before = await revParse(b.root, 'HEAD');
   const err = await catchErrAsync(() => executeWrite(ctx, CREATE));
   expect(err.code).toBe('validation');
-  expect(err.message).toBe('Backlog-Format 2 ist neuer als dieses backe (1)');
+  expect(err.message).toBe(
+    `Backlog-Format ${BACKLOG_FORMAT_VERSION + 1} ist neuer als dieses backe (${BACKLOG_FORMAT_VERSION})`,
+  );
   expect(err.hint).toBe('backe aktualisieren; lesen geht weiter.');
   expect(await revParse(b.root, 'HEAD')).toBe(before);
 });
