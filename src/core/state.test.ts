@@ -454,6 +454,7 @@ describe('Entscheidung (rueckfragen.md §2.11.2)', () => {
         planTransition(decision('todo'), 'move', { to: 'blocked', strict, blockedBy: B }),
       );
       expect(err.code).toBe(BAD);
+      expect(err.message).toContain('backe issue decide');
     });
 
     it('reopen to backlog is refused', () => {
@@ -461,11 +462,15 @@ describe('Entscheidung (rueckfragen.md §2.11.2)', () => {
         planTransition(decision('done'), 'reopen', { to: 'backlog', strict }),
       );
       expect(err.code).toBe(BAD);
+      expect(err.message).toBe(
+        'eine Entscheidung wird nur nach todo wiedereröffnet, nicht nach backlog',
+      );
     });
 
     it('claim is refused', () => {
       const err = catchErr(() => planTransition(decision('todo'), 'claim', { strict }));
       expect(err.code).toBe(BAD);
+      expect(err.message).toContain('nicht claimbar');
     });
   });
 

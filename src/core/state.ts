@@ -137,7 +137,9 @@ function planDecision(
       const { to } = opts;
       if (to === undefined) throw new BackeError('usage', m.targetStateMissing);
       if (to === from) return null;
-      if (opts.blockedBy !== undefined) throw invalid(from, to, m.blockedByNeedsBlocked);
+      if (opts.blockedBy !== undefined && to !== 'blocked') {
+        throw invalid(from, to, m.blockedByNeedsBlocked);
+      }
       if (isSettled(from)) throw invalid(from, to, m.leaveOnlyViaReopen(from));
       if (to === 'rejected' || to === 'cancelled') return { state: to };
       if (to === 'on_hold') return { state: 'on_hold', paused_from: 'todo' };
