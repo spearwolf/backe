@@ -16,6 +16,7 @@ import { m as decisionText } from '../core/decision.messages.ts';
 import { bodyHash, type Operation, summarizeOp } from '../ops/operation.ts';
 import { BACKLOG_CONFIG, issueFile } from '../store/layout.ts';
 import { listComments, loadSnapshot } from '../store/snapshot.ts';
+import { m as issuesText } from './issues.messages.ts';
 import {
   assignIssue,
   createIssue,
@@ -692,7 +693,7 @@ describe('decideIssue (backe.md §2.25)', () => {
     ]);
     const id = refs.$d as string;
     expect((await issueOf(id)).data.state).toBe('backlog');
-    await decideIssue(ctx, id, { choice: 'B' });
+    await decideIssue(ctx, id, { choice: ['B'] });
     expect((await issueOf(id)).data).toMatchObject({
       state: 'done',
       props: { 'decision.chosen': 'B' },
@@ -711,7 +712,7 @@ describe('decideIssue (backe.md §2.25)', () => {
     ]);
     const id = refs.$d as string;
     const before = await revParse(b.root, 'HEAD');
-    await decideIssue(ctx, id, { choice: 'A' });
+    await decideIssue(ctx, id, { choice: ['A'] });
     expect(await revParse(b.root, 'HEAD~1')).toBe(before);
     const issue = (await issueOf(id)).data;
     expect(issue.state).toBe('done');
@@ -719,5 +720,94 @@ describe('decideIssue (backe.md §2.25)', () => {
     expect((await listComments(b.root, id)).at(-1)?.body.trim()).toBe(
       decisionText.answerComment('A · Round down'),
     );
+  });
+});
+
+describe('typed decisions: create, edit, decide (rueckfragen.md §2.11.3)', () => {
+  const DECISION = {
+    options: [
+      { key: 'a', title: 'Alpha', consequence: '' },
+      { key: 'b', title: 'Beta', consequence: '' },
+      { key: 'c', title: 'Gamma', consequence: '' },
+    ],
+    multi: true as const,
+  };
+  const AT = new Date('2026-12-08T10:40:00Z');
+
+  test('create with type and decision starts in todo', async () => {
+    await setup();
+    const out = await createIssue(ctx, { title: 'Which?', type: 'decision', decision: DECISION });
+    expect((await issueOf(out.id as string)).data).toMatchObject({
+      state: 'todo',
+      type: 'decision',
+      decision: DECISION,
+    });
+  });
+
+  test('edit replaces decision while there is no answer, and refuses an issue without type', async () => {
+    await setup();
+    const id = (await createIssue(ctx, { title: 'Which?', type: 'decision', decision: DECISION }))
+      .id as string;
+    const next = { options: DECISION.options.slice(0, 2), recommended: 'b' };
+    const out = await editIssue(ctx, id, { decision: next });
+    expect(opOf(out)).toEqual({
+      op: 'issue.edit',
+      id,
+      set: { decision: { from: DECISION, to: next } },
+    });
+    expect((await issueOf(id)).data.decision).toEqual(next);
+
+    const plain = (await createIssue(ctx, { title: 'Task' })).id as string;
+    const err = await catchErrAsync(() => editIssue(ctx, plain, { decision: next }));
+    expect(err).toMatchObject({
+      code: 'validation',
+      message: issuesText.decisionOnlyOnDecision(plain),
+    });
+  });
+
+  test('decide writes one issue.decide with the chosen keys and at from the clock', async () => {
+    await setup();
+    const id = (await createIssue(ctx, { title: 'Which?', type: 'decision', decision: DECISION }))
+      .id as string;
+    const out = await decideIssue(
+      ctx,
+      id,
+      { choice: ['c', 'a'], reason: 'Both' },
+      { now: () => AT },
+    );
+    expect(opOf(out)).toEqual({
+      op: 'issue.decide',
+      id,
+      answer: { chosen: ['a', 'c'], reason: 'Both', at: '2026-12-08T10:40:00Z' },
+    });
+    expect((await issueOf(id)).data).toMatchObject({
+      state: 'done',
+      answer: { chosen: ['a', 'c'], by: 'spw', reason: 'Both', at: '2026-12-08T10:40:00Z' },
+    });
+    expect(await listComments(b.root, id)).toEqual([]);
+  });
+
+  test('a decision without type refuses more than one option', async () => {
+    await setup();
+    const refs = await fixtures([
+      {
+        op: 'issue.create',
+        ref: '$d',
+        title: 'Old',
+        props: {
+          kind: 'decision',
+          'decision.options': [
+            { key: 'A', title: 'A', consequence: '' },
+            { key: 'B', title: 'B', consequence: '' },
+          ],
+        },
+      },
+    ]);
+    const id = refs.$d as string;
+    const err = await catchErrAsync(() => decideIssue(ctx, id, { choice: ['A', 'B'] }));
+    expect(err).toMatchObject({
+      code: 'validation',
+      message: decisionText.decisionSingleChoice(id),
+    });
   });
 });

@@ -37,6 +37,9 @@ export type IssueListQuery = {
   sort?: 'rank' | 'created';
   all?: boolean;
   limit?: number;
+  type?: 'decision';
+  /** `human`, `agent`, `me` oder ein Handle (rueckfragen.md §2.11.4). */
+  decidedBy?: string;
 };
 
 export type IssueListItem = SelectedIssue;
@@ -102,6 +105,10 @@ function selectListed(
   const assignee =
     q.assignee === undefined || q.assignee === 'none' ? q.assignee : resolveHandle(ctx, q.assignee);
   const creator = q.creator === undefined ? undefined : resolveHandle(ctx, q.creator);
+  const decidedBy =
+    q.decidedBy === undefined || q.decidedBy === 'human' || q.decidedBy === 'agent'
+      ? q.decidedBy
+      : resolveHandle(ctx, q.decidedBy);
   const parent = q.parent === undefined ? undefined : resolveIssueRef(s, q.parent);
   const propFilters = (q.props ?? []).map(parsePropFilter);
   for (const f of propFilters) checkPropFilter(f, s.config);
@@ -131,6 +138,8 @@ function selectListed(
     ...(needle === undefined ? {} : { text: needle }),
     tree: q.tree === true,
     ...(q.sort === undefined ? {} : { sort: q.sort }),
+    ...(q.type === undefined ? {} : { type: q.type }),
+    ...(decidedBy === undefined ? {} : { decidedBy }),
   });
 
   const cut = q.limit === undefined ? ordered : ordered.slice(0, q.limit);

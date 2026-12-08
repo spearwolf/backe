@@ -1,4 +1,4 @@
-import { decisionView } from '@backe/core/decision.ts';
+import { legacyDecisionView } from '@backe/core/decision.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
 import { useMemo } from 'react';
 import { triageDecided } from '../../app/loop-model.ts';
@@ -19,7 +19,7 @@ function verdict(q: IssueJson): string | undefined {
   if (props['backstube.route'] === 'invalid') return m.triageInvalid;
   const chosen = props['decision.chosen'];
   if (typeof chosen !== 'string') return undefined;
-  const option = decisionView(props, '').options.find((o) => o.key === chosen);
+  const option = legacyDecisionView(props, '').options.find((o) => o.key === chosen);
   return m.triageChose(option === undefined ? chosen : optionLabel(option));
 }
 

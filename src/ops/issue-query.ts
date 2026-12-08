@@ -36,6 +36,13 @@ export type IssueSelector = {
   bodyHits?: ReadonlySet<string>;
   tree?: boolean;
   sort?: 'rank' | 'created';
+  /** Nur Issues dieses Typs (rueckfragen.md §2.11.4). */
+  type?: 'decision';
+  /**
+   * Nur Entscheidungen in `done`, deren `answer.by` dieser Handle ist, oder eine Identität dieser
+   * Art (`human`, `agent`); ohne `states` gilt `done` (rueckfragen.md §2.11.4).
+   */
+  decidedBy?: string | 'human' | 'agent';
 };
 
 export type SelectedIssue = { issue: Issue; depth?: number; openDeps: boolean };
@@ -98,9 +105,18 @@ export function matchesFilter(
   );
 }
 
+/** Hat `by` die Entscheidung `issue` beantwortet: Handle exakt, `human`/`agent` nach Art der Identität. */
+function decidedBy(s: BacklogSnapshot, issue: Issue, by: string): boolean {
+  const who = issue.answer?.by;
+  if (issue.type !== 'decision' || issue.state !== 'done' || who === undefined) return false;
+  if (by === 'human' || by === 'agent') return s.users.get(who)?.data.kind === by;
+  return who === by;
+}
+
 /** Alle Issues des Snapshots, die `q` erfüllen, sortiert und bei `tree` mit Tiefe; ohne Limit. */
 export function selectIssues(s: BacklogSnapshot, q: IssueSelector): SelectedIssue[] {
-  const { states, assignee, creator, parent, text } = q;
+  const { assignee, creator, parent, text } = q;
+  const states = q.states ?? (q.decidedBy === undefined ? undefined : ['done' as const]);
   const keep = (issue: Issue): boolean => {
     if (
       states === undefined
@@ -110,6 +126,8 @@ export function selectIssues(s: BacklogSnapshot, q: IssueSelector): SelectedIssu
       return false;
     }
     if (!matchesFilter(issue, q.filter, q.exact === true)) return false;
+    if (q.type !== undefined && issue.type !== q.type) return false;
+    if (q.decidedBy !== undefined && !decidedBy(s, issue, q.decidedBy)) return false;
     if (
       assignee === 'none'
         ? issue.assignee !== undefined

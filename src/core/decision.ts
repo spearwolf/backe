@@ -1,9 +1,13 @@
 /**
- * Optionen einer Entscheidung (`backe.md §2.25`): maschinenlesbar aus `decision.options` und
- * `decision.recommended`, ersatzweise aus dem Body. CLI und UI zeigen und beantworten damit
- * dieselben Optionen.
+ * Entscheidungen (rueckfragen.md §2.11): Optionen aus dem Feld `decision`, die Antwort als eine
+ * Operation `issue.decide`, der Fragebogen als Ansicht. CLI und UI zeigen und beantworten damit
+ * dieselben Optionen. Entscheidungen ohne Typ (`props.kind: decision`, `backe.md §2.25`) laufen
+ * über die Funktionen mit `legacy` im Namen, bis die Umstellung sie ersetzt.
  */
 import type { z } from 'zod';
+import type { OpOf } from '../ops/operation.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
+import { compareCodeUnits } from './compare.ts';
 import { m } from './decision.messages.ts';
 import { BackeError } from './errors.ts';
 import {
@@ -12,31 +16,94 @@ import {
   type Issue,
   type PropValue,
 } from './schemas.ts';
-import { moveSteps, type State } from './state.ts';
+import { isSettled, moveSteps, type State } from './state.ts';
 
 export { DECISION_KEY_RE, DecisionOptionSchema, DecisionOptionsSchema } from './schemas.ts';
 
 export type DecisionOption = z.infer<typeof DecisionOptionSchema>;
 
-export type DecisionView = {
-  options: DecisionOption[];
-  recommended?: string;
-  /** Woher die Optionen kommen: Properties, Body oder keine. */
-  source: 'props' | 'body' | 'none';
+export type DecisionView = { options: DecisionOption[]; recommended?: string };
+
+/** Optionen und Vorschlag einer Entscheidung aus dem Feld `decision`; ohne Feld keine. */
+export function decisionView(issue: Pick<Issue, 'decision'>): DecisionView {
+  const d = issue.decision;
+  if (d === undefined) return { options: [] };
+  return d.recommended === undefined
+    ? { options: d.options }
+    : { options: d.options, recommended: d.recommended };
+}
+
+/** Eine Antwort, wie CLI und UI sie entgegennehmen: Optionen oder eigene Antwort, dazu Begründung. */
+export type IssueDecideInput = { choice?: string[]; own?: string; reason?: string };
+
+/** Wirft, wenn `issue` keine offene Entscheidung mit `type: decision` ist. */
+export function assertOpenDecision(issue: Pick<Issue, 'id' | 'state' | 'type'>): void {
+  if (issue.type !== 'decision') throw new BackeError('validation', m.notADecision(issue.id));
+  if (isSettled(issue.state)) {
+    throw new BackeError('validation', m.decisionSettled(issue.id, issue.state));
+  }
+}
+
+/**
+ * Die Antwort auf eine Entscheidung als `issue.decide` (rueckfragen.md §2.11.3, §2.8): Optionen in
+ * der Reihenfolge der Optionen ohne Wiederholung, mehrere nur bei `decision.multi`; eine eigene
+ * Antwort nur bei `decision.own`. `by` setzt der Write aus dem Akteur, `at` ist `now`.
+ */
+export function decisionAnswerOp(
+  issue: Pick<Issue, 'id' | 'state' | 'type' | 'decision' | 'answer'>,
+  input: IssueDecideInput,
+  now: string,
+): OpOf<'issue.decide'> {
+  assertOpenDecision(issue);
+  const choice = input.choice ?? [];
+  const own = input.own?.trim();
+  if ((choice.length === 0) === (own === undefined) || own === '') {
+    throw new BackeError('usage', m.decisionNeedsAnswer);
+  }
+  const decision = issue.decision ?? { options: [] };
+  const reason = input.reason?.trim();
+  const answer: OpOf<'issue.decide'>['answer'] = { at: now };
+  if (own !== undefined) {
+    if (decision.own !== true)
+      throw new BackeError('validation', m.decisionOwnNotAllowed(issue.id));
+    answer.own = own;
+  } else {
+    const keys = decision.options.map((o) => o.key);
+    const unknown = choice.find((key) => !keys.includes(key));
+    if (unknown !== undefined) {
+      throw new BackeError('validation', m.decisionUnknownOption(unknown, keys.join(', ')));
+    }
+    const chosen = keys.filter((key) => choice.includes(key));
+    if (decision.multi === true) answer.chosen = chosen;
+    else if (chosen.length === 1) answer.chosen = chosen[0];
+    else throw new BackeError('validation', m.decisionSingleChoice(issue.id));
+  }
+  if (reason !== undefined && reason !== '') answer.reason = reason;
+  return { op: 'issue.decide', id: issue.id, answer };
+}
+
+/** Lauf aus `backstube.ask.run` eines Issues, wenn es einen trägt. */
+const askRun = (issue: Issue): unknown => {
+  const ask = issue.props?.['backstube.ask'];
+  return typeof ask === 'object' && ask !== null && !Array.isArray(ask) ? ask.run : undefined;
 };
 
-function fromProps(raw: unknown): DecisionOption[] | undefined {
-  let value = raw;
-  if (typeof value === 'string') {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return undefined;
-    }
-  }
-  const parsed = DecisionOptionsSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+/**
+ * Der Fragebogen um `issue` (rueckfragen.md §2.11.5): die übrigen offenen Entscheidungen mit
+ * derselben `backstube.ask.run`, nach Anlagedatum, dann ID.
+ */
+export function questionnaire(s: Pick<BacklogSnapshot, 'issues'>, issue: Issue): Issue[] {
+  const run = askRun(issue);
+  if (run === undefined) return [];
+  return [...s.issues.values()]
+    .map((e) => e.data)
+    .filter(
+      (i) => i.id !== issue.id && i.type === 'decision' && !isSettled(i.state) && askRun(i) === run,
+    )
+    .sort((a, b) => compareCodeUnits(a.created, b.created) || compareCodeUnits(a.id, b.id));
 }
+
+// --- Optionen aus dem Body -----------------------------------------------------------------------
 
 const MARKER = /\s*\((?:vorschlag|empfehlung|empfohlen|recommended|proposal)\)\s*/i;
 const SEP = '[—–:.)-]';
@@ -52,7 +119,8 @@ const cleanTitle = (text: string): string =>
     .replace(/\.\s*$/, '')
     .trim();
 
-function fromBody(body: string): { options: DecisionOption[]; recommended?: string } {
+/** Optionen aus dem Body einer Entscheidung, wie Worker und Backstube sie schreiben. */
+export function optionsFromBody(body: string): DecisionView {
   const options: DecisionOption[] = [];
   let recommended: string | undefined;
   const add = (key: string, title: string, consequence: string) => {
@@ -87,21 +155,39 @@ function fromBody(body: string): { options: DecisionOption[]; recommended?: stri
   return recommended === undefined ? { options } : { options, recommended };
 }
 
-/** Optionen und Vorschlag einer Entscheidung; ungültige Properties fallen auf den Body zurück. */
-export function decisionView(
+// --- Entscheidungen ohne Typ (`props.kind: decision`, backe.md §2.25) ---------------------------
+
+/** Eine Entscheidung ohne Typ: `props.kind: decision` statt `type: decision`. */
+export const isLegacyDecision = (issue: Pick<Issue, 'type' | 'props'>): boolean =>
+  issue.type === undefined && issue.props?.kind === 'decision';
+
+function legacyOptions(raw: unknown): DecisionOption[] | undefined {
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  const parsed = DecisionOptionsSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Optionen einer Entscheidung ohne Typ: aus `decision.options` und `decision.recommended` in den
+ * Properties; ungültige oder fehlende fallen auf den Body zurück.
+ */
+export function legacyDecisionView(
   props: Readonly<Record<string, unknown>> | undefined,
   body: string,
 ): DecisionView {
-  const listed = fromProps(props?.['decision.options']);
-  if (listed !== undefined) {
-    const rec = props?.['decision.recommended'];
-    return typeof rec === 'string' && listed.some((o) => o.key === rec)
-      ? { options: listed, recommended: rec, source: 'props' }
-      : { options: listed, source: 'props' };
-  }
-  const parsed = fromBody(body);
-  if (parsed.options.length === 0) return { options: [], source: 'none' };
-  return { ...parsed, source: 'body' };
+  const listed = legacyOptions(props?.['decision.options']);
+  if (listed === undefined) return optionsFromBody(body);
+  const rec = props?.['decision.recommended'];
+  return typeof rec === 'string' && listed.some((o) => o.key === rec)
+    ? { options: listed, recommended: rec }
+    : { options: listed };
 }
 
 /**
@@ -109,7 +195,7 @@ export function decisionView(
  * nur `continue` (`backstube.md §2.7.4`). Rückfragen der Worker legt der Worker an, nicht die
  * Backstube.
  */
-export function takesContinue(
+export function legacyTakesContinue(
   issue: { creator: string; props?: Readonly<Record<string, unknown>> | undefined },
   view: DecisionView,
 ): boolean {
@@ -120,22 +206,18 @@ export function takesContinue(
   );
 }
 
-export type IssueDecideInput = { choice?: string; own?: string; reason?: string };
-
-const SETTLED_DECISION = new Set(['done', 'cancelled', 'rejected']);
-
-/** Wirft, wenn `issue` keine offene Entscheidung ist (`props.kind: decision`, nicht erledigt). */
-export function assertOpenDecision(issue: Pick<Issue, 'id' | 'state' | 'props'>): void {
-  if (issue.props?.kind !== 'decision') {
-    throw new BackeError('validation', m.notADecision(issue.id));
-  }
-  if (SETTLED_DECISION.has(issue.state)) {
+/** Wirft, wenn `issue` keine offene Entscheidung ohne Typ ist. */
+export function assertOpenLegacyDecision(
+  issue: Pick<Issue, 'id' | 'state' | 'type' | 'props'>,
+): void {
+  if (!isLegacyDecision(issue)) throw new BackeError('validation', m.notADecision(issue.id));
+  if (isSettled(issue.state)) {
     throw new BackeError('validation', m.decisionSettled(issue.id, issue.state));
   }
 }
 
-/** Die Operationen einer Antwort, im Format des Batches (`backe.md §2.16.6`). */
-export type DecisionAnswerOp =
+/** Die Operationen einer Antwort ohne Typ, im Format des Batches (`backe.md §2.16.6`). */
+export type LegacyDecisionAnswerOp =
   | { op: 'comment.add'; id: string; body: string }
   | {
       op: 'issue.edit';
@@ -145,20 +227,20 @@ export type DecisionAnswerOp =
   | { op: 'issue.move'; id: string; from: State; to: State };
 
 /**
- * Die Antwort auf eine Entscheidung als Batch (`backe.md §2.25`): Kommentar mit Option und
- * Begründung, `decision.chosen`, `done`. CLI (`backe issue decide`) und UI (`ui.md §2.9.6`)
+ * Die Antwort auf eine Entscheidung ohne Typ als Batch (`backe.md §2.25`): Kommentar mit Option
+ * und Begründung, `decision.chosen`, `done`. CLI (`backe issue decide`) und UI (`ui.md §2.9.6`)
  * schreiben damit denselben Batch; der Kommentar steht in der Sprache des Aufrufers. Eine eigene
  * Antwort nimmt eine Entscheidung der Backstube nicht an (`backstube.md §2.10.1`); eine
  * Eskalation der Backstube ohne Optionen nimmt `continue`. Im strikten Backlog geht der Wechsel
  * über die Nachbarn der Hauptlinie (`backe.md §2.6`).
  */
-export function decisionAnswerOps(
-  issue: Pick<Issue, 'id' | 'state' | 'creator' | 'props'>,
+export function legacyDecisionAnswerOps(
+  issue: Pick<Issue, 'id' | 'state' | 'creator' | 'type' | 'props'>,
   body: string,
-  input: IssueDecideInput,
+  input: { choice?: string; own?: string; reason?: string },
   strict = false,
-): DecisionAnswerOp[] {
-  assertOpenDecision(issue);
+): LegacyDecisionAnswerOp[] {
+  assertOpenLegacyDecision(issue);
   if ((input.choice === undefined) === (input.own === undefined)) {
     throw new BackeError('usage', m.decisionNeedsAnswer);
   }
@@ -171,8 +253,8 @@ export function decisionAnswerOps(
     if (value === '') throw new BackeError('usage', m.decisionNeedsAnswer);
     label = value;
   } else {
-    const view = decisionView(issue.props, body);
-    const all = takesContinue(issue, view)
+    const view = legacyDecisionView(issue.props, body);
+    const all = legacyTakesContinue(issue, view)
       ? [{ key: 'continue', title: 'continue' }]
       : view.options;
     if (all.length === 0) throw new BackeError('validation', m.decisionNoOptions(issue.id));
@@ -199,7 +281,7 @@ export function decisionAnswerOps(
       props: { 'decision.chosen': { from: issue.props?.['decision.chosen'] ?? null, to: value } },
     },
     ...moveSteps(issue.state, 'done', strict).map(
-      ([from, to]): DecisionAnswerOp => ({ op: 'issue.move', id: issue.id, from, to }),
+      ([from, to]): LegacyDecisionAnswerOp => ({ op: 'issue.move', id: issue.id, from, to }),
     ),
   ];
 }
@@ -244,7 +326,7 @@ export function triagedQuestions(issues: Iterable<Issue>, now: number): TriagedQ
     const asked = p['backstube.asked_by'];
     const title =
       typeof chosen === 'string'
-        ? decisionView(p, '').options.find((o) => o.key === chosen)?.title
+        ? legacyDecisionView(p, '').options.find((o) => o.key === chosen)?.title
         : undefined;
     out.push({
       id: i.id,

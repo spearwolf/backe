@@ -1,4 +1,8 @@
-import { decisionAnswerOps, decisionView, takesContinue } from '@backe/core/decision.ts';
+import {
+  legacyDecisionAnswerOps,
+  legacyDecisionView,
+  legacyTakesContinue,
+} from '@backe/core/decision.ts';
 import { isSettled } from '@backe/core/state.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
 import { useEffect, useId, useState } from 'react';
@@ -38,7 +42,7 @@ const headingOf = (o: Option) => (o.title === o.key ? o.consequence : o.title);
 
 /**
  * Schlüssel und Überschrift einer Option, wie Knopf und Tab Loop sie nennen. Den Antwortkommentar
- * schreibt `decisionAnswerOps` wie das CLI.
+ * schreibt `legacyDecisionAnswerOps` wie das CLI.
  */
 export function optionLabel(o: Option): string {
   const heading = headingOf(o);
@@ -51,8 +55,8 @@ export function optionLabel(o: Option): string {
  */
 function choicesOf(issue: IssueJson, body: string): { choices: Choice[]; recommended?: string } {
   const props = issue.props ?? {};
-  const view = decisionView(props, body);
-  const options = takesContinue(issue, view)
+  const view = legacyDecisionView(props, body);
+  const options = legacyTakesContinue(issue, view)
     ? [{ key: 'continue', title: m.answerContinue, consequence: m.continueConsequence }]
     : view.options;
   const rec = view.recommended;
@@ -104,7 +108,7 @@ export function DecisionAnswer(props: {
   const answer = (input: { choice: string } | { own: string }) =>
     run(() =>
       writes.run('batch', {
-        ops: decisionAnswerOps(issue, body ?? '', { ...input, reason: note }, strict),
+        ops: legacyDecisionAnswerOps(issue, body ?? '', { ...input, reason: note }, strict),
       }),
     );
   const href =

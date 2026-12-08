@@ -10,6 +10,8 @@ export const m = catalog({
     notExpressibleAsOperation: 'This change cannot be expressed as an operation',
     editFileDirectly: 'edit the file directly and run backe commit',
     issueNotFound: (id: string) => `Issue '${id}' not found`,
+    decisionOnlyOnDecision: (id: string) =>
+      `Issue '${id}' does not have type decision; --decision only applies to decisions`,
     reasonEmpty: 'Reason is empty',
     invalidRef: (tail: string) => `Invalid ref '${tail}'`,
     noRepoContext: 'No project repo in the context to link',
@@ -24,6 +26,8 @@ export const m = catalog({
     notExpressibleAsOperation: 'Diese Änderung lässt sich nicht als Operation ausdrücken',
     editFileDirectly: 'Datei direkt bearbeiten und backe commit',
     issueNotFound: (id: string) => `Issue »${id}« nicht gefunden`,
+    decisionOnlyOnDecision: (id: string) =>
+      `Issue »${id}« hat nicht den Typ decision; --decision gilt nur für Entscheidungen`,
     reasonEmpty: 'Begründung ist leer',
     invalidRef: (tail: string) => `Ungültiger Ref »${tail}«`,
     noRepoContext: 'Kein Project-Repo im Kontext, das sich verknüpfen ließe',

@@ -3,8 +3,15 @@
  * und Markdown; das JSON steht in `services/views.ts`. Alles hier ist rein und liefert Text oder
  * Objekte; geschrieben wird im Befehl.
  */
-import { decisionView, takesContinue } from '../core/decision.ts';
-import type { State } from '../core/state.ts';
+import {
+  type DecisionOption,
+  decisionView,
+  isLegacyDecision,
+  legacyDecisionView,
+  legacyTakesContinue,
+} from '../core/decision.ts';
+import type { Issue } from '../core/schemas.ts';
+import { isSettled, type State } from '../core/state.ts';
 import type { IssueListItem } from '../services/issue-list.ts';
 import type {
   CommentView,
@@ -137,6 +144,7 @@ export function issueDetailText(d: IssueDetail, color: boolean): string {
     state += `, ${m.blockedBy(blockers.join(', '))}`;
   }
   field('state', state);
+  plain('type', i.type);
   if (d.lastReason !== undefined) {
     const r = d.lastReason;
     plain('reason', `${firstLine(r.body)} — ${r.author}, ${r.created}`);
@@ -167,10 +175,13 @@ export function issueDetailText(d: IssueDetail, color: boolean): string {
   field('comments', d.commentsCount === 0 ? undefined : String(d.commentsCount));
   const decision = decisionLines(d);
   if (decision !== undefined) {
-    const [first, ...rest] = [...decision.options, decision.hint];
+    const [first, ...rest] = [...decision.options, decision.hint, ...decision.questionnaire];
     field('options', first);
     for (const line of rest) more(line);
   }
+  const [answer, ...answerRest] = answerLines(i);
+  field('answer', answer);
+  for (const line of answerRest) more(line);
 
   const body = bodyLines(d.body);
   if (body.length > 0) out.push('', ...body);
@@ -178,31 +189,66 @@ export function issueDetailText(d: IssueDetail, color: boolean): string {
   return lines(out);
 }
 
-const SETTLED_DECISION = new Set<State>(['done', 'cancelled', 'rejected']);
-
-/**
- * Optionen einer offenen Entscheidung (`backe.md §2.25`), je Zeile `Schlüssel  Titel (Vorschlag) —
- * Folge`, dazu der Hinweis, wie man antwortet; `undefined` für alles andere.
- */
-function decisionLines(d: IssueDetail): { options: string[]; hint: string } | undefined {
+/** Optionen, Vorschlag und erlaubte Antworten einer offenen Entscheidung, mit oder ohne Typ. */
+function openDecision(
+  d: IssueDetail,
+): { options: DecisionOption[]; recommended?: string; own: boolean; multi: boolean } | undefined {
   const i = d.issue;
-  if (i.props?.kind !== 'decision' || SETTLED_DECISION.has(i.state)) return undefined;
-  const view = decisionView(i.props, d.body);
-  const listed = takesContinue(i, view)
+  if (isSettled(i.state)) return undefined;
+  if (i.type === 'decision') {
+    return { ...decisionView(i), own: i.decision?.own === true, multi: i.decision?.multi === true };
+  }
+  if (!isLegacyDecision(i)) return undefined;
+  const view = legacyDecisionView(i.props, d.body);
+  const options = legacyTakesContinue(i, view)
     ? [{ key: 'continue', title: 'continue', consequence: '' }]
     : view.options;
-  const keyWidth = Math.max(0, ...listed.map((o) => width(o.key)));
-  const options = listed.map((o) => {
-    const mark = o.key === view.recommended ? ` ${m.recommended}` : '';
+  return { ...view, options, own: i.creator !== 'backstube', multi: false };
+}
+
+/**
+ * Optionen einer offenen Entscheidung (rueckfragen.md §2.11.3), je Zeile `Schlüssel  Titel
+ * (Vorschlag) — Folge`, dazu der Hinweis, wie man antwortet, und die übrigen offenen Fragen des
+ * Fragebogens mit ID und Titel (§2.11.5); `undefined` für alles andere.
+ */
+function decisionLines(
+  d: IssueDetail,
+): { options: string[]; hint: string; questionnaire: string[] } | undefined {
+  const open = openDecision(d);
+  if (open === undefined) return undefined;
+  const keyWidth = maxWidth(open.options.map((o) => o.key));
+  const options = open.options.map((o) => {
+    const mark = o.key === open.recommended ? ` ${m.recommended}` : '';
     const title = (o.title === o.key ? '' : o.title) + mark;
     const text = [title.trim(), o.consequence].filter((t) => t !== '').join(' — ');
     return safeText(`${pad(o.key, keyWidth)}  ${text}`.trimEnd());
   });
-  const own = i.creator !== 'backstube';
-  return { options, hint: safeText(m.decideHint(i.id, options.length > 0, own)) };
+  const hint = m.decideHint(d.issue.id, options.length > 0, open.own, open.multi);
+  const others = d.questionnaire ?? [];
+  const idWidth = maxWidth(others.map((r) => r.id));
+  const questionnaire =
+    others.length === 0
+      ? []
+      : [m.alsoOpen, ...others.map((r) => safeText(`  ${pad(r.id, idWidth)}  ${r.title}`))];
+  return { options, hint: safeText(hint), questionnaire };
 }
 
-/** `issue decide <id>` ohne Antwort: Titel, Frage, Optionen und wie man antwortet. */
+/** Die Antwort einer entschiedenen Entscheidung: Wahl oder eigene Antwort, wer und wann, Begründung. */
+function answerLines(i: Issue): string[] {
+  const a = i.answer;
+  if (a === undefined) return [];
+  const label = (key: string): string => {
+    const o = i.decision?.options.find((x) => x.key === key);
+    return o === undefined || o.title === key ? key : `${key} · ${o.title}`;
+  };
+  const given =
+    a.own === undefined
+      ? [safeText([a.chosen ?? []].flat().map(label).join(', '))]
+      : bodyLines(a.own);
+  return [...given, safeText(m.answeredBy(a.by, a.at)), ...bodyLines(a.reason ?? '')];
+}
+
+/** `issue decide <id>` ohne Antwort: Titel, Frage, Optionen, wie man antwortet, der Fragebogen. */
 export function decisionText(d: IssueDetail, color: boolean): string {
   const decision = decisionLines(d);
   const out = [`${safeText(d.issue.id)}  ${paint(color, 'bold', d.issue.title)}`];
@@ -211,6 +257,7 @@ export function decisionText(d: IssueDetail, color: boolean): string {
   if (decision !== undefined) {
     if (decision.options.length > 0) out.push('', ...decision.options.map((l) => `  ${l}`));
     out.push('', decision.hint);
+    if (decision.questionnaire.length > 0) out.push('', ...decision.questionnaire);
   }
   return lines(out);
 }
