@@ -12,6 +12,14 @@ sonst.
 
 Offene Entscheidungen in BS §4.1.
 
+### Rückfragen (RF)
+
+Umbau nach RF §2; dass Parken und Fortsetzen über ACP tragen, ist geprüft (RF §3.8). Fragen über
+ACP-Elicitation und als Issue (RF §2.2, §2.3), Live-Fenster, Parken und Fortsetzen derselben
+Session (RF §2.4, §2.5), aufbereitete Entscheidungen und Triage beim Eingang der Frage (RF §2.6,
+§2.7), Mehrfachauswahl in BK (RF §2.8), Worker-Vertrag und Skills (RF §2.9), Datenmodell und
+Config (RF §2.10).
+
 ## Offene Entscheidungen
 
 | Frage                                        | Proposal      | Stand                             |
@@ -24,6 +32,8 @@ Offene Entscheidungen in BS §4.1.
 | Bremse bei systemischen Harness-Fehlern      | BS §4.1       | Vorschlag                         |
 | `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |
 | Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf       |
+| Mehrere Triage-Sessions                      | RF §4.2       | Vorschlag: vorerst eine           |
+| Wert von `questions.live_wait_min`           | RF §4.2       | Default 120                       |
 
 ## Später — mit Bedingung
 
@@ -49,6 +59,7 @@ Offene Entscheidungen in BS §4.1.
 | `merge.via: github-pr`                                      | ein Repo verbietet Pushes auf den Ziel-Branch                                                           | BS §4.2       |
 | `backe repo mv`: Nick umbenennen                            | ein automatisch vergebener Nick muss geändert werden, nachdem Issues ihn tragen                         | RP §4.3       |
 | Pfad als Backlog-Wert und Überführung der Clones je Handle  | auf keinem Host liegt mehr ein Clone je Handle älterer Versionen                                        | RP §4.3       |
+| Fragewerkzeug weiterer Harnesses über Elicitation           | ein Harness außer Claude Code läuft für Phasen mit Rückfragen                                           | RF §4.3       |
 
 ## Später — ohne Bedingung
 

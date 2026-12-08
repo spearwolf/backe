@@ -837,6 +837,8 @@ Ein Issue darf beliebige eigene Properties tragen — etwa die ID eines gespiege
 
 ### 2.25 Referenz-Anwendung: Audit- und Remediation-Skills
 
+> **RF §2.8 (`rueckfragen.md`) löst diesen Abschnitt ab:** Für `decision.multi` und mehrere `key`s in `backe issue decide`. Hier steht der gebaute Stand.
+
 Die Skills `js-ts-project-audit` (erzeugt Findings) und `js-ts-audit-remediation` (arbeitet sie in Paketen ab) sind der Maßstab dafür, ob `backe` als Grundlage für agentische Arbeit trägt. Verbindlich für `backe` sind die Features, die diese Abbildung nutzt; die Konventionen selbst (Property-Namen, Body-Aufbau) gehören den Skills und werden dort spezifiziert.
 
 | Skills | `backe` |

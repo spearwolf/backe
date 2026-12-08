@@ -2,7 +2,7 @@
 
 > **Status: gebaut.** Offen sind das Ziel `sprint` mit `gates.sprint` (§2.6.1), `merge.via: github-pr` (§2.6.5) und `backe loop stats` (§2.10.3), jedes hinter seiner Bedingung in §4.2, der weitere Ausbau in §4.2 und die Entscheidungen in §4.1.
 > Ort: Befehl `backe loop` im Paket `@spearwolf/backe` (§2.14).
-> Bezug: baut auf BK auf (`backe.md`), vor allem BK §2.6 (Zustandsmodell), §2.12 (Identität), §2.16.5 (Claim), §2.16.6 (Batch), §2.19 (MCP), §2.22–§2.24 (Bereitschaft, Sub-Issues, Properties) und §2.25 (Entscheidungen als Issues). RP (`repos.md`) regelt Eintragen und Pfad der Project-Repos; die betroffenen Abschnitte verweisen dorthin.
+> Bezug: baut auf BK auf (`backe.md`), vor allem BK §2.6 (Zustandsmodell), §2.12 (Identität), §2.16.5 (Claim), §2.16.6 (Batch), §2.19 (MCP), §2.22–§2.24 (Bereitschaft, Sub-Issues, Properties) und §2.25 (Entscheidungen als Issues). RP (`repos.md`) regelt Eintragen und Pfad der Project-Repos; die betroffenen Abschnitte verweisen dorthin. RF (`rueckfragen.md`) löst den Ablauf der Rückfragen ab; die betroffenen Abschnitte tragen einen Verweis.
 
 ## 0. Problem & Abgrenzung
 
@@ -212,6 +212,8 @@ Was den Menschen braucht oder was er wissen will, meldet die Backstube über ein
 Das Kommando bekommt den Text auf stdin, dazu `BACKE_LOOP_EVENT`, `BACKE_LOOP_ISSUE` und `BACKE_LOOP_ORDER` als Env, und läuft in einer eigenen Prozessgruppe; nach 10 s geht `SIGKILL` an die Gruppe. `BACKE_LOOP_ISSUE` fehlt, wenn es kein Issue zum Ereignis gibt, `BACKE_LOOP_ORDER`, wenn es keinen Auftrag gibt; gemeint ist der Auftrag mit der kleinsten ID unter den aktiven und hängenden Aufträgen, deren Umfang das Issue enthält. Jede Meldung steht im Journal: `action: notify`, die Regel der auslösenden Aktion, Status `succeeded` oder `failed` mit `{event, exit_code | error}`; ein Fehler hält die Schleife nie auf. Die Ereignisse: `question` für neue Rückfragen an den Menschen, gebündelt je Arbeits-Issue (§2.10.2; Eskalationen melden sich als `escalated`, nicht als `question`, §2.9.3 Punkt 2.12), `escalated` (§2.7.4), `stalled` (§2.9.3, Punkt 2.7), `stuck` und `done` (§2.3.3) und `paused`, wenn die Backstube ein Repo selbst anhält (§2.6.3, »Roter Ziel-Branch«); diese Meldung nennt Repo, Ziel-Branch, Commit, die Datei mit der Ausgabe und den Befehl zum Fortsetzen und hat weder Issue noch Auftrag. Der Text folgt der Sprache des CLI (BK §2.18) und nennt Gründe in Worten, etwa den Grund einer Eskalation statt seines Codes aus §2.7.4. Die Meldung `question` ist der einzige Weg, auf dem Rückfragen den Menschen von sich aus erreichen (§2.10.1). Ohne `notify` bleiben `backe loop status` und der Tab Loop; `doctor` warnt.
 
 #### 2.3.5 Konfigurationsdatei
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Für `questions.live_wait_min` (RF §2.10). Hier steht der gebaute Stand.
 
 Die Einrichtung (§2.3.2) schreibt die Betriebsparameter des Hosts nach `<BACKE_HOME>/loop/<backlog>/config.jsonc` (§3.9). Von Hand angefasst wird die Datei nur für Abweichungen; zum Umsetzen braucht der Mensch nur die Befehle aus §2.3.1. Welches Backlog gemeint ist, löst `backe loop` wie jeder Befehl auf (`-B`, Kontext, BK §2.14); daneben liegen `state.db`, `worktrees/` und `scratch/`. Ein JSON Schema entsteht wie bei den übrigen Configs aus dem zod-Schema (BK §2.20).
 
@@ -716,6 +718,8 @@ flowchart TD
 
 ### 2.8 Der Worker-Vertrag: Skill `backstube-worker`
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** In Punkt 1 der Wiedereinstieg und Punkt 7 (Rückfragen über das Fragewerkzeug des Harness, keine Vorab-Klärung im Worker, RF §2.9). Hier steht der gebaute Stand.
+
 Die Backstube startet jede Session mit einem minimalen Prompt: »Backstube worker. Issue `<id>`, workflow `<workflow>`, mode `<mode>`, phase `<phase>`, next phase `<next>`, state after `<state_after>`, human `<handle>`, triage `<handle>` (nur mit Triage). Skills for this phase: `<skills>`. Load the skill `backstube-worker`.« `mode` ist der Modus des Arbeitsverzeichnisses (`worktree`, `repo` oder `scratch`, §2.5.3), wie die Backstube ihn für diese Session aufgelöst hat; an ihm hängt das Commit-Verbot im Modus `repo` (Punkt 3). `next phase` ist die folgende Phase des Workflows (`none` nach der letzten), `state after` der `state_after` der Phase (`unchanged` ohne), `human` der `human` der Host-Config: Der Worker weist Entscheidungen diesem Menschen zu (§2.10.2), und `backe mcp` liefert ihm den Operator seiner Identität nicht. Eine Phase mit `role: reviewer` nennt zusätzlich den Rücksprung nach »changes«: `, on changes: phase <vorherige Phase>, state in_progress`; folgt sie auf eine `integrate`-Runde, dazu `, after integrate: feedback <anhang>, diff since <sha>`. `<anhang>` ist das Feedback-Objekt der Runde (§2.7.1), `<sha>` die Spitze des Issue-Branches vor dem Sync aus §2.6.4, Punkt 1 (`kv`: `integrate_head:<issue>`). `integrate` führt zu `review` mit State `review`, nach einem Konflikt beim frischen Stand zur Phase aus `kv` `integrate_return:<issue>` mit State `in_progress` (§2.6.1); `close` führt zu `merge` mit State `review`. So kennt der Worker die Übergänge seines Abschluss-Batches (Punkt 4), ohne die Host-Config zu sehen. Aus demselben Grund bekommen Phasen namens `plan` und `intake` `, split: at most <plan_tasks> tasks per plan, at most <split_parts> parts` und eine Phase mit `gate`, deren Gate für das Issue aktiv ist (`backstube.gate`, sonst `gates.plan`), `, gate <gate>`; ohne diese Angaben könnte der Worker das Split-Kriterium nicht anwenden. Jede Phase mit `role: slot` außer `integrate` nennt nach den Skills alle Prozessfragen des Workflows (§2.5.6) als `Process choices: <liste>`: je Frage `<q> = <v> (issue)` für einen Wert am Issue, `<q> = <v> (fixed)` bei `policy: fixed`, sonst `<q> recommended, values <values>, default <d>` bzw. `<q> ask, values <values>` mit `<values>` als `<v> (<skills>) / <v> (<skills>)`, jeweils mit `, note: <note>` des geltenden bzw. des Default-Werts, getrennt durch ` | `, weil Notes selbst `;` enthalten. Der Prompt ist fest und locale-unabhängig englisch, wie die Ausgaben von `backe mcp`. Den eigentlichen Vertrag trägt der Skill. So bleibt er versioniert und testbar, und Prompts in der Backstube bleiben dünn. Der Skill liegt im Format `SKILL.md` vor und wird für jeden konfigurierten Harness auf User-Ebene installiert; welche Harnesses das Format lesen, wird je Harness geprüft (§4.2).
 
 Der Vertrag setzt den Skill `backe` voraus, den `backe mcp` jeder Session anbietet (BK §2.19), und geht ihm vor: Dessen Arbeitsablauf (nächstes Issue holen, claimen, nach `review` oder `done` bewegen, von vorn) gilt in einer Worker-Session nicht. Das Issue hat die Backstube schon geclaimt; die Session bearbeitet nur dieses, bewegt es nur im Abschluss-Batch (Punkt 4) und endet nach dem Abschluss.
@@ -735,6 +739,8 @@ Der Vertrag setzt den Skill `backe` voraus, den `backe mcp` jeder Session anbiet
 Die Backstube ist ein einzelner Node-Prozess mit einer eingebetteten SQLite-Datenbank. Sie hält keine Workflow-Historie zum Nachspielen, sondern gleicht in jedem Tick Soll und Ist ab: Der Zustand steht in Backlog und Datenbank, eine reine Funktion leitet daraus die Aktionen ab, und jede Aktion ist idempotent oder prüft vor der Ausführung, ob ihr Effekt schon eingetreten ist (§3.14).
 
 #### 2.9.1 SQLite-Datenmodell
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** In `runs` die Spalten `acp_session`, `resumed_from`, `asking_since` und der Status `parked` (RF §2.10). Hier steht der gebaute Stand.
 
 `<BACKE_HOME>/loop/<backlog>/state.db` über `node:sqlite`, beim Öffnen mit `journal_mode = WAL`, `synchronous = FULL` und `foreign_keys = ON`. Die Schreiblast ist klein (einige Zeilen je Tick), deshalb kostet die volle Synchronisation nichts Messbares.
 
@@ -840,6 +846,8 @@ Einträge älter als 90 Tage räumt der Reaper ab; die Fingerprints in `failures
 
 #### 2.9.3 Die Schleife
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Punkte 2.1, 2.2, 2.5, 2.7, 2.8, 3.1 und 3.5 für `asking` und `parked`, Fortsetzung geparkter Sessions und Start der Triage beim Eingang der Frage (RF §2.4, §2.5, §2.7). Hier steht der gebaute Stand.
+
 ```mermaid
 flowchart LR
   sync["Sync des Backlogs"] --> snap["Snapshot<br/>Issues · runs · merge_jobs<br/>failures · Runtimes"]
@@ -894,6 +902,8 @@ Jede Aktion trägt den Stand des Issues, gegen den sie geplant wurde (State, `ba
 
 ### 2.10 Rückfragen
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Der Ablauf einer Rückfrage: Elicitation, Live-Fenster, Parken und Fortsetzung derselben Session (RF §2.2 bis §2.5). Hier steht der gebaute Stand.
+
 Der Worker beantwortet zuerst selbst, was das Projekt schon entschieden hat (§2.10.4). Jede übrige Frage wird ein Issue (§2.10.2); der Mensch erfährt davon über die Meldung `question` und beantwortet es per CLI oder im Tab Loop (§2.10.1). Mit Triage sortiert sie vor (§2.10.3):
 
 ```mermaid
@@ -932,6 +942,8 @@ sequenceDiagram
 
 #### 2.10.1 Antworten im Backlog
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Im Punkt »Weiter« die Fortsetzung derselben Session statt des Neustarts der Phase (RF §2.4, §2.5). Hier steht der gebaute Stand.
+
 Alles, was die Backstube vom Menschen braucht, ist eine Entscheidung an ihn: Rückfragen aus den Phasen, Freigaben von Plan, Plansatz und Sprint (§3.8) und von Proposals im Entwurf (§2.5.7) und Eskalationen (§2.7.4). Sie stehen als Issues im Backlog (§2.10.2), und dort beantwortet der Mensch sie (`questions.via: "backlog"`, §3.31):
 
 Offen ist eine Entscheidung eines Arbeits-Issues, wenn sie in dessen `blocked_by` steht, `kind: decision` hat, dem Assignee `human` zugewiesen ist und weder auf `done` noch auf `cancelled` oder `rejected` steht; das umfasst Rückfragen, Freigaben und Eskalationen.
@@ -945,6 +957,8 @@ Rückfrage-Sessions über Remote Control, in denen der Mensch im Dialog antworte
 
 #### 2.10.2 Rückfragen als Issues
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Ganz, für Harnesses mit Fragewerkzeug; ohne bleibt er als Weg nach RF §2.9 bestehen, ohne Vorab-Klärung im Worker. Hier steht der gebaute Stand.
+
 `backstube-worker` übersteuert jede Stelle, an der ein Skill den Menschen fragen würde:
 
 1. **Sammeln statt tröpfeln:** Der Worker sammelt alle Fragen, die die Phase gerade blockieren, statt sie einzeln zu stellen. Jede bekommt das Format der Entscheidungsvorlage aus BK §2.25: im Body Frage, Auslöser, Kipp-Punkt und Geprüft/Angenommen, in `decision.options` zwei bis drei Optionen mit Folge und in `decision.recommended` der Vorschlag.
@@ -956,6 +970,8 @@ Rückfrage-Sessions über Remote Control, in denen der Mensch im Dialog antworte
 `brainstorming` braucht so eventuell zwei bis drei Runden statt eines Dialogs. Das ist der Preis dafür, dass jede Frage adressierbar wird: Erst damit blockiert eine Frage nur ihr Issue und nicht ihren Slot, erst damit lässt sich etwas zwischen Frage und Mensch schalten, und erst damit kann jeder Harness über ACP arbeiten.
 
 #### 2.10.3 Triage
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Auslöser, Arbeitsverzeichnis, Body einer Eskalation als aufbereitete Entscheidungsvorlage und das Veto mit Fortsetzung (RF §2.6, §2.7). Hier steht der gebaute Stand.
 
 Die Triage ist eine eigene Session, die Fragen der Worker entscheidet oder für den Menschen aufbereitet; den Menschen erreicht nur, was sie eskaliert (§2.10.1). Sie ist Default (`triage: "bs-triage"`); mit `triage: null` gehen Fragen direkt an den Menschen (§2.10.2). Fragen, die beim Abschalten oder bei einer neuen Identität noch offen an der alten stehen, gibt die Backstube an den Menschen weiter (§2.9.3, Punkt 2.13). Der Worker urteilt in eigener Sache und sieht nur den Kontext seiner Phase, deshalb entscheidet er selbst nur, was eine Quelle zwingend belegt (§2.10.4). Die Triage prüft unabhängig, in einer frischen Session ohne den Verlauf des Workers, mit Lesezugriff auf Branch und Quellen, und hat mehr Spielraum, weil jede ihrer Entscheidungen sichtbar bleibt und per Veto zurückgeht.
 
@@ -999,6 +1015,8 @@ Die Triage ist eine eigene Session, die Fragen der Worker entscheidet oder für 
 
 #### 2.10.4 Vorab-Klärung
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Vorab-Klärung läuft nur noch in der Triage; die Vorgaben der Phase `spec` bleiben (RF §2.9). Hier steht der gebaute Stand.
+
 Viele Fragen eines Agents hat das Projekt längst beantwortet: in einer menschlichen Entscheidung, einem Proposal, einer ADR, einer Leitplanke. Die Vorab-Klärung macht daraus eine Antwort mit Beleg, bevor jemand den Menschen fragt. Sie läuft immer im Worker selbst (§2.8, Punkt 7), in der Phase `spec` schon vor dem Brainstorming (§2.5.2), und mit Triage ein zweites Mal unabhängig in ihr (§2.10.3). Beide nutzen dieselben Regeln aus dem mitgelieferten Skill `backstube-clarify` (§2.14).
 
 **Quellen, in dieser Reihenfolge gesucht:**
@@ -1033,6 +1051,8 @@ Schnittstelle je Runtime: `spawn(run, prompt, cwd, add_dirs, env, mcp_servers) �
 Eine Runtime für Rückfrage-Sessions über Remote Control ist späterer Ausbau (§4.2). Kein Worker nutzt sie; die Backstube startet jede Session über `acp` (§2.11.2).
 
 #### 2.11.2 `acp` (Worker, beliebiger Harness)
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Client-Capability `elicitation`, die Antwort auf Elicitations und die Wiederaufnahme per `session/resume` (RF §2.2, §2.5). Hier steht der gebaute Stand.
 
 Die Backstube ist ACP-Client. Je Run startet sie den Agent-Prozess aus `harnesses.<name>.command` in einer eigenen Prozessgruppe mit stdio als Transport, initialisiert die Verbindung, legt eine Session mit Arbeitsverzeichnis und MCP-Servern an und schickt den Start-Prompt aus §2.8.
 
@@ -1141,6 +1161,8 @@ Ein abgestürzter Worker hinterlässt ein Issue auf `in_progress`. Auf einem Hos
 
 ### 3.6 Rückfragen sind Issues, das Backlog ist der Antwortkanal
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Begründung für Fragewerkzeug, Live-Fenster und Fortsetzung steht in RF §3.1 bis §3.3. Hier steht der gebaute Stand.
+
 Eine Frage, die nur in einer Session existiert, ist nicht adressierbar: Niemand kann sie abfangen, bündeln oder vorbeantworten. Sie hält ihren Slot, solange der Mensch nicht antwortet, und ein Hänger sieht aus wie ein Mensch, der noch nachdenkt. Deshalb wird jede Rückfrage ein Issue, von Anfang an und für jeden Harness. Beantwortet wird sie, wo sie steht: im Backlog, per CLI oder im Tab Loop; die Meldung `question` holt den Menschen dazu (§2.10.1). Die Vorab-Klärung (§2.10.4) und die Triage (§2.10.3) sitzen davor und entscheiden nur, ob eine Frage den Menschen überhaupt erreicht. Den Dialog, der `brainstorming` dabei verloren geht, bringen Rückfrage-Sessions über Remote Control auf der Seite des Menschen zurück; sie sind späterer Ausbau (§4.2, §3.31). Verworfen: Worker-Sessions interaktiv über Remote Control als erste Ausbaustufe (ein wartender Mensch legt Slots und damit ganze Sprints still, Antworten stünden nur über den Ergebnis-Kommentar im Backlog, und die Fabrik wäre an Claude Code gebunden).
 
 ### 3.7 `kind: decision` nur für menschliche Entscheidungen
@@ -1196,6 +1218,8 @@ Bei »Subagents oder inline?« ist die Empfehlung des Skills eine gute Antwort: 
 
 ### 3.19 Vorab-Klärung im Worker, Triage als unabhängige zweite Prüfung
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Vorab-Klärung im Worker entfällt (RF §3.4). Hier steht der gebaute Stand.
+
 Fragen gibt es vom ersten Tag an, und viele davon beantwortet das Projekt-Harness schon. Deshalb prüft der Worker selbst, bevor er fragt. Das Risiko ist, dass er in eigener Sache urteilt. Dagegen stehen die Belegpflicht, die feste Liste dessen, was immer offen bleibt, das Review, das die Belege prüft, und mit Triage diese als unabhängige Session. Die Regeln liegen in einem Skill, den Worker und Triage gleichermaßen laden, damit beide nach demselben Maßstab urteilen. Verworfen: Vorab-Klärung erst mit der Triage (bis dahin ginge jede schon beantwortete Frage zum Menschen); Selbstprüfung ohne Beleg (der Agent gibt sich grünes Licht, und niemand kann es prüfen); eine eigene Klärungs-Phase vor `spec` (eine Session mehr je Issue für Arbeit, die die `spec`-Session mit demselben Kontext ohnehin erledigt). Die Triage hat mehr Spielraum als der Worker (begründet und umkehrbar statt zwingend belegt), weil ein Mensch, der einen begründeten Vorschlag mit »ok« bestätigt, keine Information hinzufügt, aber eine Runde kostet; was sie entscheidet, bleibt sichtbar und geht per Veto zurück. Default ist sie, weil schon eine einzige `spec`-Session mehrere Fragen stellt. Verworfen: der weite Spielraum im Worker (er urteilte in eigener Sache und ohne zweiten Blick).
 
 ### 3.20 Ende eines Auftrags im Orchestrator
@@ -1250,6 +1274,8 @@ Ein Worktree zweigt von `<remote>/<default_ref>` ab, und ohne `default_ref` am R
 Mergen ist Aufgabe der Backstube, nicht des Menschen. Kriterium sind grünes Verify auf der aktuellen Spitze des Ziel-Branches und eine saubere Integration; einen Konflikt oder ein rotes Verify löst die Phase `integrate` (§2.6.4), keine Frage an den Menschen. Verworfen: Freigabe je Job und Pfad-Gates (`gates.paths`) – sie verlangten vom Menschen, Diffs zu lesen, die das Review schon geprüft hat.
 
 ### 3.31 Rückfragen über das Backlog
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Der verlorene Dialog kommt über die Fortsetzung der Session zurück (RF §3.2, §3.3). Hier steht der gebaute Stand.
 
 Eine interaktive Claude-Code-Session mit Remote Control lässt sich aus einem Skript starten, in einem frischen Worktree aber nicht ohne Handarbeit (Skript `scripts/loop-probes/remote-control.ts`, Claude Code 2.1.332 und tmux 3.8, 2026-11-30). Gestartet in tmux mit `claude --remote-control <name> --session-id <uuid> --settings <datei> --mcp-config <datei> --strict-mcp-config "<prompt>"`:
 
