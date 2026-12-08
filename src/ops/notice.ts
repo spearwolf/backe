@@ -75,8 +75,8 @@ export function unblockableNotice(
 export function kindPropNotice(ops: readonly Operation[]): Notice | undefined {
   const ids: string[] = [];
   for (const op of ops) {
-    if (op.op === 'issue.create' && op.props?.kind === 'decision' && op.id !== undefined) {
-      ids.push(op.id);
+    if (op.op === 'issue.create' && op.props?.kind === 'decision') {
+      ids.push(op.id as string);
     } else if (op.op === 'issue.edit' && op.props?.kind?.to === 'decision') {
       ids.push(op.id);
     }

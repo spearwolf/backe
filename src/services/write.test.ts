@@ -788,6 +788,26 @@ describe('the type needs format version 2', () => {
     });
   });
 
+  test('a config without a numeric version never reaches the type check', async () => {
+    for (const broken of ['"version": "2"', '"version": 0']) {
+      const config = await readFile(join(b.root, '.backe/backlog.jsonc'), 'utf8');
+      await rawCommit(b.root, {
+        files: {
+          '.backe/backlog.jsonc': config.replace(/"version": \d+/, broken),
+        },
+        key: b.key,
+        actor: 'spw',
+        op: 'manual',
+      });
+      // Das Schema der Config lehnt ein fehlendes oder nicht-numerisches `version` ab, bevor
+      // `assertTypeAllowed` läuft; geschrieben wird nichts.
+      const tip = await revParse(b.root, 'HEAD');
+      await expect(run({ kind: 'op', op: ASK })).rejects.toThrow();
+      expect(await revParse(b.root, 'HEAD')).toBe(tip);
+      await git(['reset', '-q', '--hard', 'HEAD~1'], { cwd: b.root });
+    }
+  });
+
   test('on version 2 a write with props.kind decision succeeds and hints at the type', async () => {
     const r = await run({
       kind: 'op',
@@ -1654,6 +1674,25 @@ describe('edits', () => {
       message: `verify würde den Commit ablehnen: baut auf ungültigem Commit ${first.slice(0, 7)} auf`,
     });
     expect(await revParse(b.root, 'HEAD')).toBe(before);
+  });
+
+  test('edits raising the version are still judged against the version in HEAD', async () => {
+    const [a] = (await issues('A')) as [string];
+    await executeWrite(ctx, {
+      kind: 'manual',
+      subject: 'v1',
+      changes: [
+        {
+          path: '.backe/backlog.jsonc',
+          content: (await read('.backe/backlog.jsonc')).replace(/"version": \d+/, '"version": 1'),
+        },
+      ],
+    });
+    await edit('.backe/backlog.jsonc', (s) => s.replace('"version": 1', '"version": 2'));
+    await edit(issueFile(a), (s) => s.replace('title: A', 'title: A\nprops:\n  kind: decision'));
+    const r = await executeWrite(ctx, EDITS, { now: () => NOW });
+    expect(r.notices).toEqual([]);
+    expect(r.chain.map((c) => c.kind)).toEqual(['manual', 'op']);
   });
 
   test('edits read the format version from HEAD', async () => {
