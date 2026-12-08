@@ -11,6 +11,8 @@ export const m = catalog({
       `creator of ${id} is ${creator}, actor is ${actor}`,
     idMismatch: (path: string, id: string) => `id of ${path} is ${id}`,
     fieldChanged: (field: string, id: string) => `${field} of ${id} changed`,
+    answerByMismatch: (id: string, by: string, actor: string) =>
+      `answer.by of ${id} is ${by}, actor is ${actor}`,
     foreignComment: (file: string, author: string, actor: string) =>
       `comment ${file} by ${author}, actor is ${actor}`,
     authorMismatch: (file: string, author: string) =>
@@ -27,6 +29,8 @@ export const m = catalog({
       `creator von ${id} ist ${creator}, Akteur ist ${actor}`,
     idMismatch: (path: string, id: string) => `id von ${path} ist ${id}`,
     fieldChanged: (field: string, id: string) => `${field} von ${id} geändert`,
+    answerByMismatch: (id: string, by: string, actor: string) =>
+      `answer.by von ${id} ist ${by}, Akteur ist ${actor}`,
     foreignComment: (file: string, author: string, actor: string) =>
       `Kommentar ${file} von ${author}, Akteur ist ${actor}`,
     authorMismatch: (file: string, author: string) =>

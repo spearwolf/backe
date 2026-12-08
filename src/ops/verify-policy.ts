@@ -3,6 +3,8 @@
  * `verify` ruft `checkCommitPolicy` für jeden Commit mit den Tree-Änderungen gegenüber dem Parent.
  */
 
+import { isDeepStrictEqual } from 'node:util';
+
 import { BackeError } from '../core/errors.ts';
 import { isIssueId, shardOf } from '../core/ids.ts';
 import { type BacklogConfig, type Issue, type User, validateEntity } from '../core/schemas.ts';
@@ -31,6 +33,8 @@ export type CommitPolicyInput = {
   after: PolicyState;
   changes: readonly TreeChange[];
   removedHandles: ReadonlySet<string>;
+  /** Issues, deren Antwort der Umstellungs-Commit setzt; `answer.by` und `type` sind dort ausgenommen. */
+  migration?: ReadonlySet<string>;
 };
 
 /** Gründe, aus denen der Commit gegen den Identitätsschutz verstößt; leer heißt gültig. */
@@ -66,7 +70,10 @@ function checkChange(
   }
   const cls = classifyPath(path);
   if (cls.kind === 'user') reasons.push(...checkUserFile(input, change, cls.key, admin));
-  else if (cls.kind === 'issue') reasons.push(...checkIssueFile(input.actor, change, cls.id));
+  else if (cls.kind === 'issue')
+    reasons.push(
+      ...checkIssueFile(input.actor, change, cls.id, input.migration?.has(cls.id) === true),
+    );
   else if (cls.kind === 'comment') {
     const issueDeleted = deletedFiles.has(issueFile(cls.id));
     reasons.push(...checkCommentFile(input.actor, change, cls.file, issueDeleted));
@@ -138,7 +145,12 @@ function checkUserFile(
   return [];
 }
 
-function checkIssueFile(actor: string, change: TreeChange, id: string): string[] {
+function checkIssueFile(
+  actor: string,
+  change: TreeChange,
+  id: string,
+  migrated: boolean,
+): string[] {
   if (change.status === 'D' || change.after === null) return [];
   const { path } = change;
   let after: Issue;
@@ -158,9 +170,19 @@ function checkIssueFile(actor: string, change: TreeChange, id: string): string[]
     }
     if (after.id !== id) reasons.push(m.idMismatch(path, after.id));
   } else {
-    for (const field of ['creator', 'id', 'created'] as const) {
+    for (const field of ['creator', 'id', 'created', 'type'] as const) {
+      if (field === 'type' && migrated) continue;
       if (before[field] !== after[field]) reasons.push(m.fieldChanged(field, id));
     }
+  }
+  // Strukturell verglichen, damit Serialisierungsdetails keinen Fehlalarm auslösen.
+  if (
+    !migrated &&
+    after.answer !== undefined &&
+    after.answer.by !== actor &&
+    !isDeepStrictEqual(before?.answer, after.answer)
+  ) {
+    reasons.push(m.answerByMismatch(id, after.answer.by, actor));
   }
   return reasons;
 }
