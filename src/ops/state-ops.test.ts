@@ -2,6 +2,7 @@ import { catchErr, reasonOf } from '../../test/helpers/catch.ts';
 import { I, seqBytes, snap } from '../../test/helpers/snapshot.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { State } from '../core/state.ts';
+import { parseEntityFile } from '../store/frontmatter.ts';
 import { issueFile } from '../store/layout.ts';
 import { type ApplyContext, applyOperation } from './apply.ts';
 import type { Operation, OpOf } from './operation.ts';
@@ -253,6 +254,71 @@ describe('issue.reopen', () => {
     );
     expect(data(r).state).toBe('todo');
     expect(r.recorded).toMatchObject({ to: 'todo' });
+  });
+
+  describe('a decided decision (rueckfragen.md §2.11.2)', () => {
+    const opt = (key: string) => ({ key, title: key, consequence: '' });
+    const answer = { chosen: 'b', by: 'spw', reason: 'Darum.', at: '2026-12-08T10:40:00Z' };
+    const decided = [
+      {
+        id: I(1),
+        state: 'done' as const,
+        type: 'decision' as const,
+        decision: { options: [opt('a'), opt('b')] },
+        answer,
+      },
+    ];
+    const reopen = (extra: Partial<OpOf<'issue.reopen'>> = {}): Operation => ({
+      op: 'issue.reopen',
+      id: I(1),
+      from: 'done',
+      ...extra,
+    });
+    const commentOf = (r: ReturnType<typeof run>) => {
+      const file = (r.recorded as OpOf<'issue.reopen'>).reason_file as string;
+      return parseEntityFile(
+        r.changes.find((c) => c.path.endsWith(file))?.content as string,
+        'comment.md',
+      );
+    };
+
+    test('moves the answer into the transition comment', () => {
+      const r = run(decided, reopen({ reason: 'Neu bewerten.' }));
+      expect([data(r).state, data(r).answer]).toEqual(['todo', undefined]);
+      const c = commentOf(r);
+      expect([c.data.kind, c.data.from, c.data.to, c.data.answer, c.body]).toEqual([
+        'transition',
+        'done',
+        'todo',
+        answer,
+        'Neu bewerten.\n',
+      ]);
+    });
+
+    test('without a reason it still writes a comment with an empty text', () => {
+      const r = run(decided, reopen());
+      expect(commentOf(r).data.answer).toEqual(answer);
+      expect(commentOf(r).body).toBe('');
+      expect(data(r).answer).toBeUndefined();
+    });
+
+    test('replay with the recorded file name reproduces the comment path', () => {
+      const first = run(decided, reopen());
+      const again = run(decided, first.recorded as Operation);
+      expect(again.changes.map((c) => c.path)).toEqual(first.changes.map((c) => c.path));
+    });
+
+    test('a rejected decision without a reason writes no comment', () => {
+      const { answer: _, ...open } = decided[0] as (typeof decided)[number];
+      const issues = [{ ...open, state: 'rejected' as const }];
+      const r = run(issues, reopen({ from: 'rejected' }));
+      expect(r.changes.map((c) => c.path)).toEqual([issueFile(I(1))]);
+    });
+
+    test('reopen to another state than todo is a transition violation', () => {
+      const err = fail(decided, reopen({ to: 'backlog' }));
+      expect(reasonOf(err)).toBe('transition');
+    });
   });
 
   test('reopens into the requested state with a reason comment', () => {

@@ -10,6 +10,7 @@ import type { FileChange } from '../store/files.ts';
 import type { BacklogSnapshot, StoredEntity } from '../store/snapshot.ts';
 import { m } from './apply.messages.ts';
 import { attachAdd, attachRm, commentAdd, commentDelete, commentEdit } from './comment-ops.ts';
+import { issueDecide } from './decide-op.ts';
 import { issueDelete } from './delete-op.ts';
 import { Draft } from './draft.ts';
 import {
@@ -72,6 +73,8 @@ function dispatch(d: Draft, op: Operation): Operation {
       return issueResume(d, op);
     case 'issue.reopen':
       return issueReopen(d, op);
+    case 'issue.decide':
+      return issueDecide(d, op);
     case 'issue.claim':
       return issueClaim(d, op);
     case 'issue.rank':

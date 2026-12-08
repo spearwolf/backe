@@ -5,7 +5,7 @@
  */
 
 import { BackeError } from '../core/errors.ts';
-import type { Issue } from '../core/schemas.ts';
+import type { Answer, Issue } from '../core/schemas.ts';
 import {
   planTransition,
   type State,
@@ -44,7 +44,7 @@ function commit(
   cur: Issue,
   next: StateFields,
   extra: Partial<Issue>,
-  reason: { text?: string; file?: string },
+  reason: { text?: string; file?: string; answer?: Answer },
 ): string | undefined {
   d.putIssue(cur.id, {
     ...cur,
@@ -57,7 +57,12 @@ function commit(
   if (reason.text === undefined) return undefined;
   return d.addComment(
     cur.id,
-    { kind: 'transition', from: cur.state, to: next.state },
+    {
+      kind: 'transition',
+      from: cur.state,
+      to: next.state,
+      ...(reason.answer === undefined ? {} : { answer: reason.answer }),
+    },
     reason.text,
     reason.file,
   );
@@ -123,7 +128,16 @@ export function issueReopen(d: Draft, op: OpOf<'issue.reopen'>): OpOf<'issue.reo
   if (!settle(op.id, 'state', cur.state, { from: op.from, to })) return recorded;
   const next = plan(d, cur, 'reopen', { to });
   if (next === null) return recorded;
-  const file = commit(d, cur, next, {}, { text: op.reason, file: op.reason_file });
+  // Die Antwort einer entschiedenen Entscheidung wandert unverändert in den Transition-Kommentar,
+  // dessen Text dann auch leer sein darf (rueckfragen.md §2.11.2).
+  const { answer } = cur;
+  const file = commit(
+    d,
+    cur,
+    next,
+    { answer: undefined },
+    { text: op.reason ?? (answer === undefined ? undefined : ''), file: op.reason_file, answer },
+  );
   return withReasonFile(recorded, file);
 }
 

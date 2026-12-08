@@ -38,6 +38,29 @@ describe('applyBatch', () => {
     expect(r.changes).toHaveLength(3);
   });
 
+  test('create and decide on a placeholder land in one commit', () => {
+    const opt = (key: string) => ({ key, title: key, consequence: '' });
+    const r = applyBatch(
+      snap({}),
+      [
+        {
+          op: 'issue.create',
+          ref: '$q',
+          title: 'Frage',
+          type: 'decision',
+          decision: { options: [opt('a'), opt('b')] },
+        },
+        { op: 'issue.decide', id: '$q', answer: { chosen: 'b', at: '2026-12-08T10:40:00Z' } },
+      ],
+      ctx(),
+    );
+    const id = r.refs.$q as string;
+    const issue = r.snapshot.issues.get(id)?.data;
+    expect([issue?.state, issue?.answer?.chosen, issue?.answer?.by]).toEqual(['done', 'b', 'spw']);
+    expect(r.recorded[1]).toMatchObject({ op: 'issue.decide', id });
+    expect(r.changes).toHaveLength(1);
+  });
+
   test('one bad line writes nothing and names the line', () => {
     const err = catchErr(() =>
       applyBatch(

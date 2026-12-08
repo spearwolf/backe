@@ -47,12 +47,17 @@ export function issueCreate(d: Draft, op: OpOf<'issue.create'>): OpOf<'issue.cre
   const projects = op.projects ?? parent?.projects ?? [];
   const sprints = op.sprints ?? parent?.sprints ?? [];
   const repos = op.repos ?? parent?.repos ?? [];
-  const state = op.state ?? 'backlog';
+  const state = op.state ?? (op.type === 'decision' ? 'todo' : 'backlog');
+  if (op.type === 'decision' && state !== 'todo') {
+    throw violation('transition', m.decisionStateOnCreate(state));
+  }
   const created = op.created ?? ctx.now;
   const data: Issue = {
     id,
     title: op.title,
     state,
+    type: op.type,
+    decision: op.decision,
     blocked_by: op.blocked_by,
     paused_from: op.paused_from,
     parent: op.parent,
@@ -139,6 +144,18 @@ export function issueEdit(d: Draft, op: OpOf<'issue.edit'>): OpOf<'issue.edit'> 
     settle(op.id, 'assignee', before.assignee ?? null, set.assignee)
   ) {
     next.assignee = set.assignee.to ?? undefined;
+  }
+
+  if (set?.decision !== undefined) {
+    if (before.type !== 'decision') {
+      throw violation('schema', m.decisionOnlyOnDecision(op.id), { ids: [op.id] });
+    }
+    if (settle(op.id, 'decision', before.decision, set.decision)) {
+      if (before.answer !== undefined) {
+        throw violation('precondition', m.decisionAnswered(op.id), { ids: [op.id] });
+      }
+      next.decision = set.decision.to;
+    }
   }
 
   if (op.add?.blocked_by !== undefined || op.remove?.blocked_by !== undefined) {

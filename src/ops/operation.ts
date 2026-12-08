@@ -11,6 +11,8 @@ import { BackeError } from '../core/errors.ts';
 import { isIssueId } from '../core/ids.ts';
 import { isHandle, isProjectPath, isRepoName, isSprintSlug, PROP_KEY_RE } from '../core/names.ts';
 import {
+  AnswerSchema,
+  DecisionSchema,
   IssueSchema,
   KEY_ORDER,
   ProjectSchema,
@@ -102,6 +104,8 @@ const IssueCreate = z.strictObject({
   title: Title,
   body: z.string().optional(),
   state: State.optional(),
+  type: issueFields.type,
+  decision: issueFields.decision,
   blocked_by: RefList.optional(),
   paused_from: issueFields.paused_from,
   parent: IssueRef.optional(),
@@ -136,6 +140,7 @@ const IssueEdit = z
         title: fromTo(Title).optional(),
         parent: fromTo(IssueRef.nullable()).optional(),
         assignee: fromTo(Handle.nullable()).optional(),
+        decision: fromTo(DecisionSchema).optional(),
       })
       .refine(hasKeys, NOT_EMPTY)
       .optional(),
@@ -184,15 +189,24 @@ const IssueResume = z
   })
   .superRefine(reasonFileNeedsReason);
 
-const IssueReopen = z
-  .strictObject({
-    op: z.literal('issue.reopen'),
-    id: IssueRef,
-    from: State.extract(['done', 'cancelled', 'rejected']),
-    to: State.extract(['backlog', 'todo', 'in_progress', 'review']).optional(),
-    ...reasonFields,
-  })
-  .superRefine(reasonFileNeedsReason);
+/**
+ * Ohne `reason` darf `reason_file` stehen: Das Reopen einer entschiedenen Entscheidung schreibt den
+ * Transition-Kommentar mit der alten Antwort auch ohne Text (rueckfragen.md §2.11.2).
+ */
+const IssueReopen = z.strictObject({
+  op: z.literal('issue.reopen'),
+  id: IssueRef,
+  from: State.extract(['done', 'cancelled', 'rejected']),
+  to: State.extract(['backlog', 'todo', 'in_progress', 'review']).optional(),
+  ...reasonFields,
+});
+
+/** Antwort einer Entscheidung (rueckfragen.md §2.11.3); `by` ist der Akteur und steht nicht drin. */
+const IssueDecide = z.strictObject({
+  op: z.literal('issue.decide'),
+  id: IssueRef,
+  answer: AnswerSchema.omit({ by: true }),
+});
 
 const IssueClaim = z.strictObject({ op: z.literal('issue.claim'), id: IssueRef });
 
@@ -425,6 +439,7 @@ export const OperationSchema = z.discriminatedUnion(
     IssueMove,
     IssueResume,
     IssueReopen,
+    IssueDecide,
     IssueClaim,
     IssueRank,
     IssueLink,
@@ -614,6 +629,8 @@ function detailOf(op: Operation): string | undefined {
       return op.to;
     case 'issue.rank':
       return rankFlag(op);
+    case 'issue.decide':
+      return op.answer.own !== undefined ? 'own' : [op.answer.chosen].flat().join(',');
     default:
       return undefined;
   }

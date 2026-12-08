@@ -483,6 +483,57 @@ describe('rebaseOp', () => {
   });
 });
 
+describe('old writes replayed onto a typed decision (rueckfragen.md §2.11.3)', () => {
+  const opt = (key: string) => ({ key, title: key, consequence: '' });
+  const decision = { options: [opt('a'), opt('b')] };
+  const typed = (extra = {}) =>
+    snap({ issues: [{ id: I(1), type: 'decision', decision, ...extra }] });
+  const decided = typed({
+    state: 'done',
+    answer: { chosen: 'a', by: 'alice', at: '2026-12-08T10:00:00Z' },
+  });
+
+  test('a local move todo to done conflicts with the remote decision', () => {
+    const move: Operation = { op: 'issue.move', id: I(1), from: 'todo', to: 'done' };
+    expect(reasonOf(() => asAgent(typed(), move))).toBe('transition');
+  });
+
+  test('a local move todo to done onto a decided decision does not overwrite the answer', () => {
+    const move: Operation = { op: 'issue.move', id: I(1), from: 'todo', to: 'done' };
+    const r = asAgent(decided, move);
+    expect([r.noop, dataOf(r.snapshot, I(1))?.answer?.chosen]).toEqual([true, 'a']);
+  });
+
+  test('a local props write of the old decision.chosen lands as a plain prop, the answer stays', () => {
+    const edit: Operation = {
+      op: 'issue.edit',
+      id: I(1),
+      props: { 'decision.chosen': { from: null, to: 'b' } },
+    };
+    const r = asAgent(decided, edit);
+    const d = dataOf(r.snapshot, I(1));
+    expect([d?.answer?.chosen, d?.props]).toEqual(['a', { 'decision.chosen': 'b' }]);
+  });
+
+  test('a local decide with another choice conflicts with a remote answer', () => {
+    const decide: Operation = {
+      op: 'issue.decide',
+      id: I(1),
+      answer: { chosen: 'b', at: '2026-12-08T11:00:00Z' },
+    };
+    expect(reasonOf(() => asAgent(decided, decide))).toBe('precondition');
+  });
+
+  test('the same decide replayed is a no-op', () => {
+    const decide: Operation = {
+      op: 'issue.decide',
+      id: I(1),
+      answer: { chosen: 'a', at: '2026-12-08T11:00:00Z' },
+    };
+    expect(asAgent(decided, decide).noop).toBe(true);
+  });
+});
+
 describe('isViolation', () => {
   test('recognises BackeErrors that carry a reason', () => {
     const s = snap({ issues: [{ id: I(1), title: 'A' }] });

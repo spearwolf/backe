@@ -487,6 +487,14 @@ export function arbOperation(): fc.Arbitrary<Operation> {
       ),
       ...reasonAlternatives,
     ),
+    variant('issue.decide', {
+      id: arbIssueRef,
+      answer: fc.oneof(
+        fc.record({ chosen: fc.constantFrom('a', 'b'), at: arbTimestamp }),
+        fc.record({ chosen: fc.constant(['a', 'b']), reason: arbReason, at: arbTimestamp }),
+        fc.record({ own: fc.constantFrom('Mein Weg', 'x'), at: arbTimestamp }),
+      ),
+    }),
     variant('issue.claim', { id: arbIssueRef }),
     withOneOf(
       variant('issue.rank', { id: arbIssueRef, from: fc.option(fc.integer(), { nil: null }) }),
