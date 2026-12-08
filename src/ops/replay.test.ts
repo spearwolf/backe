@@ -515,6 +515,20 @@ describe('old writes replayed onto a typed decision (rueckfragen.md §2.11.3)', 
     expect([d?.answer?.chosen, d?.props]).toEqual(['a', { 'decision.chosen': 'b' }]);
   });
 
+  test('a v1 decide batch unit fails as a whole and applies nothing', () => {
+    const unit: Operation[] = [
+      { op: 'comment.add', id: I(1), body: 'Entschieden: b' },
+      {
+        op: 'issue.edit',
+        id: I(1),
+        props: { 'decision.chosen': { from: null, to: 'b' } },
+      },
+      { op: 'issue.move', id: I(1), from: 'todo', to: 'done' },
+    ];
+    const err = catchErr(() => applyBatch(typed(), unit, ctx('claude-1')));
+    expect((err.details as { reason?: string }).reason).toBe('transition');
+  });
+
   test('a local decide with another choice conflicts with a remote answer', () => {
     const decide: Operation = {
       op: 'issue.decide',

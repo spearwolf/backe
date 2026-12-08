@@ -78,6 +78,11 @@ describe('issue.decide and decision fields', () => {
     expect(summarizeOp(own)).toBe(`issue decide ${ID} own`);
   });
 
+  test('an answer without a choice summarizes without a trailing space', () => {
+    const empty = { ...decide, answer: { at: decide.answer.at } };
+    expect(summarizeOp(empty)).toBe(`issue decide ${ID}`);
+  });
+
   test('issue.decide takes no by and no unknown keys', () => {
     expect(invalidOp({ ...decide, answer: { ...decide.answer, by: 'spw' } })).toBe('validation');
     expect(invalidOp({ ...decide, extra: 1 })).toBe('validation');

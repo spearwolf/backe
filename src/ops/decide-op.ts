@@ -13,7 +13,10 @@ import type { OpOf } from './operation.ts';
 /** `chosen` in der Reihenfolge der Optionen; unbekannte Keys bleiben hinten, das Schema meldet sie. */
 function inOptionOrder(chosen: Answer['chosen'], keys: readonly string[]): Answer['chosen'] {
   if (!Array.isArray(chosen)) return chosen;
-  const rank = (key: string) => (keys.includes(key) ? keys.indexOf(key) : keys.length);
+  const rank = (key: string) => {
+    const i = keys.indexOf(key);
+    return i < 0 ? keys.length : i;
+  };
   return chosen.toSorted((a, b) => rank(a) - rank(b));
 }
 

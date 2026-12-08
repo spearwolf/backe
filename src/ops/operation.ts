@@ -630,7 +630,7 @@ function detailOf(op: Operation): string | undefined {
     case 'issue.rank':
       return rankFlag(op);
     case 'issue.decide':
-      return op.answer.own !== undefined ? 'own' : [op.answer.chosen].flat().join(',');
+      return op.answer.own !== undefined ? 'own' : [op.answer.chosen].flat().join(',') || undefined;
     default:
       return undefined;
   }

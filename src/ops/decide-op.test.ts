@@ -176,7 +176,11 @@ describe('issue.create with type decision', () => {
     const err = catchErr(() =>
       create({ state: 'done', decision: { options: [opt('a'), opt('b')] } }),
     );
-    expect(reasonOf(err)).toBe('transition');
+    expect([reasonOf(err), err.hint]).toEqual([
+      'transition',
+      expect.stringContaining('backe issue decide'),
+    ]);
+    expect((err.details as { ids?: string[] }).ids).toHaveLength(1);
   });
 
   test('decision without type is refused', () => {

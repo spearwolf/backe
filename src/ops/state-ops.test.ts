@@ -321,6 +321,18 @@ describe('issue.reopen', () => {
     });
   });
 
+  test('a reason_file without a comment is dropped from the recorded op', () => {
+    const op: Operation = {
+      op: 'issue.reopen',
+      id: I(1),
+      from: 'done',
+      reason_file: '20261119T080000Z-spw-abc.md',
+    };
+    const r = run([{ id: I(1), state: 'done' }], op);
+    expect(r.recorded).not.toHaveProperty('reason_file');
+    expect(r.changes.map((c) => c.path)).toEqual([issueFile(I(1))]);
+  });
+
   test('reopens into the requested state with a reason comment', () => {
     const r = run([{ id: I(1), state: 'cancelled' }], {
       op: 'issue.reopen',

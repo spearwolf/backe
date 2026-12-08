@@ -124,7 +124,9 @@ export function issueResume(d: Draft, op: OpOf<'issue.resume'>): OpOf<'issue.res
 export function issueReopen(d: Draft, op: OpOf<'issue.reopen'>): OpOf<'issue.reopen'> {
   const cur = d.issue(op.id).data;
   const to = op.to ?? (cur.type === 'decision' ? 'todo' : 'backlog');
-  const recorded = { ...op, to };
+  // `reason_file` bleibt nur, wenn der Kommentar wirklich entsteht.
+  const { reason_file: _file, ...rest } = op;
+  const recorded: OpOf<'issue.reopen'> = { ...rest, to };
   if (!settle(op.id, 'state', cur.state, { from: op.from, to })) return recorded;
   const next = plan(d, cur, 'reopen', { to });
   if (next === null) return recorded;

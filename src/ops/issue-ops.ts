@@ -49,7 +49,10 @@ export function issueCreate(d: Draft, op: OpOf<'issue.create'>): OpOf<'issue.cre
   const repos = op.repos ?? parent?.repos ?? [];
   const state = op.state ?? (op.type === 'decision' ? 'todo' : 'backlog');
   if (op.type === 'decision' && state !== 'todo') {
-    throw violation('transition', m.decisionStateOnCreate(state));
+    throw violation('transition', m.decisionStateOnCreate(state), {
+      ids: [id],
+      hint: m.decisionCreateHint,
+    });
   }
   const created = op.created ?? ctx.now;
   const data: Issue = {

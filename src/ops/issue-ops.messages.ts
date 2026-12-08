@@ -14,6 +14,7 @@ export const m = catalog({
     decisionOnlyOnDecision: (id: string) => `${id}: only a decision has a decision field`,
     decisionAnswered: (id: string) =>
       `${id}: the decision is answered and can no longer be changed; reopen it first`,
+    decisionCreateHint: 'A decision starts in todo and is answered with: backe issue decide <id>',
     decisionStateOnCreate: (state: string) => `a new decision starts in todo, not in ${state}`,
   },
   de: {
@@ -30,6 +31,8 @@ export const m = catalog({
     decisionOnlyOnDecision: (id: string) => `${id}: nur eine Entscheidung hat ein Feld decision`,
     decisionAnswered: (id: string) =>
       `${id}: die Entscheidung ist beantwortet und nicht mehr änderbar; erst reopen`,
+    decisionCreateHint:
+      'Eine Entscheidung beginnt in todo und wird beantwortet mit: backe issue decide <id>',
     decisionStateOnCreate: (state: string) =>
       `eine neue Entscheidung beginnt in todo, nicht in ${state}`,
   },
