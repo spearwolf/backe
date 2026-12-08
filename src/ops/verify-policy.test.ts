@@ -9,11 +9,7 @@ const ID = I(1);
 const OTHER = '2026-01-01T00:00:00Z';
 const CREATED = '2026-11-18T10:00:00Z';
 
-const human = (name: string, keys = [testKey(name)]): User => ({
-  name,
-  kind: 'human',
-  keys,
-});
+const human = (name: string, keys = [testKey(name)]): User => ({ name, kind: 'human', keys });
 const state = (admins: string[], users: User[] = []): PolicyState => ({
   config: cfg({ admins }),
   users: new Map([
@@ -27,14 +23,7 @@ const state = (admins: string[], users: User[] = []): PolicyState => ({
 const issueText = (over: Record<string, unknown> = {}) =>
   serializeEntityFile(
     'issue',
-    {
-      id: ID,
-      title: 'T',
-      state: 'todo',
-      creator: 'spw',
-      created: CREATED,
-      ...over,
-    },
+    { id: ID, title: 'T', state: 'todo', creator: 'spw', created: CREATED, ...over },
     '',
   );
 const addIssue = (id = ID, over: Record<string, unknown> = {}): TreeChange => ({
@@ -260,10 +249,7 @@ describe('checkCommitPolicy', () => {
     });
 
     test('the author of a comment cannot be rewritten', () => {
-      const change: TreeChange = {
-        ...comment('M', 'spw'),
-        after: commentText('bob'),
-      };
+      const change: TreeChange = { ...comment('M', 'spw'), after: commentText('bob') };
       const file = commentFileName(CREATED, 'spw', 'abc');
       expect(
         check({
@@ -294,20 +280,12 @@ describe('checkCommitPolicy', () => {
   test('user changes follow checkUserChange on the state after the commit', () => {
     const bob = human('bob');
     const after = state(['spw'], [bob]);
-    expect(
-      check({
-        actor: 'alice',
-        after,
-        changes: [userChange('bob', 'A', null, bob)],
-      }),
-    ).toEqual(['alice darf den User bob nicht anlegen']);
-    expect(
-      check({
-        actor: 'spw',
-        after,
-        changes: [userChange('bob', 'A', null, bob)],
-      }),
-    ).toEqual([]);
+    expect(check({ actor: 'alice', after, changes: [userChange('bob', 'A', null, bob)] })).toEqual([
+      'alice darf den User bob nicht anlegen',
+    ]);
+    expect(check({ actor: 'spw', after, changes: [userChange('bob', 'A', null, bob)] })).toEqual(
+      [],
+    );
   });
 
   test('admin rights for user changes come from the parent state, not from the commit', () => {
@@ -329,11 +307,7 @@ describe('checkCommitPolicy', () => {
     };
     const after = state(['spw'], [revoking]);
     expect(
-      check({
-        actor: 'alice',
-        after,
-        changes: [userChange('alice', 'M', alice, revoking)],
-      }),
+      check({ actor: 'alice', after, changes: [userChange('alice', 'M', alice, revoking)] }),
     ).toEqual([`Widerrufen werden nur eigene Keys: ${sshFingerprint(testKey('spw'))}`]);
   });
 
@@ -396,24 +370,26 @@ describe('decision issues', () => {
   });
   const edit = (before: Record<string, unknown>, after: Record<string, unknown>): TreeChange => ({
     ...editIssue(),
-    before: issueText({ ...before }),
-    after: issueText({ ...after }),
+    before: issueText(before),
+    after: issueText(after),
   });
   const mismatch = (by: string, actor: string) =>
     `answer.by von ${ID} ist ${by}, Akteur ist ${actor}`;
+  const typeChanged = `type von ${ID} geändert`;
 
   test('a new issue may carry a type', () =>
     expect(check({ changes: [addIssue(ID, open)] })).toEqual([]));
 
-  test('a changed or removed type is reported', () => {
-    const msg = [`type von ${ID} geändert`];
-    expect(
-      check({
-        changes: [edit({ ...open }, { ...open, type: undefined, decision: undefined })],
-      }),
-    ).toEqual(msg);
-    expect(check({ changes: [edit({}, open)] })).toEqual(msg);
-  });
+  test('a new issue with a foreign answer.by is reported', () =>
+    expect(check({ changes: [addIssue(ID, done('alice'))] })).toEqual([mismatch('alice', 'spw')]));
+
+  test('adding a type to an existing issue is reported', () =>
+    expect(check({ changes: [edit({}, open)] })).toEqual([typeChanged]));
+
+  test('removing the type is reported', () =>
+    expect(check({ changes: [edit(open, { type: undefined, decision: undefined })] })).toEqual([
+      typeChanged,
+    ]));
 
   test('a newly set answer needs by equal to the actor', () => {
     expect(check({ changes: [edit(open, done('spw'))] })).toEqual([]);
@@ -428,11 +404,22 @@ describe('decision issues', () => {
     expect(check({ changes: [edit(before, done('spw', { chosen: 'b' }))] })).toEqual([]);
   });
 
+  test('changing only reason or at under a foreign by is reported', () => {
+    const before = done('alice');
+    expect(check({ changes: [edit(before, done('alice', { reason: 'neu' }))] })).toEqual([
+      mismatch('alice', 'spw'),
+    ]);
+    expect(check({ changes: [edit(before, done('alice', { at: OTHER }))] })).toEqual([
+      mismatch('alice', 'spw'),
+    ]);
+  });
+
+  test('re-setting an identical answer passes', () =>
+    expect(check({ changes: [edit(done('alice'), done('alice'))] })).toEqual([]));
+
   test('an unchanged answer passes when only props change', () =>
     expect(
-      check({
-        changes: [edit(done('alice'), { ...done('alice'), props: { x: 1 } })],
-      }),
+      check({ changes: [edit(done('alice'), { ...done('alice'), props: { x: 1 } })] }),
     ).toEqual([]));
 
   test('removing the answer on reopen passes', () =>
@@ -441,8 +428,15 @@ describe('decision issues', () => {
   test('a migrated issue skips the by and type checks', () => {
     const migration = new Set([ID]);
     expect(check({ changes: [edit({}, done('alice'))], migration })).toEqual([]);
-    expect(check({ changes: [edit({}, done('alice'))], migration: new Set([I(2)]) })).toHaveLength(
-      2,
-    );
+    expect(check({ changes: [edit({}, done('alice'))], migration: new Set([I(2)]) })).toEqual([
+      typeChanged,
+      mismatch('alice', 'spw'),
+    ]);
+  });
+
+  test('an open decision without answer gets its type in a migration commit', () => {
+    const change = edit({}, open);
+    expect(check({ changes: [change], migration: new Set([ID]) })).toEqual([]);
+    expect(check({ changes: [change] })).toEqual([typeChanged]);
   });
 });

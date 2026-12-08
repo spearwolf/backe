@@ -33,7 +33,12 @@ export type CommitPolicyInput = {
   after: PolicyState;
   changes: readonly TreeChange[];
   removedHandles: ReadonlySet<string>;
-  /** Issues, deren Antwort der Umstellungs-Commit setzt; `answer.by` und `type` sind dort ausgenommen. */
+  /**
+   * Alle Issue-IDs, die der Commit mit `backlog.migrate` umstellt (auch offene Entscheidungen
+   * ohne `answer`, deren `type` er setzt); für sie entfallen die `answer.by`- und die
+   * `type`-Prüfung. Der Aufrufer setzt die Menge nur für diesen einen Commit und rechnet jede ID
+   * nach `rueckfragen.md §2.11.6` nach.
+   */
   migration?: ReadonlySet<string>;
 };
 
