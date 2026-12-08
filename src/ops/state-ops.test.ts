@@ -238,6 +238,23 @@ describe('issue.reopen', () => {
     expect(r.recorded).toMatchObject({ to: 'backlog' });
   });
 
+  test('a decision defaults to todo and records it (rueckfragen.md §2.11.2)', () => {
+    const opt = (key: string) => ({ key, title: key, consequence: '' });
+    const r = run(
+      [
+        {
+          id: I(1),
+          state: 'rejected',
+          type: 'decision',
+          decision: { options: [opt('a'), opt('b')] },
+        },
+      ],
+      { op: 'issue.reopen', id: I(1), from: 'rejected' },
+    );
+    expect(data(r).state).toBe('todo');
+    expect(r.recorded).toMatchObject({ to: 'todo' });
+  });
+
   test('reopens into the requested state with a reason comment', () => {
     const r = run([{ id: I(1), state: 'cancelled' }], {
       op: 'issue.reopen',

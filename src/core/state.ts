@@ -22,6 +22,8 @@ export interface StateFields {
   state: State;
   paused_from?: State;
   blocked_by?: string[];
+  /** Nur `decision` verändert den Lebenszyklus (rueckfragen.md §2.11.2). */
+  type?: 'decision';
 }
 
 export type TransitionKind = 'move' | 'resume' | 'reopen' | 'claim';
@@ -123,11 +125,45 @@ function plan(cur: StateFields, opts: TransitionOpts): StateFields | null {
   return { state: to };
 }
 
+/** Lebenszyklus einer Entscheidung (rueckfragen.md §2.11.2); `workflow.strict` spielt keine Rolle. */
+function planDecision(
+  cur: StateFields,
+  kind: TransitionKind,
+  opts: TransitionOpts,
+): StateFields | null {
+  const from = cur.state;
+  switch (kind) {
+    case 'move': {
+      const { to } = opts;
+      if (to === undefined) throw new BackeError('usage', m.targetStateMissing);
+      if (to === from) return null;
+      if (opts.blockedBy !== undefined) throw invalid(from, to, m.blockedByNeedsBlocked);
+      if (isSettled(from)) throw invalid(from, to, m.leaveOnlyViaReopen(from));
+      if (to === 'rejected' || to === 'cancelled') return { state: to };
+      if (to === 'on_hold') return { state: 'on_hold', paused_from: 'todo' };
+      if (to === 'todo') return { state: 'todo' };
+      throw invalid(from, to, m.decisionUseDecide);
+    }
+    case 'resume':
+      if (from !== 'on_hold') throw new BackeError('validation', m.decisionResumeOnlyOnHold(from));
+      return { state: 'todo' };
+    case 'claim':
+      throw new BackeError('validation', m.decisionNoClaim);
+    case 'reopen': {
+      if (!isSettled(from)) throw new BackeError('validation', m.reopenOnlyFromSettled(from));
+      const to = opts.to ?? 'todo';
+      if (to !== 'todo') throw new BackeError('validation', m.decisionReopenTarget(to));
+      return { state: 'todo' };
+    }
+  }
+}
+
 export function planTransition(
   cur: StateFields,
   kind: TransitionKind,
   opts: TransitionOpts,
 ): StateFields | null {
+  if (cur.type === 'decision') return planDecision(cur, kind, opts);
   switch (kind) {
     case 'move':
       return plan(cur, opts);

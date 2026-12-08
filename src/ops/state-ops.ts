@@ -118,7 +118,7 @@ export function issueResume(d: Draft, op: OpOf<'issue.resume'>): OpOf<'issue.res
 
 export function issueReopen(d: Draft, op: OpOf<'issue.reopen'>): OpOf<'issue.reopen'> {
   const cur = d.issue(op.id).data;
-  const to = op.to ?? 'backlog';
+  const to = op.to ?? (cur.type === 'decision' ? 'todo' : 'backlog');
   const recorded = { ...op, to };
   if (!settle(op.id, 'state', cur.state, { from: op.from, to })) return recorded;
   const next = plan(d, cur, 'reopen', { to });

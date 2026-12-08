@@ -302,6 +302,7 @@ export type Readiness =
       ready: false;
       reason:
         | 'state'
+        | 'decision'
         | 'dependencies'
         | 'open_children'
         | 'ancestor_paused'
@@ -330,6 +331,7 @@ export function readiness(
   if (issue.state !== 'todo' && issue.state !== 'backlog') {
     return { ready: false, reason: 'state', ids: [] };
   }
+  if (issue.type === 'decision') return { ready: false, reason: 'decision', ids: [] };
   const deps = unsettled(s, issue.depends_on);
   if (deps.length > 0) return { ready: false, reason: 'dependencies', ids: deps };
   if (opts.level === 'leaf') {

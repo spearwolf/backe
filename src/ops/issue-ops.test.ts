@@ -883,3 +883,28 @@ describe('issue.unlink', () => {
     expect(catchErr(() => unlink(snap({}), 'webapp')).exitCode).toBe(3);
   });
 });
+
+describe('parent of a decision (rueckfragen.md §2.11.2)', () => {
+  const opt = (key: string) => ({ key, title: key, consequence: '' });
+  const decision = { type: 'decision' as const, decision: { options: [opt('a'), opt('b')] } };
+  const withDecision = () => snap({ issues: [{ id: I(1), ...decision }, { id: I(2) }] });
+
+  test('issue.edit with a decision as parent is refused', () => {
+    const err = editErr(withDecision(), { set: { parent: { from: null, to: I(1) } } }, I(2));
+    expect([err.exitCode, reasonOf(err)]).toEqual([2, 'schema']);
+    expect(err.message).toContain('Entscheidungen haben keine Sub-Issues');
+  });
+
+  test('issue.create with a decision as parent is refused', () => {
+    const err = catchErr(() =>
+      applyOperation(withDecision(), { op: 'issue.create', title: 'x', parent: I(1) }, ctx()),
+    );
+    expect(reasonOf(err)).toBe('schema');
+  });
+
+  test('a decision may have its own parent', () => {
+    const s = snap({ issues: [{ id: I(1) }, { id: I(2), ...decision }] });
+    const r = edit(s, { set: { parent: { from: null, to: I(1) } } }, I(2));
+    expect(data(r, I(2)).parent).toBe(I(1));
+  });
+});

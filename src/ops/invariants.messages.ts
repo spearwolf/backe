@@ -9,6 +9,8 @@ export const m = catalog({
     refUser: 'user',
     hierarchyCycle: (a: string, b: string) => `Cycle via parent and depends_on: ${a} -> ${b}`,
     parentDone: (id: string, parent: string) => `${id}: parent ${parent} is done`,
+    decisionParent: (id: string, parent: string) =>
+      `${id}: parent ${parent} is a decision, decisions have no sub-issues`,
     missingRefs: (id: string, list: string) => `${id}: reference to something nonexistent: ${list}`,
     fieldCycle: (field: string, cycle: string) => `Cycle in ${field}: ${cycle}`,
     repoRepeated: (id: string, name: string) =>
@@ -23,6 +25,8 @@ export const m = catalog({
     refUser: 'User',
     hierarchyCycle: (a: string, b: string) => `Zyklus über parent und depends_on: ${a} -> ${b}`,
     parentDone: (id: string, parent: string) => `${id}: Parent ${parent} ist done`,
+    decisionParent: (id: string, parent: string) =>
+      `${id}: Parent ${parent} ist eine Entscheidung, Entscheidungen haben keine Sub-Issues`,
     missingRefs: (id: string, list: string) => `${id}: Referenz auf Nichtexistierendes: ${list}`,
     fieldCycle: (field: string, cycle: string) => `Zyklus in ${field}: ${cycle}`,
     repoRepeated: (id: string, name: string) =>
