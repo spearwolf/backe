@@ -184,7 +184,9 @@ export const DecisionOptionsSchema = z
   .array(DecisionOptionSchema)
   .min(2)
   .max(5)
-  .refine((list) => new Set(list.map((o) => o.key)).size === list.length, 'duplicate key');
+  .refine((list) => new Set(list.map((o) => o.key)).size === list.length, {
+    error: () => m.duplicateKey,
+  });
 
 export const DecisionSchema = z.strictObject({
   options: DecisionOptionsSchema,
@@ -197,7 +199,10 @@ const AnswerKey = z.string().regex(DECISION_KEY_RE);
 
 export const AnswerSchema = z.strictObject({
   chosen: z.union([AnswerKey, z.array(AnswerKey).min(1)]).optional(),
-  own: nonEmpty.optional(),
+  own: z
+    .string()
+    .refine((s) => s.trim() !== '', { error: () => m.answerOwnEmpty })
+    .optional(),
   by: Handle,
   reason: z.string().optional(),
   at: Timestamp,
@@ -231,19 +236,23 @@ function checkAnswer(
   if (answer.own !== undefined && decision.own !== true) at('own', m.answerOwnNotAllowed);
   const { chosen } = answer;
   if (chosen === undefined) return;
-  if (Array.isArray(chosen)) {
-    if (decision.multi !== true) at('chosen', m.answerListNeedsMulti);
-    if (new Set(chosen).size !== chosen.length) at('chosen', m.duplicates);
-    else if (!chosen.every((k) => keys.includes(k))) at('chosen', m.answerChosenUnknown);
-    else if (
-      chosen.some((k, i) => i > 0 && keys.indexOf(k) < keys.indexOf(chosen[i - 1] as string))
-    ) {
-      at('chosen', m.answerChosenOrder);
-    }
-  } else {
-    if (decision.multi === true) at('chosen', m.answerNeedsList);
-    if (!keys.includes(chosen)) at('chosen', m.answerChosenUnknown);
-  }
+  const isList = Array.isArray(chosen);
+  const list = isList ? chosen : [chosen];
+  const unknown = list.filter((k) => !keys.includes(k));
+  // Höchstens eine Meldung je Pfad: die erste verletzte Regel.
+  const problem =
+    isList && decision.multi !== true
+      ? m.answerListNeedsMulti
+      : !isList && decision.multi === true
+        ? m.answerNeedsList
+        : new Set(list).size !== list.length
+          ? m.duplicates
+          : unknown.length > 0
+            ? m.answerChosenUnknown(unknown.join(', '))
+            : list.some((k, i) => i > 0 && keys.indexOf(k) < keys.indexOf(list[i - 1] as string))
+              ? m.answerChosenOrder
+              : undefined;
+  if (problem !== undefined) at('chosen', problem);
 }
 
 export const IssueSchema = z

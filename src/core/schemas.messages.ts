@@ -56,7 +56,9 @@ export const m = catalog({
     answerOwnNotAllowed: 'only allowed if "decision.own" is true',
     answerListNeedsMulti: 'a list is only allowed if "decision.multi" is true',
     answerNeedsList: 'a list is required if "decision.multi" is true',
-    answerChosenUnknown: 'must be keys from "decision.options"',
+    answerChosenUnknown: (keys: string) => `unknown keys: ${keys}`,
+    answerOwnEmpty: 'must not be empty',
+    duplicateKey: 'duplicate key',
     answerChosenOrder: 'must follow the order of "decision.options"',
   },
   de: {
@@ -113,7 +115,9 @@ export const m = catalog({
     answerOwnNotAllowed: 'nur erlaubt, wenn "decision.own" true ist',
     answerListNeedsMulti: 'eine Liste ist nur erlaubt, wenn "decision.multi" true ist',
     answerNeedsList: 'eine Liste ist erforderlich, wenn "decision.multi" true ist',
-    answerChosenUnknown: 'muss aus den keys von "decision.options" stammen',
+    answerChosenUnknown: (keys: string) => `unbekannte keys: ${keys}`,
+    answerOwnEmpty: 'darf nicht leer sein',
+    duplicateKey: 'doppelter key',
     answerChosenOrder: 'muss der Reihenfolge von "decision.options" folgen',
   },
 });

@@ -679,6 +679,21 @@ describe('Entscheidungstyp (rueckfragen.md §2.11.1)', () => {
       err('issue', { ...ownDone, decision: { options, own: true }, answer: { ...own, own: '' } }),
     ).toContain('f.md: answer.own:');
   });
+  test('own darf nicht nur aus Leerraum bestehen', () => {
+    const decision = { options, own: true };
+    const own = { by: 'spw', at: answer.at, own: '   ' };
+    expect(err('issue', { ...done, decision, answer: own })).toContain('f.md: answer.own:');
+  });
+  test('Meldung für doppelte Option-keys stammt aus dem Katalog', () => {
+    const dup = { ...open, decision: { options: [opt('a'), opt('a')] } };
+    expect(err('issue', dup)).toBe('f.md: decision.options: doppelter key');
+  });
+  test('mehrere unbekannte keys ergeben eine Meldung auf answer.chosen', () => {
+    const e = err('issue', withAnswer({ multi: true }, { chosen: ['x', 'y'] }));
+    expect(e.split('\n')).toEqual(['f.md: answer.chosen: unbekannte keys: x, y']);
+    const single = err('issue', withAnswer({}, { chosen: ['x', 'y'] }));
+    expect(single.split('\n')).toHaveLength(1);
+  });
   test('genau eins von chosen und own', () => {
     const decision = { options, own: true };
     expect(err('issue', withAnswer(decision, { own: 'x' }))).toContain('f.md: answer.chosen:');
@@ -717,14 +732,12 @@ describe('Entscheidungstyp (rueckfragen.md §2.11.1)', () => {
       .filter((l) => /^[a-z_]+:/.test(l))
       .map((l) => l.split(':')[0]);
     expect(top.slice(-5)).toEqual(['created', 'type', 'decision', 'answer', 'props']);
-    const keys = (block: string) =>
-      text
-        .split(`\n${block}:\n`)[1]
-        ?.split(/\n(?=[a-z])/)[0]
-        ?.split('\n')
-        .filter((l) => /^ {2}[a-z]+:/.test(l))
-        .map((l) => l.trim().split(':')[0]);
-    expect(keys('decision')).toEqual(['options', 'recommended', 'multi', 'own']);
+    const read = parseEntityFile(text, 'f.md').data as {
+      decision: object;
+      answer: object;
+    };
+    expect(Object.keys(read.decision)).toEqual(['options', 'recommended', 'multi', 'own']);
+    expect(Object.keys(read.answer)).toEqual(['chosen', 'by', 'reason', 'at']);
     expect(text).toContain(
       'answer: {chosen: [a, b], by: spw, reason: weil, at: 2026-12-08T10:40:00Z}',
     );
