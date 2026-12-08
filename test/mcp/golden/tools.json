@@ -55,7 +55,7 @@
   },
   {
     "name": "batch",
-    "description": "Several operations in one commit (like backe batch); ops are objects in the format of backe.md §2.16.6, placeholders such as $a link them; supported: issue.create, issue.edit, issue.move, issue.resume, issue.reopen, issue.rank, comment.add, attach.add with url and, with --allow-delete, issue.delete",
+    "description": "Several operations in one commit (like backe batch); ops are objects in the format of backe.md §2.16.6, placeholders such as $a link them; supported: issue.create, issue.edit, issue.decide, issue.move, issue.resume, issue.reopen, issue.rank, comment.add, attach.add with url and, with --allow-delete, issue.delete",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -180,10 +180,97 @@
             "type": "string"
           },
           "additionalProperties": {}
+        },
+        "type": {
+          "type": "string",
+          "const": "decision"
+        },
+        "decision": {
+          "type": "object",
+          "properties": {
+            "options": {
+              "minItems": 2,
+              "maxItems": 5,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,24}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "consequence": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "title",
+                  "consequence"
+                ]
+              }
+            },
+            "recommended": {
+              "type": "string"
+            },
+            "multi": {
+              "type": "boolean",
+              "const": true
+            },
+            "own": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "options"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
         "title"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "issue_decide",
+    "description": "Answer a decision (like backe issue decide); chosen is an option key or a list of keys (several only with decision.multi), own a free-text answer; exactly one of chosen or own",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "chosen": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "own": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
       ],
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false
@@ -332,6 +419,13 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "type": {
+          "type": "string",
+          "const": "decision"
+        },
+        "decided_by": {
+          "type": "string"
         },
         "fields": {
           "type": "array",
@@ -560,6 +654,52 @@
             "type": "string"
           },
           "additionalProperties": {}
+        },
+        "decision": {
+          "type": "object",
+          "properties": {
+            "options": {
+              "minItems": 2,
+              "maxItems": 5,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,24}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "consequence": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "title",
+                  "consequence"
+                ]
+              }
+            },
+            "recommended": {
+              "type": "string"
+            },
+            "multi": {
+              "type": "boolean",
+              "const": true
+            },
+            "own": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "options"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

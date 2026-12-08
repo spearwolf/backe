@@ -5,6 +5,7 @@ export const SPEC_TOOLS = [
   'issue_get',
   'issue_create',
   'issue_update',
+  'issue_decide',
   'issue_move',
   'issue_resume',
   'issue_reopen',
