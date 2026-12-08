@@ -1,6 +1,6 @@
 # ADR-008: Offene Entscheidungen sind eigene Issues
 
-- **Status:** akzeptiert
+- **Status:** abgelöst durch ADR-015
 - **Datum:** 2026-11-28
 - **Gilt für:** `backe.md` §2.25, §3.11; `backstube.md` §2.10.2, §3.7
 - **Bezug:** `backe.md` §2.6, §2.22, §2.24

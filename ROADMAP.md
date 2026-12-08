@@ -18,7 +18,8 @@ Umbau nach RF §2; dass Parken und Fortsetzen über ACP tragen, ist geprüft (RF
 ACP-Elicitation und als Issue (RF §2.2, §2.3), Live-Fenster, Parken und Fortsetzen derselben
 Session (RF §2.4, §2.5), aufbereitete Entscheidungen und Triage beim Eingang der Frage (RF §2.6,
 §2.7), Mehrfachauswahl in BK (RF §2.8), Worker-Vertrag und Skills (RF §2.9), Datenmodell und
-Config (RF §2.10).
+Config (RF §2.10), Entscheidung als Issue-Typ mit Lebenszyklus, `issue.decide`, Abfragen,
+Fragebogen und Umstellung auf Formatversion 2 (RF §2.11).
 
 ## Offene Entscheidungen
 

@@ -1,7 +1,7 @@
-# Rückfragen — Fragen der Worker über ACP, Triage und Fortsetzung der Session
+# Rückfragen — Fragen der Worker über ACP, Triage, Fortsetzung der Session und Entscheidungen als Issue-Typ
 
 > **Status: spezifiziert.** Verbindlicher Spec, nicht gebaut. Löst die in §4.1 genannten Abschnitte von BS und BK ab und geht dort vor; bis zum Umbau beschreiben sie den gebauten Stand.
-> Bezug: BS §2.8, §2.9, §2.10, §2.11.2 (`backstube.md`); BK §2.25 (`backe.md`); ADR-008, ADR-012.
+> Bezug: BS §2.8, §2.9, §2.10, §2.11.2, §3.7 (`backstube.md`); BK §2.4, §2.6, §2.7, §2.13, §2.15.3, §2.16.4, §2.19, §2.25, §3.11 (`backe.md`); UI §2.9.1, §2.9.6, §2.18; ADR-012, ADR-015.
 
 ## 0. Problem & Abgrenzung
 
@@ -12,14 +12,16 @@ Ein Worker, der den Menschen etwas fragen will, kann es heute nicht mit dem Werk
 1. **Die Abwägung ist unscharf.** Ob eine Frage vorab entschieden ist, urteilt der Worker in eigener Sache, nach Regeln aus einem Skill, die er auslegt. Was er so entscheidet, sieht niemand vor dem Review.
 2. **Der Kontext geht verloren.** Die neue Session kennt nur, was die alte in Branch und Kommentar geschrieben hat. Überlegungen, verworfene Wege und der Stand des Dialogs fehlen; `brainstorming` braucht Runden statt eines Gesprächs.
 3. **Die Frage ist dünn.** Was der Mensch liest, schreibt der Worker unter Zeitdruck in eine Vorlage. Hintergrund, Gründe und Folgen jeder Option stehen dort nur, wenn er daran denkt.
+4. **Die Entscheidung ist nur Konvention.** Ein Entscheidungs-Issue durchläuft die Hauptlinie jeder Aufgabe, `done` geht auch ohne Antwort, und wer mit welcher Begründung entschieden hat, steht nur in Commit und Kommentar. Ob eine Antwort als Regel gilt, trägt eine Property (`kind`), die der Schreiber richtig setzen muss.
 
 ### 0.2 Ziele
 
 - Ein Worker fragt mit dem Fragewerkzeug seines Harness (bei Claude Code `AskUserQuestion`), so wie es die Skills ohnehin tun. Kein Skill muss für Fragen übersteuert werden.
-- Jede Frage wird deterministisch ein Issue im Backlog, adressierbar wie heute (ADR-008).
+- Jede Frage wird deterministisch ein Issue im Backlog, adressierbar wie heute (ADR-015).
 - Optional prüft eine Triage in eigener Session jede Frage: Sie beantwortet, was die Quellen begründen, und bereitet den Rest für den Menschen auf, mit Hintergrund, Gründen und Folgen je Option.
 - Nach der Antwort läuft **dieselbe Session** weiter, mit ihrem vollen Kontext. Kommt die Antwort schnell, ohne Unterbrechung; kommt sie spät, über die Wiederaufnahme der gespeicherten Session.
 - Ein Mensch, der nicht antwortet, legt keinen Slot still.
+- Eine Entscheidung ist ein eingebauter Issue-Typ mit eigenem Lebenszyklus: offen, entschieden, hinfällig. Die Antwort ist ein Datensatz mit Wahl, **wer** entschieden hat (Mensch oder Agent) und optional **warum**; `backe` prüft ihn bei jedem Write.
 
 ### 0.3 Nicht-Ziele
 
@@ -33,6 +35,7 @@ Ein Worker, der den Menschen etwas fragen will, kann es heute nicht mit dem Werk
 - Fragen laufen über den Skill (BS §2.10.2): Vorab-Klärung im Worker (BS §2.10.4), Issues per Batch, Session-Ende, Neustart der Phase mit Wiedereinstieg über das Backlog.
 - Die Triage ist gebaut (BS §2.10.3, `src/loop/triage.ts`): eine Session je Bündel, ohne Verlauf des Workers, Ergebnis `answered`, `invalid` oder `escalated`, Veto per `reopen`.
 - Der Adapter 0.113.0 bietet `loadSession: true` und `sessionCapabilities.resume` an (`initialize`, gelesen im Quelltext); `session/resume` nimmt eine gespeicherte Session ohne Replay wieder auf, `session/load` mit Replay. Die Backstube nutzt beides nicht; die ACP-Session-ID steht nur im Journal.
+- Entscheidungen sind gewöhnliche Issues mit `props.kind: decision` (Mensch) bzw. `kind: question` (an die Triage), Optionen und Antwort in den Properties `decision.options`, `decision.recommended`, `decision.chosen` (BK §2.25, ADR-008, BS §3.7). Sie haben den Lebenszyklus jeder Aufgabe (BK §2.6); `backe issue decide` schreibt Kommentar, `decision.chosen` und `done` in einem Commit (`src/core/decision.ts`), ein `issue move … done` ohne Antwort geht trotzdem. Optionen ohne gültige Properties liest `backe` ersatzweise aus dem Body.
 
 ## 2. Soll-Zustand
 
@@ -87,11 +90,11 @@ Die Backstube unterscheidet die eingehenden Elicitations:
 
 ### 2.3 Aus der Frage wird ein Issue
 
-Beim Eingang einer Rückfrage schreibt die Backstube einen Batch, signiert mit dem Key des Slots der Session (so ist die Frage eine des Workers und nimmt eine eigene Antwort an, BK §2.25):
+Beim Eingang einer Rückfrage schreibt die Backstube einen Batch, signiert mit dem Key des Slots der Session (so ist die Frage eine des Workers):
 
-- je Frage ein `issue.create` mit Projekten und Sprints des Arbeits-Issues, `backstube.asked_by: <id>`, `backstube.ask: {"run": <run>, "field": "question_<n>"}`, mit Triage als `kind: question` an die Triage-Identität, ohne Triage als `kind: decision` an `human`;
+- je Frage ein `issue.create` mit `type: decision` (§2.11), Projekten und Sprints des Arbeits-Issues, `backstube.asked_by: <id>`, `backstube.ask: {"run": <run>, "field": "question_<n>"}`, mit Triage an die Triage-Identität, ohne Triage an `human`;
 - Titel: der Fragetext, gekürzt auf eine Zeile; Body nach §2.6;
-- `decision.options` aus den Optionen in ihrer Reihenfolge: `key` `a` bis `d`, `title` das Label, `consequence` die Beschreibung der Option (leer, wenn sie fehlt); bei Mehrfachauswahl `decision.multi: true` (§2.8);
+- `decision.options` aus den Optionen in ihrer Reihenfolge: `key` `a` bis `d`, `title` das Label, `consequence` die Beschreibung der Option (leer, wenn sie fehlt); `decision.own: true`, denn das Formular hat immer ein Feld für eine eigene Antwort; bei Mehrfachauswahl `decision.multi: true` (§2.8);
 - `issue.move` des Arbeits-Issues nach `blocked` mit `blocked_by` auf die neuen Fragen und `backstube.status: asking`.
 
 Die Elicitation weckt die Schleife wie ein Turn-Ende; der Tick startet die Triage (BS §2.9.3, Punkt 3.5) bzw. schickt die Meldung `question` (Punkt 2.12) sofort. Die Session lebt weiter, ihr Slot bleibt belegt, und die offene Elicitation wartet auf die Antwort.
@@ -102,7 +105,7 @@ Die Elicitation weckt die Schleife wie ein Turn-Ende; der Tick startet die Triag
 
 Solange die Elicitation offen ist, steht das Issue auf `backstube.status: asking`. Für diesen Status gilt:
 
-- **Antwort:** Sind alle Fragen des Aufrufs erledigt (`done` oder `rejected`), antwortet die Backstube auf die Elicitation mit `accept`. Je Frage: `question_<n>` ist der `title` der Option aus `decision.chosen` (bei Mehrfachauswahl die Liste), `question_<n>_custom` der Kommentar der Antwort; eine eigene Antwort ohne Option steht nur in `question_<n>_custom`; eine Frage auf `rejected` bekommt kein `question_<n>` und `question_<n>_custom` = »Not answered: <Begründung aus dem Kommentar>«. Im selben Tick `resume` des Arbeits-Issues (BS §2.9.3, Punkt 2.5) mit `backstube.status: running`, ohne die Session zu beenden.
+- **Antwort:** Sind alle Fragen des Aufrufs erledigt (`done`, `rejected` oder `cancelled`), antwortet die Backstube auf die Elicitation mit `accept`. Je Frage: `question_<n>` ist der `title` der Option aus `answer.chosen` (bei Mehrfachauswahl die Liste), `question_<n>_custom` ist `answer.reason`; eine eigene Antwort (`answer.own`) steht nur in `question_<n>_custom`, gefolgt von `answer.reason`, wenn es eine gibt; eine Frage auf `rejected` oder `cancelled` bekommt kein `question_<n>` und `question_<n>_custom` = »Not answered: <Begründung aus dem Transition-Kommentar>« bzw. »Withdrawn: <Begründung>« (§2.11.2). Im selben Tick `resume` des Arbeits-Issues (BS §2.9.3, Punkt 2.5) mit `backstube.status: running`, ohne die Session zu beenden.
 - **Zeit:** `phase_timeout_min` ruht (BS §2.9.3, Punkt 2.7 gilt nicht für `asking`). Stattdessen läuft das Live-Fenster `questions.live_wait_min` ab dem Eingang der Elicitation (Default 120, §2.10).
 - **Fenster abgelaufen:** Parken nach §2.5.
 - **Mensch hat Vorrang:** Hält oder bricht der Mensch das Arbeits-Issue ab (BS §2.9.3, Punkt 2.1), parkt die Backstube die Session, statt sie zu verwerfen; ein `resume` des Menschen setzt sie nach §2.5 fort.
@@ -114,7 +117,7 @@ Solange die Elicitation offen ist, steht das Issue auf `backstube.status: asking
 **Fortsetzen.** Ist das Arbeits-Issue entsperrt und steht auf `waiting` mit einem Run auf `parked`, startet der Dispatch (BS §2.9.3, Punkt 3.1, vor neuen Claims) im Slot des Issues einen neuen Agent-Prozess und nimmt die Session wieder auf:
 
 1. `initialize` wie bei jedem Start, dann `session/resume` mit der gespeicherten `acp_session` und denselben Angaben wie `session/new` (`cwd`, MCP-Server, `_meta` samt Hook der Sperrliste); bietet der Harness kein `resume`, aber `loadSession`, dann `session/load`, dessen Replay die Backstube nicht auswertet. Den Modus setzt sie wie beim Start (BS §2.11.2).
-2. `session/prompt` mit dem Fortsetzungs-Prompt, fest englisch (BS §3.27): »Backstube resume. Your questions were answered while the session was parked: `<n>`. "<question>" → "<label>" (<by human | by triage>), note: "<comment>" | … Continue the phase where you stopped. Do not ask these questions again.«
+2. `session/prompt` mit dem Fortsetzungs-Prompt, fest englisch (BS §3.27): »Backstube resume. Your questions were answered while the session was parked: `<n>`. "<question>" → "<label>" (<by human | by triage>), note: "<reason>" | "<question>" → not answered: "<reason>" | "<question>" → withdrawn: "<reason>" | … Continue the phase where you stopped. Do not ask these questions again.«
 3. Ein neuer Run mit `resumed_from` auf den geparkten, `attempts` unverändert; Journal `session` mit `resumed`.
 
 **Rückfallweg.** Scheitert die Wiederaufnahme (die Session ist nicht mehr gespeichert, `cwd` fehlt, der Harness bietet weder `resume` noch `loadSession`, `session/resume` endet mit Fehler, oder die Run-Zeile fehlt nach Verlust der `state.db`), startet die Phase frisch wie in BS §2.10.2, Punkt 5, ohne Fehlversuch; der Worker liest die Antworten aus dem Backlog (§2.9). Das Journal vermerkt den Grund.
@@ -152,7 +155,7 @@ Die Triage bleibt optional (`triage`, BS §2.10.3) und läuft als eigene Session
 
 ### 2.8 Mehrfachauswahl in Entscheidungen
 
-Eine Entscheidung mit `decision.multi: true` nimmt in `decision.chosen` eine JSON-Liste von `key`s an. `backe issue decide <id> <key>... [--reason <md>]` schreibt mehrere `key`s nur bei `decision.multi`; CLI und UI zeigen die Optionen als Mehrfachauswahl. Ohne `decision.multi` bleibt `decision.chosen` ein einzelner `key` (BK §2.25).
+Eine Entscheidung mit `decision.multi: true` nimmt in `answer.chosen` eine Liste von mindestens einem `key` an, ohne Wiederholung, in der Reihenfolge der Optionen. `backe issue decide <id> <key>... [--reason <md>]` schreibt mehrere `key`s nur bei `decision.multi`; CLI und UI zeigen die Optionen als Mehrfachauswahl. Ohne `decision.multi` ist `answer.chosen` ein einzelner `key` (§2.11.1).
 
 ### 2.9 Worker-Vertrag
 
@@ -162,16 +165,135 @@ Eine Entscheidung mit `decision.multi: true` nimmt in `decision.chosen` eine JSO
 - **Kontext davor.** Unmittelbar vor dem Aufruf schreibt sie in ihrer Antwort zwei bis fünf Sätze: woran sie ist, was die Frage blockiert, was sie schon geprüft hat. Dieser Text geht als Kontext des Workers ins Issue (§2.3).
 - **Zwischenstand sichern.** Im Modus `worktree` committet sie Spec- oder Plan-Entwurf vor dem Aufruf, damit der Rückfallweg (§2.5) ihn findet.
 - **Keine Vorab-Entscheidung.** Die Session entscheidet offene Fragen nicht selbst; was das Projekt schon entschieden hat, findet die Triage. Prozessfragen (BS §2.5.6) beantwortet sie weiter selbst nach dem Prompt, und in der Phase `spec` sammelt sie weiter die Vorgaben aus bindenden Quellen (BS §2.5.2). `backstube.predecided` schreibt sie nicht mehr.
-- **Nach der Antwort** liest sie die Antwort im Tool-Ergebnis bzw. im Fortsetzungs-Prompt. Eine Antwort »Not answered: …« heißt: Die Frage war ungültig, die Begründung steht dabei.
+- **Nach der Antwort** liest sie die Antwort im Tool-Ergebnis bzw. im Fortsetzungs-Prompt. Eine Antwort »Not answered: …« heißt: Die Frage war ungültig; »Withdrawn: …« heißt: Sie ist hinfällig geworden; die Begründung steht jeweils dabei.
 - **Ohne Fragewerkzeug** (ein Harness ohne Elicitation) gilt der Weg aus BS §2.10.2 mit Issue-Batch und Neustart unverändert, ohne Vorab-Klärung im Worker.
 - **Freigaben** (Plan-Gate, BS §3.8) stellt sie weiter als Entscheidung im Abschluss nach BS §2.10.1, nicht über das Fragewerkzeug.
 
 ### 2.10 Datenmodell und Konfiguration
 
 - `runs` (BS §2.9.1) bekommt `acp_session TEXT` (ID aus `session/new`, bei jedem Run gesetzt), `resumed_from TEXT REFERENCES runs(id)` und den Status `parked`; `asking_since TEXT` hält den Eingang der offenen Elicitation.
-- Neue Werte von `backstube.status`: `asking`. Neue Properties an Fragen: `backstube.ask`. Neu in BK §2.25: `decision.multi`.
+- Neue Werte von `backstube.status`: `asking`. Neue Properties an Fragen: `backstube.ask`. Der Entscheidungstyp mit `type`, `decision` und `answer` steht in §2.11.
 - Config der Backstube (BS §2.3.5): `questions.live_wait_min`, ganze Minuten, Default 120; `0` parkt sofort. Wie jede Betriebsgröße liest die Instanz den Wert bei ihrem Start.
 - Lesemodell (BS §2.14): `asking` mit Ende des Live-Fensters und `parked` als Zustand eines Issues; `backe loop status` nennt beide. Wie der Tab Loop sie zeigt, regelt UI (UI §2.18).
+
+### 2.11 Entscheidung als Issue-Typ
+
+Eine Entscheidung bleibt ein Issue (ADR-015): Andere Issues hängen per `depends_on` oder `blocked_by` an ihr, Projekte, Sprints, Kommentare und Sync gelten unverändert, und `next` überspringt, was an einer offenen Entscheidung hängt. Neu ist, dass `backe` sie als Typ kennt und ihre Regeln selbst durchsetzt, statt sie Skills und Schreibern zu überlassen.
+
+#### 2.11.1 Felder
+
+Drei eingebaute Felder kommen zu BK §2.4 hinzu; sie stehen in dieser Reihenfolge nach `created` und vor `props`:
+
+```markdown
+---
+id: bk-q4m7d
+title: Soll der Export auch Sub-Issues enthalten?
+type: decision
+state: done
+creator: claude-1
+assignee: spw
+created: 2026-12-08T09:12:00Z
+decision:
+  options:
+    - {key: a, title: Nur Top-Level, consequence: "Export bleibt flach; Sub-Issues fehlen im Report."}
+    - {key: b, title: Mit Sub-Issues, consequence: "Export wird verschachtelt; der Report-Parser muss mit."}
+  recommended: b
+  multi: false
+  own: true
+answer:
+  chosen: b
+  by: spw
+  reason: Der Report braucht die Pakete samt Findings.
+  at: 2026-12-08T10:40:00Z
+props:
+  backstube.asked_by: bk-7f3k2
+---
+```
+
+| Feld | Pflicht | Regel |
+| --- | --- | --- |
+| `type` | nein | einziger Wert `decision`; ohne `type` ist das Issue eine Aufgabe wie bisher. Wird beim Anlegen gesetzt und ist danach unveränderlich |
+| `decision.options` | bei `type: decision` | zwei bis fünf `{key, title, consequence}`, Regeln wie BK §2.25 (`key` aus Buchstaben, Ziffern, `-`, `_`, höchstens 24 Zeichen, eindeutig; `title` eine Zeile; `consequence` ein bis drei Sätze, darf leer sein) |
+| `decision.recommended` | nein | ein `key` aus `options` |
+| `decision.multi` | nein | `true` erlaubt mehrere `key`s in der Antwort (§2.8); Default `false` |
+| `decision.own` | nein | `true` erlaubt eine eigene Antwort statt einer Option; Default `false` |
+| `answer.chosen` | `chosen` oder `own` | ein `key` aus `options`, bei `multi` eine Liste (§2.8) |
+| `answer.own` | `chosen` oder `own` | eigene Antwort als Markdown, nicht leer; nur bei `decision.own` und nie zusammen mit `chosen` |
+| `answer.by` | ja | Handle des Users, dessen Key den Commit der Antwort signiert; ob Mensch oder Agent, sagt seine Identität (BK §2.12) |
+| `answer.reason` | nein | Begründung als Markdown |
+| `answer.at` | ja | UTC, von `backe` gesetzt |
+
+`decision` ist bei `type: decision` Pflicht und sonst verboten. `answer` steht genau dann da, wenn eine Entscheidung `done` ist. Der Body bleibt freies Markdown für die Entscheidungsvorlage (BK §2.25, §2.6); Optionen liest `backe` bei einer Entscheidung nur noch aus `decision.options`, nie aus dem Body.
+
+`decision` lässt sich ändern, solange keine Antwort steht (`issue.edit` mit `set.decision`, ganzer Wert mit Vorbedingung `from`); so präzisiert die Triage Folgen und Vorschlag (§2.6). Danach gilt es als Teil der Antwort und ist unveränderlich bis zum `reopen`.
+
+#### 2.11.2 Lebenszyklus
+
+```
+ todo ──decide──→ done
+  │ ↑                │
+  ↓ │ resume         │ reopen (Antwort geht in den Transition-Kommentar)
+ on_hold             ↓
+                    todo
+ todo / on_hold ──→ rejected   Frage ungültig, reason
+ todo / on_hold ──→ cancelled  hinfällig, reason
+```
+
+- **States:** `todo` (offen), `on_hold` (zurückgestellt), `done` (entschieden), `rejected` (ungültig), `cancelled` (hinfällig). `backlog`, `in_progress`, `review` und `blocked` gibt es für Entscheidungen nicht; ein Write, der sie setzt, scheitert wie ein unzulässiger Übergang (BK §2.6), mit Hinweis auf `backe issue decide`. `workflow.strict` ändert daran nichts.
+- **Anlegen** immer in `todo`.
+- **`done` nur über `decide`** (§2.11.3). Ein `issue move <id> done` scheitert mit Hinweis auf `backe issue decide <id>`. `decide` geht aus `todo` und aus `on_hold`; `paused_from` entfällt dabei.
+- **`reopen`** führt aus `done`, `rejected` und `cancelled` immer nach `todo` (`--to` mit einem anderen State scheitert). Aus `done` entfernt es `answer` und legt die alte Antwort unverändert als Feld `answer` ins Frontmatter des Transition-Kommentars (BK §2.7), im selben Commit; der Text des Kommentars bleibt die Begründung des Reopens. So bleibt die Historie einer Entscheidung ohne Git lesbar, und die Backstube liest das alte Label für den Veto-Prompt (§2.7) aus dem jüngsten Transition-Kommentar mit `answer`, unabhängig von der Locale.
+- **Kein Claim:** `issue claim` und `next --claim` scheitern an einer Entscheidung; `next` reicht sie nie aus.
+- **Keine Sub-Issues:** Eine Entscheidung hat keine Kinder; `parent` auf eine Entscheidung scheitert. Eine Entscheidung selbst darf einen Parent und `depends_on` haben.
+- **Als Blocker** zählt eine Entscheidung wie jedes Issue (BK §2.6, §2.22): erledigt bei `done`, `rejected` oder `cancelled`; der Hinweis auf ein nicht beseitigtes Hindernis bei `rejected` und `cancelled` bleibt.
+
+#### 2.11.3 Antworten
+
+Neue Operation, im Batch und als eigener Write:
+
+```json
+{"op":"issue.decide","id":"bk-q4m7d","answer":{"chosen":"b","reason":"…","at":"2026-12-08T10:40:00Z"}}
+```
+
+- **Vorbedingung:** `type: decision`, State `todo` oder `on_hold`, keine Antwort. `by` setzt `backe` aus dem Akteur des Writes, `at` ist ein erzeugter Wert und steht in der Operation (BK §2.16.4).
+- **Prüfung:** `chosen` aus `options`; eine Liste nur bei `multi`; `own` nur bei `decision.own`; genau eins von `chosen` und `own`.
+- **Replay:** Ist das Issue schon `done` mit derselben Wahl bzw. derselben eigenen Antwort, ist die Operation ein No-op; sonst eine Verletzung (Konfliktablage, BK §2.16.4). Zwei Menschen, die parallel verschieden entscheiden, sehen also einen Konflikt statt einer still überschriebenen Antwort.
+- **CLI:** `backe issue decide <id> [<key>...] [--own <text>] [--reason <md>]`; ohne Antwort zeigt es wie bisher Frage, Optionen und Vorschlag, dazu die übrigen offenen Fragen desselben Aufrufs (§2.11.5). Eine Antwort schreibt keinen Kommentar mehr, denn `answer.reason` trägt die Begründung.
+- **MCP:** Tool `issue_decide` (`id`, `chosen`, `own`, `reason`); Operation `issue.decide` in `batch`.
+- **Anlegen:** `backe issue create --type decision --decision <json>` (der Wert von `decision`, inline oder `@datei`); `issue_create` bekommt `type` und `decision`. `issue edit --decision <json>` ersetzt ihn, solange keine Antwort steht.
+- **Wer antworten darf:** jeder mit Schreibrecht, wie bisher (UI §2.9.6); `answer.by` hält fest, wer es war.
+
+#### 2.11.4 Wer entscheidet, und was als Regel gilt
+
+Mit `answer.by` steht an jeder Antwort, wer sie gegeben hat; `kind` als Property entfällt. Damit gilt:
+
+- **Fragen an die Triage** sind Entscheidungen mit der Triage-Identität als Assignee. Die Triage bündelt offene Entscheidungen (`todo`) mit ihrem Assignee, wie BS §2.10.3 Fragen mit `kind: question` bündelt.
+- **Ergebnisse der Triage** (BS §2.10.3): `answered` ist ein `issue.decide` der Triage-Identität, `answer.reason` mit Begründung und Belegen; `invalid` ist `rejected` mit Begründung; `escalated` setzt den Body neu, präzisiert `decision` (§2.6) und setzt den Assignee auf den Menschen. Den Typ ändert keins davon; `backstube.route` bleibt wie in BS §2.10.3.
+- **Präzedenzfall** ist eine Entscheidung im State `done`, deren `answer.by` ein Mensch ist (`kind: human`, BK §2.12). Eine Antwort eines Agents ist nie einer, auch nicht die der Triage (BS §3.7 bleibt in der Sache).
+- **Abfragen:** `backe issue list --type decision` und `--decided-by <handle>|human|agent` (impliziert `--type decision --state done`); Präzedenzfälle eines Projekts liefert `backe issue list --decided-by human -p <app>`. JSON trägt `type`, `decision` und `answer` als eigene Felder. Der Skill `backe` (BK §2.19) und `backstube-clarify` nennen diese Abfrage als die für Präzedenzfälle.
+- **Freigaben und Eskalationen** tragen ihre festen Werte als `decision.options` und `decision.own: false`: die Entscheidungen der Backstube (`creator: backstube`: Plansatz, Proposal-Freigabe, Eskalation, BS §2.10.1; eine Eskalation bekommt `continue` und `hold`, BS §2.7.4) ebenso wie das Plan-Gate, das der Worker im Abschluss stellt (BS §2.5.2, §2.9); »Hinweis« bei `revise` steht in `answer.reason`.
+- **Veto** (BS §2.10.3) ist ein `reopen` einer Entscheidung, die die Triage beantwortet (`answered`) oder verworfen (`invalid`) hat; die Backstube erkennt es wie bisher an `backstube.route`, die nicht mehr zum State passt, und setzt den Assignee auf den Menschen.
+
+#### 2.11.5 Fragebogen in der Ansicht
+
+Ein `AskUserQuestion`-Aufruf ergibt bis zu vier Entscheidungen, eine je Frage (§2.3). Gespeichert bleiben sie einzeln; zusammen zeigen sie CLI und UI: Entscheidungen mit derselben `backstube.ask.run` sind ein Fragebogen. `backe issue decide <id>` ohne Antwort nennt die übrigen offenen Fragen des Fragebogens mit ID und Titel; Schnellansicht im Tab Loop und Issue-Tab zeigen sie untereinander, und »Wählen« in einem Fragebogen schreibt jede beantwortete Frage als eigenes `issue.decide` in einem Batch (UI §2.9.6, §2.18). Eine Frage, die die Triage schon beantwortet hat, steht dort mit ihrer Antwort und dem Knopf Veto.
+
+#### 2.11.6 Formatversion und Umstellung
+
+Der Typ hebt die Formatversion des Backlogs auf `2` (BK §2.15.3). Ältere `backe`-Versionen lesen ein Backlog der Version `2` nur noch (BK §2.15.3). `backe` dieser Version arbeitet in einem Backlog der Version `1` weiter wie bisher, mit einem Schreibmodus: Alle Regeln aus §2.11 hängen an `type: decision`, und das gibt es dort nicht. Abgelehnt mit Hinweis auf `backe backlog migrate` wird nur, was den Typ einführte, also `type`, `decision`, `answer` und `issue.decide`; `issue decide` schreibt dort wie bisher (BK §2.25). Sync und Replay ungepushter Commits laufen unverändert. `backe loop run` und `start` verlangen Version `2`, denn die Backstube legt Fragen als Typ an.
+
+`backe backlog migrate [--dry-run]` stellt um, nur für Admins, synchron mit dem Remote wie ein Claim (BK §2.16.5): Erst läuft eine Sync-Runde, die ungepushte lokale Commits noch nach den Regeln von Version `1` einspielt, dann folgt die Umstellung als ein signierter Commit mit der Operation `backlog.migrate`:
+
+- **Wer umgestellt wird:** jedes Issue mit `props.kind` `decision` oder `question`.
+- **Felder:** `type: decision`; `decision.options`, `recommended` und `multi` aus den Properties, ersatzweise die Optionen aus dem Body nach BK §2.25; eine Eskalation der Backstube ohne Optionen (`creator: backstube` ohne `backstube.asked_by`) bekommt `continue` und `hold`. `decision.own` ist `false` bei `creator: backstube`, sonst `true`; das erhält, was heute angenommen wird (BK §2.25), auch für ein altes Plan-Gate des Workers.
+- **State:** `backlog`, `in_progress`, `review` und `blocked` werden `todo` (`blocked_by` und `paused_from` entfallen); `on_hold` bleibt mit `paused_from: todo`; `done`, `rejected`, `cancelled` bleiben.
+- **Antwort** einer `done`-Entscheidung: `chosen` aus `decision.chosen`, wenn der Wert ein `key` ist bzw. bei `multi` aus `key`s besteht, sonst `own` mit dem Wert; `by` der Signierer und `at` die Zeit des Commits, der das Issue zuletzt nach `done` brachte; `reason` der Kommentar aus diesem Commit, wenn es einen gibt.
+- **Aufgeräumt:** `props.kind`, `decision.options`, `decision.recommended`, `decision.multi`, `decision.chosen`.
+- **Nicht umstellbar** sind Entscheidungen ohne gültige Optionen, `done` ohne `decision.chosen` und Entscheidungen mit Sub-Issues. Sie bleiben Aufgaben mit ihren Properties und stehen im Bericht, damit der Mensch sie neu anlegt oder abschließt.
+- **`--dry-run`** zeigt den Bericht, ohne zu schreiben.
+- **Verifikation** (BK §2.13): `answer.by` muss dem Signierer des Commits entsprechen, der die Antwort setzt, und `type` entsteht nur mit dem Issue. Einzige Ausnahme ist der Commit mit `backlog.migrate`: Dort prüft `verify` jede gesetzte Antwort gegen die Historie davor (`by` und `at` gleich Signierer und Zeit des letzten Commits, der das Issue nach `done` brachte, `chosen` bzw. `own` gleich `decision.chosen` davor) und jedes gesetzte `type` gegen `props.kind` davor. Ein Admin kann so keine Antwort und keinen Entscheider erfinden; was die Prüfung nicht nachrechnen kann, ist eine Verletzung.
+
+Lokale Commits eines Hosts, die vor der Umstellung noch nicht synchronisiert waren und eine umgestellte Entscheidung berühren, scheitern beim Replay an ihrer Vorbedingung und landen in der Konfliktablage (BK §2.16.4). `backe loop doctor` meldet ein Backlog der Version `1` und nennt `backe backlog migrate`.
 
 ## 3. Designentscheidungen
 
@@ -215,6 +337,22 @@ Geprüft am 2026-12-06 mit dem Skript `scripts/loop-probes/acp-ask.ts` gegen den
 
 Damit ist der Rückfallweg aus §2.5 nur für verlorene Sessions, fehlendes `cwd` und Harnesses ohne Wiederaufnahme nötig, nicht für das Parken selbst.
 
+### 3.9 Entscheidung als eingebauter Typ
+
+Eine Entscheidung hat einen anderen Lebenszyklus als eine Aufgabe: Niemand arbeitet an ihr, niemand reviewt sie, und `done` ohne Antwort ist ein Fehler, kein Zustand. Solange das Konvention ist, hängt jede Garantie daran, dass Skill, Triage, UI und Mensch sie einhalten; als Typ prüft `backe` sie bei jedem Write und im Replay. Entscheidungen bleiben Issues, denn `depends_on`, `blocked_by` und `next` tragen sie schon (ADR-015). Die Formatversion fängt den Umbau ab: Ein Client, der den Typ nicht kennt, liest nur noch. Verworfen: nur `decide` schärfen und `by`/`reason` als Properties schreiben (kein Lebenszyklus, `done` ohne Antwort bliebe möglich); den Typ als Regel an `props.kind` hängen (reservierte Property-Namen gegen BK §2.24, und ältere Clients schrieben ohne die Regel weiter, sodass ihre Writes im Replay plötzlich Verletzungen wären).
+
+### 3.10 Antwort als Datensatz statt Kommentar
+
+Wahl, Wer, Warum und Wann gehören zusammen und werden zusammen gelesen: von der Backstube für die Antwort an die Session, von der Triage für Präzedenzfälle, von der UI für den Block »Entscheidung«. Als ein Feld kommen sie in einem Read und ohne Deutung eines Kommentars. `by` ist redundant zur Signatur, aber abfragbar; `backe` prüft beides auf Gleichheit wie bei `creator`. Verworfen: Begründung weiter als Kommentar (zwei Quellen für eine Antwort, und welcher Kommentar die Antwort ist, müsste man erraten).
+
+### 3.11 Eine Frage je Issue, der Fragebogen ist eine Ansicht
+
+Die Triage entscheidet je Frage, ein Mensch beantwortet die eine sofort und die andere später, ein Veto trifft genau eine Antwort, und eine Regel ist eine Antwort. Ein Issue mit mehreren Fragen hätte für jedes davon Teilzustände. Was zusammengehört, zeigt die Ansicht über `backstube.ask.run`, ohne dass das Modell es tragen muss. Verworfen: mehrere Fragen in einem Issue (Teilantworten, Teil-Veto und zusammengesetzte Regeln im Kern); Sub-Issues je Frage unter einem Fragebogen-Issue (ein Parent ohne eigene Bedeutung, dessen `done` nur die Kinder spiegelt).
+
+### 3.12 Wer entschieden hat, steht an der Antwort, nicht im Typ
+
+BS §3.7 trennte Triage-Antworten über `kind: question` von menschlichen Entscheidungen, weil ein Feld »beantwortet von« bei jeder Regelsuche eine Bedingung mehr verlangt hätte, die man vergisst. Mit `--decided-by human` ist diese Bedingung ein Flag mit eigenem Namen, und die Skills nennen genau diese Abfrage. Dafür entfällt der Wechsel von `question` zu `decision` bei jeder Eskalation, und eine Frage behält vom Anlegen bis zur Antwort ihren Typ. Verworfen: `kind` als zweite Unterscheidung neben `answer.by` (zwei Felder, die sich widersprechen können).
+
 ## 4. Was offen bleibt
 
 ### 4.1 Was dieses Proposal in BS und BK ersetzt
@@ -232,9 +370,22 @@ Diese Stellen löst dieses Proposal ab; jede trägt einen Verweis hierher:
 | BS §2.10.4 | läuft nur noch in der Triage; Vorgaben der Phase `spec` bleiben (§2.9) |
 | BS §2.11.2 | Client-Capability `elicitation`, Antwort auf Elicitations, Wiederaufnahme (§2.2, §2.5) |
 | BS §3.6, §3.19, §3.31 | Begründung nach §3.1 bis §3.4 |
-| BK §2.25 | `decision.multi` und mehrere `key`s in `decide` (§2.8) |
+| BS §2.5.2, §2.5.5, §2.5.7 | Plan-Gate, Plansatz- und Proposal-Freigabe als `type: decision` mit `decision.own: false`, Antwort aus `answer.chosen` statt `decision.chosen` (§2.11.4) |
+| BS §2.7.4, §2.10.1 | Entscheidungen der Backstube als `type: decision` mit festen `decision.options` und `decision.own: false` (§2.11.4) |
+| BS §2.9.3, §2.14 | Punkte 2.12 und 2.13 sowie `attention` erkennen Fragen und Entscheidungen am Typ und am Assignee statt an `kind` (§2.11.4) |
+| BS §2.10.3 | zusätzlich: Bündel über Assignee statt `kind: question`, Writes der Ergebnisse über `issue.decide`, Präzedenzfall über `answer.by` (§2.11.4) |
+| BS §3.7 | Begründung nach §3.12 |
+| BK §2.4 | Felder `type`, `decision`, `answer` (§2.11.1) |
+| BK §2.6 | Lebenszyklus einer Entscheidung (§2.11.2) |
+| BK §2.7 | Feld `answer` im Transition-Kommentar eines Reopens (§2.11.2) |
+| BK §2.13 | Verifikation von `answer.by` und `type`, Ausnahme für `backlog.migrate` (§2.11.6) |
+| BK §2.15.3 | Formatversion `2` (§2.11.6) |
+| BK §2.16.4 | Operation `issue.decide`, `set.decision` in `issue.edit` (§2.11.1, §2.11.3) |
+| BK §2.19 | Tool `issue_decide`, `type` und `decision` in `issue_create`, Inhalt des Skills `backe` (§2.11.3, §2.11.4) |
+| BK §2.25, §3.11 | Entscheidung als Typ statt `props.kind`, Antwort in `answer`, Mehrfachauswahl, keine Optionen aus dem Body (§2.8, §2.11); ein Write mit `props.kind: decision` in Version `2` bekommt den Hinweis auf `--type decision` |
+| UI §2.9.1, §2.9.6, §2.18 | Optionen und Antwort aus den Feldern, Fragebogen (§2.11.5) |
 
-Skills: `backstube-worker` (§1 und »Questions«), `backstube-clarify` (Aufbereitung nach §2.6), `backstube-triage` (Auslöser, Writes).
+Skills: `backstube-worker` (§1 und »Questions«), `backstube-clarify` (Aufbereitung nach §2.6, Abfrage der Präzedenzfälle nach §2.11.4), `backstube-triage` (Auslöser, Writes nach §2.11.4), `backe` (Entscheidungen nach §2.11); die Referenz-Skills aus BK §2.25 (`js-ts-project-audit`, `js-ts-audit-remediation`) legen offene Entscheidungen als `type: decision` an.
 
 ### 4.2 Offene Entscheidungen
 
@@ -254,3 +405,8 @@ Skills: `backstube-worker` (§1 und »Questions«), `backstube-clarify` (Aufbere
 - **Kontext des Workers:** Puffer seit dem letzten Tool-Call, Kürzung auf 4000 Zeichen, leerer Puffer ergibt einen leeren Abschnitt.
 - **Veto mit Fortsetzung:** laufende Session wird geparkt und mit Veto-Prompt fortgesetzt; geparkte bekommt den Absatz zusätzlich; erledigtes Arbeits-Issue bleibt bei »Nacharbeit nach Veto«.
 - **Zeit nur über Fake Timers**, Ereignisse der Runtime über den Fake-Agent; keine echten Wartezeiten.
+- **Entscheidungstyp, Schema:** `decision` Pflicht genau bei `type: decision`; `answer` genau bei `done`; `options` zwei bis fünf mit gültigen `key`s; `recommended` aus `options`; `type` unveränderlich; kanonische Reihenfolge der Felder.
+- **Lebenszyklus tabellengetrieben:** jeder Übergang aus §2.11.2 erlaubt bzw. abgelehnt mit dem richtigen Hinweis; `move done` scheitert; Claim und `next` übergehen Entscheidungen; `parent` auf eine Entscheidung scheitert; `reopen` aus `done` entfernt `answer` und schreibt sie in den Transition-Kommentar.
+- **`issue.decide`:** Einfach-, Mehrfachauswahl, eigene Antwort; abgelehnt bei unbekanntem `key`, Liste ohne `multi`, `own` ohne `decision.own`, beidem oder keinem; `by` gleich Signierer; Replay mit gleicher Antwort ist No-op, mit anderer eine Verletzung.
+- **Abfragen:** `--type decision`, `--decided-by human|agent|<handle>` gegen Identitäten beider Arten.
+- **Umstellung** gegen ein Fixture-Backlog der Version `1` mit jeder Variante aus §2.11.6, darunter Optionen nur im Body, eigene Antwort in `decision.chosen`, `blocked` und `on_hold`, nicht umstellbare Fälle im Bericht; `--dry-run` schreibt nichts; Writes auf Version `1` scheitern mit Hinweis.

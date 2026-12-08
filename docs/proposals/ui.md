@@ -250,6 +250,8 @@ Nach `issue-details.png`. Ein Issue-Tab zeigt Felder und Beziehungen aus dem Cli
 
 #### 2.9.1 Kopf und Felder
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Übernehmen fehlt bei jeder Entscheidung (`type: decision`); Typ, Optionen und Antwort stehen als Felder (RF §2.11). Hier steht der gebaute Stand.
+
 - **Kopf:** ID (kopierbar), Titel.
 - **Felder** (rechte Spalte, oben): State samt jüngster Transition-Begründung (BK §2.6), Assignee, Creator, `created`, Rank, Projekte, Sprints, Repos (mit Ref; der lokale Pfad aus `repo_locate` zum Kopieren), Pfad der Parents bis zur Wurzel.
 - **Beziehungen** (rechte Spalte, unter der Entscheidung): `blocked_by`, `depends_on` (je mit State), `dependents`, Sub-Issues mit Fortschritt (`3/5 erledigt`).
@@ -294,6 +296,8 @@ Hat das Issue mindestens eine Kante in `depends_on`, `blocked_by` oder eine in G
 Graph oder Baum, »Parent-Kanten zeigen« und der Klappzustand des Abschnitts stehen je Backlog im `localStorage` (§2.5); aufgeklappte Knoten gelten nur, solange das Issue im Tab offen ist. Der Graph rechnet auf dem Client-Store (§2.5) und aktualisiert sich live. Layout-Engine und Graph-Komponente laden als eigener Chunk erst, wenn der offene Abschnitt sichtbar wird.
 
 #### 2.9.6 Entscheidung beantworten
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Optionen und Antwort aus den Feldern `decision` und `answer`, »Eigene Antwort« nach `decision.own`, Fragebogen über `backstube.ask.run` (RF §2.11.3, §2.11.5). Hier steht der gebaute Stand.
 
 Ein offenes Issue mit `kind: decision` (BK §2.25) zeigt in der rechten Spalte direkt unter den Feldern den Block »Deine Entscheidung«, mit Rand und Titel in Bernstein (`--attention`, §2.13), denn hier ist der Mensch dran. Das gilt nur, wenn die Entscheidung dem eigenen Handle zugewiesen ist (BS §2.10.1); sonst heißt der Block »Entscheidung«, nennt ihren Assignee (oder »niemand«) und bleibt ohne Bernstein, beantworten lässt sie sich mit Schreibrecht trotzdem. Je Option eine Karte mit Schlüssel, Titel, Folge und dem Knopf »Wählen«; der Vorschlag steht vorn und trägt die Marke »Vorschlag«. Die Optionen kommen aus `decision.options` und `decision.recommended`, ersatzweise aus dem Body (BK §2.25); eine Eskalation der Backstube ohne Optionen (`creator: backstube` ohne `backstube.asked_by`, BS §2.7.4) bekommt ersatzweise `continue`. Eine Rückfrage eines Workers hat zusätzlich das Feld »Eigene Antwort«, denn Entscheidungen der Backstube nehmen nur ihre Optionen an; eine optionale Begründung gibt es immer. »Wählen« schreibt in einem Batch den Kommentar mit Option und Begründung, `props.decision.chosen` (Schlüssel der Option oder die eigene Antwort) und den Wechsel nach `done`; das ist die Antwort aus BS §2.10.1, und die Backstube setzt danach fort. Den Batch baut dieselbe Funktion wie für `backe issue decide` (BK §2.25), sodass UI und CLI dieselbe Antwort schreiben: Der Kommentar nennt die Option mit Schlüssel und, wenn sie einen eigenen Titel hat, diesem, auch wo die Karte eine andere Überschrift zeigt.
 
@@ -393,6 +397,8 @@ Gemessen mit `scripts/bench-ui.ts` (§5 »Performance«): 10⁴ Issues, je fünf
 Verfehlt die Umsetzung ein Ziel, ist das ein offener Punkt mit Messung, kein stilles Nachgeben.
 
 ### 2.18 Tab Loop
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Fragen eines Aufrufs stehen in der Schnellansicht als Fragebogen (RF §2.11.5). Hier steht der gebaute Stand.
 
 Der Tab zeigt den Zustand der Backstube (BS) für dieses Backlog, live: was läuft, worauf was wartet, was den Menschen braucht. Er erscheint, sobald `<BACKE_HOME>/loop/<backlog>/config.jsonc` existiert, und zeigt den Zustand auch dann, wenn `backe loop run` gerade nicht läuft, dann als letzten bekannten Stand mit der Marke »Loop läuft nicht«.
 

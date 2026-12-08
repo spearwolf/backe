@@ -16,10 +16,11 @@ Was gilt, steht in den Proposals (`docs/proposals/`); die ADRs tragen die Histor
 | [ADR-005](./005-markdown-frontmatter-und-jsonc.md) | Entitäten sind Markdown mit YAML-Frontmatter, Configs sind JSONC | akzeptiert |
 | [ADR-006](./006-zufalls-ids-mit-sharding.md) | Issue-IDs sind zufällig, die Ablage ist nach ID geshardet | akzeptiert |
 | [ADR-007](./007-git-native-ssh-signaturen.md) | Writes sind über git-native SSH-Commit-Signaturen zurechenbar | akzeptiert |
-| [ADR-008](./008-entscheidungen-als-issues.md) | Offene Entscheidungen sind eigene Issues | akzeptiert |
+| [ADR-008](./008-entscheidungen-als-issues.md) | Offene Entscheidungen sind eigene Issues | abgelöst durch ADR-015 |
 | [ADR-009](./009-backlog-repos-im-eigenen-prozess.md) | Backlog-Repos liest und schreibt backe im eigenen Prozess | akzeptiert |
 | [ADR-010](./010-deterministischer-orchestrator-in-backe.md) | Die Backstube ist ein deterministischer Orchestrator im Paket backe | akzeptiert |
 | [ADR-011](./011-ausfuehrungszustand-in-sqlite.md) | Der Ausführungszustand liegt in SQLite, das Backlog gewinnt | akzeptiert |
 | [ADR-012](./012-coding-agents-ueber-acp.md) | Coding-Agents werden über ACP angebunden | akzeptiert |
 | [ADR-013](./013-backlog-repos-nur-unter-backe-home.md) | Backlog-Repos liegen ausschließlich unter BACKE_HOME | akzeptiert |
 | [ADR-014](./014-project-repo-ist-sein-nick.md) | Ein Project-Repo ist sein Nick, sein Pfad steht auf dem Host | akzeptiert |
+| [ADR-015](./015-entscheidungen-sind-ein-issue-typ.md) | Entscheidungen sind ein eingebauter Issue-Typ | akzeptiert |

@@ -690,6 +690,8 @@ Der Reviewer der folgenden `review`-Phase prüft den Integrations-Diff ausdrück
 
 #### 2.7.4 Schutz vor Endlosschleifen
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Eskalationen als Entscheidungstyp mit den Optionen `continue` und `hold` (RF §2.11.4). Hier steht der gebaute Stand.
+
 | Mechanismus | Funktionsweise | Verhindert |
 | --- | --- | --- |
 | **Harte Rundengrenzen** | `limits.review_rounds` Rückweisungen im Review, `limits.integrate_rounds` Fix-Runden, `limits.attempts` gescheiterte Versuche je Phase und unerwartete Fehler in Folge je Merge-Job bzw. `integrate`-Sync (§2.6.3, §2.6.4), `limits.push_retries` abgelehnte Pushes je Job | unbegrenzten Token-Verbrauch und blockierte Slots |
@@ -942,7 +944,7 @@ sequenceDiagram
 
 #### 2.10.1 Antworten im Backlog
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Im Punkt »Weiter« die Fortsetzung derselben Session statt des Neustarts der Phase (RF §2.4, §2.5). Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Im Punkt »Weiter« die Fortsetzung derselben Session statt des Neustarts der Phase (RF §2.4, §2.5); Entscheidungen der Backstube als Entscheidungstyp mit festen Optionen (RF §2.11.4). Hier steht der gebaute Stand.
 
 Alles, was die Backstube vom Menschen braucht, ist eine Entscheidung an ihn: Rückfragen aus den Phasen, Freigaben von Plan, Plansatz und Sprint (§3.8) und von Proposals im Entwurf (§2.5.7) und Eskalationen (§2.7.4). Sie stehen als Issues im Backlog (§2.10.2), und dort beantwortet der Mensch sie (`questions.via: "backlog"`, §3.31):
 
@@ -971,7 +973,7 @@ Rückfrage-Sessions über Remote Control, in denen der Mensch im Dialog antworte
 
 #### 2.10.3 Triage
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Auslöser, Arbeitsverzeichnis, Body einer Eskalation als aufbereitete Entscheidungsvorlage und das Veto mit Fortsetzung (RF §2.6, §2.7). Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Auslöser, Arbeitsverzeichnis, Body einer Eskalation als aufbereitete Entscheidungsvorlage und das Veto mit Fortsetzung (RF §2.6, §2.7); Bündel, Writes der Ergebnisse und Präzedenzfälle über den Entscheidungstyp (RF §2.11.4). Hier steht der gebaute Stand.
 
 Die Triage ist eine eigene Session, die Fragen der Worker entscheidet oder für den Menschen aufbereitet; den Menschen erreicht nur, was sie eskaliert (§2.10.1). Sie ist Default (`triage: "bs-triage"`); mit `triage: null` gehen Fragen direkt an den Menschen (§2.10.2). Fragen, die beim Abschalten oder bei einer neuen Identität noch offen an der alten stehen, gibt die Backstube an den Menschen weiter (§2.9.3, Punkt 2.13). Der Worker urteilt in eigener Sache und sieht nur den Kontext seiner Phase, deshalb entscheidet er selbst nur, was eine Quelle zwingend belegt (§2.10.4). Die Triage prüft unabhängig, in einer frischen Session ohne den Verlauf des Workers, mit Lesezugriff auf Branch und Quellen, und hat mehr Spielraum, weil jede ihrer Entscheidungen sichtbar bleibt und per Veto zurückgeht.
 
@@ -1166,6 +1168,8 @@ Ein abgestürzter Worker hinterlässt ein Issue auf `in_progress`. Auf einem Hos
 Eine Frage, die nur in einer Session existiert, ist nicht adressierbar: Niemand kann sie abfangen, bündeln oder vorbeantworten. Sie hält ihren Slot, solange der Mensch nicht antwortet, und ein Hänger sieht aus wie ein Mensch, der noch nachdenkt. Deshalb wird jede Rückfrage ein Issue, von Anfang an und für jeden Harness. Beantwortet wird sie, wo sie steht: im Backlog, per CLI oder im Tab Loop; die Meldung `question` holt den Menschen dazu (§2.10.1). Die Vorab-Klärung (§2.10.4) und die Triage (§2.10.3) sitzen davor und entscheiden nur, ob eine Frage den Menschen überhaupt erreicht. Den Dialog, der `brainstorming` dabei verloren geht, bringen Rückfrage-Sessions über Remote Control auf der Seite des Menschen zurück; sie sind späterer Ausbau (§4.2, §3.31). Verworfen: Worker-Sessions interaktiv über Remote Control als erste Ausbaustufe (ein wartender Mensch legt Slots und damit ganze Sprints still, Antworten stünden nur über den Ergebnis-Kommentar im Backlog, und die Fabrik wäre an Claude Code gebunden).
 
 ### 3.7 `kind: decision` nur für menschliche Entscheidungen
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Wer entschieden hat, steht an der Antwort, nicht in `kind` (RF §3.12). Hier steht der gebaute Stand.
 
 Invariante: `kind: decision` ⇔ Assignee ist ein Mensch ⇔ die Antwort gilt als Regel. Fragen, die die Triage beantwortet, bleiben `kind: question`. Damit bleibt die Regelbasis sauber, und die Triage kann sich nicht selbst Präzedenzfälle schaffen. Verworfen: ein gemeinsames `kind` mit einem Feld »beantwortet von« (eine Abfrage mehr bei jeder Regelsuche, und vergessen wird sie bestimmt).
 

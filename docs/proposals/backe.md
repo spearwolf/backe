@@ -110,6 +110,8 @@ Regeln:
 
 ### 2.4 Issue
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Felder `type`, `decision` und `answer` einer Entscheidung (RF §2.11.1). Hier steht der gebaute Stand.
+
 ```markdown
 ---
 id: bk-7f3k2
@@ -170,6 +172,8 @@ Die Beschreibung ist freies Markdown. `backe` fasst den Body nie an, außer der 
 - **Kurzform:** Überall, wo eine ID erwartet wird, genügt ein eindeutiger Anfang des Zufallsteils ohne Backlog-Präfix (`7f3` statt `bk-7f3k2`), analog zu Git-Short-Hashes. Verglichen wird ohne Groß-/Kleinschreibung; der Präfix des Backlogs darf davorstehen (`bk-7f3`), ein fremder Präfix (`ac-7f3` in einem `bk`-Backlog) passt nie (`not_found`). Ein exakter Treffer des ganzen Zufallsteils gewinnt vor Mehrdeutigkeit. Ab zwei Zeichen muss `backe` dafür nur einen Shard lesen. Mehrdeutig → Exit-Code 2 mit Kandidatenliste. Die Kurzform braucht mindestens 3 Zeichen, kürzer ist `validation`.
 
 ### 2.6 Zustandsmodell
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Der Lebenszyklus einer Entscheidung (RF §2.11.2). Hier steht der gebaute Stand.
 
 ```
            ┌──────────── Hauptlinie ────────────┐
@@ -440,6 +444,8 @@ Liegt in einem Project-Repo oder Arbeitsverzeichnis. `.backlog.jsonc` ist zum Ei
 
 #### 2.15.3 Backlog-Config `.backe/backlog.jsonc`
 
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Formatversion `2` und die Umstellung per `backe backlog migrate` (RF §2.11.6). Hier steht der gebaute Stand.
+
 ```jsonc
 {
   "$schema": "https://…/schemas/backlog.schema.json",
@@ -523,6 +529,8 @@ Writes sind damit local-first und schnell; die Verteilung passiert danach.
 Lesende Befehle arbeiten auf dem lokalen Stand. Bei `sync.mode: auto` stößt ein Read eine volle Hintergrund-Sync-Runde an (§2.16.2, inklusive Übernahme in die Arbeitskopie), wenn die letzte älter als `pull_interval` ist oder es noch keine gab (nicht blockierend; `pull_interval: 0` heißt bei jedem Read) — der nächste Read sieht dann den neuen Stand. `--sync` erzwingt eine blockierende Runde vor dem Lesen; scheitert sie, scheitert der Befehl. `next --claim --sync` ist `usage`; der Claim synchronisiert selbst (§2.16.5). Der MCP-Server (§2.19) synchronisiert zusätzlich periodisch im Takt von `pull_interval`.
 
 #### 2.16.4 Operationen und semantisches Replay
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Operation `issue.decide` und `set.decision` in `issue.edit` (RF §2.11.1, §2.11.3). Hier steht der gebaute Stand.
 
 > **Siehe RP §2.6 (`repos.md`):** Inhalt und Replay der Operation `repo.add`.
 
@@ -659,6 +667,8 @@ Regeln einzelner Befehle:
   Bei Operationen im Einzelnen: verletzte Vorbedingung, `done`-Sperre, fehlendes `--force`/`--orphan`/`--recursive`, Belegung, nicht claimbar, existiert schon, Admin entfernen → 4; fehlende Referenz → 3; Zyklus, Policy, Schema, Property, Übergang, Größe → 2.
 
 ### 2.19 MCP-Modus
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Das Tool `issue_decide`, `type` und `decision` in `issue_create` und die Entscheidungen im Skill `backe` (RF §2.11.3, §2.11.4). Hier steht der gebaute Stand.
 
 > **Siehe RP §2.5, §2.7 (`repos.md`):** Ergebnis von `repo_locate` und der Repo-Kontext in `context_get` (Quelle, `new`); `issue_create` trägt einen Kandidaten ein (RP §2.6).
 
@@ -837,7 +847,7 @@ Ein Issue darf beliebige eigene Properties tragen — etwa die ID eines gespiege
 
 ### 2.25 Referenz-Anwendung: Audit- und Remediation-Skills
 
-> **RF §2.8 (`rueckfragen.md`) löst diesen Abschnitt ab:** Für `decision.multi` und mehrere `key`s in `backe issue decide`. Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Für Entscheidungen: eingebauter Typ statt `props.kind`, Antwort in `answer`, Mehrfachauswahl, keine Optionen aus dem Body (RF §2.8, §2.11). Hier steht der gebaute Stand.
 
 Die Skills `js-ts-project-audit` (erzeugt Findings) und `js-ts-audit-remediation` (arbeitet sie in Paketen ab) sind der Maßstab dafür, ob `backe` als Grundlage für agentische Arbeit trägt. Verbindlich für `backe` sind die Features, die diese Abbildung nutzt; die Konventionen selbst (Property-Namen, Body-Aufbau) gehören den Skills und werden dort spezifiziert.
 
@@ -943,6 +953,8 @@ Ein Backlog als Git-Submodule wird nicht unterstützt: Der Pin erzeugt bei jedem
 Die Signaturen sollen ausschließlich sicherstellen, dass sich niemand als jemand anderes ausgeben kann. Was ein Mitglied mit gültigem Key inhaltlich tut, regelt `backe` nicht: Ein Agent darf Issues löschen oder auf `done` setzen wie jeder Mensch. Geprüft wird nur, was die Zuordnung selbst angreifen würde (§2.13, Punkt 4); Rollen pro User gibt es nicht, denn das Ziel ist Zurechenbarkeit, nicht Zugriffskontrolle. Fehlverhalten eines Agents bleibt über die Git-Historie zurechenbar und rückgängig zu machen. Auf einem Host liegen die Keys aller seiner Identitäten in einer User-Config, und alle schreiben in dieselbe Arbeitskopie (§2.16.1): Zwischen ihnen identifizieren Signaturen, wer geschrieben hat; schützen tun sie dort nichts.
 
 ### 3.11 Weiche Reihenfolge als eingebautes Feld, Entscheidungen als Issues
+
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Begründung für den Entscheidungstyp steht in RF §3.9 bis §3.12. Hier steht der gebaute Stand.
 
 `rank` ist ein eingebautes Feld, weil Menschen Issues bequem umsortieren wollen (`issue rank --before`) und dafür kein Prop-Name verabredet werden soll. Eine Reihenfolge über `depends_on` wäre ein harter Zwang, wo »verschiebbar« gemeint ist.
 
