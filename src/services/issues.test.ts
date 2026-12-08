@@ -787,6 +787,19 @@ describe('typed decisions: create, edit, decide (rueckfragen.md §2.11.3)', () =
     expect(await listComments(b.root, id)).toEqual([]);
   });
 
+  test('an own answer on a decision without decision.own is refused and writes nothing', async () => {
+    await setup();
+    const id = (await createIssue(ctx, { title: 'Which?', type: 'decision', decision: DECISION }))
+      .id as string;
+    const head = await revParse(b.root, 'HEAD');
+    const err = await catchErrAsync(() => decideIssue(ctx, id, { own: 'Neither' }));
+    expect(err).toMatchObject({
+      code: 'validation',
+      message: decisionText.decisionOwnNotAllowed(id),
+    });
+    expect(await revParse(b.root, 'HEAD')).toBe(head);
+  });
+
   test('a decision without type refuses more than one option', async () => {
     await setup();
     const refs = await fixtures([

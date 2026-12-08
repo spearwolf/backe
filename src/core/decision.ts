@@ -36,17 +36,22 @@ export function decisionView(issue: Pick<Issue, 'decision'>): DecisionView {
 /** Eine Antwort, wie CLI und UI sie entgegennehmen: Optionen oder eigene Antwort, dazu Begründung. */
 export type IssueDecideInput = { choice?: string[]; own?: string; reason?: string };
 
-/** Wirft, wenn `issue` keine offene Entscheidung mit `type: decision` ist. */
-export function assertOpenDecision(issue: Pick<Issue, 'id' | 'state' | 'type'>): void {
-  if (issue.type !== 'decision') throw new BackeError('validation', m.notADecision(issue.id));
+/** Wirft, wenn `issue` keine Entscheidung ist (`decision` falsch) oder schon erledigt. */
+function assertOpen(issue: Pick<Issue, 'id' | 'state'>, decision: boolean): void {
+  if (!decision) throw new BackeError('validation', m.notADecision(issue.id));
   if (isSettled(issue.state)) {
     throw new BackeError('validation', m.decisionSettled(issue.id, issue.state));
   }
 }
 
+/** Wirft, wenn `issue` keine offene Entscheidung mit `type: decision` ist. */
+export function assertOpenDecision(issue: Pick<Issue, 'id' | 'state' | 'type'>): void {
+  assertOpen(issue, issue.type === 'decision');
+}
+
 /**
  * Die Antwort auf eine Entscheidung als `issue.decide` (rueckfragen.md §2.11.3, §2.8): Optionen in
- * der Reihenfolge der Optionen ohne Wiederholung, mehrere nur bei `decision.multi`; eine eigene
+ * der Reihenfolge der Optionen, jede höchstens einmal, mehrere nur bei `decision.multi`; eine eigene
  * Antwort nur bei `decision.own`. `by` setzt der Write aus dem Akteur, `at` ist `now`.
  */
 export function decisionAnswerOp(
@@ -72,6 +77,10 @@ export function decisionAnswerOp(
     const unknown = choice.find((key) => !keys.includes(key));
     if (unknown !== undefined) {
       throw new BackeError('validation', m.decisionUnknownOption(unknown, keys.join(', ')));
+    }
+    const repeated = choice.find((key, n) => choice.indexOf(key) !== n);
+    if (repeated !== undefined) {
+      throw new BackeError('validation', m.decisionRepeatedOption(repeated));
     }
     const chosen = keys.filter((key) => choice.includes(key));
     if (decision.multi === true) answer.chosen = chosen;
@@ -210,10 +219,38 @@ export function legacyTakesContinue(
 export function assertOpenLegacyDecision(
   issue: Pick<Issue, 'id' | 'state' | 'type' | 'props'>,
 ): void {
-  if (!isLegacyDecision(issue)) throw new BackeError('validation', m.notADecision(issue.id));
-  if (isSettled(issue.state)) {
-    throw new BackeError('validation', m.decisionSettled(issue.id, issue.state));
+  assertOpen(issue, isLegacyDecision(issue));
+}
+
+/** Was eine offene Entscheidung zeigt und annimmt, ob mit Typ oder ohne. */
+export type OpenDecisionView = DecisionView & { own: boolean; multi: boolean };
+
+type DecisionIssue = Pick<Issue, 'id' | 'state' | 'creator' | 'type' | 'decision' | 'props'>;
+
+/**
+ * Optionen, Vorschlag und erlaubte Antworten einer offenen Entscheidung: mit Typ aus `decision`,
+ * ohne Typ aus Properties oder `body`, eine Eskalation der Backstube ohne Optionen mit `continue`.
+ * `undefined`, wenn `issue` keine Entscheidung oder schon erledigt ist.
+ */
+export function openDecisionView(issue: DecisionIssue, body: string): OpenDecisionView | undefined {
+  if (isSettled(issue.state)) return undefined;
+  if (issue.type === 'decision') {
+    const { own, multi } = issue.decision ?? {};
+    return { ...decisionView(issue), own: own === true, multi: multi === true };
   }
+  if (!isLegacyDecision(issue)) return undefined;
+  const view = legacyDecisionView(issue.props, body);
+  const options = legacyTakesContinue(issue, view)
+    ? [{ key: 'continue', title: 'continue', consequence: '' }]
+    : view.options;
+  return { ...view, options, own: issue.creator !== 'backstube', multi: false };
+}
+
+/** Wie `openDecisionView`, wirft aber, wenn `issue` keine offene Entscheidung ist. */
+export function requireOpenDecisionView(issue: DecisionIssue, body: string): OpenDecisionView {
+  assertOpen(issue, issue.type === 'decision' || isLegacyDecision(issue));
+  // Offen und eine Entscheidung: `openDecisionView` liefert dann immer eine Ansicht.
+  return openDecisionView(issue, body) as OpenDecisionView;
 }
 
 /** Die Operationen einer Antwort ohne Typ, im Format des Batches (`backe.md §2.16.6`). */

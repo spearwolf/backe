@@ -1108,7 +1108,7 @@ test('typed decision: create from a file, decide several options, list by who de
     `Antwort: backe issue decide ${q} <option>... [--reason <text>]\n`,
   );
   expect(ok(await run(s, ['issue', 'decide', q, 'c', 'a', '--reason', 'Kontrast']))).toBe(
-    `issue decide ${q} c a\n`,
+    `issue decide ${q} a c\n`,
   );
   const answered = JSON.parse(ok(await run(s, ['show', q, '--json']))) as Record<string, unknown>;
   expect(answered).toMatchObject({
@@ -1128,6 +1128,7 @@ test('typed decision: create from a file, decide several options, list by who de
     answer: { chosen: ['a', 'c'], by: 'spw' },
   });
   expect(ok(await run(s, ['ls', '--decided-by', 'agent']))).toBe('');
+  expect(ok(await run(s, ['ls', '--decided-by', 'me'])).trim()).toMatch(new RegExp(`^${q} `));
   expect(
     ok(await run(s, ['ls', '--type', 'decision']))
       .trim()
@@ -1143,6 +1144,9 @@ test('typed decision: create from a file, decide several options, list by who de
   expect(edited.decision).toEqual(replaced);
   const late = await run(s, ['issue', 'edit', q, '--decision', JSON.stringify(replaced)]);
   expect(late.code).not.toBe(0);
+  expect(late.stderr).toContain(
+    `${q}: die Entscheidung ist beantwortet und nicht mehr änderbar; erst reopen`,
+  );
 
   const wrongType = await run(s, ['new', '-t', 'X', '--type', 'bug']);
   expect(wrongType.code).not.toBe(0);

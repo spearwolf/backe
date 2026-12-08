@@ -6,13 +6,7 @@
 
 import { rm } from 'node:fs/promises';
 import type { Command } from 'commander';
-import {
-  assertOpenDecision,
-  assertOpenLegacyDecision,
-  decisionView,
-  isLegacyDecision,
-  legacyDecisionView,
-} from '../../core/decision.ts';
+import { requireOpenDecisionView } from '../../core/decision.ts';
 import { BackeError, schemaError } from '../../core/errors.ts';
 import { type Decision, DecisionSchema } from '../../core/schemas.ts';
 import { claimIssue } from '../../services/claim.ts';
@@ -512,22 +506,14 @@ function defineDecide(parent: Command, rt: Runtime): void {
           if (choice.length === 0 && opts.own === undefined) {
             if (reason !== undefined) throw new BackeError('usage', m.reasonNeedsAnswer);
             const d = await showIssue(await env.context(), ref);
-            const legacy = isLegacyDecision(d.issue);
-            if (legacy) assertOpenLegacyDecision(d.issue);
-            else assertOpenDecision(d.issue);
+            const view = requireOpenDecisionView(d.issue, d.body);
             if (env.format === 'json') {
-              const view = legacy
-                ? legacyDecisionView(d.issue.props, d.body)
-                : decisionView(d.issue);
-              const { multi, own } = d.issue.decision ?? {};
               env.out(
                 json({
                   id: d.issue.id,
                   title: d.issue.title,
                   body: d.body,
                   ...view,
-                  multi,
-                  own,
                   questionnaire: d.questionnaire,
                 }),
               );
@@ -546,7 +532,12 @@ function defineDecide(parent: Command, rt: Runtime): void {
             emitOutcome(env, r, 'other');
             return;
           }
-          const chosen = choice.length > 0 ? choice.join(' ') : (opts.own?.trim() ?? '');
+          // Gezeigt wird, was die Operation hält: die Wahl in der Reihenfolge der Optionen.
+          const answer =
+            'op' in r && r.op.op === 'issue.decide'
+              ? r.op.answer
+              : { chosen: choice, own: opts.own?.trim() };
+          const chosen = answer.own ?? [answer.chosen ?? []].flat().join(' ');
           env.out(`issue decide ${safeText(r.id ?? ref)} ${safeText(chosen)}\n`);
           emitNotices(env, r.notices, r.warnings);
           env.committed(r.commit);

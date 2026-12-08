@@ -133,4 +133,12 @@ describe('decisions: type and decided-by (rueckfragen.md §2.11.4)', () => {
     expect(ids(selectIssues(s, { filter: {}, decidedBy: 'sp' }))).toEqual([]);
     expect(ids(selectIssues(s, { filter: {}, decidedBy: 'gone' }))).toEqual([I(6)]);
   });
+
+  test('explicit states go with decided-by, they do not replace done', () => {
+    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'human', states: ['todo'] }))).toEqual([]);
+    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'human', states: 'all' }))).toEqual([
+      I(1),
+      I(3),
+    ]);
+  });
 });

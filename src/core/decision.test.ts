@@ -6,8 +6,10 @@ import {
   decisionView,
   legacyDecisionAnswerOps,
   legacyDecisionView,
+  openDecisionView,
   optionsFromBody,
   questionnaire,
+  requireOpenDecisionView,
   triagedQuestions,
 } from './decision.ts';
 import type { Issue } from './schemas.ts';
@@ -347,14 +349,23 @@ describe('decisionAnswerOp: one issue.decide per answer (rueckfragen.md §2.11.3
     });
   });
 
-  test('a multi decision takes a list in option order without repeats', () => {
+  test('a multi decision takes a list in option order', () => {
     const multi = typed({ decision: { options: TYPED_OPTIONS, multi: true } });
-    expect(decisionAnswerOp(multi, { choice: ['c', 'a', 'c'] }, AT)).toEqual({
+    expect(decisionAnswerOp(multi, { choice: ['c', 'a'] }, AT)).toEqual({
       op: 'issue.decide',
       id: 'bk-q1',
       answer: { chosen: ['a', 'c'], at: AT },
     });
     expect(decisionAnswerOp(multi, { choice: ['b'] }, AT).answer.chosen).toEqual(['b']);
+  });
+
+  test('a repeated option is refused, with and without multi', () => {
+    const multi = typed({ decision: { options: TYPED_OPTIONS, multi: true } });
+    for (const issue of [typed(), multi]) {
+      expect(() => decisionAnswerOp(issue, { choice: ['a', 'c', 'a'] }, AT)).toThrow(
+        expect.objectContaining({ code: 'validation', message: m.decisionRepeatedOption('a') }),
+      );
+    }
   });
 
   test('an own answer is trimmed and only allowed with decision.own', () => {
@@ -396,6 +407,48 @@ describe('decisionAnswerOp: one issue.decide per answer (rueckfragen.md §2.11.3
       'validation',
       m.notADecision('bk-q1'),
     ]);
+  });
+});
+
+describe('openDecisionView: one view for typed and untyped open decisions', () => {
+  test('a typed decision brings its options, recommended, own and multi', () => {
+    const multi = typed({ decision: { options: TYPED_OPTIONS, recommended: 'b', multi: true } });
+    expect(openDecisionView(multi, 'ignored body')).toEqual({
+      options: TYPED_OPTIONS,
+      recommended: 'b',
+      own: false,
+      multi: true,
+    });
+  });
+
+  test('without type the props or the body count, own unless the Backstube asks', () => {
+    const legacy = typed({ type: undefined, decision: undefined, props: { kind: 'decision' } });
+    expect(openDecisionView(legacy, '1. **Keep**\n2. **Drop**')).toEqual({
+      options: [
+        { key: '1', title: 'Keep', consequence: '' },
+        { key: '2', title: 'Drop', consequence: '' },
+      ],
+      own: true,
+      multi: false,
+    });
+    // Eine Eskalation der Backstube ohne Optionen nimmt nur `continue` (backstube.md §2.7.4).
+    expect(openDecisionView({ ...legacy, creator: 'backstube' }, 'Text')).toEqual({
+      options: [{ key: 'continue', title: 'continue', consequence: '' }],
+      own: false,
+      multi: false,
+    });
+  });
+
+  test('no decision or a settled one has no view; require names the reason', () => {
+    const task = typed({ type: undefined, decision: undefined });
+    const settled = typed({ state: 'cancelled' });
+    expect(openDecisionView(task, '')).toBeUndefined();
+    expect(openDecisionView(settled, '')).toBeUndefined();
+    expect(() => requireOpenDecisionView(task, '')).toThrow(m.notADecision('bk-q1'));
+    expect(() => requireOpenDecisionView(settled, '')).toThrow(
+      m.decisionSettled('bk-q1', 'cancelled'),
+    );
+    expect(requireOpenDecisionView(typed(), '').options).toEqual(TYPED_OPTIONS);
   });
 });
 

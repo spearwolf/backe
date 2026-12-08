@@ -15,6 +15,7 @@ export const m = catalog({
       `Decision '${id}' takes no own answer; choose one of its options`,
     decisionSingleChoice: (id: string) =>
       `Decision '${id}' takes exactly one option; several only with decision.multi`,
+    decisionRepeatedOption: (key: string) => `Option '${key}' is given more than once`,
   },
   de: {
     answerComment: (label: string) => `Antwort: ${label}`,
@@ -31,5 +32,6 @@ export const m = catalog({
       `Entscheidung »${id}« nimmt keine eigene Antwort; wähle eine ihrer Optionen`,
     decisionSingleChoice: (id: string) =>
       `Entscheidung »${id}« nimmt genau eine Option; mehrere nur mit decision.multi`,
+    decisionRepeatedOption: (key: string) => `Option »${key}« ist mehrfach angegeben`,
   },
 });

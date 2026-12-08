@@ -3,15 +3,9 @@
  * und Markdown; das JSON steht in `services/views.ts`. Alles hier ist rein und liefert Text oder
  * Objekte; geschrieben wird im Befehl.
  */
-import {
-  type DecisionOption,
-  decisionView,
-  isLegacyDecision,
-  legacyDecisionView,
-  legacyTakesContinue,
-} from '../core/decision.ts';
+import { openDecisionView } from '../core/decision.ts';
 import type { Issue } from '../core/schemas.ts';
-import { isSettled, type State } from '../core/state.ts';
+import type { State } from '../core/state.ts';
 import type { IssueListItem } from '../services/issue-list.ts';
 import type {
   CommentView,
@@ -189,23 +183,6 @@ export function issueDetailText(d: IssueDetail, color: boolean): string {
   return lines(out);
 }
 
-/** Optionen, Vorschlag und erlaubte Antworten einer offenen Entscheidung, mit oder ohne Typ. */
-function openDecision(
-  d: IssueDetail,
-): { options: DecisionOption[]; recommended?: string; own: boolean; multi: boolean } | undefined {
-  const i = d.issue;
-  if (isSettled(i.state)) return undefined;
-  if (i.type === 'decision') {
-    return { ...decisionView(i), own: i.decision?.own === true, multi: i.decision?.multi === true };
-  }
-  if (!isLegacyDecision(i)) return undefined;
-  const view = legacyDecisionView(i.props, d.body);
-  const options = legacyTakesContinue(i, view)
-    ? [{ key: 'continue', title: 'continue', consequence: '' }]
-    : view.options;
-  return { ...view, options, own: i.creator !== 'backstube', multi: false };
-}
-
 /**
  * Optionen einer offenen Entscheidung (rueckfragen.md §2.11.3), je Zeile `Schlüssel  Titel
  * (Vorschlag) — Folge`, dazu der Hinweis, wie man antwortet, und die übrigen offenen Fragen des
@@ -214,7 +191,7 @@ function openDecision(
 function decisionLines(
   d: IssueDetail,
 ): { options: string[]; hint: string; questionnaire: string[] } | undefined {
-  const open = openDecision(d);
+  const open = openDecisionView(d.issue, d.body);
   if (open === undefined) return undefined;
   const keyWidth = maxWidth(open.options.map((o) => o.key));
   const options = open.options.map((o) => {
