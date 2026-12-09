@@ -4,14 +4,11 @@ import { useMemo } from 'react';
 import { triageDecided } from '../../app/loop-model.ts';
 import { useStore } from '../../data/store-context.tsx';
 import { useSignal } from '../../data/use-signal.ts';
-import { useWrites } from '../../data/write-context.tsx';
 import { m } from '../../views/loop.messages.ts';
-import { optionLabel } from '../issue/edit/DecisionAnswer.tsx';
+import { optionLabel } from '../issue/edit/DecisionQuestion.tsx';
 import { useFocusRescue } from '../issue/edit/use-focus-return.ts';
-import { Button } from '../ui/button.tsx';
-import { ActionError } from '../write/ActionError.tsx';
-import { useAction } from '../write/use-action.ts';
 import { IssueLink } from './IssueLink.tsx';
+import { VetoButton } from './VetoButton.tsx';
 
 /**
  * Was die Triage gewählt hat: die Option aus `answer.chosen` mit Titel, bei Mehrfachauswahl alle,
@@ -64,8 +61,6 @@ export function TriagePanel({ backlog, now }: { backlog: string; now: number }) 
 }
 
 function Row({ backlog, question: q }: { backlog: string; question: IssueJson }) {
-  const { canWrite, writes } = useWrites();
-  const { busy, error, run } = useAction();
   const asker = q.props?.['backstube.asked_by'];
   const said = verdict(q);
   // Neutraler Rand: Die Fragen sind erledigt; Lila gehört der laufenden Arbeit (ui.md §2.13).
@@ -74,20 +69,7 @@ function Row({ backlog, question: q }: { backlog: string; question: IssueJson })
       <div className="flex flex-wrap items-center gap-x-2">
         <IssueLink backlog={backlog} id={q.id} />
         {said !== undefined && <span className="font-medium">{said}</span>}
-        {canWrite && (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            className="ml-auto"
-            aria-label={m.vetoOf(q.id)}
-            data-focus-return
-            disabled={busy}
-            onClick={() => void run(() => writes.run('issue_reopen', { id: q.id }))}
-          >
-            {m.veto}
-          </Button>
-        )}
+        <VetoButton id={q.id} />
       </div>
       <span className="block min-w-0 truncate" title={q.title}>
         {q.title}
@@ -98,7 +80,6 @@ function Row({ backlog, question: q }: { backlog: string; question: IssueJson })
           <IssueLink backlog={backlog} id={asker} />
         </p>
       )}
-      <ActionError error={error} />
     </li>
   );
 }

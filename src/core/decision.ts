@@ -53,12 +53,11 @@ export function assertOpenDecision(issue: Pick<Issue, 'id' | 'state' | 'type'>):
 /**
  * Die Antwort auf eine Entscheidung als `issue.decide` (rueckfragen.md §2.11.3, §2.8): Optionen in
  * der Reihenfolge der Optionen, jede höchstens einmal, mehrere nur bei `decision.multi`; eine eigene
- * Antwort nur bei `decision.own`. `by` setzt der Write aus dem Akteur, `at` ist `now`.
+ * Antwort nur bei `decision.own`. `by` und `at` setzt der Write aus Akteur und Uhr.
  */
 export function decisionAnswerOp(
   issue: Pick<Issue, 'id' | 'state' | 'type' | 'decision' | 'answer'>,
   input: IssueDecideInput,
-  now: string,
 ): OpOf<'issue.decide'> {
   assertOpenDecision(issue);
   const choice = input.choice ?? [];
@@ -68,7 +67,7 @@ export function decisionAnswerOp(
   }
   const decision = issue.decision ?? { options: [] };
   const reason = input.reason?.trim();
-  const answer: OpOf<'issue.decide'>['answer'] = { at: now };
+  const answer: OpOf<'issue.decide'>['answer'] = {};
   if (own !== undefined) {
     if (decision.own !== true)
       throw new BackeError('validation', m.decisionOwnNotAllowed(issue.id));
@@ -98,18 +97,31 @@ const askRun = (issue: Issue): unknown => {
   return typeof ask === 'object' && ask !== null && !Array.isArray(ask) ? ask.run : undefined;
 };
 
+/** Eine Entscheidung, die die Triage beantwortet hat und gegen die noch kein Veto steht (§2.11.4). */
+export const isTriageAnswered = (issue: Issue): boolean =>
+  issue.type === 'decision' &&
+  issue.state === 'done' &&
+  issue.props?.['backstube.route'] === 'answered' &&
+  issue.props?.['backstube.vetoed'] !== true;
+
 /**
  * Der Fragebogen um `issue` (rueckfragen.md §2.11.5): die übrigen offenen Entscheidungen mit
- * derselben `backstube.ask.run`, nach Anlagedatum, dann ID.
+ * derselben `backstube.ask.run`, nach Anlagedatum, dann ID. Mit `triaged` kommen die dazu, die die
+ * Triage schon beantwortet hat (`isTriageAnswered`); sie stehen mit ihrer Antwort und dem Veto da.
  */
-export function questionnaire(s: Pick<BacklogSnapshot, 'issues'>, issue: Issue): Issue[] {
+export function questionnaire(
+  s: Pick<BacklogSnapshot, 'issues'>,
+  issue: Issue,
+  opts: { triaged?: boolean } = {},
+): Issue[] {
   const run = askRun(issue);
   if (run === undefined) return [];
+  const listed = (i: Issue) =>
+    (!isSettled(i.state) && i.type === 'decision') ||
+    (opts.triaged === true && isTriageAnswered(i));
   return [...s.issues.values()]
     .map((e) => e.data)
-    .filter(
-      (i) => i.id !== issue.id && i.type === 'decision' && !isSettled(i.state) && askRun(i) === run,
-    )
+    .filter((i) => i.id !== issue.id && listed(i) && askRun(i) === run)
     .sort((a, b) => compareCodeUnits(a.created, b.created) || compareCodeUnits(a.id, b.id));
 }
 

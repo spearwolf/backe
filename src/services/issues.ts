@@ -26,7 +26,6 @@ import { translateEdits } from '../ops/translate.ts';
 import { canonicalBody } from '../store/frontmatter.ts';
 import { issueFile } from '../store/layout.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
-import { isoNow } from './env.ts';
 import { m } from './issues.messages.ts';
 import { type WriteOpsOutcome, type WriteOutcome, writeOp } from './outcome.ts';
 import { openSnapshot, resolveHandle, resolveIssueRef } from './read.ts';
@@ -355,7 +354,7 @@ export async function moveIssue(
 
 /**
  * Beantwortet eine Entscheidung als ein Commit (`backe issue decide`, rueckfragen.md §2.11.3): mit
- * `type: decision` als `issue.decide` mit `at` aus der Uhr des Writes; ohne Typ
+ * `type: decision` als `issue.decide`, dessen `at` der Write aus seiner Uhr setzt; ohne Typ
  * (`props.kind: decision`) mit demselben Batch wie die UI (`legacyDecisionAnswerOps`).
  */
 export async function decideIssue(
@@ -364,12 +363,11 @@ export async function decideIssue(
   input: IssueDecideInput,
   deps?: WriteDeps,
 ): Promise<WriteOutcome | WriteOpsOutcome> {
-  const now = isoNow((deps?.now ?? (() => new Date()))());
   return writeOp(
     ctx,
     (s) => {
       const stored = storedIssue(s, ref);
-      if (!isLegacyDecision(stored.data)) return decisionAnswerOp(stored.data, input, now);
+      if (!isLegacyDecision(stored.data)) return decisionAnswerOp(stored.data, input);
       const { choice: choices = [], ...rest } = input;
       const [choice, ...more] = choices;
       if (more.length > 0) {

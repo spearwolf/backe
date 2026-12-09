@@ -470,6 +470,19 @@ test('issue_decide with a single string writes issue.decide', () =>
     });
   }));
 
+test('batch ignores a client-supplied answer time and records the one of the Write', () =>
+  withMcp(async (m) => {
+    const id = await createDecision(m);
+    await m.call('batch', {
+      ops: [{ op: 'issue.decide', id, answer: { chosen: 'a', at: '1999-01-01T00:00:00Z' } }],
+    });
+    const got = await m.call('issue_get', { id });
+    if (!('ok' in got)) throw new Error(JSON.stringify(got));
+    const at = (got.ok as { answer: { at: string } }).answer.at;
+    expect(at).not.toBe('1999-01-01T00:00:00Z');
+    expect(at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  }));
+
 test('issue_decide takes a list and own answers', () =>
   withMcp(async (m) => {
     const id = await createDecision(m, { decision: { ...decision, multi: true, own: true } });

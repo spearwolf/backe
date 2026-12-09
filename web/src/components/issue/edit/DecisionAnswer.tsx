@@ -1,15 +1,13 @@
 import {
   decisionAnswerOp,
-  decisionView,
   isLegacyDecision,
+  isTriageAnswered,
   legacyDecisionAnswerOps,
-  legacyDecisionView,
-  legacyTakesContinue,
   questionnaire,
 } from '@backe/core/decision.ts';
 import { isSettled } from '@backe/core/state.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
-import { Fragment, useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useLinkClick } from '../../../app/router.ts';
 import { routeHref } from '../../../app/routes.ts';
 import { fetchIssue } from '../../../data/issue-api.ts';
@@ -18,12 +16,18 @@ import { useSignal } from '../../../data/use-signal.ts';
 import { useWrites } from '../../../data/write-context.tsx';
 import { cn } from '../../../lib/utils.ts';
 import { m } from '../../../views/issue.messages.ts';
-import { Badge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { Input } from '../../ui/input.tsx';
 import { ActionError } from '../../write/ActionError.tsx';
 import { useAction } from '../../write/use-action.ts';
-import { Author, Time } from '../parts.tsx';
+import { Author } from '../parts.tsx';
+import {
+  DecisionResult,
+  type Question,
+  QuestionCards,
+  questionOf,
+  TriagedQuestion,
+} from './DecisionQuestion.tsx';
 
 /**
  * Offen ist eine Entscheidung (`type: decision`, ersatzweise `props.kind: decision` in einem
@@ -42,88 +46,19 @@ export const isOpenDecision = (issue: IssueJson | undefined): issue is IssueJson
 export const isYourDecision = (issue: IssueJson | undefined, me: string | null): boolean =>
   isOpenDecision(issue) && me !== null && issue.assignee === me;
 
-/** Eine Option, wie die Karte sie zeigt; `label` steht im Namen des Knopfs. */
-type Choice = { key: string; heading: string; detail: string; label: string };
-
-type Option = { key: string; title: string; consequence: string };
-
-/** Überschrift einer Option: Zeilen `- <wert>: <Text>` haben keinen eigenen Titel, dann der Text. */
-const headingOf = (o: Option) => (o.title === o.key ? o.consequence : o.title);
-
-/**
- * Schlüssel und Überschrift einer Option, wie Knopf und Tab Loop sie nennen. Den Antwortkommentar
- * schreibt `legacyDecisionAnswerOps` wie das CLI.
- */
-export function optionLabel(o: Option): string {
-  const heading = headingOf(o);
-  return heading === '' ? o.key : `${o.key} · ${heading.replace(/\.$/, '')}`;
-}
-
-/** Eine Frage des Blocks: ihre Karten und was sie annimmt. */
-type Question = {
-  issue: IssueJson;
-  choices: Choice[];
-  recommended?: string;
-  own: boolean;
-  multi: boolean;
-};
-
-function toChoices(options: Option[], rec: string | undefined): Choice[] {
-  const ordered = [
-    ...options.filter((o) => o.key === rec),
-    ...options.filter((o) => o.key !== rec),
-  ];
-  return ordered.map(
-    (o): Choice => ({
-      key: o.key,
-      heading: headingOf(o),
-      detail: o.title === o.key ? '' : o.consequence,
-      label: optionLabel(o),
-    }),
-  );
-}
-
-/**
- * Karten einer Entscheidung, der Vorschlag vorn. Mit Typ kommen Optionen und erlaubte Antworten aus
- * `decision` (rueckfragen.md §2.11.3); ohne Typ aus den Properties, ersatzweise dem Body
- * (backe.md §2.25), und eine Eskalation der Backstube ohne Optionen bekommt `continue` (ui.md §2.9.6).
- */
-function questionOf(issue: IssueJson, body: string): Question {
-  if (issue.type === 'decision') {
-    const view = decisionView(issue);
-    const base = {
-      issue,
-      choices: toChoices(view.options, view.recommended),
-      own: issue.decision?.own === true,
-      multi: issue.decision?.multi === true,
-    };
-    return view.recommended === undefined ? base : { ...base, recommended: view.recommended };
-  }
-  const view = legacyDecisionView(issue.props ?? {}, body);
-  const options = legacyTakesContinue(issue, view)
-    ? [{ key: 'continue', title: m.answerContinue, consequence: m.continueConsequence }]
-    : view.options;
-  const base = {
-    issue,
-    choices: toChoices(options, view.recommended),
-    own: issue.creator !== 'backstube',
-    multi: false,
-  };
-  return view.recommended === undefined ? base : { ...base, recommended: view.recommended };
-}
-
-/** Wann eine Antwort geschrieben wird, in der Form der Uhr des Servers (`2026-11-18T10:00:05Z`). */
-const isoNow = (): string => `${new Date().toISOString().slice(0, 19)}Z`;
-
+/** Eine Antwort auf eine Frage: Optionen (bei `multi` mehrere) oder eigener Text. */
 type Answer = { choice: string[] } | { own: string };
 
 /**
  * Der Block »Deine Entscheidung« (ui.md §2.9.6): je Option eine Karte mit Schlüssel, Titel, Folge
- * und »Wählen«, der Vorschlag vorn. Rückfragen nehmen auch eine eigene Antwort, eine Begründung
- * geht immer. »Wählen« schreibt Kommentar, `decision.chosen` und `done` in einem Batch, die
- * Antwort aus backstube.md §2.10.1. Ohne Schreibrecht stehen die Optionen ohne Knöpfe da. Ist die
- * Entscheidung nicht deine, heißt der Block »Entscheidung«, nennt ihren Assignee und bleibt ohne
- * Bernstein.
+ * und »Wählen«, der Vorschlag vorn. Mit Typ kommen Optionen und Eigene Antwort aus `decision`, die
+ * Antwort schreibt `issue_decide` (rueckfragen.md §2.11.3). Gehört die Frage zu einem Fragebogen
+ * (§2.11.5), stehen alle seine offenen Fragen im Block, dazu die von der Triage beantworteten mit
+ * Antwort und Veto; ein einziges »Wählen« schreibt je beantworteter Frage ein `issue.decide` in
+ * einem Batch, die übrigen bleiben offen. Ohne Typ (Backlog der Version 1) schreibt »Wählen«
+ * Kommentar, `decision.chosen` und `done` in einem Batch (backe.md §2.25). Ohne Schreibrecht stehen
+ * die Optionen ohne Knöpfe da. Ist die Entscheidung nicht deine, heißt der Block »Entscheidung«,
+ * nennt ihren Assignee und bleibt ohne Bernstein.
  *
  * `foreign`: der Block einer anderen Entscheidung (aus `blocked_by` oder in der Schnellansicht des
  * Tabs Loop) mit ihrer ID und ihrem Titel; »Vorlage lesen« führt dann in ihren Issue-Tab.
@@ -145,41 +80,55 @@ export function DecisionAnswer(props: {
   const [note, setNote] = useState('');
   const headingId = useId();
   const noteId = useId();
-  if (!isOpen(issue)) return issue.type === 'decision' ? <DecisionResult issue={issue} /> : null;
+  const others = useMemo(
+    () =>
+      snapshot !== undefined && issue.type === 'decision'
+        ? questionnaire(snapshot, issue, { triaged: true })
+        : [],
+    [snapshot, issue],
+  );
 
+  const open = isOpen(issue);
+  const triaged = isTriageAnswered(issue);
+  const entries = [issue, ...others];
+  const openQuestions = entries
+    .filter(isOpen)
+    .map((i) => questionOf(i, i === issue ? (body ?? '') : ''));
+  if (openQuestions.length === 0) {
+    if (issue.type !== 'decision') return null;
+    return <DecisionResult issue={issue} veto={triaged} />;
+  }
   const typed = issue.type === 'decision';
-  const first = questionOf(issue, body ?? '');
-  // Fragen desselben `AskUserQuestion`-Aufrufs stehen mit im Block (rueckfragen.md §2.11.5).
-  const siblings = typed && snapshot !== undefined ? questionnaire(snapshot, issue) : [];
-  const questions = [first, ...siblings.map((i) => questionOf(i, ''))];
   // Eine Auswahl mit einem Knopf für alle Fragen; sonst antwortet der Klick auf eine Option sofort.
-  const selecting = typed && (questions.length > 1 || first.multi);
+  const select = openQuestions.length > 1 || openQuestions.some((q) => q.multi);
   const reason = note.trim() === '' ? {} : { reason: note.trim() };
 
-  const answerOne = (q: Question, input: Answer) =>
-    typed
-      ? run(() =>
-          writes.run('issue_decide', {
-            id: q.issue.id,
-            ...('own' in input
-              ? { own: input.own }
-              : { chosen: input.choice.length === 1 ? (input.choice[0] as string) : input.choice }),
-            ...reason,
-          }),
-        )
-      : run(() =>
-          // Derselbe Batch wie `backe issue decide` (backe.md §2.25).
-          writes.run('batch', {
-            ops: legacyDecisionAnswerOps(
-              q.issue,
-              body ?? '',
-              { ...('own' in input ? input : { choice: input.choice[0] as string }), ...reason },
-              strict,
-            ),
-          }),
-        );
+  const decide = (q: Question, input: Answer) => {
+    const chosen = (list: string[]) => {
+      const [only, ...rest] = list;
+      return q.multi || only === undefined || rest.length > 0 ? list : only;
+    };
+    return run(() =>
+      writes.run('issue_decide', {
+        id: q.issue.id,
+        ...('own' in input ? { own: input.own } : { chosen: chosen(input.choice) }),
+        ...reason,
+      }),
+    );
+  };
+  // Derselbe Batch wie `backe issue decide` ohne Typ (backe.md §2.25).
+  const decideLegacy = (q: Question, input: { choice: string } | { own: string }) =>
+    run(() =>
+      writes.run('batch', {
+        ops: legacyDecisionAnswerOps(q.issue, body ?? '', { ...input, ...reason }, strict),
+      }),
+    );
+  const choose = (q: Question, key: string) =>
+    typed ? decide(q, { choice: [key] }) : decideLegacy(q, { choice: key });
+  const chooseOwn = (q: Question, own: string) =>
+    typed ? decide(q, { own }) : decideLegacy(q, { own });
 
-  const answers = questions.flatMap((q): { q: Question; input: Answer }[] => {
+  const answers = openQuestions.flatMap((q): { q: Question; input: Answer }[] => {
     const keys = picks[q.issue.id] ?? [];
     const own = (ownTexts[q.issue.id] ?? '').trim();
     const order = q.issue.decision?.options.map((o) => o.key) ?? [];
@@ -188,12 +137,11 @@ export function DecisionAnswer(props: {
   });
   const submit = () => {
     const only = answers[0];
-    if (questions.length === 1 && only !== undefined) return answerOne(only.q, only.input);
-    const at = isoNow();
-    // Jede beantwortete Frage ein eigenes `issue.decide`, alle in einem Commit.
+    if (openQuestions.length === 1 && only !== undefined) return decide(only.q, only.input);
+    // Jede beantwortete Frage ein eigenes `issue.decide`, alle in einem Commit; `at` setzt der Write.
     return run(() =>
       writes.run('batch', {
-        ops: answers.map(({ q, input }) => decisionAnswerOp(q.issue, { ...input, ...reason }, at)),
+        ops: answers.map(({ q, input }) => decisionAnswerOp(q.issue, { ...input, ...reason })),
       }),
     );
   };
@@ -216,7 +164,36 @@ export function DecisionAnswer(props: {
     foreign === undefined
       ? undefined
       : routeHref({ kind: 'issue', backlog: foreign.backlog, id: issue.id });
-  const yours = isYourDecision(issue, me);
+  const yours = openQuestions.some((q) => isYourDecision(q.issue, me));
+  const several = entries.length > 1;
+
+  const questions = entries.map((i) => {
+    const q = openQuestions.find((x) => x.issue === i);
+    if (q === undefined) return <TriagedQuestion key={i.id} issue={i} />;
+    return (
+      <QuestionCards
+        key={i.id}
+        q={q}
+        select={select}
+        titled={several}
+        yours={yours}
+        canWrite={canWrite}
+        busy={busy}
+        picked={picks[i.id] ?? []}
+        ownText={ownTexts[i.id] ?? ''}
+        onPick={(key, on) => setPick(q, key, on)}
+        onOwn={(text) => setOwn(q, text)}
+        onChoose={(key) => void choose(q, key)}
+        onOwnSubmit={(text) => void chooseOwn(q, text)}
+      />
+    );
+  });
+  const noteField = canWrite && (
+    <div className="grid gap-1 text-xs">
+      <label htmlFor={noteId}>{select && several ? m.answerNoteAll : m.answerNote}</label>
+      <Input id={noteId} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
+    </div>
+  );
 
   return (
     <section
@@ -248,7 +225,7 @@ export function DecisionAnswer(props: {
           </dd>
         </dl>
       )}
-      {body !== undefined && body !== '' && (
+      {open && body !== undefined && body !== '' && (
         <a
           href={href ?? '#issue-description'}
           {...(href === undefined ? {} : { onClick: go(href) })}
@@ -257,167 +234,33 @@ export function DecisionAnswer(props: {
           {m.readTemplate}
         </a>
       )}
-      {questions.map((q) => {
-        const id = q.issue.id;
-        const cards = () => (
-          <div className="grid gap-2">
-            {q.choices.map((c) => (
-              <fieldset
-                key={c.key}
-                aria-label={c.label}
-                className="min-w-0 space-y-1 rounded-md border bg-card p-2"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs break-all">{c.key}</span>
-                  {c.key === q.recommended && (
-                    <Badge
-                      variant="outline"
-                      className={cn(yours && 'border-attention text-attention')}
-                    >
-                      {m.recommended}
-                    </Badge>
-                  )}
-                </div>
-                {c.heading !== '' && <p className="text-sm font-medium break-words">{c.heading}</p>}
-                {c.detail !== '' && (
-                  <p className="text-xs break-words text-muted-foreground">{c.detail}</p>
-                )}
-                {canWrite &&
-                  (selecting ? (
-                    <label className="flex items-center gap-2 text-sm">
-                      <input
-                        type={q.multi ? 'checkbox' : 'radio'}
-                        name={`${headingId}-${id}`}
-                        aria-label={m.choose(c.label)}
-                        checked={(picks[id] ?? []).includes(c.key)}
-                        disabled={busy}
-                        className="accent-primary"
-                        onChange={(e) => setPick(q, c.key, e.target.checked)}
-                      />
-                      {m.chooseShort}
-                    </label>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={c.key === q.recommended ? 'default' : 'outline'}
-                      aria-label={m.choose(c.label)}
-                      disabled={busy}
-                      onClick={() => void answerOne(q, { choice: [c.key] })}
-                    >
-                      {m.chooseShort}
-                    </Button>
-                  ))}
-              </fieldset>
-            ))}
-          </div>
-        );
-        const ownId = `${headingId}-own-${id}`;
-        const text = ownTexts[id] ?? '';
-        const field = () => (
-          <div className="grid min-w-40 flex-1 gap-1 text-xs">
-            <label htmlFor={ownId}>{m.answerOwn}</label>
-            <Input
-              id={ownId}
-              value={text}
-              onChange={(e) => setOwn(q, e.target.value)}
-              disabled={busy}
-            />
-          </div>
-        );
-        const own =
-          canWrite &&
-          q.own &&
-          (selecting ? (
-            field()
-          ) : (
-            <form
-              className="flex flex-wrap items-end gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (text.trim() !== '') void answerOne(q, { own: text });
-              }}
-            >
-              {field()}
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={busy || text.trim() === ''}
-              >
-                {m.answerSubmit}
-              </Button>
-            </form>
-          ));
-        return questions.length > 1 ? (
-          <section key={id} aria-label={q.issue.title} className="space-y-2">
-            <h3 className="text-sm font-medium break-words">{q.issue.title}</h3>
-            {cards()}
-            {own}
-          </section>
-        ) : (
-          <Fragment key={id}>
-            {cards()}
-            {own}
-          </Fragment>
-        );
-      })}
-      {canWrite && (
-        <div className="grid gap-1 text-xs">
-          <label htmlFor={noteId}>{m.answerNote}</label>
-          <Input
-            id={noteId}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            disabled={busy}
-          />
-        </div>
-      )}
-      {canWrite && selecting && (
-        <Button
-          type="button"
-          size="sm"
-          disabled={busy || answers.length === 0}
-          onClick={() => void submit()}
+      {select ? (
+        // Enter in einem Textfeld schickt die Auswahl ab, wie das Feld »Eigene Antwort« allein.
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (canWrite && answers.length > 0) void submit();
+          }}
         >
-          {m.chooseShort}
-        </Button>
+          {questions}
+          {noteField}
+          {canWrite && (
+            <>
+              <Button type="submit" size="sm" disabled={busy || answers.length === 0}>
+                {m.chooseShort}
+              </Button>
+              {several && <p className="text-xs text-muted-foreground">{m.answerStaysOpen}</p>}
+            </>
+          )}
+        </form>
+      ) : (
+        <>
+          {questions}
+          {noteField}
+        </>
       )}
       <ActionError error={error} />
-    </section>
-  );
-}
-
-/** Die Antwort einer erledigten Entscheidung mit Typ: gewählt oder eigen, von wem, wann, warum. */
-function DecisionResult({ issue }: { issue: IssueJson }) {
-  const { answer } = issue;
-  if (answer === undefined) return null;
-  const { options } = decisionView(issue);
-  const label = (key: string) => {
-    const option = options.find((o) => o.key === key);
-    return option === undefined ? key : optionLabel(option);
-  };
-  const given = answer.own ?? [answer.chosen ?? []].flat().map(label).join(', ');
-  return (
-    <section aria-label={m.answerResult} className="space-y-1 rounded-md border p-3 text-sm">
-      <h2 className="text-sm font-semibold">{m.answerResult}</h2>
-      <p className="break-words">{given}</p>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-2 text-xs">
-        <dt className="text-muted-foreground">{m.answeredBy}</dt>
-        <dd>
-          <Author handle={answer.by} />
-        </dd>
-        <dt className="text-muted-foreground">{m.answeredAt}</dt>
-        <dd>
-          <Time iso={answer.at} />
-        </dd>
-        {answer.reason !== undefined && (
-          <>
-            <dt className="text-muted-foreground">{m.reason}</dt>
-            <dd className="break-words">{answer.reason}</dd>
-          </>
-        )}
-      </dl>
     </section>
   );
 }

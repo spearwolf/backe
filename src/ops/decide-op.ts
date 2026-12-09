@@ -25,14 +25,15 @@ export function issueDecide(d: Draft, op: OpOf<'issue.decide'>): OpOf<'issue.dec
   if (cur.type !== 'decision' || cur.decision === undefined) {
     throw violation('schema', m.notDecision(op.id), { ids: [op.id] });
   }
-  const { chosen, own, reason, at } = op.answer;
+  const { chosen, own, reason } = op.answer;
+  const at = op.answer.at ?? d.ctx.now;
   const normalized = inOptionOrder(
     chosen,
     cur.decision.options.map((o) => o.key),
   );
   const recorded: OpOf<'issue.decide'> = {
     ...op,
-    answer: { ...op.answer, ...(normalized === undefined ? {} : { chosen: normalized }) },
+    answer: { ...op.answer, at, ...(normalized === undefined ? {} : { chosen: normalized }) },
   };
 
   if (cur.state === 'done') {

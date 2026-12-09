@@ -201,11 +201,15 @@ const IssueReopen = z.strictObject({
   ...reasonFields,
 });
 
-/** Antwort einer Entscheidung (rueckfragen.md §2.11.3); `by` ist der Akteur und steht nicht drin. */
+/**
+ * Antwort einer Entscheidung (rueckfragen.md §2.11.3); `by` ist der Akteur und steht nicht drin.
+ * `at` fehlt in der Anfrage und setzt der Write aus seiner Uhr; die aufgezeichnete Operation trägt
+ * es, damit Replay denselben Wert nimmt (wie `created` bei `issue.create`).
+ */
 const IssueDecide = z.strictObject({
   op: z.literal('issue.decide'),
   id: IssueRef,
-  answer: AnswerSchema.omit({ by: true }),
+  answer: AnswerSchema.omit({ by: true }).partial({ at: true }),
 });
 
 const IssueClaim = z.strictObject({ op: z.literal('issue.claim'), id: IssueRef });

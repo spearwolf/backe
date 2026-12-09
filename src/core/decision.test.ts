@@ -4,6 +4,7 @@ import { m } from './decision.messages.ts';
 import {
   decisionAnswerOp,
   decisionView,
+  isTriageAnswered,
   legacyDecisionAnswerOps,
   legacyDecisionView,
   openDecisionView,
@@ -361,30 +362,28 @@ describe('decisionView: options of a typed decision (rueckfragen.md §2.11.1)', 
 });
 
 describe('decisionAnswerOp: one issue.decide per answer (rueckfragen.md §2.11.3, §2.8)', () => {
-  const AT = '2026-12-08T10:40:00Z';
-
-  test('a single option is the chosen key, reason and at stand in the operation', () => {
-    expect(decisionAnswerOp(typed(), { choice: ['b'], reason: ' Fair ' }, AT)).toEqual({
+  test('a single option is the chosen key, reason stands in the operation, at is set by the Write', () => {
+    expect(decisionAnswerOp(typed(), { choice: ['b'], reason: ' Fair ' })).toEqual({
       op: 'issue.decide',
       id: 'bk-q1',
-      answer: { chosen: 'b', reason: 'Fair', at: AT },
+      answer: { chosen: 'b', reason: 'Fair' },
     });
   });
 
   test('a multi decision takes a list in option order', () => {
     const multi = typed({ decision: { options: TYPED_OPTIONS, multi: true } });
-    expect(decisionAnswerOp(multi, { choice: ['c', 'a'] }, AT)).toEqual({
+    expect(decisionAnswerOp(multi, { choice: ['c', 'a'] })).toEqual({
       op: 'issue.decide',
       id: 'bk-q1',
-      answer: { chosen: ['a', 'c'], at: AT },
+      answer: { chosen: ['a', 'c'] },
     });
-    expect(decisionAnswerOp(multi, { choice: ['b'] }, AT).answer.chosen).toEqual(['b']);
+    expect(decisionAnswerOp(multi, { choice: ['b'] }).answer.chosen).toEqual(['b']);
   });
 
   test('a repeated option is refused, with and without multi', () => {
     const multi = typed({ decision: { options: TYPED_OPTIONS, multi: true } });
     for (const issue of [typed(), multi]) {
-      expect(() => decisionAnswerOp(issue, { choice: ['a', 'c', 'a'] }, AT)).toThrow(
+      expect(() => decisionAnswerOp(issue, { choice: ['a', 'c', 'a'] })).toThrow(
         expect.objectContaining({ code: 'validation', message: m.decisionRepeatedOption('a') }),
       );
     }
@@ -392,20 +391,18 @@ describe('decisionAnswerOp: one issue.decide per answer (rueckfragen.md §2.11.3
 
   test('an own answer is trimmed and only allowed with decision.own', () => {
     const own = typed({ decision: { options: TYPED_OPTIONS, own: true } });
-    expect(decisionAnswerOp(own, { own: ' Neither ' }, AT)).toEqual({
+    expect(decisionAnswerOp(own, { own: ' Neither ' })).toEqual({
       op: 'issue.decide',
       id: 'bk-q1',
-      answer: { own: 'Neither', at: AT },
+      answer: { own: 'Neither' },
     });
-    expect(() => decisionAnswerOp(typed(), { own: 'x' }, AT)).toThrow(
-      m.decisionOwnNotAllowed('bk-q1'),
-    );
+    expect(() => decisionAnswerOp(typed(), { own: 'x' })).toThrow(m.decisionOwnNotAllowed('bk-q1'));
   });
 
   test('refusals: no or both answers, unknown option, list without multi, settled or no decision', () => {
     const refused = (issue: Issue, input: { choice?: string[]; own?: string }) => {
       try {
-        decisionAnswerOp(issue, input, AT);
+        decisionAnswerOp(issue, input);
       } catch (e) {
         return [(e as { code: string }).code, (e as Error).message];
       }
@@ -499,5 +496,31 @@ describe('questionnaire: open decisions of the same ask run (rueckfragen.md §2.
     } as unknown as Parameters<typeof questionnaire>[0];
     expect(questionnaire(s, me).map((i) => i.id)).toEqual(['bk-q2', 'bk-q3', 'bk-q0']);
     expect(questionnaire(s, typed({ id: 'bk-q6' }))).toEqual([]);
+  });
+
+  test('with triaged, questions the triage answered without veto come along; a done run with veto does not', () => {
+    const route = { 'backstube.route': 'answered' };
+    const done = (id: string, props: Issue['props']) =>
+      typed({
+        id,
+        state: 'done',
+        props: { ...ask('r1'), ...props },
+        answer: { chosen: 'a', by: 'bs-triage', at: '2026-12-08T09:00:00Z' },
+      });
+    const me = done('bk-q1', route);
+    const issues = [
+      me,
+      typed({ id: 'bk-q2', props: ask('r1') }),
+      done('bk-q3', route),
+      done('bk-q4', { ...route, 'backstube.vetoed': true }),
+      done('bk-q5', {}),
+    ];
+    const s = {
+      issues: new Map(issues.map((i) => [i.id, { data: i, body: '', extra: [], path: '' }])),
+    } as unknown as Parameters<typeof questionnaire>[0];
+    expect(questionnaire(s, me).map((i) => i.id)).toEqual(['bk-q2']);
+    expect(questionnaire(s, me, { triaged: true }).map((i) => i.id)).toEqual(['bk-q2', 'bk-q3']);
+    expect(isTriageAnswered(me)).toBe(true);
+    expect(isTriageAnswered(issues[3] as Issue)).toBe(false);
   });
 });

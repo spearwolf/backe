@@ -13,6 +13,7 @@ import {
 } from '../../../test/issue-view.tsx';
 import { testConfig, testIssue, testPatch, tid } from '../../../test/state.ts';
 import { m } from '../../../views/issue.messages.ts';
+import { m as loopText } from '../../../views/loop.messages.ts';
 
 registerIssueViewHarness();
 afterEach(() => setLocale('de'));
@@ -411,19 +412,92 @@ test('a questionnaire answers every answered question with its own issue.decide 
   ]);
   await flush();
   expect(within(block()).queryByText('Other run')).toBeNull();
-  const second = within(block()).getByRole('region', { name: 'Second question' });
-  const first = within(block()).getByRole('region', { name: 'Issue 1' });
+  const second = within(block()).getByRole('group', { name: 'Second question' });
+  const first = within(block()).getByRole('group', { name: 'Issue 1' });
   await userEvent.click(within(first).getByRole('radio', { name: m.choose('rye · Rye') }));
   await userEvent.click(within(second).getByRole('radio', { name: m.choose('spelt · Spelt') }));
-  await userEvent.type(within(block()).getByLabelText(m.answerNote), 'alles klar');
+  // Die Begründung gilt für alle beantworteten Fragen, und unbeantwortete bleiben offen.
+  expect(within(block()).getByText(m.answerStaysOpen)).toBeTruthy();
+  await userEvent.type(within(block()).getByLabelText(m.answerNoteAll), 'alles klar');
   await userEvent.click(within(block()).getByRole('button', { name: m.chooseShort }));
-  const at = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  // Ohne `at`: Die Zeit setzt der Write.
   expectOneCall('batch', {
     ops: [
-      { op: 'issue.decide', id: tid(1), answer: { at, chosen: 'rye', reason: 'alles klar' } },
-      { op: 'issue.decide', id: tid(2), answer: { at, chosen: 'spelt', reason: 'alles klar' } },
+      { op: 'issue.decide', id: tid(1), answer: { chosen: 'rye', reason: 'alles klar' } },
+      { op: 'issue.decide', id: tid(2), answer: { chosen: 'spelt', reason: 'alles klar' } },
     ],
   });
+});
+
+test('Enter in the own answer of a questionnaire sends the answered questions', async () => {
+  const ask = { 'backstube.ask': { run: 'r1' } };
+  view([typed(1, { own: true }, { props: ask }), typed(2, {}, { props: ask })]);
+  await flush();
+  await userEvent.type(screen.getByLabelText(m.answerOwn), 'erst morgen{Enter}');
+  expectOneCall('batch', {
+    ops: [{ op: 'issue.decide', id: tid(1), answer: { own: 'erst morgen' } }],
+  });
+});
+
+test('a question the triage answered stands in the questionnaire with its answer and a veto', async () => {
+  const ask = { 'backstube.ask': { run: 'r1' } };
+  const answered = {
+    state: 'done',
+    title: 'Triaged question',
+    props: { ...ask, 'backstube.route': 'answered' },
+    answer: { chosen: 'rye', by: 'bs-triage', at: '2026-11-18T10:00:05Z' },
+  };
+  view([
+    typed(1, {}, { props: ask }),
+    typed(2, {}, answered),
+    typed(3, {}, { ...answered, props: { ...answered.props, 'backstube.vetoed': true } }),
+  ]);
+  await flush();
+  const row = within(block()).getByRole('group', { name: 'Triaged question' });
+  expect(within(row).getByText('rye · Rye')).toBeTruthy();
+  expect(within(row).getByText('bs-triage')).toBeTruthy();
+  await userEvent.click(within(row).getByRole('button', { name: loopText.vetoOf(tid(2)) }));
+  expectOneCall('issue_reopen', { id: tid(2) });
+  // Mit Veto ist es nicht mehr die Antwort der Triage.
+  expect(within(block()).queryByRole('button', { name: loopText.vetoOf(tid(3)) })).toBeNull();
+});
+
+test('a triaged question opened on its own shows its result with veto and the open siblings', async () => {
+  const ask = { 'backstube.ask': { run: 'r1' } };
+  view([
+    typed(
+      1,
+      {},
+      {
+        state: 'done',
+        props: { ...ask, 'backstube.route': 'answered' },
+        answer: { chosen: 'rye', by: 'bs-triage', at: '2026-11-18T10:00:05Z' },
+      },
+    ),
+    typed(2, {}, { title: 'Still open', props: ask }),
+  ]);
+  await flush();
+  const group = within(block()).getByRole('group', { name: 'Still open' });
+  expect(within(group).getAllByRole('button', { name: /^Wählen: / })).toHaveLength(3);
+  expect(within(block()).getByRole('button', { name: loopText.vetoOf(ID) })).toBeTruthy();
+});
+
+test('a triaged question without open siblings shows its result with veto', async () => {
+  view([
+    typed(
+      1,
+      {},
+      {
+        state: 'done',
+        props: { 'backstube.route': 'answered' },
+        answer: { chosen: 'rye', by: 'bs-triage', at: '2026-11-18T10:00:05Z' },
+      },
+    ),
+  ]);
+  await flush();
+  const result = screen.getByRole('region', { name: m.answerResult });
+  await userEvent.click(within(result).getByRole('button', { name: loopText.vetoOf(ID) }));
+  expectOneCall('issue_reopen', { id: ID });
 });
 
 test('in a questionnaire nothing is sent before a question is answered', async () => {

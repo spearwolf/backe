@@ -144,6 +144,14 @@ const BATCH_OPS: ReadonlySet<string> = new Set([
   'attach.add',
 ]);
 
+/** `answer.at` setzt der Write aus seiner Uhr (rueckfragen.md §2.11.3); eine mitgeschickte Zeit gilt nicht. */
+function withoutAnswerTime(o: Record<string, unknown>): Record<string, unknown> {
+  const { answer } = o;
+  if (o.op !== 'issue.decide' || typeof answer !== 'object' || answer === null) return o;
+  const { at: _client, ...rest } = answer as Record<string, unknown>;
+  return { ...o, answer: rest };
+}
+
 /**
  * Lehnt die erste Operation mit einem `op` außerhalb von {@link BATCH_OPS} ab, bevor der Batch
  * etwas liest oder schreibt. Einträge ohne String-`op` prüft `runBatch` mit seiner eigenen Meldung.
@@ -391,7 +399,7 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
         throw new BackeError('usage', m.batchEmpty);
       }
       rejectBatchOps(a.ops, env.allowDelete, env.surface);
-      const text = a.ops.map((o) => JSON.stringify(o)).join('\n');
+      const text = a.ops.map((o) => JSON.stringify(withoutAnswerTime(o))).join('\n');
       return batchJson(await runBatch(ctx, text, env.deps?.write));
     },
   }),

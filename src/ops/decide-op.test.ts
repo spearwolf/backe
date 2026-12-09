@@ -40,6 +40,23 @@ describe('issue.decide', () => {
     ]);
   });
 
+  test('an absent at is the time of the Write and the recorded operation carries it', () => {
+    const op: Operation = { op: 'issue.decide', id: I(1), answer: { chosen: 'b' } };
+    const r = run(decision(), op);
+    expect(data(r).answer?.at).toBe('2026-12-08T08:00:00Z');
+    expect(r.recorded).toMatchObject({ answer: { chosen: 'b', at: '2026-12-08T08:00:00Z' } });
+  });
+
+  test('replaying the recorded operation keeps its time, whatever the clock says', () => {
+    const op: Operation = { op: 'issue.decide', id: I(1), answer: { chosen: 'b' } };
+    const recorded = run(decision(), op).recorded;
+    const later = applyOperation(snap({ issues: decision() }), recorded, {
+      ...ctx(),
+      now: '2027-01-01T00:00:00Z',
+    });
+    expect(data(later).answer?.at).toBe('2026-12-08T08:00:00Z');
+  });
+
   test('answers an on_hold decision and drops paused_from', () => {
     const r = run(decision({ state: 'on_hold' }), decide({ chosen: 'b', reason: 'Darum.' }));
     const d = data(r);
