@@ -3,8 +3,10 @@
  * zeigt es, und das Ende eines Auftrags (§2.3.3) nennt daraus die Gründe eines hängenden Issues.
  */
 import type { Issue } from '../core/schemas.ts';
+import type { LoopConfig } from './config.ts';
 import { isDecision } from './decision-read.ts';
 import type { LoopState } from './read-model-types.ts';
+import { openAtTriage } from './rules/triage.ts';
 import { isSplitApproval } from './split.ts';
 import { backstubeView } from './workflows.ts';
 
@@ -48,10 +50,19 @@ export function vetoedAttention(all: Map<string, Issue>): LoopState['attention']
   return out;
 }
 
+/**
+ * Eine offene Entscheidung, auf die der Mensch antworten soll: nicht eine Frage, die noch offen an
+ * der Triage steht (rueckfragen.md §2.11.4); auf die wartet das Issue wie auf jedes andere Ziel.
+ */
+export function waitsForHuman(d: Issue, cfg: Pick<LoopConfig, 'triage'>): boolean {
+  return isDecision(d) && !settled(d) && !openAtTriage(d, cfg);
+}
+
 /** `attention` eines Issues im Umfang; `reason` ist ein fester englischer Datentext, nicht lokalisiert. */
 export function attentionOf(
   issue: Issue,
   all: Map<string, Issue>,
+  cfg: Pick<LoopConfig, 'triage'>,
   /** Die Anfragen, an denen die Phase an der Allowlist hängt (`heldAtAllowlist`), sonst nichts. */
   allowlist?: readonly string[],
 ): LoopState['attention'] {
@@ -59,7 +70,7 @@ export function attentionOf(
   const out: LoopState['attention'] = [];
   for (const blockerId of issue.blocked_by ?? []) {
     const blocker = all.get(blockerId);
-    if (blocker === undefined || settled(blocker) || !isDecision(blocker)) continue;
+    if (blocker === undefined || !waitsForHuman(blocker, cfg)) continue;
     // Die Freigabe des Plansatzes (§2.5.5) ist eine Entscheidung wie jede Rückfrage.
     if (isSplitApproval(blocker, id)) {
       out.push({

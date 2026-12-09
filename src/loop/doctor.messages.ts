@@ -49,8 +49,8 @@ export const m = catalog({
     keyFileMissing: (role: string, file: string) => `${role}: key file ${file} does not exist`,
     keyFileMissingHint: (roles: string) => `Restore the key files of ${roles} or fix their paths`,
     formatOk: (version: number) => `Backlog format ${version}`,
-    formatOld: (version: number) =>
-      `Backlog format ${version}: the Backstube needs format 2, it asks its questions as decisions`,
+    formatOld: (version: number, needed: number) =>
+      `Backlog format ${version}: the Backstube needs format ${needed}, it asks its questions as decisions`,
     migrateHint: 'backe backlog migrate',
     propsOk: (n: number) => `${n} backstube properties are declared`,
     propsMissing: (keys: string) => `Not declared: ${keys}`,
@@ -172,8 +172,8 @@ export const m = catalog({
     keyFileMissingHint: (roles: string) =>
       `Die Key-Dateien von ${roles} wiederherstellen oder ihre Pfade korrigieren`,
     formatOk: (version: number) => `Backlog-Format ${version}`,
-    formatOld: (version: number) =>
-      `Backlog-Format ${version}: Die Backstube braucht Format 2, sie stellt ihre Fragen als Entscheidungen`,
+    formatOld: (version: number, needed: number) =>
+      `Backlog-Format ${version}: Die Backstube braucht Format ${needed}, sie stellt ihre Fragen als Entscheidungen`,
     migrateHint: 'backe backlog migrate',
     propsOk: (n: number) => `${n} backstube-Properties deklariert`,
     propsMissing: (keys: string) => `Nicht deklariert: ${keys}`,

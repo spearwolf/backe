@@ -109,6 +109,8 @@ export type LoopState = {
     route: 'answered' | 'invalid';
     chosen?: string | string[];
     chosen_title?: string | string[];
+    /** Die eigene Antwort der Triage statt einer Option. */
+    own?: string;
     asked_by?: string;
     created: string;
   }[];

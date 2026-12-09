@@ -157,6 +157,22 @@ describe('readLoopState', () => {
     ]);
   });
 
+  test('a question still open at the triage does not need the human yet (rueckfragen.md §2.11.4)', async () => {
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const question = await f.issue({
+      title: 'Which flour?',
+      state: 'todo',
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options: OPTIONS },
+      props: [`backstube.asked_by=${id}`],
+    });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [question] });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([]);
+  });
+
   test('the proposal approval of the Backstube is a decision, not an escalation', async () => {
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await syncAll('backstube');

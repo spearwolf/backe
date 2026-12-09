@@ -333,6 +333,8 @@ export type TriagedQuestion = {
   chosen?: string | string[];
   /** Ihr Titel bzw. ihre Titel aus `decision.options`, wenn einer sich vom Schlüssel unterscheidet. */
   chosen_title?: string | string[];
+  /** Die eigene Antwort aus `answer.own`, statt einer Option. */
+  own?: string;
   /** Das fragende Arbeits-Issue aus `backstube.asked_by`. */
   asked_by?: string;
   created: string;
@@ -362,6 +364,7 @@ export function triagedQuestions(issues: Iterable<Issue>, now: number): TriagedQ
     }
     if (now - Date.parse(i.created) > TRIAGE_WINDOW_MS) continue;
     const chosen = route === 'answered' ? i.answer?.chosen : undefined;
+    const own = route === 'answered' ? i.answer?.own : undefined;
     const asked = p['backstube.asked_by'];
     const options = i.decision?.options ?? [];
     const titleOf = (key: string) => options.find((o) => o.key === key)?.title ?? key;
@@ -372,6 +375,7 @@ export function triagedQuestions(issues: Iterable<Issue>, now: number): TriagedQ
       route,
       ...(chosen === undefined ? {} : { chosen }),
       ...(titles !== undefined && !sameValue(titles, chosen) ? { chosen_title: titles } : {}),
+      ...(own === undefined ? {} : { own }),
       ...(typeof asked === 'string' ? { asked_by: asked } : {}),
       created: i.created,
     });

@@ -15,10 +15,11 @@ import { IssueLink } from './IssueLink.tsx';
 
 /**
  * Was die Triage gewählt hat: die Option aus `answer.chosen` mit Titel, bei Mehrfachauswahl alle,
- * bei `invalid` »ungültig« (rueckfragen.md §2.11.4).
+ * ihre eigene Antwort aus `answer.own`, bei `invalid` »ungültig« (rueckfragen.md §2.11.4).
  */
 function verdict(q: IssueJson): string | undefined {
   if (q.props?.['backstube.route'] === 'invalid') return m.triageInvalid;
+  if (q.answer?.own !== undefined) return m.triageChose(q.answer.own);
   const chosen = q.answer?.chosen;
   if (chosen === undefined) return undefined;
   const { options } = decisionView(q);

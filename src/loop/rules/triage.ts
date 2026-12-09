@@ -33,7 +33,7 @@ export function isTriageRun(r: RunRow, cfg: LoopConfig): boolean {
  * `invalid` hat die Triage schon entschieden; steht sie wieder offen, ist das ein Veto (Regel 2.10)
  * und keine neue Frage.
  */
-export function openAtTriage(issue: Issue, cfg: LoopConfig): boolean {
+export function openAtTriage(issue: Issue, cfg: Pick<LoopConfig, 'triage'>): boolean {
   const props = issue.props ?? {};
   return (
     cfg.triage !== null &&

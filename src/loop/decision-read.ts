@@ -6,7 +6,10 @@
  */
 import type { Answer, Issue } from '../core/schemas.ts';
 
-/** Ab dieser Formatversion kennt das Backlog den Typ; vorher läuft die Backstube nicht (rueckfragen.md §2.11.6). */
+/**
+ * Ab dieser Formatversion kennt das Backlog den Typ; vorher laufen `loop run` und `start` nicht
+ * (rueckfragen.md §2.11.6).
+ */
 export const DECISION_FORMAT = 2;
 
 export const isDecision = (i: Pick<Issue, 'type'>): boolean => i.type === 'decision';
@@ -17,15 +20,16 @@ export const chosenOf = (i: Pick<Issue, 'answer'>): string | string[] | undefine
 
 /**
  * Das alte Label eines Vetos (rueckfragen.md §2.11.2, §2.7): die Antwort aus dem jüngsten
- * Transition-Kommentar mit `answer`, als Titel der Optionen bzw. als eigene Antwort. Ein Key, den
- * `decision.options` nicht mehr kennt, steht für sich. Nur zur Anzeige: Der Kommentar ist nicht an
- * die entfernte Antwort gebunden, nur sein Autor wird geprüft.
+ * Transition-Kommentar, sofern er eine trägt, als Titel der Optionen bzw. als eigene Antwort. Ein
+ * Key, den `decision.options` nicht mehr kennt, steht für sich. Nur zur Anzeige: Der Kommentar ist
+ * nicht an die entfernte Antwort gebunden, nur sein Autor wird geprüft.
  */
 export function vetoedLabel(
   issue: Pick<Issue, 'decision'>,
   comments: readonly { kind?: string; answer?: Answer }[],
 ): string | undefined {
-  const answer = comments.findLast((c) => c.kind === 'transition' && c.answer)?.answer;
+  // Ein Reopen aus `rejected` trägt keine Antwort; eine ältere ist dann nicht die vetierte.
+  const answer = comments.findLast((c) => c.kind === 'transition')?.answer;
   if (answer === undefined) return undefined;
   if (answer.own !== undefined) return answer.own;
   const options = issue.decision?.options ?? [];

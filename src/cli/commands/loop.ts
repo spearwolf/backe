@@ -403,7 +403,7 @@ export function triagedColumns(t: LoopState['triaged'][number]): string[] {
     t.title,
     t.route === 'invalid'
       ? m.triageInvalid
-      : [t.chosen, t.chosen_title]
+      : [t.chosen, t.chosen_title, t.own]
           .flatMap((x) => (x === undefined ? [] : [[x].flat().join(', ')]))
           .join(' · '),
     t.asked_by === undefined ? '' : m.triageFor(t.asked_by),

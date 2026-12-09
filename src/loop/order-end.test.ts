@@ -28,10 +28,10 @@ const D = 'bck-0000d';
 const X = 'bck-0000x';
 const P = 'bck-0000p';
 
-/** Eine Rückfrage eines Workers an den Menschen (`backstube.md §2.10.2`). */
-function question(id: string, asker: string): Issue {
+/** Eine Rückfrage eines Workers an den Menschen oder an `assignee` (`backstube.md §2.10.2`). */
+function question(id: string, asker: string, assignee = 'spw'): Issue {
   return typedDecision(id, {
-    assignee: 'spw',
+    assignee,
     creator: 'bs-w1',
     props: { 'backstube.asked_by': asker },
   });
@@ -103,6 +103,15 @@ describe('orderEnd', () => {
       },
       [],
       { kind: 'stuck', hanging: [[A, 'decision']] },
+    ],
+    [
+      'blocked on an open question at the triage: it waits on the triage, not the human',
+      {
+        issues: [issue(A, { state: 'blocked', blocked_by: [D] })],
+        blockers: [question(D, A, 'bs-triage')],
+      },
+      [],
+      { kind: 'running' },
     ],
     [
       'blocked on an escalation',

@@ -46,14 +46,19 @@ describe('isDecision and chosenOf', () => {
 describe('vetoedLabel', () => {
   const at = '2026-06-01T08:30:00.000Z';
 
-  test('names the option title of the answer in the latest transition comment with answer', () => {
+  test('names the option title of the answer in the latest transition, past plain comments', () => {
     const comments = [
       transition({ chosen: 'a', by: 'bs-triage', at }),
-      { author: 'spw', created: at, kind: 'comment' } as Comment,
       transition({ chosen: 'b', by: 'bs-triage', at }),
-      transition(),
+      { author: 'spw', created: at, kind: 'comment' } as Comment,
     ];
     expect(vetoedLabel(typed(), comments)).toBe('Mit Sub-Issues');
+  });
+
+  test('a younger transition without answer has no old label, an older answer does not count', () => {
+    // Veto auf `invalid`: `rejected → todo` trägt keine Antwort; die ältere ist nicht die vetierte.
+    const comments = [transition({ chosen: 'b', by: 'bs-triage', at }), transition()];
+    expect(vetoedLabel(typed(), comments)).toBeUndefined();
   });
 
   test('lists the titles of a multiple choice, takes an own answer as it stands and a gone key as is', () => {

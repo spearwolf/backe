@@ -402,6 +402,21 @@ test('decided by the triage shows the choice or »invalid«, for whom, and a vet
   expect(within(screen.getByRole('dialog')).getByText('Rye or wheat?')).toBeTruthy();
 });
 
+test('decided by the triage with an own answer shows that answer', () => {
+  view({
+    issues: [
+      triaged(20, {
+        decision: { options: BREAD, own: true },
+        answer: { own: 'Spelt', by: 'bs-triage', at: '2026-11-27T10:05:00Z' },
+        props: { 'backstube.route': 'answered' },
+      }),
+    ],
+    state: loopState(),
+  });
+  const row = within(region(m.triageDecided)).getByRole('listitem');
+  expect(within(row).getByText(m.triageChose('Spelt'))).toBeTruthy();
+});
+
 test('a veto hands focus to the next veto, the last one to the empty notice', async () => {
   const user = userEvent.setup();
   const answered = (n: number, created: string) =>

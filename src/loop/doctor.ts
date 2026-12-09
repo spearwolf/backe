@@ -120,7 +120,7 @@ async function checkIdentities(
 function checkFormat(snapshot: BacklogSnapshot): DoctorCheck {
   const { version } = snapshot.config;
   return version < DECISION_FORMAT
-    ? check('loop.format', 'fail', m.formatOld(version), m.migrateHint)
+    ? check('loop.format', 'fail', m.formatOld(version, DECISION_FORMAT), m.migrateHint)
     : check('loop.format', 'ok', m.formatOk(version));
 }
 

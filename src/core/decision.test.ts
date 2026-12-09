@@ -190,10 +190,11 @@ describe('triagedQuestions (ui.md §2.18, backstube.md §2.10.3, rueckfragen.md 
     });
     // Gleicht der Titel dem Schlüssel, bleibt es beim Schlüssel.
     expect(triagedQuestions([question('k')], NOW)[0]).not.toHaveProperty('chosen_title');
-    // Eine eigene Antwort hat keine Option.
+    // Eine eigene Antwort hat keine Option; sie steht selbst als Antwort da.
     const own = question('o', {
-      answer: { own: 'Both', by: 'bs-triage', at: '2026-12-04T10:05:00Z' },
+      answer: { own: 'Both, by weight', by: 'bs-triage', at: '2026-12-04T10:05:00Z' },
     });
+    expect(triagedQuestions([own], NOW)[0]).toMatchObject({ own: 'Both, by weight' });
     expect(triagedQuestions([own], NOW)[0]).not.toHaveProperty('chosen');
   });
 

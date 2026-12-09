@@ -245,7 +245,7 @@ describe('loop.format (rueckfragen.md §2.11.6)', () => {
     expect(c).toEqual({
       id: 'loop.format',
       status: 'fail',
-      detail: m.formatOld(1),
+      detail: m.formatOld(1, 2),
       hint: 'backe backlog migrate',
     });
     expect(doctorFailure(await run())).toBeDefined();
