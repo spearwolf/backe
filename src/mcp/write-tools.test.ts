@@ -459,6 +459,24 @@ test('issue_create accepts false for multi and own and stores neither', () =>
     expect(await m.call('issue_get', { id })).toMatchObject({ ok: { type: 'decision', decision } });
   }));
 
+test('batch accepts false for multi and own and stores neither', () =>
+  withMcp(async (m, b) => {
+    const r = await m.call('batch', {
+      ops: [
+        {
+          op: 'issue.create',
+          title: 'Wahl',
+          type: 'decision',
+          decision: { ...decision, multi: false, own: false },
+          ref: '$a',
+        },
+      ],
+    });
+    if (!('ok' in r)) throw new Error(JSON.stringify(r));
+    const id = (r.ok as { refs: Record<string, string> }).refs.$a as string;
+    expect(await readFile(join(b.root, issueFile(id)), 'utf8')).not.toMatch(/multi|own/);
+  }));
+
 test('issue_update replaces the decision of an unanswered decision', () =>
   withMcp(async (m) => {
     const id = await createDecision(m);

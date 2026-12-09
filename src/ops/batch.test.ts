@@ -229,6 +229,29 @@ describe('parseBatchInput', () => {
     ]);
   });
 
+  test('multi and own with false fall away from decisions in create and edit', () => {
+    const options = [
+      { key: 'a', title: 'A', consequence: '' },
+      { key: 'b', title: 'B', consequence: '' },
+    ];
+    const flags = { multi: false, own: false };
+    const create = JSON.stringify({
+      op: 'issue.create',
+      title: 'Wahl',
+      type: 'decision',
+      decision: { options, ...flags },
+    });
+    const edit = JSON.stringify({
+      op: 'issue.edit',
+      id: 'bk-t0001',
+      set: { decision: { from: { options, ...flags }, to: { options, ...flags } } },
+    });
+    const [c, e] = parseBatchInput(`${create}\n${edit}\n`);
+    expect(c).toMatchObject({ decision: { options } });
+    expect(c).not.toMatchObject({ decision: { multi: false } });
+    expect(JSON.stringify([c, e])).not.toMatch(/multi|own/);
+  });
+
   test('CRLF line ends are accepted', () => {
     expect(parseBatchInput(`${line('a')}\r\n${line('b')}\r\n`)).toHaveLength(2);
   });

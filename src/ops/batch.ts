@@ -37,6 +37,33 @@ function onLine(line: number, err: unknown): never {
 }
 
 /**
+ * `multi` und `own` mit `false` fallen aus `decision` weg (rueckfragen.md §2.11.1): in der Eingabe
+ * erlaubt, aufgezeichnet werden Operationen nur mit `true`.
+ */
+function withoutFalseFlags(line: string): string {
+  let op: unknown;
+  try {
+    op = JSON.parse(line);
+  } catch {
+    return line; // `decodeOp` meldet den Fehler.
+  }
+  const strip = (d: unknown): void => {
+    if (typeof d !== 'object' || d === null) return;
+    const fields = d as Record<string, unknown>;
+    for (const key of ['multi', 'own']) if (fields[key] === false) delete fields[key];
+  };
+  const fields = op as {
+    decision?: unknown;
+    set?: { decision?: { from?: unknown; to?: unknown } };
+  };
+  if (typeof fields !== 'object' || fields === null) return line;
+  strip(fields.decision);
+  strip(fields.set?.decision?.from);
+  strip(fields.set?.decision?.to);
+  return JSON.stringify(op);
+}
+
+/**
  * Eine Operation je Zeile. Erlaubt sind ein abschließender Newline und leere Zeilen am Ende; eine
  * leere Zeile vor einer weiteren Operation ist ein Fehler. Zeilenfehler nennen die Zeile.
  * `reject` liefert für eine gültige, aber hier verbotene Operation den Grund (`validation`); er
@@ -51,7 +78,7 @@ export function parseBatchInput(
   return lines.map((line, i) => {
     try {
       if (line === '') throw violation('schema', m.emptyLine);
-      const op = decodeOp(line);
+      const op = decodeOp(withoutFalseFlags(line));
       const reason = reject?.(op);
       if (reason !== undefined) throw new BackeError('validation', reason);
       return op;
