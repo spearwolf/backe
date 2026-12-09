@@ -38,7 +38,7 @@ import { m } from './execute.messages.ts';
 import type { EngineDeps } from './execute.ts';
 import { backstubeView } from './issue-view.ts';
 import { Skipped } from './journal.ts';
-import { addResumeVeto, parkRun } from './park.ts';
+import { addResumeVeto, openCallIds, parkRun } from './park.ts';
 import { triagePrompt } from './prompt.ts';
 import { latestRun } from './rules/shared.ts';
 import {
@@ -319,7 +319,8 @@ function continues(deps: EngineDeps, run: RunRow, asked: string): boolean {
  * sie es. In beiden Fällen kommt das Veto mit dem alten Label `old` nach `resume_vetoes:<work>` und
  * damit in den Fortsetzungs-Prompt (`noted`). Nichts bekommen: ein erledigtes Arbeits-Issue, eine
  * Frage ohne `backstube.ask`, eine andere Session (etwa ein frischer Run der nächsten Phase), eine
- * andere Phase und ein beendeter oder toter Run; dort startet die Phase wie bisher neu. Ein
+ * andere Phase und ein beendeter oder toter Run; dort startet die Phase wie bisher neu. Ebenso
+ * nichts, solange die Frage im offenen Aufruf des Runs (`ask_call:<run>`) steht. Ein
  * angehaltenes Issue parkt sie nicht: Regel 2.1 steht im selben Tick vor Regel 2.10 und hat dessen
  * Session schon geparkt oder beendet.
  */
@@ -338,6 +339,9 @@ async function resumeAfterVeto(
   // (wie Regel 2.1).
   const moved = view.phase !== undefined && view.phase !== run?.phase;
   if (run === undefined || moved || !continues(deps, run, asked)) return {};
+  // Noch im offenen Aufruf: Die Session hat die alte Antwort nie bekommen, die Antwort im Fenster
+  // bzw. der Fortsetzungs-Prompt trägt die neue, und bis dahin hält `blocked_by` die Session.
+  if (openCallIds(deps.db, run.id).includes(question.id)) return {};
   let parked: string | undefined;
   if (run.status === 'running') {
     if (work.state === 'on_hold' || !LIVE.includes(view.status) || run.handle === null) return {};

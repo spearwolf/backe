@@ -604,6 +604,37 @@ describe('veto', () => {
     });
   });
 
+  test.each([
+    ['an asking session', 'running' as const],
+    ['a parked session', 'parked' as const],
+  ])(
+    '%s that has not received the vetoed answer yet is neither parked nor noted',
+    async (_name, status) => {
+      const [asker, q1] = await bundle();
+      const run = await sessionOf(asker, 'run', status, { asks: q1, live: true });
+      if (status === 'running') updateRun(f.db, run, { asking_since: T1 });
+      kvSet(f.db, `ask_call:${run}`, JSON.stringify([q1]));
+      const owner = await f.b.context();
+      await moveIssue(owner, asker, { to: 'blocked', blockedBy: [q1] });
+      const waiting = status === 'running' ? 'asking' : 'waiting';
+      await pushed(editIssue(owner, asker, { props: [`backstube.status=${waiting}`] }));
+      await vetoed(q1);
+
+      await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+      // Die Antwort im Fenster bzw. der Fortsetzungs-Prompt trägt die neue Antwort.
+      expect(f.runtime.parked).toEqual([]);
+      expect(getRun(f.db, run)?.status).toBe(status);
+      expect(vetoes(asker)).toBeNull();
+      expect(lastVeto()).toEqual({ vetoed: 'SQLite' });
+      expect(await seen(asker)).toMatchObject({
+        state: 'blocked',
+        blocked_by: [q1],
+        props: { 'backstube.status': waiting },
+      });
+    },
+  );
+
   test('a fresh session of the next phase is neither parked nor noted', async () => {
     const [asker, q1] = await bundle();
     const first = await runRow(asker, 'spec', 'done');

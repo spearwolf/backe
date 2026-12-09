@@ -70,15 +70,19 @@ export function endAsking(deps: Pick<EngineDeps, 'db' | 'now'>, run: string): vo
 const hasQuestions = (s: BacklogSnapshot, run: string): boolean =>
   [...s.issues.values()].some(({ data }) => isDecision(data) && askOf(data)?.run === run);
 
-/** Die Fragen des offenen Aufrufs von `run` aus `ask_call:<run>`, in Feldreihenfolge. */
-function openCall(deps: Pick<EngineDeps, 'db'>, s: BacklogSnapshot, run: string) {
-  let ids: unknown;
+/** Die IDs aus `ask_call:<run>`, in Feldreihenfolge; ein fehlender oder unlesbarer Wert zählt als keiner. */
+export function openCallIds(db: DatabaseSync, run: string): unknown[] {
   try {
-    ids = JSON.parse(kvGet(deps.db, `${ASK_CALL_PREFIX}${run}`) ?? '[]');
+    const ids: unknown = JSON.parse(kvGet(db, `${ASK_CALL_PREFIX}${run}`) ?? '[]');
+    return Array.isArray(ids) ? ids : [];
   } catch {
     return [];
   }
-  return (Array.isArray(ids) ? ids : []).flatMap((id) => {
+}
+
+/** Die Fragen des offenen Aufrufs von `run` aus `ask_call:<run>`, in Feldreihenfolge. */
+function openCall(deps: Pick<EngineDeps, 'db'>, s: BacklogSnapshot, run: string) {
+  return openCallIds(deps.db, run).flatMap((id) => {
     const issue = typeof id === 'string' ? s.issues.get(id)?.data : undefined;
     const ask = issue !== undefined && isDecision(issue) ? askOf(issue) : undefined;
     return issue === undefined || ask === undefined ? [] : [{ issue, field: ask.field }];
