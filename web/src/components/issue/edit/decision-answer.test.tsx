@@ -227,6 +227,24 @@ test('no block on a settled or rejected decision or on other issues', async () =
   expect(call).not.toHaveBeenCalled();
 });
 
+test('in a backlog of version 2 props.kind makes no decision: no block, none for a blocker either', async () => {
+  served.body = question;
+  const kind = { kind: 'decision' };
+  view(
+    [
+      testIssue(1, { state: 'blocked', assignee: 'spw', blocked_by: [tid(2)], props: kind }),
+      testIssue(2, { state: 'todo', assignee: 'spw', props: kind }),
+    ],
+    { config: testConfig({ version: 2 }) },
+  );
+  await flush();
+  for (const name of [m.answerTitle, m.decisionTitle, m.answerTitleFor(tid(2))]) {
+    expect(screen.queryByRole('region', { name })).toBeNull();
+  }
+  expect(screen.queryByRole('button', { name: m.choose('1 · Roggen') })).toBeNull();
+  expect(call).not.toHaveBeenCalled();
+});
+
 test('without write access the block shows the options without buttons and fields', async () => {
   served.body = question;
   const issue = testIssue(1, { state: 'todo', creator: 'bs-w1', assignee: 'spw' });

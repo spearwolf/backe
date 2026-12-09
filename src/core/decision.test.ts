@@ -4,6 +4,7 @@ import { m } from './decision.messages.ts';
 import {
   decisionAnswerOp,
   decisionView,
+  isLegacyDecision,
   isTriageAnswered,
   legacyDecisionAnswerOps,
   legacyDecisionView,
@@ -436,7 +437,7 @@ describe('decisionAnswerOp: one issue.decide per answer (rueckfragen.md §2.11.3
 describe('openDecisionView: one view for typed and untyped open decisions', () => {
   test('a typed decision brings its options, recommended, own and multi', () => {
     const multi = typed({ decision: { options: TYPED_OPTIONS, recommended: 'b', multi: true } });
-    expect(openDecisionView(multi, 'ignored body')).toEqual({
+    expect(openDecisionView(multi, 'ignored body', 2)).toEqual({
       options: TYPED_OPTIONS,
       recommended: 'b',
       own: false,
@@ -444,9 +445,9 @@ describe('openDecisionView: one view for typed and untyped open decisions', () =
     });
   });
 
-  test('without type the props or the body count, own unless the Backstube asks', () => {
+  test('without type, in a backlog of version 1, the props or the body count, own unless the Backstube asks', () => {
     const legacy = typed({ type: undefined, decision: undefined, props: { kind: 'decision' } });
-    expect(openDecisionView(legacy, '1. **Keep**\n2. **Drop**')).toEqual({
+    expect(openDecisionView(legacy, '1. **Keep**\n2. **Drop**', 1)).toEqual({
       options: [
         { key: '1', title: 'Keep', consequence: '' },
         { key: '2', title: 'Drop', consequence: '' },
@@ -455,7 +456,7 @@ describe('openDecisionView: one view for typed and untyped open decisions', () =
       multi: false,
     });
     // Eine Eskalation der Backstube ohne Optionen nimmt nur `continue` (backstube.md §2.7.4).
-    expect(openDecisionView({ ...legacy, creator: 'backstube' }, 'Text')).toEqual({
+    expect(openDecisionView({ ...legacy, creator: 'backstube' }, 'Text', 1)).toEqual({
       options: [{ key: 'continue', title: 'continue', consequence: '' }],
       own: false,
       multi: false,
@@ -465,13 +466,21 @@ describe('openDecisionView: one view for typed and untyped open decisions', () =
   test('no decision or a settled one has no view; require names the reason', () => {
     const task = typed({ type: undefined, decision: undefined });
     const settled = typed({ state: 'cancelled' });
-    expect(openDecisionView(task, '')).toBeUndefined();
-    expect(openDecisionView(settled, '')).toBeUndefined();
-    expect(() => requireOpenDecisionView(task, '')).toThrow(m.notADecision('bk-q1'));
-    expect(() => requireOpenDecisionView(settled, '')).toThrow(
+    expect(openDecisionView(task, '', 1)).toBeUndefined();
+    expect(openDecisionView(settled, '', 2)).toBeUndefined();
+    expect(() => requireOpenDecisionView(task, '', 1)).toThrow(m.notADecision('bk-q1'));
+    expect(() => requireOpenDecisionView(settled, '', 2)).toThrow(
       m.decisionSettled('bk-q1', 'cancelled'),
     );
-    expect(requireOpenDecisionView(typed(), '').options).toEqual(TYPED_OPTIONS);
+    expect(requireOpenDecisionView(typed(), '', 2).options).toEqual(TYPED_OPTIONS);
+  });
+
+  test('from version 2 on props.kind makes no decision: no view, require refuses it as a task', () => {
+    const legacy = typed({ type: undefined, decision: undefined, props: { kind: 'decision' } });
+    expect(isLegacyDecision(legacy, 1)).toBe(true);
+    expect(isLegacyDecision(legacy, 2)).toBe(false);
+    expect(openDecisionView(legacy, '1. **Keep**\n2. **Drop**', 2)).toBeUndefined();
+    expect(() => requireOpenDecisionView(legacy, '', 2)).toThrow(m.notADecision('bk-q1'));
   });
 });
 

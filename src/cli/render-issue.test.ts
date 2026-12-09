@@ -23,6 +23,7 @@ const detail = (issue: Partial<Issue>, body = 'Weiter?\n'): IssueDetail => ({
   comments: [],
   rawComments: [],
   notices: [],
+  formatVersion: 1,
 });
 
 beforeEach(() => setLocale('en'));
@@ -38,6 +39,14 @@ test('a decision without options shows only the own answer', () => {
   const text = decisionText(detail({ creator: 'spw', props: { kind: 'decision' } }), false);
   expect(text).toContain('Answer: backe issue decide bk-d1 --own <text> [--reason <text>]\n');
   expect(text).not.toContain('<option>');
+});
+
+test('in a backlog of version 2 props.kind shows no options and no hint to decide', () => {
+  const d = detail({ creator: 'spw', props: { kind: 'decision' } }, '1. **Keep**\n2. **Drop**\n');
+  expect(issueDetailText(d, false)).toMatch(/^options +1 +Keep$/m);
+  const text = issueDetailText({ ...d, formatVersion: 2 }, false);
+  expect(text).not.toMatch(/^options /m);
+  expect(text).not.toContain('backe issue decide');
 });
 
 const OPTIONS = [

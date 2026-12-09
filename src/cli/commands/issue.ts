@@ -502,7 +502,7 @@ function defineDecide(parent: Command, rt: Runtime): void {
           if (choice.length === 0 && opts.own === undefined) {
             if (reason !== undefined) throw new BackeError('usage', m.reasonNeedsAnswer);
             const d = await showIssue(await env.context(), ref);
-            const view = requireOpenDecisionView(d.issue, d.body);
+            const view = requireOpenDecisionView(d.issue, d.body, d.formatVersion);
             if (env.format === 'json') {
               env.out(
                 json({

@@ -53,6 +53,11 @@ export type IssueDetail = {
   notices: Notice[];
   /** Die übrigen offenen Entscheidungen desselben Fragebogens (rueckfragen.md §2.11.5). */
   questionnaire?: IssueRefView[];
+  /**
+   * Formatversion des Backlogs: Nur unter 2 ist `props.kind: decision` eine Entscheidung
+   * (backe.md §2.25).
+   */
+  formatVersion: number;
 };
 
 export function commentView(c: StoredEntity<Comment>): CommentView {
@@ -135,5 +140,6 @@ export async function showIssue(
     rawComments: await Promise.all(picked.map((c) => readFile(join(root, c.path), 'utf8'))),
     notices,
     ...(others.length === 0 ? {} : { questionnaire: others }),
+    formatVersion: s.config.version,
   };
 }

@@ -355,7 +355,8 @@ export async function moveIssue(
 /**
  * Beantwortet eine Entscheidung als ein Commit (`backe issue decide`, rueckfragen.md §2.11.3): mit
  * `type: decision` als `issue.decide`, dessen `at` der Write aus seiner Uhr setzt; ohne Typ
- * (`props.kind: decision`) mit demselben Batch wie die UI (`legacyDecisionAnswerOps`).
+ * (`props.kind: decision`, nur Formatversion 1) mit demselben Batch wie die UI
+ * (`legacyDecisionAnswerOps`).
  */
 export async function decideIssue(
   ctx: ResolvedContext,
@@ -367,7 +368,9 @@ export async function decideIssue(
     ctx,
     (s) => {
       const stored = storedIssue(s, ref);
-      if (!isLegacyDecision(stored.data)) return decisionAnswerOp(stored.data, input);
+      if (!isLegacyDecision(stored.data, s.config.version)) {
+        return decisionAnswerOp(stored.data, input);
+      }
       const { choice: choices = [], ...rest } = input;
       const [choice, ...more] = choices;
       const repeated = choices.find((key, n) => choices.indexOf(key) !== n);

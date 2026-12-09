@@ -220,7 +220,11 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
       node: (
         <DescriptionEditor
           id={id}
-          template={isOpenDecision(issue) ? { yours: isYourDecision(issue, access.me) } : undefined}
+          template={
+            isOpenDecision(issue, config?.version)
+              ? { yours: isYourDecision(issue, access.me, config?.version) }
+              : undefined
+          }
           body={body}
           backlog={backlog}
           issue={markdownIssue}

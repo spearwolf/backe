@@ -236,6 +236,7 @@ describe('issueDetailJson', () => {
     comments: [],
     rawComments: [],
     notices: [],
+    formatVersion: 2,
   };
 
   test('omits empty lists and body but keeps comments_count', () => {

@@ -191,7 +191,7 @@ export function issueDetailText(d: IssueDetail, color: boolean): string {
 function decisionLines(
   d: IssueDetail,
 ): { options: string[]; hint: string; questionnaire: string[] } | undefined {
-  const open = openDecisionView(d.issue, d.body);
+  const open = openDecisionView(d.issue, d.body, d.formatVersion);
   if (open === undefined) return undefined;
   const keyWidth = maxWidth(open.options.map((o) => o.key));
   const options = open.options.map((o) => {

@@ -32,19 +32,26 @@ import {
 /**
  * Offen ist eine Entscheidung (`type: decision`, ersatzweise `props.kind: decision` in einem
  * Backlog der Version 1), die nicht erledigt ist (rueckfragen.md §2.11, backstube.md §2.10.1).
+ * `version` ist die Formatversion aus der Backlog-Config; ohne geladene Config zählt nur der Typ.
  */
-const isOpen = (issue: IssueJson): boolean =>
-  (issue.type === 'decision' || isLegacyDecision(issue)) && !isSettled(issue.state);
+const isOpen = (issue: IssueJson, version: number | undefined): boolean =>
+  (issue.type === 'decision' || (version !== undefined && isLegacyDecision(issue, version))) &&
+  !isSettled(issue.state);
 
-export const isOpenDecision = (issue: IssueJson | undefined): issue is IssueJson =>
-  issue !== undefined && isOpen(issue);
+export const isOpenDecision = (
+  issue: IssueJson | undefined,
+  version: number | undefined,
+): issue is IssueJson => issue !== undefined && isOpen(issue, version);
 
 /**
  * »Deine« ist eine offene Entscheidung nur, wenn sie dir zugewiesen ist (backstube.md §2.10.1);
  * ohne eigenes Handle ist keine deine. Nur dann tragen Block und Vorlage den Bernstein.
  */
-export const isYourDecision = (issue: IssueJson | undefined, me: string | null): boolean =>
-  isOpenDecision(issue) && me !== null && issue.assignee === me;
+export const isYourDecision = (
+  issue: IssueJson | undefined,
+  me: string | null,
+  version: number | undefined,
+): boolean => isOpenDecision(issue, version) && me !== null && issue.assignee === me;
 
 /** Eine Antwort auf eine Frage: Optionen (bei `multi` mehrere) oder eigener Text. */
 type Answer = { choice: string[] } | { own: string };
@@ -72,7 +79,9 @@ export function DecisionAnswer(props: {
   const { canWrite, me, writes } = useWrites();
   const { busy, error, run } = useAction();
   const store = useStore();
-  const strict = useSignal(store.config)?.workflow.strict ?? false;
+  const config = useSignal(store.config);
+  const strict = config?.workflow.strict ?? false;
+  const version = config?.version;
   const snapshot = useSignal(store.toSnapshot);
   const go = useLinkClick();
   const [ownTexts, setOwnTexts] = useState<Record<string, string>>({});
@@ -88,11 +97,11 @@ export function DecisionAnswer(props: {
     [snapshot, issue],
   );
 
-  const open = isOpen(issue);
+  const open = isOpen(issue, version);
   const triaged = isTriageAnswered(issue);
   const entries = [issue, ...others];
   const openQuestions = entries
-    .filter(isOpen)
+    .filter((i) => isOpen(i, version))
     .map((i) => questionOf(i, i === issue ? (body ?? '') : ''));
   if (openQuestions.length === 0) {
     if (issue.type !== 'decision') return null;
@@ -164,7 +173,7 @@ export function DecisionAnswer(props: {
     foreign === undefined
       ? undefined
       : routeHref({ kind: 'issue', backlog: foreign.backlog, id: issue.id });
-  const yours = openQuestions.some((q) => isYourDecision(q.issue, me));
+  const yours = openQuestions.some((q) => isYourDecision(q.issue, me, version));
   const several = entries.length > 1;
 
   const questions = entries.map((i) => {
@@ -296,8 +305,10 @@ function RemoteDecision({ issue, backlog }: { issue: IssueJson; backlog: string 
  * Issue, das auf sie wartet, und für die Schnellansicht des Tabs Loop (ui.md §2.9.6, §2.18).
  */
 export function DecisionFor({ id, backlog }: { id: string; backlog: string }) {
-  const issue = useSignal(useStore().issues.get(id));
-  return isOpenDecision(issue) ? <RemoteDecision issue={issue} backlog={backlog} /> : null;
+  const store = useStore();
+  const issue = useSignal(store.issues.get(id));
+  const version = useSignal(store.config)?.version;
+  return isOpenDecision(issue, version) ? <RemoteDecision issue={issue} backlog={backlog} /> : null;
 }
 
 /**
@@ -312,7 +323,11 @@ export function DecisionsFor(props: { ids: string[]; backlog: string; own?: stri
   const cover = (id: string) => {
     shown.add(id);
     const issue = snapshot?.issues.get(id)?.data;
-    if (snapshot !== undefined && issue?.type === 'decision' && isOpenDecision(issue)) {
+    if (
+      snapshot !== undefined &&
+      issue?.type === 'decision' &&
+      isOpenDecision(issue, snapshot.config.version)
+    ) {
       for (const i of questionnaire(snapshot, issue)) shown.add(i.id);
     }
   };

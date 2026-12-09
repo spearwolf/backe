@@ -170,7 +170,7 @@ export function loopNode(
   // Eine Frage an die Triage gehört nicht dem Menschen und bleibt hier keine Entscheidung.
   const decision =
     issue !== undefined &&
-    (issue.type === 'decision' || isLegacyDecision(issue)) &&
+    (issue.type === 'decision' || isLegacyDecision(issue, s.config.version)) &&
     (issue.assignee === undefined || issue.assignee !== triageHandle(loop));
 
   // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.

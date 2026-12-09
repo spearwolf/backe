@@ -179,9 +179,15 @@ function optionsFromBody(body: string): DecisionView {
 
 // --- Entscheidungen ohne Typ (`props.kind: decision`, backe.md §2.25) ---------------------------
 
-/** Eine Entscheidung ohne Typ: `props.kind: decision` statt `type: decision`. */
-export const isLegacyDecision = (issue: Pick<Issue, 'type' | 'props'>): boolean =>
+const untyped = (issue: Pick<Issue, 'type' | 'props'>): boolean =>
   issue.type === undefined && issue.props?.kind === 'decision';
+
+/**
+ * Eine Entscheidung ohne Typ: `props.kind: decision` statt `type: decision`, nur in einem Backlog
+ * der Formatversion 1; ab Version 2 ist ein solches Issue eine Aufgabe (backe.md §2.25).
+ */
+export const isLegacyDecision = (issue: Pick<Issue, 'type' | 'props'>, version: number): boolean =>
+  version < 2 && untyped(issue);
 
 function legacyOptions(raw: unknown): DecisionOption[] | undefined {
   let value = raw;
@@ -228,9 +234,12 @@ export function legacyTakesContinue(
   );
 }
 
-/** Wirft, wenn `issue` keine offene Entscheidung ohne Typ ist. */
+/**
+ * Wirft, wenn `issue` keine offene Entscheidung ohne Typ ist; die Formatversion prüft der Aufrufer
+ * (`isLegacyDecision`).
+ */
 function assertOpenLegacyDecision(issue: Pick<Issue, 'id' | 'state' | 'type' | 'props'>): void {
-  assertOpen(issue, isLegacyDecision(issue));
+  assertOpen(issue, untyped(issue));
 }
 
 /** Was eine offene Entscheidung zeigt und annimmt, ob mit Typ oder ohne. */
@@ -240,16 +249,21 @@ type DecisionIssue = Pick<Issue, 'id' | 'state' | 'creator' | 'type' | 'decision
 
 /**
  * Optionen, Vorschlag und erlaubte Antworten einer offenen Entscheidung: mit Typ aus `decision`,
- * ohne Typ aus Properties oder `body`, eine Eskalation der Backstube ohne Optionen mit `continue`.
- * `undefined`, wenn `issue` keine Entscheidung oder schon erledigt ist.
+ * ohne Typ (Formatversion `version` unter 2) aus Properties oder `body`, eine Eskalation der
+ * Backstube ohne Optionen mit `continue`. `undefined`, wenn `issue` keine Entscheidung oder schon
+ * erledigt ist.
  */
-export function openDecisionView(issue: DecisionIssue, body: string): OpenDecisionView | undefined {
+export function openDecisionView(
+  issue: DecisionIssue,
+  body: string,
+  version: number,
+): OpenDecisionView | undefined {
   if (isSettled(issue.state)) return undefined;
   if (issue.type === 'decision') {
     const { own, multi } = issue.decision ?? {};
     return { ...decisionView(issue), own: own === true, multi: multi === true };
   }
-  if (!isLegacyDecision(issue)) return undefined;
+  if (!isLegacyDecision(issue, version)) return undefined;
   const view = legacyDecisionView(issue.props, body);
   const options = legacyTakesContinue(issue, view)
     ? [{ key: 'continue', title: 'continue', consequence: '' }]
@@ -258,10 +272,14 @@ export function openDecisionView(issue: DecisionIssue, body: string): OpenDecisi
 }
 
 /** Wie `openDecisionView`, wirft aber, wenn `issue` keine offene Entscheidung ist. */
-export function requireOpenDecisionView(issue: DecisionIssue, body: string): OpenDecisionView {
-  assertOpen(issue, issue.type === 'decision' || isLegacyDecision(issue));
+export function requireOpenDecisionView(
+  issue: DecisionIssue,
+  body: string,
+  version: number,
+): OpenDecisionView {
+  assertOpen(issue, issue.type === 'decision' || isLegacyDecision(issue, version));
   // Offen und eine Entscheidung: `openDecisionView` liefert dann immer eine Ansicht.
-  return openDecisionView(issue, body) as OpenDecisionView;
+  return openDecisionView(issue, body, version) as OpenDecisionView;
 }
 
 /** Die Operationen einer Antwort ohne Typ, im Format des Batches (`backe.md §2.16.6`). */

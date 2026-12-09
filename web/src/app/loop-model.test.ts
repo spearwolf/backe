@@ -2,7 +2,7 @@ import type { PropValue } from '@backe/core/schemas.ts';
 import type { LoopState } from '@backe/loop/read-model-types.ts';
 import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
 import { Store } from '../data/store.ts';
-import { testIssue, testState, tid } from '../test/state.ts';
+import { testConfig, testIssue, testState, tid } from '../test/state.ts';
 import { DEP_NODE_LIMIT } from './dep-graph.ts';
 import {
   type LoopRow,
@@ -313,6 +313,20 @@ test('the tone tells working, waiting on the human, the human to act, failed and
   expect(tone(9)).toBe('stalled');
   // Gescheitert und eskaliert: dran ist der Mensch, nicht mehr die Backstube.
   expect(tone(10)).toBe('waiting');
+});
+
+test('in a backlog of version 2 props.kind makes no decision: the node runs its workflow', () => {
+  const store = new Store();
+  const props = { kind: 'decision', 'backstube.workflow': 'direct' };
+  store.load(
+    testState([testIssue(1, { assignee: 'spw', props })], { config: testConfig({ version: 2 }) }),
+  );
+  const s = store.toSnapshot() as BacklogSnapshot;
+  store.dispose();
+  const l = loop({ scope: [T(1)] });
+  const node = loopNode(s, l, T(1), 'spw');
+  expect(node.tone).toBe('idle');
+  expect(node.stepper.map((p) => p.phase)).toEqual(l.workflows.direct);
 });
 
 test('an open decision needs your answer only when it is assigned to you, others stay neutral', () => {

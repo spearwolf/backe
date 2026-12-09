@@ -1,4 +1,4 @@
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Env } from '../../src/context/paths.ts';
 import type { ResolvedContext } from '../../src/context/resolve.ts';
@@ -9,7 +9,7 @@ import { addRepo } from '../../src/services/repos.ts';
 import { createSprint } from '../../src/services/sprints.ts';
 import { addUser } from '../../src/services/users.ts';
 import { executeWrite, type WriteDeps } from '../../src/services/write.ts';
-import { issueFile } from '../../src/store/layout.ts';
+import { BACKLOG_CONFIG, issueFile } from '../../src/store/layout.ts';
 import { tempDir } from '../helpers/backlog.ts';
 import { gitInit } from '../helpers/context.ts';
 import { rawCommit, revParse, type TestBacklog, testBacklog, testKey } from '../helpers/git.ts';
@@ -999,6 +999,19 @@ test('exit codes: not found 3, precondition 4', async () => {
 
 test('decide shows question and options, answers as one commit, refuses unknown options', async () => {
   const s = await setup();
+  // Ohne Typ ist `props.kind: decision` nur in Formatversion 1 eine Entscheidung (backe.md §2.25).
+  const config = await readFile(join(s.b.root, BACKLOG_CONFIG), 'utf8');
+  await executeWrite(
+    s.ctx,
+    {
+      kind: 'manual',
+      subject: 'format 1',
+      changes: [
+        { path: BACKLOG_CONFIG, content: config.replace(/"version": \d+/, '"version": 1') },
+      ],
+    },
+    s.deps,
+  );
   const r = await executeWrite(
     s.ctx,
     {
