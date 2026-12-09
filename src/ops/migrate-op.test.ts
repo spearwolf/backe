@@ -1,5 +1,6 @@
 import { catchErr, reasonOf } from '../../test/helpers/catch.ts';
 import { I, seqBytes, snap } from '../../test/helpers/snapshot.ts';
+import { legacyDecisionView } from '../core/decision.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type ApplyContext, applyOperation } from './apply.ts';
@@ -24,21 +25,22 @@ const DONE: DoneInfo = {
   actor: 'alice',
   at: '2026-12-01T10:00:00Z',
   chosen: undefined,
-  options: undefined,
+  options: [],
   multi: undefined,
   reason: 'Der Report braucht beides.',
 };
 
 /** Done-Commit von `id`, dessen Wahl, Optionen und `multi` dem Stand in `s` gleichen. */
 function historyOf(s: BacklogSnapshot, id = I(1), info: DoneInfo = DONE): Map<string, DoneInfo> {
-  const props = s.issues.get(id)?.data.props ?? {};
+  const entity = s.issues.get(id);
+  const props = entity?.data.props ?? {};
   return new Map([
     [
       id,
       {
         ...info,
         chosen: props['decision.chosen'],
-        options: props['decision.options'],
+        options: legacyDecisionView(props, entity?.body ?? '').options,
         multi: props['decision.multi'],
       },
     ],
@@ -177,6 +179,18 @@ describe('planMigration (rueckfragen.md §2.11.6)', () => {
       ]);
     },
   );
+
+  test('options from the body changed after the done commit are skipped', () => {
+    const then = '- **a: Nur Top-Level** — Flach.\n- **b: Mit Sub-Issues**\n';
+    const now = '- **a: Alles auf einmal** — Neu.\n- **b: Mit Sub-Issues**\n';
+    const s = one({ state: 'done', props: { kind: 'decision', 'decision.chosen': 'a' } }, now);
+    const info = historyOf(s).get(I(1)) as DoneInfo;
+    const before = legacyDecisionView(undefined, then).options;
+    expect(plan(s, historyOf(s)).skipped).toEqual([]);
+    expect(plan(s, new Map([[I(1), { ...info, options: before }]])).skipped).toEqual([
+      { id: I(1), reason: 'answer_changed_after_done' },
+    ]);
+  });
 
   test('a dropped decision.chosen of an open or settled decision is named', () => {
     const s = one({ state: 'rejected', props: { ...PROPS, 'decision.chosen': 'a' } }, '', [

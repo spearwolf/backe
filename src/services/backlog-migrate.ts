@@ -7,7 +7,9 @@
  */
 import { withFileLock } from '../context/lock.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
-import { resolveCommit } from '../git/history.ts';
+import { BackeError } from '../core/errors.ts';
+import { listCommits, resolveCommit } from '../git/history.ts';
+import { parseCommitMessage, TRAILER_OP } from '../git/message.ts';
 import { gitTreeSource } from '../git/tree-source.ts';
 import { isAdmin } from '../ops/admin.ts';
 import { violation } from '../ops/invariants.ts';
@@ -15,7 +17,7 @@ import { type MigrationPlan, type MigrationSkip, planMigration } from '../ops/mi
 import { type BacklogSnapshot, loadSnapshotFrom } from '../store/snapshot.ts';
 import { m } from './backlog-migrate.messages.ts';
 import type { ClaimDeps } from './claim.ts';
-import { doneInfos } from './decision-history.ts';
+import { doneInfos, migrateOp } from './decision-history.ts';
 import { scheduleDeferred } from './schedule.ts';
 import { foregroundLock, syncHeld, syncRemote } from './sync.ts';
 import { syncFile } from './sync-state.ts';
@@ -51,6 +53,20 @@ const report = (
 /** Plan der Umstellung für den Stand `s` von `rev`, samt Historie der beantworteten Entscheidungen. */
 async function planAt(wc: string, rev: string, s: BacklogSnapshot): Promise<MigrationPlan> {
   return planMigration(s, await doneInfos(wc, rev, s));
+}
+
+/**
+ * Der Umstellungs-Commit auf HEAD nach der Push-Runde: der jüngste Commit mit `backlog.migrate`
+ * zwischen dem Parent von `written` (dem Stand, auf den geschrieben wurde) und HEAD — `written`
+ * selbst oder sein Neubau beim Replay. `undefined`, wenn das Replay ihn beiseitegelegt hat.
+ */
+async function landedMigration(wc: string, written: string): Promise<string | undefined> {
+  const base = await resolveCommit(wc, `${written}^`);
+  const head = await resolveCommit(wc, 'HEAD');
+  const commits = await listCommits(wc, { from: base, to: head });
+  return commits.findLast(
+    (c) => migrateOp(parseCommitMessage(c.message).trailers.get(TRAILER_OP) ?? []) !== undefined,
+  )?.sha;
 }
 
 const admin = (s: BacklogSnapshot, handle: string): boolean =>
@@ -114,11 +130,24 @@ export async function migrateBacklog(
         }
         const round = await syncHeld(ctx, deps);
         warnings.push(...round.notices);
-        if (round.conflicts.length > 0)
+        // Die Push-Runde kann die Umstellung neu gebaut oder in die Konfliktablage gelegt haben.
+        const landed = await landedMigration(wc, w.commit);
+        if (landed === undefined) {
+          throw new BackeError('conflict', m.migrationSetAside, {
+            hint: m.migrateAgainHint,
+            details: {
+              ...report(w.plan, { dry_run: false, commit: undefined, warnings }),
+              migrated: [],
+              conflicts: round.conflicts,
+            },
+          });
+        }
+        if (round.conflicts.length > 0) {
           warnings.push(m.conflictsAfterPush(round.conflicts.join(', ')));
+        }
         return report(w.plan, {
           dry_run: false,
-          commit: w.commit,
+          commit: landed,
           warnings,
           ...(round.pushed === undefined ? {} : { pushed: round.pushed }),
         });

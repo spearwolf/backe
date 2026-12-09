@@ -10,12 +10,13 @@ import {
   revParse,
   testKey,
 } from '../../test/helpers/git.ts';
+import { legacyDecisionView } from '../core/decision.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
 import { applyOperation } from '../ops/apply.ts';
 import { type DoneInfo, planMigration } from '../ops/migrate-op.ts';
-import { encodeBatchBody, encodeOp, type OpOf } from '../ops/operation.ts';
-import { BACKLOG_CONFIG, issueFile } from '../store/layout.ts';
+import { bodyHash, encodeBatchBody, encodeOp, type OpOf } from '../ops/operation.ts';
+import { BACKLOG_CONFIG, issueFile, QUARANTINE } from '../store/layout.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
 import { migrateBacklog } from './backlog-migrate.ts';
 import { doneInfos, findDoneCommit } from './decision-history.ts';
@@ -174,17 +175,49 @@ describe('backe backlog migrate around other commits', () => {
       await syncNow(bob, noSleep);
     };
 
+    const err = await catchErrAsync(() =>
+      migrateBacklog(v.as.spw, { dryRun: false }, { ...noSleep, hooks: { beforePush } }),
+    );
+
+    expect(fired).toBe(true);
+    expect([err.code, err.message, err.hint]).toEqual([
+      'conflict',
+      expect.stringContaining('beiseitegelegt'),
+      expect.stringContaining('backe backlog migrate'),
+    ]);
+    expect(err.details).toMatchObject({ commit: undefined, migrated: [] });
+    expect(await version()).toBe(1);
+    expect((await issue(id)).props?.kind).toBe('decision');
+    expect((await verifyRange(v.b.root)).invalid).toEqual([]);
+  });
+
+  test('after a rebuild in the push round the report names the new HEAD', async () => {
+    v = await v1Backlog({ remote: true });
+    const id = await v.create('spw', { title: 'Export?', state: 'todo', props: PROPS });
+    await syncNow(v.as.spw, noSleep);
+    const bob = await (await otherHost(v.b, 'bob', (await testKey('bob')).priv)).context();
+    await syncNow(bob, noSleep);
+    let local: string | undefined;
+    // Vor dem Push legt bob eine fremde Aufgabe an: Die Umstellung wird neu gebaut.
+    const beforePush = async (_round: number, sha: string) => {
+      const subject = await git(['log', '-1', '--format=%s', sha], { cwd: v.b.root });
+      if (local !== undefined || !subject.stdout.startsWith('backlog migrate')) return;
+      local = sha;
+      await executeWrite(bob, { kind: 'op', op: { op: 'issue.create', title: 'Anderes' } });
+      await syncNow(bob, noSleep);
+    };
+
     const r = await migrateBacklog(
       v.as.spw,
       { dryRun: false },
       { ...noSleep, hooks: { beforePush } },
     );
 
-    expect(fired).toBe(true);
-    expect(r.warnings).toEqual(expect.arrayContaining([expect.stringContaining('Konfliktablage')]));
-    expect(await version()).toBe(1);
-    expect((await issue(id)).props?.kind).toBe('decision');
-    expect((await verifyRange(v.b.root)).invalid).toEqual([]);
+    expect(r.migrated).toEqual([id]);
+    expect(r.commit).toBe(await head());
+    expect(r.commit).not.toBe(local);
+    expect(r.pushed).toBe(r.commit);
+    expect(await version()).toBe(2);
   });
 
   test('after an open invalid commit the write checks the migration against the frozen state', async () => {
@@ -325,6 +358,118 @@ describe('verify of the migration commit', () => {
 
     expect(reasons).toEqual(
       expect.arrayContaining([expect.stringContaining(issueFile(ids.edited))]),
+    );
+  });
+
+  test('body options changed after done: skipped, and a forced conversion is invalid', async () => {
+    const body = 'Was tun?\n\n1. **Flach** — Export bleibt flach.\n2. **Tief** — verschachtelt.\n';
+    const id = await v.create('spw', {
+      title: 'Body',
+      state: 'todo',
+      body,
+      props: { kind: 'decision' },
+    });
+    await v.answer('bob', id, { choice: '1' });
+    const before = (await loadSnapshot(v.b.root)).issues.get(id)?.body as string;
+    await v.write('spw', {
+      op: 'issue.edit',
+      id,
+      body: { from_hash: bodyHash(before), to: before.replace('Flach', 'Alles neu') },
+    });
+
+    const dry = await migrateBacklog(v.as.spw, { dryRun: true });
+    expect(dry.skipped).toEqual([{ id, reason: 'answer_changed_after_done' }]);
+
+    const s = await loadSnapshot(v.b.root);
+    const entity = s.issues.get(id) as { data: Issue; body: string };
+    const info = (await findDoneCommit(v.b.root, await head(), issueFile(id))) as DoneInfo;
+    const options = legacyDecisionView(entity.data.props, entity.body).options;
+    const forced = planMigration(s, new Map([[id, { ...info, options }]])).op;
+    expect(forced.issues.map((e) => e.id)).toEqual([id]);
+    const r = applyOperation(s, forced, { actor: 'spw', now: '2026-12-09T00:00:00Z' });
+    const files = Object.fromEntries(
+      r.changes.map((c) => [c.path, Buffer.from(c.content ?? '').toString('utf8')]),
+    );
+
+    const reasons = await reasonsOf(await forge(files, forced));
+
+    expect(reasons).toEqual(expect.arrayContaining([expect.stringContaining(issueFile(id))]));
+  });
+
+  /** Inhalte der Dateien von `sha` in dessen Parent; fehlend → `null` (gelöscht). */
+  async function parentFiles(sha: string): Promise<Record<string, string | null>> {
+    const { stdout } = await git(['diff', '--name-only', `${sha}^`, sha], { cwd: v.b.root });
+    const out: Record<string, string | null> = {};
+    for (const path of stdout.trim().split('\n')) {
+      const shown = await git(['show', `${sha}^:${path}`], {
+        cwd: v.b.root,
+        okExitCodes: [0, 128],
+      });
+      out[path] = shown.exitCode === 0 ? shown.stdout : null;
+    }
+    return out;
+  }
+
+  /** Ein Quarantäne-Commit von `spw` an backe vorbei: `reverted` für `sha`, dazu `files`. */
+  const revertByHand = (sha: string, files: Record<string, string | null>) =>
+    rawCommit(v.b.root, {
+      files: {
+        ...files,
+        [QUARANTINE]: `${JSON.stringify({ entries: [{ sha, decision: 'reverted', reason: 'r' }] }, null, 2)}\n`,
+      },
+      key: v.b.key,
+      actor: 'spw',
+      op: 'manual',
+      subject: 'verify revert',
+    });
+
+  test('a partial revert of a migration gets no exception', async () => {
+    const { ids, op, files } = await honest();
+    const path = issueFile(ids.doneKey);
+    const forged = await forge(
+      { ...files, [path]: (files[path] as string).replace('by: bob', 'by: spw') },
+      op,
+    );
+    const back = await parentFiles(forged);
+
+    const revert = await revertByHand(forged, { [path]: back[path] as string });
+
+    expect(await reasonsOf(revert)).toEqual(
+      expect.arrayContaining([expect.stringContaining(`type von ${ids.doneKey}`)]),
+    );
+  });
+
+  test('a revert naming a migration outside the history gets no exception', async () => {
+    const { op, files } = await honest();
+    const main = await forge(files, op);
+    const side = await rawCommit(v.b.root, {
+      files,
+      key: v.b.key,
+      actor: 'spw',
+      op: encodeOp(op),
+      subject: 'side',
+      parents: [`${(await git(['rev-parse', `${main}^`], { cwd: v.b.root })).stdout.trim()}`],
+    });
+    await git(['reset', '-q', '--hard', main], { cwd: v.b.root });
+
+    const revert = await revertByHand(side, await parentFiles(main));
+
+    expect(await reasonsOf(revert)).toEqual(
+      expect.arrayContaining([expect.stringContaining('type von')]),
+    );
+  });
+
+  test('a revert that changes a plain file differently gets no exception', async () => {
+    const { op, files } = await honest();
+    const forged = await forge({ ...files, 'notes.txt': 'x\n' }, op);
+
+    const revert = await revertByHand(forged, {
+      ...(await parentFiles(forged)),
+      'notes.txt': 'y\n',
+    });
+
+    expect(await reasonsOf(revert)).toEqual(
+      expect.arrayContaining([expect.stringContaining('type von')]),
     );
   });
 

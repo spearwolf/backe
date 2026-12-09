@@ -92,6 +92,7 @@ function check(o: {
   after?: PolicyState;
   removed?: string[];
   migration?: ReadonlySet<string>;
+  typeRestore?: ReadonlySet<string>;
 }) {
   const parent = state(o.admins ?? ['spw']);
   return checkCommitPolicy({
@@ -101,6 +102,7 @@ function check(o: {
     changes: o.changes,
     removedHandles: new Set(o.removed ?? []),
     ...(o.migration && { migration: o.migration }),
+    ...(o.typeRestore && { typeRestore: o.typeRestore }),
   });
 }
 
@@ -430,6 +432,14 @@ describe('decision issues', () => {
     expect(check({ changes: [edit({}, done('alice'))], migration })).toEqual([]);
     expect(check({ changes: [edit({}, done('alice'))], migration: new Set([I(2)]) })).toEqual([
       typeChanged,
+      mismatch('alice', 'spw'),
+    ]);
+  });
+
+  test('a restored type skips only the type check, never the by check', () => {
+    const typeRestore = new Set([ID]);
+    expect(check({ changes: [edit(open, {})], typeRestore })).toEqual([]);
+    expect(check({ changes: [edit({}, done('alice'))], typeRestore })).toEqual([
       mismatch('alice', 'spw'),
     ]);
   });

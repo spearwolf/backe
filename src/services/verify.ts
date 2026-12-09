@@ -217,17 +217,17 @@ async function revertedMigrations(
   parent: string,
   sha: string,
   changes: readonly TreeChange[],
-): Promise<string[]> {
-  if (!changes.some((c) => c.path === QUARANTINE && c.status !== 'D')) return [];
+): Promise<Set<string>> {
+  if (!changes.some((c) => c.path === QUARANTINE && c.status !== 'D')) return new Set();
   const [was, now] = await Promise.all([quarantineAt(wc, parent), quarantineAt(wc, sha)]);
-  if (typeof now !== 'object') return [];
+  if (typeof now !== 'object') return new Set();
   const known = new Set(typeof was === 'object' ? was.entries.map((e) => e.sha) : []);
   const ids: string[] = [];
   for (const e of now.entries) {
     if (e.decision !== 'reverted' || known.has(e.sha)) continue;
-    ids.push(...(await migrationRevert(wc, e.sha, changes)));
+    ids.push(...(await migrationRevert(wc, e.sha, parent, blobsAt(wc, sha))));
   }
-  return ids;
+  return new Set(ids);
 }
 
 /**
@@ -248,10 +248,7 @@ async function contentReasons(
   const check =
     migrate === undefined ? undefined : await checkMigration(wc, parent, migrate, changes, actor);
   reasons.push(...(check?.reasons ?? []));
-  const migration = new Set([
-    ...(check?.migration ?? []),
-    ...(await revertedMigrations(wc, parent, commit.sha, changes)),
-  ]);
+  const typeRestore = await revertedMigrations(wc, parent, commit.sha, changes);
   if (typeof before.config === 'string' || typeof after.config === 'string') {
     const message = typeof after.config === 'string' ? after.config : before.config;
     reasons.push(m.notVerifiable(BACKLOG_CONFIG, message as string));
@@ -264,7 +261,8 @@ async function contentReasons(
         after: { config: after.config, users: after.users },
         changes,
         removedHandles: addsUser ? await removedHandles(wc, parent) : new Set(),
-        ...(migration.size === 0 ? {} : { migration }),
+        ...(check === undefined ? {} : { migration: check.migration }),
+        ...(typeRestore.size === 0 ? {} : { typeRestore }),
       }),
     );
   }

@@ -6,11 +6,19 @@
  */
 import { dirname } from 'node:path';
 import { m as decisionText } from '../core/decision.messages.ts';
+import { type DecisionOption, legacyDecisionView } from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
 import { shortSha } from '../core/ids.ts';
 import { sameValue } from '../core/same-value.ts';
 import { type Issue, type PropValue, validateEntity } from '../core/schemas.ts';
-import { listCommits, pathCommits, readBlobs, resolveCommit, treeChanges } from '../git/history.ts';
+import {
+  isAncestor,
+  listCommits,
+  pathCommits,
+  readBlobs,
+  resolveCommit,
+  treeChanges,
+} from '../git/history.ts';
 import { parseCommitMessage, TRAILER_OP } from '../git/message.ts';
 import { gitTreeSource } from '../git/tree-source.ts';
 import { CATALOG_TEXTS } from '../i18n/catalog.ts';
@@ -45,19 +53,25 @@ export function migrateOp(ops: readonly string[]): OpOf<'backlog.migrate'> | und
   }
 }
 
+/** Inhalte je Pfad nach einem (geplanten) Commit; fehlend → `null`. */
+export type BlobReader = (paths: readonly string[]) => Promise<Map<string, Buffer | null>>;
+
 /**
  * Die Umkehr eines Commits mit `backlog.migrate` durch eine Quarantäne (rueckfragen.md §2.11.6):
- * Setzt `changes` jede Datei, die der Commit `sha` änderte, genau auf ihren Inhalt in seinem
- * Parent zurück, sind das die IDs seiner Issues — für sie gilt die Ausnahme von der
- * Unveränderlichkeit von `type` wie beim Umstellen selbst. Sonst, und für jeden anderen Commit,
- * eine leere Menge. Gemeinsam für die Vorabprüfung der Quarantäne und `verify`.
+ * `sha` muss ein Vorfahre von `base` sein (dem Parent der Umkehr) und `backlog.migrate` tragen,
+ * und `after` muss jede Datei, die `sha` änderte, Byte für Byte auf ihren Inhalt in seinem Parent
+ * zurücksetzen, Dateien ohne Entität eingeschlossen. Dann sind das die IDs seiner Issues; für sie
+ * entfällt nur die Unveränderlichkeit von `type` (`typeRestore`). Sonst eine leere Menge.
+ * Gemeinsam für die Vorabprüfung der Quarantäne und `verify`.
  */
 export async function migrationRevert(
   wc: string,
   sha: string,
-  changes: readonly FileText[],
+  base: string,
+  after: BlobReader,
 ): Promise<Set<string>> {
   const none = new Set<string>();
+  if (!(await isAncestor(wc, sha, base).catch(() => false))) return none;
   const parent = await resolveCommit(wc, `${sha}^`).catch((err: unknown) => {
     if (err instanceof BackeError) return undefined;
     throw err;
@@ -67,31 +81,35 @@ export async function migrationRevert(
   const ops =
     commit === undefined ? [] : (parseCommitMessage(commit.message).trailers.get(TRAILER_OP) ?? []);
   if (migrateOp(ops) === undefined) return none;
-  const raw = await treeChanges(wc, parent, sha);
-  const blobs = await readBlobs(
-    wc,
-    raw.map((c) => `${parent}:${c.path}`),
-  );
-  const after = new Map(changes.map((c) => [c.path, c.after]));
-  for (const c of raw) {
-    const before = blobs.get(`${parent}:${c.path}`)?.toString('utf8') ?? null;
-    if (!after.has(c.path) || after.get(c.path) !== before) return none;
+  const paths = (await treeChanges(wc, parent, sha)).map((c) => c.path);
+  const [was, now] = await Promise.all([
+    readBlobs(
+      wc,
+      paths.map((p) => `${parent}:${p}`),
+    ),
+    after(paths),
+  ]);
+  for (const p of paths) {
+    const before = was.get(`${parent}:${p}`) ?? null;
+    const restored = now.get(p) ?? null;
+    const same = before === null ? restored === null : restored?.equals(before) === true;
+    if (!same) return none;
   }
-  const ids = raw.flatMap((c) => {
-    const cls = classifyPath(c.path);
+  const ids = paths.flatMap((p) => {
+    const cls = classifyPath(p);
     return cls.kind === 'issue' ? [cls.id] : [];
   });
   return new Set(ids);
 }
 
-/** Frontmatter einer Issue-Datei, ohne Schema; unlesbar → `undefined`. */
-function frontmatter(
+/** Frontmatter und Body einer Issue-Datei, ohne Schema; unlesbar → `undefined`. */
+function issueText(
   blob: Buffer | null | undefined,
   path: string,
-): Record<string, unknown> | undefined {
+): { data: Record<string, unknown>; body: string } | undefined {
   if (blob === null || blob === undefined) return undefined;
   try {
-    return parseEntityFile(blob.toString('utf8'), path).data;
+    return parseEntityFile(blob.toString('utf8'), path);
   } catch (err) {
     if (err instanceof BackeError) return undefined;
     throw err;
@@ -136,6 +154,7 @@ type Located = {
   parent: string;
   time: number;
   props: Record<string, PropValue> | undefined;
+  options: DecisionOption[];
 };
 
 /**
@@ -153,14 +172,15 @@ async function locateDone(wc: string, head: string, path: string): Promise<Locat
     ]),
   );
   const doneAt = (rev: string | undefined) =>
-    rev !== undefined && frontmatter(blobs.get(`${rev}:${path}`), path)?.state === 'done';
+    rev !== undefined && issueText(blobs.get(`${rev}:${path}`), path)?.data.state === 'done';
   if (chain[0] === undefined || !doneAt(chain[0].sha)) return undefined;
   const found = chain.find((c) => !doneAt(c.parent));
   if (found?.parent === undefined) return undefined;
-  const props = frontmatter(blobs.get(`${found.sha}:${path}`), path)?.props as
-    | Record<string, PropValue>
-    | undefined;
-  return { path, sha: found.sha, parent: found.parent, time: found.time, props };
+  const text = issueText(blobs.get(`${found.sha}:${path}`), path);
+  const props = text?.data.props as Record<string, PropValue> | undefined;
+  // Dieselbe Ansicht wie beim Planen, damit Optionen aus dem Body mit verglichen werden.
+  const options = legacyDecisionView(props, text?.body ?? '').options;
+  return { path, sha: found.sha, parent: found.parent, time: found.time, props, options };
 }
 
 /**
@@ -203,7 +223,7 @@ async function attribute(
       actor,
       at: isoNow(new Date(l.time * 1000)),
       chosen: l.props?.['decision.chosen'],
-      options: l.props?.['decision.options'],
+      options: l.options,
       multi: l.props?.['decision.multi'],
       ...(reason === undefined ? {} : { reason }),
     });
@@ -215,7 +235,7 @@ async function attribute(
  * Der Commit, der das Issue von `path` zuletzt nach `done` brachte, von `head` aus: der jüngste
  * Commit auf der Kette von `path`, in dessen Parent das Issue nicht `done` war. Akteur ist, wer ihn
  * gültig signiert hat (Signatur gegen die Users seines Parents); `at` seine Commit-Zeit;
- * `chosen`, `options`, `multi` die Properties `decision.*` darin; `reason` der Text des Kommentars,
+ * `chosen`, `multi` die Properties `decision.*` darin, `options` die dort geltenden Optionen; `reason` der Text des Kommentars,
  * den der Akteur im selben Commit anlegte, ohne die Zeile der Antwort. `undefined`, wenn das Issue
  * bei `head` nicht `done` ist oder der Commit keinen gültigen Signierer hat.
  */

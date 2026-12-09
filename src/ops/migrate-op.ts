@@ -6,7 +6,7 @@
  */
 
 import { compareCodeUnits } from '../core/compare.ts';
-import { legacyDecisionView, legacyTakesContinue } from '../core/decision.ts';
+import { type DecisionOption, legacyDecisionView, legacyTakesContinue } from '../core/decision.ts';
 import { sameValue } from '../core/same-value.ts';
 import {
   type Answer,
@@ -29,9 +29,13 @@ export type DoneInfo = {
   commit: string;
   actor: string;
   at: string;
-  /** `decision.chosen`, `decision.options` und `decision.multi` in diesem Commit. */
+  /** `decision.chosen` und `decision.multi` in diesem Commit. */
   chosen: PropValue | undefined;
-  options: PropValue | undefined;
+  /**
+   * Die Optionen, die in diesem Commit galten: aus `decision.options`, sonst aus dem Body
+   * (`legacyDecisionView`). Ändert ein späterer Body-Edit sie, gehört die Wahl nicht mehr ihm.
+   */
+  options: DecisionOption[];
   multi: PropValue | undefined;
   reason?: string;
 };
@@ -192,7 +196,7 @@ export function planMigration(
         const props = issue.props ?? {};
         const same =
           sameValue(info.chosen, chosen) &&
-          sameValue(info.options, props['decision.options']) &&
+          sameValue(info.options, legacyDecisionView(issue.props, body).options) &&
           sameValue(info.multi, props['decision.multi']);
         if (!same) return 'answer_changed_after_done';
         entry.answer = answerOf(decision, chosen, info);
@@ -241,13 +245,14 @@ function doneOf(s: BacklogSnapshot, op: OpOf<'backlog.migrate'>): Map<string, Do
   for (const { id, answer } of op.issues) {
     if (answer === undefined) continue;
     const { from_commit: commit, by: actor, at, reason } = answer;
-    const props = s.issues.get(id)?.data.props ?? {};
+    const entity = s.issues.get(id);
+    const props = entity?.data.props ?? {};
     done.set(id, {
       commit,
       actor,
       at,
       chosen: props['decision.chosen'],
-      options: props['decision.options'],
+      options: legacyDecisionView(props, entity?.body ?? '').options,
       multi: props['decision.multi'],
       ...(reason === undefined ? {} : { reason }),
     });

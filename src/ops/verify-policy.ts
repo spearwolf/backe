@@ -40,6 +40,12 @@ export type CommitPolicyInput = {
    * nach `rueckfragen.md §2.11.6` nach.
    */
   migration?: ReadonlySet<string>;
+  /**
+   * Issue-IDs, deren `type` der Commit als Quarantäne-Umkehr einer Umstellung wieder wegnimmt
+   * (`migrationRevert` in `services/decision-history.ts`); für sie entfällt nur die
+   * `type`-Prüfung, die von `answer.by` bleibt.
+   */
+  typeRestore?: ReadonlySet<string>;
 };
 
 /** Gründe, aus denen der Commit gegen den Identitätsschutz verstößt; leer heißt gültig. */
@@ -77,7 +83,10 @@ function checkChange(
   if (cls.kind === 'user') reasons.push(...checkUserFile(input, change, cls.key, admin));
   else if (cls.kind === 'issue')
     reasons.push(
-      ...checkIssueFile(input.actor, change, cls.id, input.migration?.has(cls.id) === true),
+      ...checkIssueFile(input.actor, change, cls.id, {
+        migrated: input.migration?.has(cls.id) === true,
+        typeRestored: input.typeRestore?.has(cls.id) === true,
+      }),
     );
   else if (cls.kind === 'comment') {
     const issueDeleted = deletedFiles.has(issueFile(cls.id));
@@ -154,7 +163,7 @@ function checkIssueFile(
   actor: string,
   change: TreeChange,
   id: string,
-  migrated: boolean,
+  { migrated, typeRestored }: { migrated: boolean; typeRestored: boolean },
 ): string[] {
   if (change.status === 'D' || change.after === null) return [];
   const { path } = change;
@@ -176,7 +185,7 @@ function checkIssueFile(
     if (after.id !== id) reasons.push(m.idMismatch(path, after.id));
   } else {
     for (const field of ['creator', 'id', 'created', 'type'] as const) {
-      if (field === 'type' && migrated) continue;
+      if (field === 'type' && (migrated || typeRestored)) continue;
       if (before[field] !== after[field]) reasons.push(m.fieldChanged(field, id));
     }
   }
