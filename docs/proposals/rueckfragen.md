@@ -198,7 +198,6 @@ decision:
     - {key: a, title: Nur Top-Level, consequence: "Export bleibt flach; Sub-Issues fehlen im Report."}
     - {key: b, title: Mit Sub-Issues, consequence: "Export wird verschachtelt; der Report-Parser muss mit."}
   recommended: b
-  multi: false
   own: true
 answer:
   chosen: b
@@ -215,8 +214,8 @@ props:
 | `type` | nein | einziger Wert `decision`; ohne `type` ist das Issue eine Aufgabe. Wird beim Anlegen gesetzt und ist danach unveränderlich |
 | `decision.options` | bei `type: decision` | zwei bis fünf `{key, title, consequence}`, Regeln wie BK §2.25 (`key` aus Buchstaben, Ziffern, `-`, `_`, höchstens 24 Zeichen, eindeutig; `title` eine Zeile; `consequence` ein bis drei Sätze, darf leer sein) |
 | `decision.recommended` | nein | ein `key` aus `options` |
-| `decision.multi` | nein | `true` erlaubt mehrere `key`s in der Antwort (§2.8); Default `false` |
-| `decision.own` | nein | `true` erlaubt eine eigene Antwort statt einer Option; Default `false` |
+| `decision.multi` | nein | `true` erlaubt mehrere `key`s in der Antwort (§2.8); Default `false`; als Eingabe (CLI, MCP) ist auch `false` erlaubt, gespeichert wird nur `true` |
+| `decision.own` | nein | `true` erlaubt eine eigene Antwort statt einer Option; Default `false`; Eingabe wie bei `multi` |
 | `answer.chosen` | `chosen` oder `own` | ein `key` aus `options`, bei `multi` eine Liste (§2.8) |
 | `answer.own` | `chosen` oder `own` | eigene Antwort als Markdown, nicht leer; nur bei `decision.own` und nie zusammen mit `chosen` |
 | `answer.by` | ja | Handle des Users, dessen Key den Commit der Antwort signiert; ob Mensch oder Agent, sagt seine Identität (BK §2.12) |

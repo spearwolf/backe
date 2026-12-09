@@ -8,7 +8,7 @@ import { rm } from 'node:fs/promises';
 import type { Command } from 'commander';
 import { requireOpenDecisionView } from '../../core/decision.ts';
 import { BackeError, schemaError } from '../../core/errors.ts';
-import { type Decision, DecisionSchema } from '../../core/schemas.ts';
+import { type Decision, DecisionInputSchema } from '../../core/schemas.ts';
 import { claimIssue } from '../../services/claim.ts';
 import { type IssueListQuery, listIssues, listSort } from '../../services/issue-list.ts';
 import { showIssue } from '../../services/issue-show.ts';
@@ -83,7 +83,7 @@ function typeArg(value: string | undefined): 'decision' | undefined {
 
 /**
  * `--decision <json|@datei>` (rueckfragen.md §2.11.3): der Wert von `decision`, inline oder aus
- * einer Datei. `multi` und `own` mit `false` fallen weg, denn geschrieben werden sie nur als `true`.
+ * einer Datei. `multi` und `own` mit `false` fallen weg (`DecisionInputSchema`).
  */
 export async function parseDecisionArg(value: string, io: CliIo): Promise<Decision> {
   const text = value.startsWith('@') ? await fileText(value.slice(1), io) : value;
@@ -93,11 +93,7 @@ export async function parseDecisionArg(value: string, io: CliIo): Promise<Decisi
   } catch (error) {
     throw new BackeError('validation', m.decisionNotJson((error as Error).message));
   }
-  if (typeof raw === 'object' && raw !== null) {
-    const fields = raw as Record<string, unknown>;
-    for (const key of ['multi', 'own']) if (fields[key] === false) delete fields[key];
-  }
-  const parsed = DecisionSchema.safeParse(raw);
+  const parsed = DecisionInputSchema.safeParse(raw);
   if (!parsed.success) throw schemaError('--decision', parsed.error);
   return parsed.data;
 }

@@ -451,6 +451,14 @@ test('issue_create with type and decision creates a decision', () =>
     expect(got).toMatchObject({ ok: { type: 'decision', decision } });
   }));
 
+test('issue_create accepts false for multi and own and stores neither', () =>
+  withMcp(async (m, b) => {
+    const id = await createDecision(m, { decision: { ...decision, multi: false, own: false } });
+    const text = await readFile(join(b.root, issueFile(id)), 'utf8');
+    expect(text).not.toMatch(/multi|own/);
+    expect(await m.call('issue_get', { id })).toMatchObject({ ok: { type: 'decision', decision } });
+  }));
+
 test('issue_update replaces the decision of an unanswered decision', () =>
   withMcp(async (m) => {
     const id = await createDecision(m);

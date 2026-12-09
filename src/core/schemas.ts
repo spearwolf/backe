@@ -195,6 +195,21 @@ export const DecisionSchema = z.strictObject({
   own: z.literal(true).optional(),
 });
 
+/**
+ * Eingabeform von `decision` (CLI, MCP): `multi` und `own` dürfen `false` sein und fallen dann weg,
+ * denn gespeichert werden sie nur als `true`.
+ */
+export const DecisionInputSchema = DecisionSchema.extend({
+  multi: z.boolean().optional(),
+  own: z.boolean().optional(),
+}).transform(
+  ({ multi, own, ...rest }): Decision => ({
+    ...rest,
+    ...(multi === true ? { multi } : {}),
+    ...(own === true ? { own } : {}),
+  }),
+);
+
 const AnswerKey = z.string().regex(DECISION_KEY_RE);
 
 export const AnswerSchema = z.strictObject({

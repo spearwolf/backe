@@ -218,12 +218,10 @@
               "type": "string"
             },
             "multi": {
-              "type": "boolean",
-              "const": true
+              "type": "boolean"
             },
             "own": {
-              "type": "boolean",
-              "const": true
+              "type": "boolean"
             }
           },
           "required": [
@@ -688,12 +686,10 @@
               "type": "string"
             },
             "multi": {
-              "type": "boolean",
-              "const": true
+              "type": "boolean"
             },
             "own": {
-              "type": "boolean",
-              "const": true
+              "type": "boolean"
             }
           },
           "required": [

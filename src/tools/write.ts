@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { PROP_KEY_RE } from '../core/names.ts';
-import { DecisionSchema } from '../core/schemas.ts';
+import { DecisionInputSchema } from '../core/schemas.ts';
 import {
   type AttachmentSource,
   addAttachment,
@@ -189,7 +189,7 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
       parent: z.string().optional(),
       props: z.record(z.string(), z.unknown()).optional(),
       type: z.literal('decision').optional(),
-      decision: DecisionSchema.optional(),
+      decision: DecisionInputSchema.optional(),
     }),
     kind: 'write',
     surfaces: ALL_SURFACES,
@@ -226,7 +226,7 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
       parent: z.string().nullable().optional(),
       assignee: z.string().nullable().optional(),
       props: z.record(z.string(), z.unknown()).optional(),
-      decision: DecisionSchema.optional(),
+      decision: DecisionInputSchema.optional(),
     }),
     kind: 'write',
     surfaces: ALL_SURFACES,
