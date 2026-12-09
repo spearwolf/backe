@@ -14,6 +14,7 @@ import { listIssueComments } from '../services/comments.ts';
 import { bodyEdit } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { Action } from './actions.ts';
+import { askOf } from './ask.ts';
 import {
   questionMootText,
   triageFallbackComment,
@@ -254,7 +255,7 @@ export async function bookVeto(
   a: Extract<Action, { kind: 'veto' }>,
   deps: EngineDeps,
   runtimeOf: (run: RunRow) => HarnessRuntime,
-): Promise<{ vetoed?: string } | Skipped> {
+): Promise<{ vetoed?: string; parked?: string; noted?: true } | Skipped> {
   let booked: Issue | undefined;
   let work: Issue | undefined;
   await writeBackstube(deps, (s) => {
@@ -280,43 +281,71 @@ export async function bookVeto(
   if (booked === undefined) return new Skipped('no_veto');
   const comments = await listIssueComments(await deps.as('backstube'), a.issue);
   const label = vetoedLabel(booked, comments);
-  if (label === undefined) return {};
-  if (work !== undefined) await resumeAfterVeto(deps, runtimeOf, work, { id: a.issue, old: label });
-  return { vetoed: label };
+  // Ein Veto gegen `invalid` trägt keine Antwort; die Session bekam live »Not answered: …«.
+  const old = label ?? NOT_ANSWERED;
+  const session =
+    work === undefined ? {} : await resumeAfterVeto(deps, runtimeOf, work, booked, old);
+  return { ...(label === undefined ? {} : { vetoed: label }), ...session };
 }
+
+/** Altes Label eines Vetos gegen `invalid` im Fortsetzungs-Prompt (rueckfragen.md §2.7). */
+const NOT_ANSWERED = 'not answered';
 
 /** Phasen-Status, in denen die Session des Arbeits-Issues lebt. */
 const LIVE: readonly unknown[] = ['running', 'asking'];
 
 /**
- * Veto mit Fortsetzung (rueckfragen.md §2.7): Lebt die Session, die `backstube.session` des
- * Arbeits-Issues `work` (Stand vor dem Batch) nennt, noch in dessen Phase, parkt sie wie in §2.5,
- * statt dass Regel 2.2 sie beendet; steht sie dort schon auf `parked`, bleibt sie es. In beiden
- * Fällen kommt das Veto nach `resume_vetoes:<work>` und damit in den Fortsetzungs-Prompt. Ein
- * erledigtes Arbeits-Issue, eine andere Phase oder ein beendeter Run bekommen nichts; eine Session
- * eines angehaltenen Issues hat Regel 2.1 schon geparkt oder beendet.
+ * Ist `run` die Session, die `asked` gestartet hat, oder eine ihrer Fortsetzungen? Folgt der Kette
+ * `resumed_from` bis zu ihrem Anfang.
+ */
+function continues(deps: EngineDeps, run: RunRow, asked: string): boolean {
+  const seen = new Set<string>();
+  for (let r: RunRow | undefined = run; r !== undefined && !seen.has(r.id); ) {
+    if (r.id === asked) return true;
+    seen.add(r.id);
+    r = r.resumed_from === null ? undefined : getRun(deps.db, r.resumed_from);
+  }
+  return false;
+}
+
+/**
+ * Veto mit Fortsetzung (rueckfragen.md §2.7): Ist die Session, die `backstube.session` des
+ * Arbeits-Issues `work` (Stand vor dem Batch) nennt, die Session, die die vetierte Frage `question`
+ * gestellt hat (`backstube.ask.run`), oder eine ihrer Fortsetzungen, und lebt sie noch, parkt sie
+ * wie in §2.5, statt dass Regel 2.2 sie beendet (`parked`); steht sie schon auf `parked`, bleibt
+ * sie es. In beiden Fällen kommt das Veto mit dem alten Label `old` nach `resume_vetoes:<work>` und
+ * damit in den Fortsetzungs-Prompt (`noted`). Nichts bekommen: ein erledigtes Arbeits-Issue, eine
+ * Frage ohne `backstube.ask`, eine andere Session (etwa ein frischer Run der nächsten Phase), eine
+ * andere Phase und ein beendeter oder toter Run; dort startet die Phase wie bisher neu. Ein
+ * angehaltenes Issue parkt sie nicht: Regel 2.1 steht im selben Tick vor Regel 2.10 und hat dessen
+ * Session schon geparkt oder beendet.
  */
 async function resumeAfterVeto(
   deps: EngineDeps,
   runtimeOf: (run: RunRow) => HarnessRuntime,
   work: Issue,
-  veto: { id: string; old: string },
-): Promise<void> {
-  if (isSettled(work.state)) return;
+  question: Issue,
+  old: string,
+): Promise<{ parked?: string; noted?: true }> {
+  const asked = askOf(question)?.run;
+  if (isSettled(work.state) || asked === undefined) return {};
   const view = backstubeView(work);
   const run = view.session === undefined ? undefined : getRun(deps.db, view.session);
   // Ohne `backstube.phase` steht das Issue auf der ersten Phase; erst ein Wechsel setzt sie
   // (wie Regel 2.1).
   const moved = view.phase !== undefined && view.phase !== run?.phase;
-  if (run === undefined || moved) return;
+  if (run === undefined || moved || !continues(deps, run, asked)) return {};
+  let parked: string | undefined;
   if (run.status === 'running') {
-    if (work.state === 'on_hold' || !LIVE.includes(view.status) || run.handle === null) return;
+    if (work.state === 'on_hold' || !LIVE.includes(view.status) || run.handle === null) return {};
     const runtime = runtimeOf(run);
-    if (!(await runtime.alive(run.handle))) return;
+    if (!(await runtime.alive(run.handle))) return {};
     await runtime.park(run.handle);
     await parkRun(deps, { issue: work.id, run: run.id });
-  } else if (run.status !== 'parked') return;
-  addResumeVeto(deps.db, work.id, veto);
+    parked = run.id;
+  } else if (run.status !== 'parked') return {};
+  addResumeVeto(deps.db, work.id, { id: question.id, old });
+  return { ...(parked === undefined ? {} : { parked }), noted: true };
 }
 
 /**

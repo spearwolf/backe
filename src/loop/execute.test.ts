@@ -3607,6 +3607,29 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
       expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
     });
 
+    test('a veto against invalid resumes with "not answered" as the old label', async () => {
+      const a = await asked({ triage: true });
+      const triage = await f.as('bs-triage');
+      await editIssue(triage, a.q, { props: ['backstube.route=invalid'] });
+      await moveIssue(triage, a.q, { to: 'rejected', reason: 'Not a question.' });
+      await syncNow(triage, noSpawn);
+      const d = at(T_ANSWER, cfgOf({ triage: true }));
+      await runAll(forIssue(await plan(d), a.id), d);
+      expect(f.runtime.answered).toEqual([
+        { handle: a.handle, content: { question_1_custom: 'Not answered: Not a question.' } },
+      ]);
+
+      await veto(a.q, d);
+
+      expect(f.runtime.parked).toEqual([a.handle]);
+      await decide(a.q, { choice: ['b'], reason: 'Scale.' });
+      await settleIssue(a.id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `Backstube resume. ${VETO.replace('("SQLite")', '("not answered")')}`,
+      );
+    });
+
     test.each([
       ['an asking session is parked', false],
       ['a parked session', true],
