@@ -550,6 +550,12 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
       event: declined('confirm_1', 'confirm'),
     },
     {
+      name: 'a question of Claude Code itself on another tool call (confirm_)',
+      ask: { toolCallId: 'confirm_2', toolName: 'Bash', form: colour },
+      over: { elicitation: true as const },
+      event: declined('confirm_2', 'confirm'),
+    },
+    {
       name: 'another tool',
       ask: { toolCallId: 't-1', toolName: 'ExitPlanMode', form: colour },
       over: { elicitation: true as const },

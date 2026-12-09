@@ -40,10 +40,11 @@ export function readAskForm(
   params: unknown,
   toolName: string | undefined,
 ): Omit<AskForm, 'context'> | { decline: AskDecline } {
-  if (toolName !== ASK_TOOL) return { decline: 'not_ask_user_question' };
   const p = rec(params);
   const toolCallId = typeof p?.toolCallId === 'string' ? p.toolCallId : '';
+  // Vor dem Tool-Namen: Eine Rückfrage von Claude Code selbst gehört zu keinem `AskUserQuestion`.
   if (toolCallId.startsWith('confirm_')) return { decline: 'confirm' };
+  if (toolName !== ASK_TOOL) return { decline: 'not_ask_user_question' };
   const invalid = { decline: 'invalid_form' } as const;
   const props = rec(rec(p?.requestedSchema)?.properties);
   if (p?.mode !== 'form' || props === undefined) return invalid;

@@ -90,6 +90,12 @@ describe('readAskForm', () => {
       'confirm',
     ],
     [
+      'confirm_ ohne AskUserQuestion-Tool-Call',
+      { ...form({ question_0: single(TWO) }), toolCallId: 'confirm_x' },
+      undefined,
+      'confirm',
+    ],
+    [
       'mehrere Fragen, Beschreibung fehlt',
       form({ question_0: single(TWO, undefined, 'q'), question_1: single(TWO) }),
       'AskUserQuestion',
