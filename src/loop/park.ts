@@ -118,20 +118,27 @@ export async function askedQuestions(
   );
 }
 
-export type ResumeFallback = 'run_missing' | 'no_session' | 'cwd_missing' | 'cwd_changed';
+export type ResumeFallback =
+  | 'run_missing'
+  | 'no_session'
+  | 'cwd_missing'
+  | 'call_missing'
+  | 'cwd_changed';
 
 /**
  * Nimmt der Start der Phase `phase` eine geparkte Session wieder auf (`rueckfragen.md §2.5`)?
  * `backstube.session` nennt den vorigen Run: steht er auf `parked` in derselben Phase, mit
- * `acp_session` und bestehendem `cwd`, dann ja (`from`). Fehlt seine Zeile, hängen an ihm aber
- * Fragen, ging die `state.db` verloren: Rückfall `run_missing`. Vor `prepare` zu rufen, denn das legt
- * ein fehlendes `cwd` neu an; ob `prepare` dasselbe liefert, prüft der Start danach (`cwd_changed`).
+ * `acp_session`, bestehendem `cwd` und offenem Aufruf, dann ja (`from` mit dessen Antworten). Ohne
+ * offenen Aufruf gäbe es keine Antwort für den Prompt: Rückfall `call_missing`, die Antworten liest
+ * der Worker dann aus dem Backlog. Fehlt die Zeile des Runs, hängen an ihm aber Fragen, ging die
+ * `state.db` verloren: Rückfall `run_missing`. Vor `prepare` zu rufen, denn das legt ein fehlendes
+ * `cwd` neu an; ob `prepare` dasselbe liefert, prüft der Start danach (`cwd_changed`).
  */
 export async function resumeOf(
-  deps: Pick<EngineDeps, 'db'> & WriteDeps,
+  deps: Pick<EngineDeps, 'db' | 'cfg'> & WriteDeps,
   issue: Issue,
   phase: string,
-): Promise<{ from: RunRow } | { fallback: ResumeFallback } | undefined> {
+): Promise<{ from: RunRow; answers: AskedQuestion[] } | { fallback: ResumeFallback } | undefined> {
   const previous = backstubeView(issue).session;
   if (previous === undefined) return undefined;
   const from = getRun(deps.db, previous);
@@ -142,7 +149,8 @@ export async function resumeOf(
   if (from.status !== 'parked' || from.phase !== phase) return undefined;
   if (from.acp_session === null) return { fallback: 'no_session' };
   if (!(await isDirectory(from.cwd))) return { fallback: 'cwd_missing' };
-  return { from };
+  const answers = await askedQuestions(deps, from.id);
+  return answers.length === 0 ? { fallback: 'call_missing' } : { from, answers };
 }
 
 /** `kv`-Schlüssel der vetierten Entscheidungen bis zur Fortsetzung des Issues (`rueckfragen.md §2.7`). */

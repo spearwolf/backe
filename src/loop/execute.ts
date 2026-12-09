@@ -710,6 +710,8 @@ async function answerLive(
   const runtime = runtimeFor(deps, harnessOf(deps, live.run));
   if (!runtime.asking(live.handle)) return new Skipped('not_asking');
   const questions = await askedQuestions(deps, live.run);
+  // Ohne offenen Aufruf wäre die Antwort leer; die Rückfrage wartet, bis das Fenster sie parkt.
+  if (questions.length === 0) return new Skipped('no_open_call');
   await resume(a, deps);
   if (!runtime.answer(live.handle, acceptContent(questions))) return { answered: false };
   endAsking(deps, live.run);
@@ -1187,12 +1189,12 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
   if (phase !== INTEGRATE_PHASE.name) kvDelete(deps.db, integrateReturnKey(s.issue));
   const from = resumed !== undefined && 'from' in resumed ? resumed.from : undefined;
   const resume =
-    from === undefined
+    resumed === undefined || !('from' in resumed)
       ? undefined
       : {
-          session: from.acp_session as string,
+          session: resumed.from.acp_session as string,
           prompt: resumePrompt({
-            answers: await askedQuestions(deps, from.id),
+            answers: resumed.answers,
             vetoes: await vetoNotes(deps, s.issue),
           }),
         };
@@ -1291,11 +1293,10 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
     throw new BackeError('unexpected', m.spawnFailed(run.id, reason));
   }
   updateRun(deps.db, run.id, { handle });
-  // Erst die gestartete Session verbraucht Vetos und offene Aufrufe: Kein geparkter Run des Issues
-  // wird danach noch fortgesetzt (`rueckfragen.md §2.5`).
+  // Erst die gestartete Session verbraucht Vetos und den fortgesetzten Aufruf; offene Aufrufe
+  // anderer geparkter Runs räumt der Reaper ab (`rueckfragen.md §2.5`).
   kvDelete(deps.db, resumeVetoesKey(s.issue));
-  for (const r of listRuns(deps.db, { issues: [s.issue], status: ['parked'] }))
-    kvDelete(deps.db, `${ASK_CALL_PREFIX}${r.id}`);
+  if (from !== undefined) kvDelete(deps.db, `${ASK_CALL_PREFIX}${from.id}`);
   return {
     run: run.id,
     handle,

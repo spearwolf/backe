@@ -17,6 +17,7 @@ import { isNotFound } from './fs-errors.ts';
 import { type JournalEntry, journaled, journalFailed, pruneJournal } from './journal.ts';
 import { ASK_CALL_PREFIX, ASKED_MS_PREFIX } from './snapshot.ts';
 import { errnoText } from './workdirs.ts';
+import { backstubeView } from './workflows.ts';
 
 /** States, in denen ein Issue kein Arbeitsverzeichnis mehr braucht. */
 const FINISHED: readonly State[] = ['done', 'cancelled', 'rejected'];
@@ -62,7 +63,7 @@ export async function reap(deps: EngineDeps): Promise<void> {
   await pruneLogs(deps);
   pruneJournal(deps.db, deps.now());
   forgetAskedMs(deps);
-  forgetAskCalls(deps);
+  await forgetAskCalls(deps);
 }
 
 /**
@@ -77,13 +78,26 @@ function forgetAskedMs(deps: EngineDeps): void {
 }
 
 /**
- * `ask_call:<run>` braucht nur ein laufender Run (Antwort im Live-Fenster) oder ein geparkter (seine
- * Fortsetzung, `rueckfragen.md §2.5`); für jeden anderen fällt der Schlüssel weg.
+ * `ask_call:<run>` braucht ein laufender Run (Antwort im Live-Fenster) und ein geparkter, den der
+ * nächste Start seines offenen Issues fortsetzen kann: Er ist dessen `backstube.session`
+ * (`rueckfragen.md §2.5`). Für jeden anderen fällt der Schlüssel weg.
  */
-function forgetAskCalls(deps: EngineDeps): void {
-  const kept = new Set(listRuns(deps.db, { status: ['running', 'parked'] }).map((r) => r.id));
-  for (const key of kvKeys(deps.db, ASK_CALL_PREFIX)) {
-    if (!kept.has(key.slice(ASK_CALL_PREFIX.length))) kvDelete(deps.db, key);
+async function forgetAskCalls(deps: EngineDeps): Promise<void> {
+  const keys = kvKeys(deps.db, ASK_CALL_PREFIX);
+  if (keys.length === 0) return;
+  const runs = new Map(
+    listRuns(deps.db, { status: ['running', 'parked'] }).map((r) => [r.id, r] as const),
+  );
+  const parked = keys.some((k) => runs.get(k.slice(ASK_CALL_PREFIX.length))?.status === 'parked');
+  const snapshot = parked ? (await openSnapshot(await deps.as('backstube'))).snapshot : undefined;
+  for (const key of keys) {
+    const run = runs.get(key.slice(ASK_CALL_PREFIX.length));
+    const issue = run === undefined ? undefined : snapshot?.issues.get(run.issue_id)?.data;
+    const resumable =
+      issue !== undefined &&
+      !FINISHED.includes(issue.state) &&
+      backstubeView(issue).session === run?.id;
+    if (run?.status !== 'running' && !resumable) kvDelete(deps.db, key);
   }
 }
 

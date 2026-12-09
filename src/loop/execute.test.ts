@@ -3295,6 +3295,26 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
       expect(kvGet(f.db, `asked_ms:${run}`)).toBeUndefined();
     });
 
+    test('without an open call nothing is written: no_open_call; the window end parks', async () => {
+      const { id, run, handle, q } = await asked();
+      kvDelete(f.db, `ask_call:${run}`);
+      await decide(q, { choice: ['a'] });
+      const d = at(T_ANSWER);
+
+      await runAll(forIssue(await plan(d), id), d);
+
+      const skipped = journal().find((e) => e.action === 'resume' && e.status === 'skipped');
+      expect(JSON.parse(skipped?.payload_json ?? '')).toEqual({ reason: 'no_open_call' });
+      expect(f.runtime.answered).toEqual([]);
+      const work = await seen('backstube', id);
+      expect(work.state).toBe('blocked');
+      expect(backstubeView(work).status).toBe('asking');
+      expect(runOf(run)).toMatchObject({ asking_since: T1 });
+      expect(forIssue(await plan(at('2026-06-01T12:00:01.000Z')), id)).toMatchObject([
+        { rule: '2.7', kind: 'park', run, handle, reason: 'window' },
+      ]);
+    });
+
     test('the session ends between batch and answer: asking stays, the next tick parks without attempt', async () => {
       const { id, run, handle, q } = await asked();
       await decide(q, { choice: ['a'] });
@@ -3452,11 +3472,12 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
         {},
         async () => rm(f.runtime.spawned[0]?.cwd as string, { recursive: true, force: true }),
       ],
+      ['call_missing', {}, async (run: string) => kvDelete(f.db, `ask_call:${run}`)],
     ] as const)(
       '%s: the phase starts fresh without attempt and the reason is journaled',
       async (reason, o, between) => {
-        const { id, d } = await parked(o);
-        await between();
+        const { id, run, d } = await parked(o);
+        await between(run);
         kvSet(f.db, `resume_vetoes:${id}`, JSON.stringify([{ id: 'bk-x', old: 'x' }]));
 
         await settleIssue(id, d);
@@ -3468,6 +3489,8 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
         expect(listRuns(f.db, { issues: [id] }).at(-1)).toMatchObject({ resumed_from: null });
         expect(backstubeView(await seen('backstube', id)).attempts).toBe(1);
         expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+        // Den offenen Aufruf eines nicht fortgesetzten Runs räumt der Reaper ab, nicht der Start.
+        expect(kvGet(f.db, `ask_call:${run}`) !== undefined).toBe(reason !== 'call_missing');
       },
     );
 

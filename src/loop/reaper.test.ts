@@ -7,7 +7,7 @@ import { askless } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
-import { moveIssue, reopenIssue } from '../services/issues.ts';
+import { editIssue, moveIssue, reopenIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { closeSprint, createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
@@ -182,21 +182,35 @@ test('drops asked_ms of runs that no longer run (rueckfragen.md §2.4)', async (
   expect(kvGet(f.db, 'asked_ms:bs-gone-run-1')).toBeUndefined();
 });
 
-test('drops ask_call of runs that neither run nor are parked (rueckfragen.md §2.5)', async () => {
+test('keeps ask_call only for running runs and for the parked session of an open issue (rueckfragen.md §2.5)', async () => {
+  const owner = await f.b.context();
+  const open = await f.issue({ title: 'open', state: 'in_progress' });
+  const done = await f.issue({ title: 'done', state: 'done' });
+  const replaced = await f.issue({ title: 'replaced', state: 'in_progress' });
   const running = run('bk-a', 'h-a');
-  const parked = run('bk-b', 'h-b');
-  const done = run('bk-c', 'h-c');
-  updateRun(f.db, parked.id, { status: 'parked' });
-  updateRun(f.db, done.id, { status: 'done' });
-  for (const id of [running.id, parked.id, done.id, 'bs-gone-run-1'])
-    kvSet(f.db, `ask_call:${id}`, '["bk-q"]');
+  const parked = run(open, 'h-o');
+  const parkedDone = run(done, 'h-d');
+  const parkedOld = run(replaced, 'h-r1');
+  const newer = run(replaced, 'h-r2');
+  const ended = run('bk-c', 'h-c');
+  for (const r of [parked, parkedDone, parkedOld]) updateRun(f.db, r.id, { status: 'parked' });
+  updateRun(f.db, ended.id, { status: 'done' });
+  for (const [id, r] of [
+    [open, parked],
+    [done, parkedDone],
+    [replaced, newer],
+  ] as const)
+    await editIssue(owner, id, { props: [`backstube.session=${r.id}`] });
+  await syncNow(owner, noSpawn);
+  const ids = [running, parked, parkedDone, parkedOld, ended].map((r) => r.id);
+  for (const id of [...ids, 'bs-gone-run-1']) kvSet(f.db, `ask_call:${id}`, '["bk-q"]');
 
   await reap(deps());
 
-  expect(kvGet(f.db, `ask_call:${running.id}`)).toBe('["bk-q"]');
-  expect(kvGet(f.db, `ask_call:${parked.id}`)).toBe('["bk-q"]');
-  expect(kvGet(f.db, `ask_call:${done.id}`)).toBeUndefined();
-  expect(kvGet(f.db, 'ask_call:bs-gone-run-1')).toBeUndefined();
+  const kept = [...ids, 'bs-gone-run-1'].filter(
+    (id) => kvGet(f.db, `ask_call:${id}`) !== undefined,
+  );
+  expect(kept).toEqual([running.id, parked.id]);
 });
 
 /** Die Fake-Runtime, wie eine neue Instanz sie sieht: `list()` kennt keinen früheren Handle. */

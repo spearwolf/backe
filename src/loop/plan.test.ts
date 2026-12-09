@@ -2410,6 +2410,16 @@ describe('asking and parked (rueckfragen.md §2.4, §2.5)', () => {
     expect(forIssue(actions, A)).toMatchObject([{ kind: 'resume', answer: { run: r.id } }]);
   });
 
+  test('still unanswered after the end of the window although unblocked: the session is parked', () => {
+    // Die Antwort blieb aus, etwa ohne offenen Aufruf (`no_open_call`); sonst stünde Regel 2.5 ewig an.
+    const r = asking(at('2026-06-01T11:29:59Z'));
+    const actions = plan(
+      s({ issues: [work(), question('done')], runs: [r], unblockable: [A] }),
+      cfg(30),
+    );
+    expect(forIssue(actions, A)).toMatchObject([{ rule: '2.7', kind: 'park', reason: 'window' }]);
+  });
+
   test('asking without a run row → resume that clears the status', () => {
     const actions = plan(s({ issues: [work(), question('done')], unblockable: [A] }), cfg(120));
     expect(forIssue(actions, A)).toEqual([
