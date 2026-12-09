@@ -3,10 +3,10 @@ import { loopFixture } from '../../test/helpers/loop.ts';
 import { BackeError } from '../core/errors.ts';
 import { editIssue } from '../services/issues.ts';
 import { syncNow } from '../services/sync.ts';
-import type { Engine } from './engine.ts';
-import type { AcpDeps, AcpRuntime } from './runtime/acp.ts';
+import { startEngine } from './engine.ts';
+import { readJournal } from './journal.ts';
 import type { SpawnSpec } from './runtime/types.ts';
-import { acpDeps, engineRuntimes, loopRuntimes } from './runtimes.ts';
+import { acpDeps, engineRuntimes, type LoopRuntimesInput, loopRuntimes } from './runtimes.ts';
 
 const spec = (issue: string, slot = 'bs-w1'): SpawnSpec => ({
   run: 'r1',
@@ -115,21 +115,39 @@ test('ask hands the question to the engine sink', async () => {
   expect(asked).toEqual([['r1', form]]);
 });
 
-test('engineRuntimes rejects questions until onEngine, then hands them to engine.askQuestions', async () => {
-  const { f } = await input();
-  const bound = engineRuntimes({ homes: f.b.homes, env: f.b.env, backlog: 'acme' });
-  const runtime = bound.runtimes;
-  const acp = (typeof runtime === 'function' ? runtime(f.cfg) : runtime).acp as AcpRuntime;
-  const ask = (acp as unknown as { deps: AcpDeps }).deps.ask;
+test('engineRuntimes rejects questions until onEngine, then binds ask and report to the engine', async () => {
+  const { f, input: i } = await input();
+  let built: LoopRuntimesInput | undefined;
+  const bound = engineRuntimes({ homes: f.b.homes, env: f.b.env, backlog: i.backlog }, (b) => {
+    built = b;
+    return {};
+  });
+  const factory = bound.runtimes;
+  if (typeof factory !== 'function') throw new Error('engineRuntimes yields a factory');
   const form = { toolCallId: 't-1', questions: [], context: '' };
 
-  const early = await catchErrAsync(() => ask(spec('x'), form));
+  factory(f.cfg);
+  const early = await catchErrAsync(async () => built?.ask(spec('x'), form));
   expect(early.code).toBe('conflict');
+  expect(early.message).toBe('the loop is not started yet');
 
-  const asked: unknown[] = [];
-  bound.onEngine?.({
-    askQuestions: async (s: SpawnSpec, q: unknown) => void asked.push([s.run, q]),
-  } as unknown as Engine);
-  await ask(spec('x'), form);
-  expect(asked).toEqual([['r1', form]]);
+  const engine = await startEngine({
+    homes: f.b.homes,
+    env: f.b.env,
+    backlog: i.backlog,
+    runtimes: factory,
+    lock: { bootTime: 0 },
+    sync: { sleep: async () => {}, spawn: () => {} },
+    ...(bound.onEngine === undefined ? {} : { onEngine: bound.onEngine }),
+  });
+  try {
+    built?.report({ run: 'r-x', kind: 'turn_end', status: 'failed', payload: null });
+    const [event] = readJournal(engine.deps.db, { limit: 10 }).events;
+    expect(event).toMatchObject({ rule: 'runtime', action: 'turn_end', status: 'failed' });
+  } finally {
+    await engine.stop();
+  }
+  // Gebunden an `engine.askQuestions`: Die gestoppte Engine lehnt mit ihrem eigenen Grund ab.
+  const late = await catchErrAsync(async () => built?.ask(spec('x'), form));
+  expect(late.message).toBe('the loop is stopping');
 });

@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { catchErrAsync } from '../../test/helpers/catch.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { Issue } from '../core/schemas.ts';
@@ -111,6 +112,22 @@ const head = async () => {
 
 const journal = () => readJournal(f.db, { limit: 100 }).events.reverse();
 
+/** `f.db`, dessen Statements, die mit `sql` beginnen, schon beim Vorbereiten scheitern. */
+function failing(sql: string): DatabaseSync {
+  return new Proxy(f.db, {
+    get(target, key) {
+      if (key === 'prepare') {
+        return (text: string) => {
+          if (text.startsWith(sql)) throw new Error('disk I/O error');
+          return target.prepare(text);
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 describe('intakeQuestions', () => {
   test.each([1, 4])(
     '%i question(s) become decisions of the slot, the issue blocks on them',
@@ -161,6 +178,37 @@ describe('intakeQuestions', () => {
     const id = await working({ state: 'review' });
     await intakeQuestions(deps(), spec(id), form(1));
     expect((await read(id)).state).toBe('blocked');
+  });
+
+  test('once the questions are written, a failing asking_since still resolves; the failure is journaled', async () => {
+    const id = await working();
+
+    const result = await intakeQuestions(deps({ db: failing('UPDATE runs') }), spec(id), form(2));
+
+    expect(result.questions).toEqual((await asked(id)).map((q) => q.id));
+    expect((await read(id)).props?.['backstube.status']).toBe('asking');
+    expect(getRun(f.db, RUN)?.asking_since).toBeNull();
+    const events = journal();
+    expect(events).toMatchObject([
+      { rule: 'runtime', action: 'elicitation', status: 'failed', run_id: RUN, issue_id: id },
+    ]);
+    expect(JSON.parse(events[0]?.payload_json ?? '')).toEqual({
+      error: { message: 'disk I/O error' },
+    });
+  });
+
+  test('a failing journal entry is swallowed: asking_since is set, the intake resolves', async () => {
+    const id = await working();
+
+    const result = await intakeQuestions(
+      deps({ db: failing('INSERT INTO step_events') }),
+      spec(id),
+      form(1),
+    );
+
+    expect(result.questions).toHaveLength(1);
+    expect(getRun(f.db, RUN)?.asking_since).toBe(T1);
+    expect(journal()).toEqual([]);
   });
 
   test.each([

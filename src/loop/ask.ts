@@ -111,6 +111,9 @@ function body(
   ].join('\n\n');
 }
 
+/** Platzhalter der `n`-ten Frage im Batch; `executeWrite` liefert darunter ihre ID. */
+export const questionRef = (n: number): string => `$q${n}`;
+
 /** Der Batch einer Rückfrage (`rueckfragen.md §2.3`): eine Entscheidung je Frage, Arbeits-Issue nach `blocked`. */
 export function questionOps(i: {
   work: Issue;
@@ -121,7 +124,7 @@ export function questionOps(i: {
 }): Operation[] {
   const creates: Operation[] = i.form.questions.map((q, n) => ({
     op: 'issue.create',
-    ref: `$q${n}`,
+    ref: questionRef(n),
     type: 'decision',
     title: title(q.question),
     body: body(q, i),
@@ -146,7 +149,7 @@ export function questionOps(i: {
       id: i.work.id,
       from: i.work.state,
       to: 'blocked',
-      blocked_by: creates.map((_, n) => `$q${n}`),
+      blocked_by: creates.map((_, n) => questionRef(n)),
     },
     {
       op: 'issue.edit',

@@ -5,11 +5,11 @@
  */
 import { BackeError } from '../core/errors.ts';
 import { executeWrite } from '../services/write.ts';
-import { questionOps } from './ask.ts';
+import { questionOps, questionRef } from './ask.ts';
 import { issueIn } from './backlog-writes.ts';
 import { updateRun } from './db/tables.ts';
 import type { EngineDeps } from './execute.ts';
-import { journalEvent } from './journal.ts';
+import { journalEvent, journalFailed } from './journal.ts';
 import type { AskForm, SpawnSpec } from './runtime/types.ts';
 import { backstubeView } from './workflows.ts';
 
@@ -51,20 +51,39 @@ export async function intakeQuestions(
       });
     },
   });
-  const questions = form.questions.map((_, n) => refs[`$q${n}`] as string);
-  updateRun(deps.db, spec.run, { asking_since: deps.now().toISOString() });
-  journalEvent(
-    deps.db,
-    {
-      tick: deps.tick,
-      action: 'elicitation',
-      rule: 'runtime',
-      run_id: spec.run,
-      issue_id: spec.issue,
-      payload: { tool_call_id: form.toolCallId, questions },
-    },
-    'succeeded',
-    deps.now,
-  );
+  const questions = form.questions.map((_, n) => {
+    const id = refs[questionRef(n)];
+    if (id === undefined) {
+      throw new BackeError('unexpected', `the batch returned no id for ${questionRef(n)}`);
+    }
+    return id;
+  });
+  // Ab hier steht die Frage im Backlog, und der ist die Wahrheit: Der Eingang gelingt, sonst lehnte
+  // die Runtime eine Frage ab, auf die das Issue schon wartet. `asking_since` zuerst, an ihm hängen
+  // die Regeln des Live-Fensters.
+  const entry = {
+    tick: deps.tick,
+    action: 'elicitation',
+    rule: 'runtime',
+    run_id: spec.run,
+    issue_id: spec.issue,
+  } as const;
+  try {
+    updateRun(deps.db, spec.run, { asking_since: deps.now().toISOString() });
+  } catch (error) {
+    bestEffort(() => journalFailed(deps.db, entry, error, deps.now));
+    return { questions };
+  }
+  const payload = { tool_call_id: form.toolCallId, questions };
+  bestEffort(() => journalEvent(deps.db, { ...entry, payload }, 'succeeded', deps.now));
   return { questions };
+}
+
+/** Ein Journal-Eintrag ist Erklärung, keine Wahrheit (`backstube.md §2.9.2`): sein Fehler fällt weg. */
+function bestEffort(write: () => void): void {
+  try {
+    write();
+  } catch {
+    // wie ein verworfenes Ereignis der Runtime
+  }
 }

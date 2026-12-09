@@ -60,15 +60,16 @@ export function loopRuntimes(input: LoopRuntimesInput): Runtimes {
  * erste `start` nach der Einrichtung seinen Harness. `onEngine` bindet `report` und `ask` der
  * Runtimes nach dem Start an `engine.runtimeEvent` bzw. `engine.askQuestions`. Ereignisse davor
  * werden verworfen, Rückfragen abgelehnt; eine Runtime meldet erst nach einem `spawn`, und der
- * kommt nach dem Start.
+ * kommt nach dem Start. `build` baut die Runtimes (Default `loopRuntimes`; Tests sehen so die Senken).
  */
 export function engineRuntimes(
   input: Omit<LoopRuntimesInput, 'cfg' | 'report' | 'ask'>,
+  build: (input: LoopRuntimesInput) => Runtimes = loopRuntimes,
 ): Pick<EngineInput, 'runtimes' | 'onEngine'> {
   let sink: Engine | undefined;
   return {
     runtimes: (cfg) =>
-      loopRuntimes({
+      build({
         ...input,
         cfg,
         report: (e) => sink?.runtimeEvent(e),
