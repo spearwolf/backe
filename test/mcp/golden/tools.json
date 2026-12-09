@@ -422,9 +422,6 @@
           "type": "string",
           "const": "decision"
         },
-        "decided_by": {
-          "type": "string"
-        },
         "fields": {
           "type": "array",
           "items": {

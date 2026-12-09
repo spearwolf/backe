@@ -109,9 +109,9 @@ plain `issue_move` to `done` fails. The answer lands in the field `answer` (`cho
 `issue_resume` your blocked issue. `issue_reopen` takes a decision back to `todo` and keeps the
 old answer in the comment of that transition.
 
-Answered decisions stay in the backlog as rules for later work, but only what a human decided is
-a precedent: `issue_list` with `decided_by: "human"` (it implies `type: "decision"` and state
-`done`) finds them. An answer of an agent, a triage included, is never one.
+An answer settles its own question and the work that hangs on it; it is no rule for later work,
+whoever gave it. Do not cite earlier decision issues as rules: what holds in the project stands in
+proposals and ADRs.
 
 ## Properties
 

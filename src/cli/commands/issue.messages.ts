@@ -105,8 +105,6 @@ export const m = catalog({
     decisionOption: 'Options of a decision as JSON, inline or @file',
     editDecisionOption: 'Replace the options of an unanswered decision (JSON, inline or @file)',
     typeFilterOption: 'Only issues of this type (decision)',
-    decidedByOption:
-      'Decisions answered by this handle, or by any human or agent (implies --type decision --state done)',
     unknownType: (value: string) => `Unknown type '${value}'; the only type is decision`,
     decisionNotJson: (detail: string) => `--decision is not valid JSON: ${detail}`,
     reasonNeedsAnswer: '--reason needs an option or --own <text>',
@@ -240,8 +238,6 @@ export const m = catalog({
     editDecisionOption:
       'Optionen einer unbeantworteten Entscheidung ersetzen (JSON, inline oder @datei)',
     typeFilterOption: 'nur Issues dieses Typs (decision)',
-    decidedByOption:
-      'Entscheidungen, die dieser Handle oder irgendein Mensch bzw. Agent beantwortet hat (impliziert --type decision --state done)',
     unknownType: (value: string) => `Unbekannter Typ »${value}«; der einzige Typ ist decision`,
     decisionNotJson: (detail: string) => `--decision ist kein gültiges JSON: ${detail}`,
     reasonNeedsAnswer: '--reason braucht eine Option oder --own <text>',

@@ -86,7 +86,7 @@ test('bodyHits replace the body search, the title still matches', () => {
   expect(ids(selectIssues(withBody, { ...q, bodyHits: new Set([I(3)]) }))).toEqual([I(1), I(3)]);
 });
 
-describe('decisions: type and decided-by (rueckfragen.md §2.11.4)', () => {
+describe('decisions: type (rueckfragen.md §2.11.4)', () => {
   const decision = {
     options: [
       { key: 'a', title: 'A', consequence: '' },
@@ -100,7 +100,6 @@ describe('decisions: type and decided-by (rueckfragen.md §2.11.4)', () => {
     answer: { chosen: 'a', by, at: '2026-12-08T10:00:00Z' },
   });
   const s = snap({
-    users: ['bob'],
     issues: [
       { id: I(1), ...answered('spw') },
       { id: I(2), ...answered('claude-1') },
@@ -120,25 +119,6 @@ describe('decisions: type and decided-by (rueckfragen.md §2.11.4)', () => {
       I(3),
       I(4),
       I(6),
-    ]);
-  });
-
-  test('decided-by human and agent go by the kind of the answering identity, done only', () => {
-    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'human' }))).toEqual([I(1), I(3)]);
-    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'agent' }))).toEqual([I(2)]);
-  });
-
-  test('decided-by a handle matches answer.by exactly', () => {
-    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'spw' }))).toEqual([I(1)]);
-    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'sp' }))).toEqual([]);
-    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'gone' }))).toEqual([I(6)]);
-  });
-
-  test('explicit states go with decided-by, they do not replace done', () => {
-    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'human', states: ['todo'] }))).toEqual([]);
-    expect(ids(selectIssues(s, { filter: {}, decidedBy: 'human', states: 'all' }))).toEqual([
-      I(1),
-      I(3),
     ]);
   });
 });

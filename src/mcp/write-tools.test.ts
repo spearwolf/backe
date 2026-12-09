@@ -530,7 +530,7 @@ test('issue_decide rejects an empty chosen list before writing', () =>
     expect(await count(b)).toBe(before);
   }));
 
-test('issue_list filters by type and decided_by', () =>
+test('issue_list filters by type', () =>
   withMcp(async (m) => {
     const plain = await create(m, 'Plain');
     const id = await createDecision(m);
@@ -546,7 +546,6 @@ test('issue_list filters by type and decided_by', () =>
       return (r.ok.issues as { id: string }[]).map((i) => i.id).sort();
     };
     expect(await ids({ type: 'decision' })).toEqual([id, open].sort());
-    expect(await ids({ type: 'decision', decided_by: 'human' })).toEqual([id]);
     expect(await ids({})).toContain(plain);
   }));
 
@@ -560,17 +559,6 @@ test('batch accepts issue.decide', () =>
     expect(await m.call('issue_get', { id })).toMatchObject({
       ok: { state: 'done', answer: { chosen: 'b' } },
     });
-  }));
-
-test('issue_list with only decided_by implies done and the decision type', () =>
-  withMcp(async (m) => {
-    await create(m, 'Plain');
-    await createDecision(m);
-    const id = await createDecision(m);
-    await m.call('issue_decide', { id, chosen: 'a' });
-    const r = await m.call('issue_list', { decided_by: 'human' });
-    if (!('ok' in r)) throw new Error(JSON.stringify(r));
-    expect((r.ok.issues as { id: string }[]).map((i) => i.id)).toEqual([id]);
   }));
 
 test('issue_decide with chosen and own, or with neither, errors without a commit', () =>

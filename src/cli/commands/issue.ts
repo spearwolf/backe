@@ -183,7 +183,6 @@ type ListOpts = {
   all?: boolean;
   limit?: string;
   type?: string;
-  decidedBy?: string;
 };
 
 function listMode(opts: ListOpts): IssueListQuery['mode'] {
@@ -218,7 +217,6 @@ function listQuery(opts: ListOpts): IssueListQuery {
   if (limit !== undefined) q.limit = limit;
   const type = typeArg(opts.type);
   if (type !== undefined) q.type = type;
-  if (opts.decidedBy !== undefined) q.decidedBy = opts.decidedBy;
   return q;
 }
 
@@ -239,7 +237,6 @@ function defineList(parent: Command, name: string, rt: Runtime, description: str
     .option(m.propFilterFlags, m.propFilterOption, collect)
     .option('--has-prop <key>', m.hasPropOption, collect)
     .option('--type <type>', m.typeFilterOption)
-    .option('--decided-by <user|me|human|agent>', m.decidedByOption)
     .option('--tree', m.treeOption)
     .option('--sort <rank|created>', m.sortOption)
     .option('-q, --query <text>', m.queryOption)

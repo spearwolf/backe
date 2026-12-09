@@ -169,17 +169,16 @@ When the issue resumes, section 1 has you read the answers: `answer.chosen` or `
 intermediate state; do not ask the same question again, and ask a new one only if the answers raise
 it.
 
-**A later decision contradicts an earlier answer.** The human objects to an answer decided in
-advance by creating a decision in the project, possibly after work was built on that answer.
-Nobody asks you to go back; the review finds it:
+**A later objection contradicts an earlier answer.** The human objects to an answer decided in
+advance with a comment on this issue, possibly after work was built on that answer. Nobody asks
+you to go back; the review finds it:
 
 - As reviewer, check every "Decided in advance" entry in the comments of this issue and every
-  "Constraints" item of the spec against the done human decisions of the project (source 1 of
-  `backstube-clarify`), including those created after the entry. A contradiction is a finding
-  like an error in the code: the verdict is changes, and the comment names the decision ID and
-  the entry it contradicts.
+  "Constraints" item of the spec against the objections of the human on this issue, including
+  those written after the entry. A contradiction is a finding like an error in the code: the
+  verdict is changes, and the comment names the objection and the entry it contradicts.
 - In `build` after such a review, first bring the "Constraints", the spec and the plan in the
-  branch in line with the decision and commit that, then change the code to match.
+  branch in line with the objection and commit that, then change the code to match.
 
 ## 7. Never
 

@@ -3,7 +3,6 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { Issue } from '../core/schemas.ts';
 import { listIssueComments } from '../services/comments.ts';
-import { listIssues } from '../services/issue-list.ts';
 import { decideIssue, editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
@@ -460,33 +459,5 @@ describe('veto', () => {
 
     expect(journal().at(-1)).toMatchObject({ action: 'veto', status: 'skipped' });
     expect((await seen(q1)).props).not.toHaveProperty(['backstube.vetoed']);
-  });
-});
-
-describe('precedents (rueckfragen.md §2.11.4)', () => {
-  test('an answer of the triage is never a precedent; the answer of the human after a veto is', async () => {
-    const [asker, q1, q2] = await bundle();
-    const human = await f.b.context();
-    const triage = await f.as('bs-triage');
-    await editIssue(triage, q1, { props: ['backstube.route=answered'] });
-    await decideIssue(triage, q1, { choice: ['a'] });
-    await editIssue(triage, q2, { props: ['backstube.route=invalid'] });
-    await pushed(moveIssue(triage, q2, { to: 'rejected', reason: 'Out of scope.' }));
-    const precedents = async () =>
-      (await listIssues(human, { decidedBy: 'human' })).items.map((i) => i.issue.id);
-
-    expect(await precedents()).toEqual([]);
-
-    await pushed(reopenIssue(human, q1, { reason: 'Wrong store.' }));
-    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
-    await syncNow(await f.as('backstube'), noSpawn);
-    await pushed(decideIssue(human, q1, { choice: ['b'], reason: 'Shared database.' }));
-
-    expect(await precedents()).toEqual([q1]);
-    expect(await seen(q1)).toMatchObject({
-      state: 'done',
-      answer: { chosen: 'b', by: f.cfg.human },
-      props: { 'backstube.vetoed': true, 'backstube.route': 'escalated' },
-    });
   });
 });

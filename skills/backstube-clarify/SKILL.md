@@ -5,8 +5,8 @@ description: Pre-clarification for Backstube sessions. Use before asking a human
 
 # Backstube clarify
 
-Many questions an agent would ask, the project answered long ago: in a human decision, a
-proposal, an ADR, a guardrail. This skill turns such a question into an answer with proof before
+Many questions an agent would ask, the project answered long ago: in a proposal, an ADR, a
+guardrail. This skill turns such a question into an answer with proof before
 anybody asks a human. Run it for every open question of the phase, in the worker itself (in
 phase `spec` before the brainstorming) and, with triage, a second time and independently in the
 triage session. Both search the sources below. The worker decides in advance only what sections
@@ -19,24 +19,23 @@ or stays open. Writing the question as an issue is the job of `backstube-worker`
 
 ## 1. Sources, searched in this order
 
-1. Human decisions in the project: `issue_list` with `decided_by: "human"` and
-   `project: ["<project of the issue>"]` (it implies decisions in state `done`). Only a decision a
-   human answered counts. An answer a triage gave never does, and `decided_by: "human"` leaves it
-   out.
-2. Proposals with status `spezifiziert`, `in Umsetzung` or `gebaut`. Which one rules a statement
-   is decided by the responsibilities and the precedence rule in the proposal index.
-3. ADRs with status `akzeptiert`, only inside their scope.
-4. Goals, non-goals and guardrails of the masterplan.
-5. Spec and plan in the branch, context files and README, conventions in the code.
-6. The issue itself with its comments (`issue_get` with `comments: "all"`).
+1. Proposals with status `spezifiziert`, `in Umsetzung` or `gebaut`. Which one rules a statement
+   follows from the responsibilities and the precedence rule in the proposal index.
+2. ADRs with status `akzeptiert`, only inside their scope.
+3. Goals, non-goals and guardrails of the masterplan.
+4. Spec and plan in the branch, context files and README, conventions in the code.
+5. The issue itself with its comments (`issue_get` with `comments: "all"`).
+
+Answered decisions of other issues are no source, whoever answered them: an answer settles its
+own question, not later ones. What holds in the project stands in proposals and ADRs.
 
 The layout follows the project harness: `docs/proposals/` with an index, `docs/adr/`,
 `docs/masterplan/`, `ROADMAP.md`. A repo with another layout names it under
 `repos.<name>.sources` in the host config, which a session does not see yet. When the layout is
 unknown, look in the repo's context files and README for where proposals, ADRs and the
-masterplan live; if they name nothing, only sources 1, 5 and 6 remain.
+masterplan live; if they name nothing, only sources 4 and 5 remain.
 
-The order is a search order, not a precedence rule. When two binding sources (1 to 4) contradict
+The order is a search order, not a precedence rule. When two binding sources (1 to 3) contradict
 each other, do not pick one: escalate.
 
 ## 2. Decided in advance
@@ -57,8 +56,8 @@ These are never decided in advance; each one becomes a question:
 - Contradictions between binding sources that responsibilities and precedence rule do not
   resolve, and every answer that would contradict an ADR inside its scope.
 - **Mandatory escalation, whatever the sources say:** questions that change the scope of the
-  issue, contradict or extend a human decision, or ask for taste without a precedent (product,
-  UX, naming towards the outside).
+  issue, contradict or extend an answer the human gave for this issue, or ask for taste that no
+  proposal or ADR grounds (product, UX, naming towards the outside).
 - **Mandatory escalation where no binding source decides:** public APIs, data formats and
   migrations; security, licences, costs, dependencies and external services. If a specified
   proposal or an ADR already fixes it, the answer is implementation, not a new decision.
@@ -79,9 +78,9 @@ of the spec, with a proof per item. The review checks the proofs; as reviewer, a
 not carry the answer is a finding (verdict changes), not a new issue. The count of the entries
 you decided in this session goes to `backstube.predecided` as `backstube-worker` describes it.
 
-A human who objects to a decision in advance creates an issue of `type: "decision"` in the project.
-Once a human answered it, it is source 1 from the next phase on. Work already built on the old
-answer is found by the review: as reviewer, check every "Decided in advance" entry and "Constraints"
-item also against human decisions that came after it; a contradiction is a finding (verdict
-changes), and the build that follows brings constraints, spec and plan in line with the decision
-first.
+A human who objects to a decision in advance says so in a comment on the issue. The objection
+overrides the entry from the next phase on; a rule beyond this issue belongs in a proposal or an
+ADR. Work already built on the old answer is found by the review: as reviewer, check every
+"Decided in advance" entry and "Constraints" item also against objections on the issue that came
+after it; a contradiction is a finding (verdict changes), and the build that follows brings
+constraints, spec and plan in line with the objection first.

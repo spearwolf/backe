@@ -92,10 +92,9 @@ describe('the packaged skills', () => {
     expect(worker).toContain('`decision.options`');
     expect(worker).toContain('`decision.own: true`');
     expect(worker).not.toMatch(/kind: "(question|decision)"|decision\.chosen/);
-    // Präzedenzfälle fragt man über `decided_by`, nie über eine Property.
+    // Entscheidungen erkennt man am Typ, nie an einer Property.
     for (const name of ['backe', 'backstube-clarify']) {
       const skill = await readFile(join(pkg, name, 'SKILL.md'), 'utf8');
-      expect(skill).toContain('decided_by: "human"');
       expect(skill).not.toContain('kind=decision');
     }
   });

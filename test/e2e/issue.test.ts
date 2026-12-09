@@ -1130,7 +1130,7 @@ test('typed decision: create from a file, decide several options, list by who de
   });
 
   const listed = JSON.parse(
-    ok(await run(s, ['issue', 'list', '--decided-by', 'human', '--json'])),
+    ok(await run(s, ['issue', 'list', '--type', 'decision', '--state', 'done', '--json'])),
   ) as {
     issues: Record<string, unknown>[];
   };
@@ -1140,8 +1140,6 @@ test('typed decision: create from a file, decide several options, list by who de
     decision: { recommended: 'a' },
     answer: { chosen: ['a', 'c'], by: 'spw' },
   });
-  expect(ok(await run(s, ['ls', '--decided-by', 'agent']))).toBe('');
-  expect(ok(await run(s, ['ls', '--decided-by', 'me'])).trim()).toMatch(new RegExp(`^${q} `));
   expect(
     ok(await run(s, ['ls', '--type', 'decision']))
       .trim()
