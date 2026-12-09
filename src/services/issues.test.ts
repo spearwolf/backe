@@ -16,6 +16,7 @@ import { m as decisionText } from '../core/decision.messages.ts';
 import { bodyHash, type Operation, summarizeOp } from '../ops/operation.ts';
 import { BACKLOG_CONFIG, issueFile } from '../store/layout.ts';
 import { listComments, loadSnapshot } from '../store/snapshot.ts';
+import { listIssueComments } from './comments.ts';
 import { m as issuesText } from './issues.messages.ts';
 import {
   assignIssue,
@@ -785,6 +786,21 @@ describe('typed decisions: create, edit, decide (rueckfragen.md §2.11.3)', () =
       answer: { chosen: ['a', 'c'], by: 'spw', reason: 'Both', at: '2026-12-08T10:40:00Z' },
     });
     expect(await listComments(b.root, id)).toEqual([]);
+  });
+
+  test('the comment view of a reopen carries the removed answer (rueckfragen.md §2.11.2)', async () => {
+    await setup();
+    const id = (await createIssue(ctx, { title: 'Which?', type: 'decision', decision: DECISION }))
+      .id as string;
+    await decideIssue(ctx, id, { choice: ['b'], reason: 'Short' }, { now: () => AT });
+    await reopenIssue(ctx, id, { reason: 'Again' });
+    const [transition] = await listIssueComments(ctx, id);
+    expect(transition).toMatchObject({
+      kind: 'transition',
+      from: 'done',
+      to: 'todo',
+      answer: { chosen: ['b'], by: 'spw', reason: 'Short', at: '2026-12-08T10:40:00Z' },
+    });
   });
 
   test('an own answer on a decision without decision.own is refused and writes nothing', async () => {

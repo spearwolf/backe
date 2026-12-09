@@ -1,4 +1,4 @@
-import { legacyDecisionView } from '@backe/core/decision.ts';
+import { decisionView } from '@backe/core/decision.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
 import { useMemo } from 'react';
 import { triageDecided } from '../../app/loop-model.ts';
@@ -13,14 +13,20 @@ import { ActionError } from '../write/ActionError.tsx';
 import { useAction } from '../write/use-action.ts';
 import { IssueLink } from './IssueLink.tsx';
 
-/** Was die Triage gewählt hat: die Option mit Titel, bei `invalid` »ungültig«. */
+/**
+ * Was die Triage gewählt hat: die Option aus `answer.chosen` mit Titel, bei Mehrfachauswahl alle,
+ * bei `invalid` »ungültig« (rueckfragen.md §2.11.4).
+ */
 function verdict(q: IssueJson): string | undefined {
-  const props = q.props ?? {};
-  if (props['backstube.route'] === 'invalid') return m.triageInvalid;
-  const chosen = props['decision.chosen'];
-  if (typeof chosen !== 'string') return undefined;
-  const option = legacyDecisionView(props, '').options.find((o) => o.key === chosen);
-  return m.triageChose(option === undefined ? chosen : optionLabel(option));
+  if (q.props?.['backstube.route'] === 'invalid') return m.triageInvalid;
+  const chosen = q.answer?.chosen;
+  if (chosen === undefined) return undefined;
+  const { options } = decisionView(q);
+  const label = (key: string) => {
+    const option = options.find((o) => o.key === key);
+    return option === undefined ? key : optionLabel(option);
+  };
+  return m.triageChose([chosen].flat().map(label).join(', '));
 }
 
 /**

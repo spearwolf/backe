@@ -1,3 +1,4 @@
+import { OPTIONS } from '../../test/helpers/loop-arbitraries.ts';
 import { I, snap } from '../../test/helpers/snapshot.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import type { Issue } from '../core/schemas.ts';
@@ -91,7 +92,7 @@ describe('buildPreview', () => {
 
   it('keeps issues of someone outside the roles out, such as decisions to the human', () => {
     const p = preview([
-      { id: I(1), assignee: 'spw', props: { kind: 'decision' } },
+      { id: I(1), assignee: 'spw', type: 'decision', decision: { options: OPTIONS } },
       { id: I(2), assignee: 'bs-w1' },
       { id: I(3), assignee: 'backstube' },
       { id: I(4) },

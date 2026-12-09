@@ -11,6 +11,7 @@ import {
   run,
   STALE,
   snapshot,
+  typedDecision,
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
@@ -538,13 +539,7 @@ describe('2.5 unblocked', () => {
     const s = snapshot({
       issues: [blocked({ status: 'failed', phase: 'build', attempts: 2 })],
       unblockable: [A],
-      blockers: [
-        issue('bck-0000x', {
-          state: 'done',
-          creator: 'backstube',
-          props: { kind: 'decision', 'decision.chosen': 'hold' },
-        }),
-      ],
+      blockers: [typedDecision('bck-0000x', { creator: 'backstube', chosen: 'hold' })],
     });
     expect(forIssue(plan(s), A)).toMatchObject([
       { kind: 'resume', resetAttempts: true, hold: 'bck-0000x' },
@@ -666,13 +661,7 @@ describe('2.12 question open (backstube.md §2.9.3, §2.10.1)', () => {
     issue(A, { state: 'blocked', assignee: 'bs-w1', blocked_by: by, ...over });
   const asked = (id: string) => decision(id, A);
   const escalation = (id: string) =>
-    issue(id, {
-      title: 'stuck',
-      assignee: 'spw',
-      creator: 'backstube',
-      state: 'todo',
-      props: { kind: 'decision' },
-    });
+    typedDecision(id, { title: 'stuck', assignee: 'spw', creator: 'backstube', state: 'todo' });
   const twelve = (s: LoopSnapshot) => forIssue(plan(s), A).filter((a) => a.rule === '2.12');
 
   test('blocked issue with open decisions not in askSeen is announced with notify', () => {
@@ -731,12 +720,12 @@ describe('2.12 question open (backstube.md §2.9.3, §2.10.1)', () => {
   });
 
   test('a proposal approval of the Backstube is a decision and notifies (backstube.md §2.5.7)', () => {
-    const approval = issue(D1, {
+    const approval = typedDecision(D1, {
       title: 'Approve proposal docs/proposals/x.md?',
       assignee: 'spw',
       creator: 'backstube',
-      state: 'backlog',
-      props: { kind: 'decision', 'backstube.proposal': 'docs/proposals/x.md' },
+      state: 'todo',
+      props: { 'backstube.proposal': 'docs/proposals/x.md' },
     });
     const s = snapshot({ issues: [blocked([D1])], blockers: [approval] });
     expect(twelve(s)).toMatchObject([{ decisions: [D1], notify: true }]);

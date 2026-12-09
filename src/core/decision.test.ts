@@ -104,20 +104,22 @@ describe('optionsFromBody: options written in the body', () => {
   });
 });
 
-describe('triagedQuestions (ui.md §2.18, backstube.md §2.10.3)', () => {
+describe('triagedQuestions (ui.md §2.18, backstube.md §2.10.3, rueckfragen.md §2.11.4)', () => {
   const NOW = Date.parse('2026-12-04T12:00:00Z');
+  const keyed = [
+    { key: 'A', title: 'A', consequence: '' },
+    { key: 'B', title: 'B', consequence: '' },
+  ];
   const question = (id: string, over: Partial<Issue> = {}): Issue =>
     ({
       id,
       title: `Q ${id}`,
       state: 'done',
       created: '2026-12-04T10:00:00Z',
-      props: {
-        kind: 'question',
-        'backstube.route': 'answered',
-        'backstube.asked_by': 'bk-w',
-        'decision.chosen': 'B',
-      },
+      type: 'decision',
+      decision: { options: keyed },
+      answer: { chosen: 'B', by: 'bs-triage', at: '2026-12-04T10:05:00Z' },
+      props: { 'backstube.route': 'answered', 'backstube.asked_by': 'bk-w' },
       ...over,
     }) as Issue;
 
@@ -125,7 +127,8 @@ describe('triagedQuestions (ui.md §2.18, backstube.md §2.10.3)', () => {
     const invalid = question('b', {
       state: 'rejected',
       created: '2026-12-04T11:00:00Z',
-      props: { kind: 'question', 'backstube.route': 'invalid' },
+      answer: undefined,
+      props: { 'backstube.route': 'invalid' },
     });
     const list = triagedQuestions(
       [
@@ -133,12 +136,22 @@ describe('triagedQuestions (ui.md §2.18, backstube.md §2.10.3)', () => {
         invalid,
         question('old', { created: '2026-11-27T11:59:59Z' }),
         question('vetoed', {
-          props: { kind: 'question', 'backstube.route': 'answered', 'backstube.vetoed': true },
+          state: 'todo',
+          answer: undefined,
+          props: { 'backstube.route': 'escalated', 'backstube.vetoed': true },
         }),
-        question('open', { state: 'todo' }),
+        question('open', { state: 'todo', answer: undefined }),
         question('escalated', {
           state: 'todo',
-          props: { kind: 'decision', 'backstube.route': 'escalated' },
+          answer: undefined,
+          props: { 'backstube.route': 'escalated' },
+        }),
+        // Ohne Typ keine Frage, auch nicht mit `props.kind` (rueckfragen.md §2.11.4).
+        question('untyped', {
+          type: undefined,
+          decision: undefined,
+          answer: undefined,
+          props: { kind: 'question', 'backstube.route': 'answered', 'decision.chosen': 'B' },
         }),
       ],
       NOW,
@@ -156,24 +169,32 @@ describe('triagedQuestions (ui.md §2.18, backstube.md §2.10.3)', () => {
     ]);
   });
 
-  test('the chosen option carries its title from decision.options', () => {
-    const titled = question('t', {
-      props: {
-        kind: 'question',
-        'backstube.route': 'answered',
-        'decision.chosen': 'B',
-        'decision.options': [
-          { key: 'A', title: 'Round down', consequence: '' },
-          { key: 'B', title: 'Collect cents', consequence: '' },
-        ],
-      },
-    });
-    expect(triagedQuestions([titled], NOW)[0]).toMatchObject({
+  test('the chosen option carries its title from decision.options, a multiple choice the list', () => {
+    const decision = {
+      options: [
+        { key: 'A', title: 'Round down', consequence: '' },
+        { key: 'B', title: 'Collect cents', consequence: '' },
+      ],
+    };
+    expect(triagedQuestions([question('t', { decision })], NOW)[0]).toMatchObject({
       chosen: 'B',
       chosen_title: 'Collect cents',
     });
-    // Ohne Titel in den Optionen bleibt es beim Schlüssel.
+    const both = question('m', {
+      decision: { ...decision, multi: true },
+      answer: { chosen: ['A', 'B'], by: 'bs-triage', at: '2026-12-04T10:05:00Z' },
+    });
+    expect(triagedQuestions([both], NOW)[0]).toMatchObject({
+      chosen: ['A', 'B'],
+      chosen_title: ['Round down', 'Collect cents'],
+    });
+    // Gleicht der Titel dem Schlüssel, bleibt es beim Schlüssel.
     expect(triagedQuestions([question('k')], NOW)[0]).not.toHaveProperty('chosen_title');
+    // Eine eigene Antwort hat keine Option.
+    const own = question('o', {
+      answer: { own: 'Both', by: 'bs-triage', at: '2026-12-04T10:05:00Z' },
+    });
+    expect(triagedQuestions([own], NOW)[0]).not.toHaveProperty('chosen');
   });
 
   test('at most ten', () => {

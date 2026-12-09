@@ -7,6 +7,7 @@ import { heldAtAllowlist } from './allowlist-hold.ts';
 import { attentionOf } from './attention.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow, OrderRow } from './db/tables.ts';
+import { isDecision } from './decision-read.ts';
 import type { AttentionKind, OrderKind } from './read-model-types.ts';
 import { eligible } from './rules/merge-queues.ts';
 import { hasSession, roles } from './rules/shared.ts';
@@ -172,7 +173,7 @@ function waitsOn(issue: Issue, all: Map<string, Issue>): Issue[] {
   const ids = [...(issue.depends_on ?? []), ...(issue.blocked_by ?? [])];
   return [...new Set(ids)]
     .map((id) => all.get(id))
-    .filter((t): t is Issue => !!t && !settled(t) && t.props?.kind !== 'decision');
+    .filter((t): t is Issue => !!t && !settled(t) && !isDecision(t));
 }
 
 /** Die zuletzt gesehene hängende Menge (`kv` `stuck_seen:<order>`): die sortierten IDs. */
@@ -219,11 +220,6 @@ export type OrderReport = {
   sprint_closed: boolean;
 };
 
-/** Entscheidung oder Frage an die Triage (`backstube.md §2.10.3`): keine Arbeit, sondern Rückfrage. */
-export function isAsked(issue: Issue): boolean {
-  return issue.props?.kind === 'decision' || issue.props?.kind === 'question';
-}
-
 /**
  * Der Bericht aus dem Umfang: je Repo die erledigten Issues mit dem `new_sha` ihres jüngsten
  * gemergten Jobs, erledigte ohne Commit und abgebrochene gesondert. Entscheidungen und Fragen an
@@ -239,7 +235,7 @@ export function buildOrderReport(i: {
   now: Date;
 }): OrderReport {
   const byId = (a: { issue: string }, b: { issue: string }) => a.issue.localeCompare(b.issue);
-  const work = i.scope.filter((x) => !isAsked(x));
+  const work = i.scope.filter((x) => !isDecision(x));
   const ids = new Set(i.scope.map((x) => x.id as string));
   const asked = i.questions.filter((q) => ids.has(String(q.props?.['backstube.asked_by'])));
   const repos = new Map<string, { issue: string; title: string; commit: string }[]>();

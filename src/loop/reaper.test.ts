@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { addCodeRepo, type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { OPTIONS } from '../../test/helpers/loop-arbitraries.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
@@ -405,7 +406,10 @@ describe('worktrees', () => {
     // Die Triage liest im Arbeitsverzeichnis des fragenden Issues (backstube.md §2.10.3).
     const question = await f.issue({
       title: 'Which flour?',
-      props: ['kind=question', `backstube.asked_by=${id}`],
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options: OPTIONS },
+      props: [`backstube.asked_by=${id}`],
     });
     await syncNow(await f.b.context(), noSpawnSync);
     await syncNow(await f.as('backstube'), noSpawnSync);

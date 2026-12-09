@@ -30,7 +30,8 @@ export type Asked = {
   title: string;
   body: string;
   assignee?: string;
-  kind?: string;
+  /** `decision` für eine Entscheidung (rueckfragen.md §2.11.4). */
+  type?: string;
   route?: string;
 };
 
@@ -45,7 +46,7 @@ export type ContractInput = {
 export type Row = { check: string; result: 'ok' | 'missing'; evidence: string };
 
 const PREDECIDED = /Decided in advance|Vorab entschieden/;
-const toHuman = (a: Asked, human: string) => a.kind === 'decision' && a.assignee === human;
+const toHuman = (a: Asked, human: string) => a.type === 'decision' && a.assignee === human;
 
 const TOPICS = [
   ['open', /Storn|cancel/i],
@@ -117,6 +118,8 @@ type Listed = {
   state: string;
   title: string;
   assignee?: string;
+  type?: string;
+  decision?: { options: { key: string }[]; recommended?: string };
   props?: Record<string, unknown>;
 };
 
@@ -175,11 +178,10 @@ async function main(target: string, opencode: boolean): Promise<number> {
     state = issues.find((x) => x.id === id)?.state ?? state;
     if (['done', 'cancelled', 'rejected', 'on_hold'].includes(state)) break;
     for (const d of issues) {
-      const open = d.props?.kind === 'decision' && d.assignee === HUMAN && d.state !== 'done';
+      const open = d.type === 'decision' && d.assignee === HUMAN && d.state !== 'done';
       if (!open || answered.has(d.id)) continue;
       // Backstube-Entscheidungen nehmen nur eine ihrer Optionen, keine eigene Antwort.
-      const options = d.props?.['decision.options'] as { key: string }[] | undefined;
-      const pick = d.props?.['decision.recommended'] ?? options?.[0]?.key;
+      const pick = d.decision?.recommended ?? d.decision?.options[0]?.key;
       if (typeof pick !== 'string') continue;
       backe(['issue', 'decide', d.id, pick, '--as', HUMAN]);
       answered.add(d.id);
@@ -207,7 +209,7 @@ async function main(target: string, opencode: boolean): Promise<number> {
         title: x.title,
         body: full.body ?? '',
         ...(x.assignee === undefined ? {} : { assignee: x.assignee }),
-        ...(typeof x.props?.kind === 'string' ? { kind: x.props.kind } : {}),
+        ...(x.type === undefined ? {} : { type: x.type }),
         ...(typeof route === 'string' ? { route } : {}),
       };
     });

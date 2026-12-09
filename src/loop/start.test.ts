@@ -23,6 +23,8 @@ import { repoAddFields } from '../services/repo-register.ts';
 import { addRepo } from '../services/repos.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
+import { executeWrite } from '../services/write.ts';
+import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { readLoopConfig } from './config.ts';
 import { updateLoopConfig } from './config-write.ts';
 import { openStateDb } from './db/open.ts';
@@ -1291,6 +1293,52 @@ describe('runService', () => {
       [1, []],
       [2, []],
     ]);
+    expect(instanceStatus(f.db, lock).running).toBe(false);
+  });
+});
+
+describe('backlog format 1 (rueckfragen.md §2.11.6)', () => {
+  /** Setzt den Backlog auf Formatversion 1 zurück, gepusht und bei `backstube` angekommen. */
+  async function formatOne(): Promise<void> {
+    const text = await readFile(join(f.b.root, BACKLOG_CONFIG), 'utf8');
+    await executeWrite(owner, {
+      kind: 'manual',
+      subject: 'format 1',
+      changes: [{ path: BACKLOG_CONFIG, content: text.replace(/"version": \d+/, '"version": 1') }],
+    });
+    await syncNow(owner, noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+  }
+
+  test('start refuses before preview and order, with the hint on backe backlog migrate', async () => {
+    await issue();
+    await formatOne();
+    const ui = fakeUi();
+
+    const err = await catchErrAsync(async () => startOrder(await input({ ui })));
+
+    expect(err.code).toBe('validation');
+    expect(err.hint).toBe('backe backlog migrate');
+    expect(ui.log).toEqual([]);
+    expect(listOrders(f.db)).toEqual([]);
+  });
+
+  test('a dry run refuses as well', async () => {
+    await formatOne();
+    const err = await catchErrAsync(async () => startOrder(await input({ dryRun: true })));
+    expect(err.hint).toBe('backe backlog migrate');
+  });
+
+  test('run refuses before the engine starts', async () => {
+    await formatOne();
+    const { homes, env, backlog, runtimes, signal } = await input();
+
+    const err = await catchErrAsync(() =>
+      runService({ homes, env, backlog, runtimes, lock, signal, ui: fakeUi() }),
+    );
+
+    expect(err.code).toBe('validation');
+    expect(err.hint).toBe('backe backlog migrate');
     expect(instanceStatus(f.db, lock).running).toBe(false);
   });
 });

@@ -475,11 +475,19 @@ describe('attention lines of loop status', () => {
           asked_by: 'ab-1',
         },
         { id: 'ab-7', title: 'Ohne Titel?', route: 'answered', chosen: 'A' },
+        {
+          id: 'ab-8',
+          title: 'Welche?',
+          route: 'answered',
+          chosen: ['a', 'b'],
+          chosen_title: ['Eins', 'Zwei'],
+        },
         { id: 'ab-6', title: 'Doppelt?', route: 'invalid' },
       ].map((t) => triagedColumns(t as never)),
     ).toEqual([
       ['ab-5', 'Runden?', 'B · Cent-Reste sammeln', 'für ab-1', 'Veto: backe issue reopen ab-5'],
       ['ab-7', 'Ohne Titel?', 'A', '', 'Veto: backe issue reopen ab-7'],
+      ['ab-8', 'Welche?', 'a, b · Eins, Zwei', '', 'Veto: backe issue reopen ab-8'],
       ['ab-6', 'Doppelt?', 'ungültig', '', 'Veto: backe issue reopen ab-6'],
     ]);
   });

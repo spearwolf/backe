@@ -32,8 +32,14 @@ import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
 import { backstubeView } from '../../src/loop/workflows.ts';
 import { addAttachment } from '../../src/services/attachments.ts';
 import { runBatch } from '../../src/services/batch.ts';
-import { addComment, listIssueComments } from '../../src/services/comments.ts';
-import { editIssue, moveIssue, reopenIssue, resumeIssue } from '../../src/services/issues.ts';
+import { listIssueComments } from '../../src/services/comments.ts';
+import {
+  decideIssue,
+  editIssue,
+  moveIssue,
+  reopenIssue,
+  resumeIssue,
+} from '../../src/services/issues.ts';
 import { openSnapshot } from '../../src/services/read.ts';
 import { createSprint } from '../../src/services/sprints.ts';
 import { syncNow } from '../../src/services/sync.ts';
@@ -412,7 +418,7 @@ describe('crashes and escalation', () => {
     expect(await seen('backstube', decision)).toMatchObject({
       assignee: 'spw',
       creator: 'backstube',
-      props: { kind: 'decision' },
+      type: 'decision',
     });
 
     // Der nächste Tick pusht die Eskalation und merkt sie in `ask_seen` vor, ohne zu melden
@@ -423,9 +429,10 @@ describe('crashes and escalation', () => {
     expect(t5.actions[1]).toMatchObject({ notify: false });
     const human = await f.b.context();
     await syncNow(human, noSpawn);
-    await addComment(human, decision, 'Go on, the flaky runner is fixed.');
-    await editIssue(human, decision, { props: ['decision.chosen=continue'] });
-    await moveIssue(human, decision, { to: 'done', force: true });
+    await decideIssue(human, decision, {
+      choice: ['continue'],
+      reason: 'Go on, the flaky runner is fixed.',
+    });
     await syncNow(human, noSpawn);
 
     const t6 = await tick(engine);
@@ -846,15 +853,16 @@ describe('questions through the backlog', () => {
       title,
       body: `${title}\n\nTriggered by the spec; tipping point: none known.`,
       assignee: triage ? 'bs-triage' : f.cfg.human,
-      props: {
-        kind: triage ? 'question' : 'decision',
-        'backstube.asked_by': spec.issue,
-        'decision.options': [
+      type: 'decision',
+      decision: {
+        options: [
           { key: 'a', title: 'First', consequence: 'The first way.' },
           { key: 'b', title: 'Second', consequence: 'The second way.' },
         ],
-        'decision.recommended': 'a',
+        recommended: 'a',
+        own: true,
       },
+      props: { 'backstube.asked_by': spec.issue },
       ...((issue.projects ?? []).length > 0 ? { projects: issue.projects } : {}),
       ...((issue.sprints ?? []).length > 0 ? { sprints: issue.sprints } : {}),
     });
@@ -893,19 +901,23 @@ describe('questions through the backlog', () => {
         await syncNow(ctx, noSpawn);
         const { snapshot } = await openSnapshot(ctx);
         const ops = promptQuestions(spec).flatMap((id, n): object[] => {
-          const q = snapshot.issues.get(id)?.data as Issue;
+          if (snapshot.issues.get(id)?.data.type !== 'decision') return [];
           if (outcomes[n] === 'answered') {
             return [
-              { op: 'comment.add', id, body: 'Answer a, see docs/proposals/x.md §1 (fake).' },
               {
                 op: 'issue.edit',
                 id,
-                props: {
-                  'decision.chosen': { from: null, to: 'a' },
-                  'backstube.route': { from: null, to: 'answered' },
+                props: { 'backstube.route': { from: null, to: 'answered' } },
+              },
+              {
+                op: 'issue.decide',
+                id,
+                answer: {
+                  chosen: 'a',
+                  reason: 'See docs/proposals/x.md §1 (fake).',
+                  at: '2026-06-01T10:00:00Z',
                 },
               },
-              { op: 'issue.move', id, from: q.state, to: 'done' },
             ];
           }
           return [
@@ -914,10 +926,7 @@ describe('questions through the backlog', () => {
               op: 'issue.edit',
               id,
               set: { assignee: { from: 'bs-triage', to: f.cfg.human } },
-              props: {
-                kind: { from: 'question', to: 'decision' },
-                'backstube.route': { from: null, to: 'escalated' },
-              },
+              props: { 'backstube.route': { from: null, to: 'escalated' } },
             },
           ];
         });
@@ -1007,13 +1016,11 @@ describe('questions through the backlog', () => {
   const notices = (engine: Engine) =>
     journal(engine).filter((e) => e.action === 'notify' && e.status === 'succeeded');
 
-  /** Der Mensch beantwortet eine Entscheidung wie in `backe.md §2.25`: Kommentar, Wahl, `done`. */
+  /** Der Mensch beantwortet eine Entscheidung mit `issue.decide` (rueckfragen.md §2.11.3). */
   async function answer(id: string): Promise<void> {
     const human = await f.b.context();
     await syncNow(human, noSpawn);
-    await addComment(human, id, 'Take the first option.');
-    await editIssue(human, id, { props: ['decision.chosen=first'] });
-    await moveIssue(human, id, { to: 'done', force: true });
+    await decideIssue(human, id, { choice: ['a'], reason: 'Take the first option.' });
     await syncNow(human, noSpawn);
   }
 
@@ -1047,7 +1054,8 @@ describe('questions through the backlog', () => {
     for (const id of decisions) {
       expect(await seen('backstube', id)).toMatchObject({
         assignee: 'spw',
-        props: { kind: 'decision', 'backstube.asked_by': a },
+        type: 'decision',
+        props: { 'backstube.asked_by': a },
         sprints: ['s1'],
       });
     }
@@ -1190,14 +1198,17 @@ describe('questions through the backlog', () => {
       mode: 'repo',
       prompt: `Backstube triage. Questions \`${q1}\`, \`${q2}\` asked by \`${a}\`, human \`${f.cfg.human}\`. Load the skill \`backstube-triage\`.`,
     });
+    // `answered` ist ein `issue.decide` der Triage-Identität (rueckfragen.md §2.11.4).
     expect(await seen('backstube', q1)).toMatchObject({
       state: 'done',
       assignee: 'bs-triage',
-      props: { kind: 'question', 'backstube.route': 'answered', 'decision.chosen': 'a' },
+      answer: { chosen: 'a', by: 'bs-triage' },
+      props: { 'backstube.route': 'answered' },
     });
     expect(await seen('backstube', q2)).toMatchObject({
+      type: 'decision',
       assignee: f.cfg.human,
-      props: { kind: 'decision', 'backstube.route': 'escalated', 'backstube.asked_by': a },
+      props: { 'backstube.route': 'escalated', 'backstube.asked_by': a },
     });
     expect(listRuns(engine.deps.db, { issues: [q1] })).toMatchObject([
       { phase: 'triage', slot: 'bs-triage', status: 'done' },
@@ -1232,10 +1243,12 @@ describe('questions through the backlog', () => {
     expect(actions.map(label)).toContain('2.10 veto');
     const q = await seen('backstube', q1);
     expect(q).toMatchObject({
+      type: 'decision',
+      state: 'todo',
       assignee: f.cfg.human,
-      props: { kind: 'decision', 'backstube.route': 'escalated', 'backstube.vetoed': true },
+      props: { 'backstube.route': 'escalated', 'backstube.vetoed': true },
     });
-    expect(q.props).not.toHaveProperty(['decision.chosen']);
+    expect(q.answer).toBeUndefined();
     const { snapshot } = await openSnapshot(await f.as('backstube'));
     expect(snapshot.issues.get(q1)?.body).toContain(vetoFollowUpText(a));
     expect((await seen('backstube', a)).state).toBe('done');
@@ -1318,8 +1331,9 @@ describe('questions through the backlog', () => {
     expect(triageSpawns()).toHaveLength(f.cfg.limits.attempts);
     for (const id of bundleOf()) {
       expect(await seen('backstube', id)).toMatchObject({
+        type: 'decision',
         assignee: f.cfg.human,
-        props: { kind: 'decision', 'backstube.route': 'escalated', 'backstube.asked_by': a },
+        props: { 'backstube.route': 'escalated', 'backstube.asked_by': a },
       });
       const comments = await listIssueComments(await f.as('backstube'), id);
       expect(comments.map((c) => c.body.trim())).toEqual([
@@ -1416,9 +1430,19 @@ describe('workflow superpowers', () => {
           op: 'issue.create',
           ref: '$q1',
           title: `Approve the plan of ${id}?`,
-          body: 'Options: approve, revise, cancel.\n\nProposal: approve.',
+          body: 'The plan is committed in the branch.',
           assignee: f.cfg.human,
-          props: { kind: 'decision', 'backstube.asked_by': id },
+          // Ein Plan-Gate nimmt nur seine Optionen (rueckfragen.md §2.11.4).
+          type: 'decision',
+          decision: {
+            options: [
+              { key: 'approve', title: 'Approve', consequence: '' },
+              { key: 'revise', title: 'Revise', consequence: '' },
+              { key: 'cancel', title: 'Cancel', consequence: '' },
+            ],
+            recommended: 'approve',
+          },
+          props: { 'backstube.asked_by': id },
           sprints: issue.sprints,
         },
         { op: 'issue.move', id, from: issue.state, to: 'blocked', blocked_by: ['$q1'] },
@@ -1546,8 +1570,8 @@ describe('workflow superpowers', () => {
     f.runtime.spawned.filter((s) => s.issue === id).map((s) => s.phase);
 
   /**
-   * Der Mensch beantwortet eine Entscheidung per CLI (`backe.md §2.25`): Kommentar, Wahl, `done`,
-   * danach gepusht. Sync von Hand, damit kein Hintergrund-Sync neben dem Test läuft.
+   * Der Mensch beantwortet eine Entscheidung per CLI (`backe issue decide`, rueckfragen.md
+   * §2.11.3), danach gepusht. Sync von Hand, damit kein Hintergrund-Sync neben dem Test läuft.
    */
   async function answerByCli(decision: string, chosen: string): Promise<void> {
     const cwd = await tempDir();
@@ -1559,9 +1583,7 @@ describe('workflow superpowers', () => {
     await run(['config', 'set', 'backlogs.acme.sync.mode', 'manual']);
     const human = await f.b.context();
     await syncNow(human, noSpawn);
-    await run(['comment', 'add', decision, '-m', `Answer: ${chosen}.`]);
-    await run(['issue', 'edit', decision, '--prop', `decision.chosen=${chosen}`]);
-    await run(['issue', 'move', decision, 'done', '--force']);
+    await run(['issue', 'decide', decision, chosen, '--reason', `Answer: ${chosen}.`]);
     await syncNow(human, noSpawn);
   }
 
@@ -1663,7 +1685,8 @@ describe('workflow superpowers', () => {
       title: `Split ${id} into sub-issues?`,
       assignee: f.cfg.human,
       creator: 'backstube',
-      props: { kind: 'decision', 'backstube.asked_by': id },
+      type: 'decision',
+      props: { 'backstube.asked_by': id },
     });
     expect(kvGet(engine.deps.db, `split_gate:${id}`)).toBe(question);
     expect(await partsOf(id)).toEqual([]);
@@ -1740,7 +1763,8 @@ describe('workflow superpowers', () => {
     expect(await seen('backstube', approval)).toMatchObject({
       assignee: f.cfg.human,
       creator: 'backstube',
-      props: { kind: 'decision', 'backstube.proposal': PROPOSAL },
+      type: 'decision',
+      props: { 'backstube.proposal': PROPOSAL },
     });
 
     // Der Mensch gibt frei, ohne Git: `spec` startet, das Proposal ist im Branch spezifiziert.
@@ -1772,7 +1796,8 @@ describe('workflow superpowers', () => {
     expect(await seen('backstube', question)).toMatchObject({
       assignee: f.cfg.human,
       creator: 'bs-w1',
-      props: { kind: 'decision', 'backstube.asked_by': id },
+      type: 'decision',
+      props: { 'backstube.asked_by': id },
     });
     // Die Session fragt selbst; eine Freigabe des Splits gibt es nicht.
     expect(kvGet(engine.deps.db, `split_gate:${id}`)).toBeUndefined();

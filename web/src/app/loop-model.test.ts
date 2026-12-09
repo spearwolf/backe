@@ -1,3 +1,4 @@
+import type { PropValue } from '@backe/core/schemas.ts';
 import type { LoopState } from '@backe/loop/read-model-types.ts';
 import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
 import { Store } from '../data/store.ts';
@@ -381,11 +382,18 @@ test('decided by the triage: answered or invalid, settled, without veto, last 7 
   const NOW = Date.parse('2026-11-28T10:00:00Z');
   const day = 24 * 3600 * 1000;
   const at = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z');
-  const q = (n: number, ageDays: number, props: Record<string, unknown>, state = 'done') =>
+  const options = [
+    { key: 'a', title: 'A', consequence: '' },
+    { key: 'b', title: 'B', consequence: '' },
+  ];
+  const q = (n: number, ageDays: number, props: Record<string, PropValue>, state = 'done') =>
     testIssue(n, {
       state: state as never,
       created: at(NOW - ageDays * day),
-      props: { kind: 'question', ...props },
+      type: 'decision',
+      decision: { options },
+      ...(state === 'done' ? { answer: { chosen: 'a', by: 'bs-triage', at: at(NOW) } } : {}),
+      props,
     });
   const answered = { 'backstube.route': 'answered' };
   const s = snapshot(
@@ -395,7 +403,8 @@ test('decided by the triage: answered or invalid, settled, without veto, last 7 
     q(4, 8, answered),
     q(5, 1, { 'backstube.route': 'escalated' }),
     q(6, 1, answered, 'todo'),
-    testIssue(7, { state: 'done', props: { 'backstube.route': 'answered' } }),
+    // Ohne Typ keine Frage, auch nicht mit `props.kind` (rueckfragen.md §2.11.4).
+    testIssue(7, { state: 'done', props: { kind: 'question', 'backstube.route': 'answered' } }),
     ...Array.from({ length: 12 }, (_, i) => q(20 + i, 3 + i / 10, answered)),
   );
   const got = triageDecided(s, NOW).map((i) => i.id);

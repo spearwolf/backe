@@ -1,5 +1,6 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
+import { chosenOf } from '../decision-read.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import { backstubeView } from '../workflows.ts';
 import { escalationReasons } from './budget.ts';
@@ -31,7 +32,7 @@ export const unblocked: Rule = (s, p) => {
     const answered = answeredByBackstube(issue, s);
     const escalation = answered.length > 0;
     // `hold` gibt es nur an einer Eskalation (`backstube.md §2.7.4`).
-    const hold = answered.find((d) => d.props?.['decision.chosen'] === 'hold')?.id;
+    const hold = answered.find((d) => chosenOf(d) === 'hold')?.id;
     // Eine eskalierte Zeile in `failures` war eine Rundengrenze, Wiederholung oder Oszillation.
     const resetRound =
       escalation &&

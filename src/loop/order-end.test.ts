@@ -7,6 +7,7 @@ import {
   run,
   type SnapInput,
   snapshot,
+  typedDecision,
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import { setLocale } from '../i18n/locale.ts';
@@ -29,16 +30,16 @@ const P = 'bck-0000p';
 
 /** Eine Rückfrage eines Workers an den Menschen (`backstube.md §2.10.2`). */
 function question(id: string, asker: string): Issue {
-  return issue(id, {
+  return typedDecision(id, {
     assignee: 'spw',
     creator: 'bs-w1',
-    props: { kind: 'decision', 'backstube.asked_by': asker },
+    props: { 'backstube.asked_by': asker },
   });
 }
 
 /** Eine Eskalation: Entscheidung von `backstube` ohne `backstube.asked_by` (§2.7.4). */
 function escalation(id: string): Issue {
-  return issue(id, { assignee: 'spw', creator: 'backstube', props: { kind: 'decision' } });
+  return typedDecision(id, { assignee: 'spw', creator: 'backstube' });
 }
 
 function end(i: SnapInput, touched: string[] = []) {
@@ -403,17 +404,16 @@ describe('buildOrderReport', () => {
 
   test('questions the triage settled are questions, not work (backstube.md §2.10.3)', () => {
     const triaged = (id: string, state: Issue['state'], route: string): Issue =>
-      issue(id, {
+      typedDecision(id, {
         state,
         assignee: 'bs-triage',
-        props: { kind: 'question', 'backstube.asked_by': A, 'backstube.route': route },
+        props: { 'backstube.asked_by': A, 'backstube.route': route },
       });
     const answered = triaged('bck-0000q', 'done', 'answered');
     const invalid = triaged('bck-0000r', 'rejected', 'invalid');
     const vetoed: Issue = {
       ...triaged('bck-0000s', 'done', 'escalated'),
       props: {
-        kind: 'decision',
         'backstube.asked_by': A,
         'backstube.route': 'escalated',
         'backstube.vetoed': true,

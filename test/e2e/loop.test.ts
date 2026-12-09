@@ -1529,7 +1529,8 @@ test('an unsolvable conflict with the same fingerprint escalates in round 2 as r
   expect(await shown(s, b)).toMatchObject({ state: 'blocked', blocked_by: [decision] });
   expect(await shown(s, decision)).toMatchObject({
     assignee: 'spw',
-    props: expect.objectContaining({ kind: 'decision' }),
+    type: 'decision',
+    decision: expect.objectContaining({ recommended: 'continue' }),
   });
   // Nur `a` steht im Ziel; Branch und Worktree von `b` bleiben für den Wiedereinstieg stehen.
   expect((await targetLog(remote)).map((l) => l.issue)).toEqual(['', a]);

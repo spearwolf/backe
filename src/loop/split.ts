@@ -40,6 +40,7 @@ import {
 } from './backlog-writes.ts';
 import { planGateActive } from './choices.ts';
 import { kvDelete, kvGet, kvSet, listRuns, type MergeJobRow } from './db/tables.ts';
+import { chosenOf, isDecision } from './decision-read.ts';
 import type { EngineDeps } from './execute.ts';
 import { backstubeView, mainRepoRef } from './issue-view.ts';
 import { Skipped } from './journal.ts';
@@ -351,14 +352,14 @@ export type SplitApproval = 'none' | 'pending' | 'approve' | 'revise' | 'cancel'
 const SETTLED = new Set(['done', 'cancelled', 'rejected']);
 
 /**
- * Stand der Freigabe: `done` mit `decision.chosen` `approve` oder `revise` zählt so; jedes andere
+ * Stand der Freigabe: `done` mit `answer.chosen` `approve` oder `revise` zählt so; jedes andere
  * Ende (`cancelled`, `rejected`, `done` ohne oder mit anderer Wahl) zählt als `cancel`
  * (`backstube.md §2.5.5`, Schritt 1).
  */
 export function splitApprovalOf(decision: Issue | undefined): SplitApproval {
   if (!decision) return 'none';
   if (!SETTLED.has(decision.state)) return 'pending';
-  const chosen = decision.props?.['decision.chosen'];
+  const chosen = chosenOf(decision);
   if (decision.state === 'done' && (chosen === 'approve' || chosen === 'revise')) return chosen;
   return 'cancel';
 }
@@ -366,8 +367,8 @@ export function splitApprovalOf(decision: Issue | undefined): SplitApproval {
 /** Ist `decision` die Freigabe des Splits von `issueId`? */
 export function isSplitApproval(decision: Issue, issueId: string): boolean {
   return (
-    decision.props?.kind === 'decision' &&
-    decision.props['backstube.asked_by'] === issueId &&
+    isDecision(decision) &&
+    decision.props?.['backstube.asked_by'] === issueId &&
     decision.title === splitApprovalTitle(issueId)
   );
 }
@@ -426,12 +427,9 @@ export async function askSplitApproval(
         title: splitApprovalTitle(issue),
         body: splitApprovalBody({ issue, source: m.source, parts }),
         assignee: deps.cfg.human,
-        props: {
-          kind: 'decision',
-          'backstube.asked_by': issue,
-          'decision.options': splitApprovalOptions(issue),
-          'decision.recommended': 'approve',
-        },
+        type: 'decision',
+        decision: { options: splitApprovalOptions(issue), recommended: 'approve' },
+        props: { 'backstube.asked_by': issue },
       };
       if ((current.projects ?? []).length > 0) decision.projects = current.projects;
       if ((current.sprints ?? []).length > 0) decision.sprints = current.sprints;

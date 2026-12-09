@@ -2,8 +2,9 @@ import { existsSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { OPTIONS } from '../../test/helpers/loop-arbitraries.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { createIssue, moveIssue } from '../services/issues.ts';
+import { createIssue, decideIssue, moveIssue } from '../services/issues.ts';
 import { createProject } from '../services/projects.ts';
 import { openSnapshot, requireRoot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
@@ -67,7 +68,8 @@ async function backstubeDecision(): Promise<string> {
   const { id } = await createIssue(await f.as('backstube'), {
     title: 'decision',
     state: 'todo',
-    props: ['kind=decision'],
+    type: 'decision',
+    decision: { options: OPTIONS },
   });
   await syncAll('backstube');
   return id as string;
@@ -161,7 +163,9 @@ describe('readLoopState', () => {
     const { id: decision } = await createIssue(await f.as('backstube'), {
       title: 'Approve proposal docs/proposals/x.md?',
       state: 'todo',
-      props: ['kind=decision', 'backstube.proposal=docs/proposals/x.md'],
+      type: 'decision',
+      decision: { options: OPTIONS },
+      props: ['backstube.proposal=docs/proposals/x.md'],
     });
     await syncAll('backstube');
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
@@ -184,7 +188,9 @@ describe('readLoopState', () => {
     const { id: decision } = await createIssue(await f.as('backstube'), {
       title: splitApprovalTitle(id),
       state: 'todo',
-      props: ['kind=decision', `backstube.asked_by=${id}`],
+      type: 'decision',
+      decision: { options: OPTIONS },
+      props: [`backstube.asked_by=${id}`],
     });
     await syncAll('backstube');
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
@@ -207,7 +213,9 @@ describe('readLoopState', () => {
     const { id: decision } = await createIssue(await f.as('backstube'), {
       title: 'Which way?',
       state: 'todo',
-      props: ['kind=decision', `backstube.asked_by=${id}`],
+      type: 'decision',
+      decision: { options: OPTIONS },
+      props: [`backstube.asked_by=${id}`],
     });
     await syncAll('backstube');
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision as string] });
@@ -219,7 +227,12 @@ describe('readLoopState', () => {
   });
 
   test('decision: blocked on an open decision of someone else, naming it', async () => {
-    const decision = await f.issue({ title: 'decision', state: 'todo', props: ['kind=decision'] });
+    const decision = await f.issue({
+      title: 'decision',
+      state: 'todo',
+      type: 'decision',
+      decision: { options: OPTIONS },
+    });
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
     await syncAll();
@@ -241,15 +254,17 @@ describe('readLoopState', () => {
     const vetoed = (by: string, title: string) =>
       f.issue({
         title,
-        state: 'backlog',
+        state: 'todo',
         assignee: 'spw',
-        props: ['kind=decision', `backstube.asked_by=${by}`, 'backstube.vetoed:=true'],
+        type: 'decision',
+        decision: { options: OPTIONS },
+        props: [`backstube.asked_by=${by}`, 'backstube.vetoed:=true'],
       });
     const late = await vetoed(done, 'Rye after all?');
     const paused = await vetoed(held, 'Wheat after all?');
     // Beantwortet steht sie nirgends mehr.
     const answered = await vetoed(done, 'Answered');
-    await moveIssue(owner, answered, { to: 'done' });
+    await decideIssue(owner, answered, { choice: ['a'] });
     await syncAll();
 
     const attention = (await read())?.attention ?? [];
@@ -270,9 +285,11 @@ describe('readLoopState', () => {
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     const decision = await f.issue({
       title: 'Again?',
-      state: 'backlog',
+      state: 'todo',
       assignee: 'spw',
-      props: ['kind=decision', `backstube.asked_by=${id}`, 'backstube.vetoed:=true'],
+      type: 'decision',
+      decision: { options: OPTIONS },
+      props: [`backstube.asked_by=${id}`, 'backstube.vetoed:=true'],
     });
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
     await syncAll();
@@ -284,28 +301,65 @@ describe('readLoopState', () => {
 
   test('triaged lists the questions the triage answered or ruled invalid', async () => {
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
-    const asked = await f.issue({
-      title: 'Round how?',
+    const question = (title: string, props: string[], multi = false) =>
+      f.issue({
+        title,
+        state: 'todo',
+        assignee: 'bs-triage',
+        type: 'decision',
+        decision: multi ? { options: OPTIONS, multi: true as const } : { options: OPTIONS },
+        props,
+      });
+    const asked = await question('Round how?', [
+      'backstube.route=answered',
+      `backstube.asked_by=${id}`,
+    ]);
+    const both = await question('Which ones?', ['backstube.route=answered'], true);
+    await syncAll('bs-triage');
+    const triage = await f.as('bs-triage');
+    await decideIssue(triage, asked, { choice: ['b'] });
+    await decideIssue(triage, both, { choice: ['a', 'b'] });
+    await syncAll('bs-triage');
+    await question('still open', []);
+    // Ohne Typ zählt eine Frage nicht mehr, auch nicht mit `props.kind` (rueckfragen.md §2.11.4).
+    const untyped = await f.issue({
+      title: 'untyped',
       state: 'todo',
-      props: ['kind=question', 'backstube.route=answered', `backstube.asked_by=${id}`],
+      props: ['kind=question', 'backstube.route=answered'],
     });
-    await moveIssue(owner, asked, { to: 'done' });
-    await f.issue({ title: 'still open', state: 'todo', props: ['kind=question'] });
+    await moveIssue(owner, untyped, { to: 'done' });
     await syncAll();
 
-    expect((await read())?.triaged).toEqual([
-      expect.objectContaining({ id: asked, title: 'Round how?', route: 'answered', asked_by: id }),
-    ]);
+    const triaged = (await read())?.triaged ?? [];
+    expect(triaged).toHaveLength(2);
+    expect(triaged).toContainEqual(
+      expect.objectContaining({
+        id: asked,
+        title: 'Round how?',
+        route: 'answered',
+        chosen: 'b',
+        chosen_title: 'B',
+        asked_by: id,
+      }),
+    );
+    expect(triaged).toContainEqual(
+      expect.objectContaining({ id: both, chosen: ['a', 'b'], chosen_title: ['A', 'B'] }),
+    );
   });
 
   test('a blocker that is not a decision, or already done, raises nothing', async () => {
     const plain = await f.issue({ title: 'plain', state: 'todo' });
-    const answered = await f.issue({ title: 'answered', state: 'todo', props: ['kind=decision'] });
+    const answered = await f.issue({
+      title: 'answered',
+      state: 'todo',
+      type: 'decision',
+      decision: { options: OPTIONS },
+    });
     const a = await f.issue({ title: 'a', state: 'todo', assignee: 'bs-w1' });
     const b = await f.issue({ title: 'b', state: 'todo', assignee: 'bs-w1' });
     await moveIssue(owner, a, { to: 'blocked', blockedBy: [plain] });
     await moveIssue(owner, b, { to: 'blocked', blockedBy: [answered] });
-    await moveIssue(owner, answered, { to: 'done' });
+    await decideIssue(owner, answered, { choice: ['a'] });
     await syncAll();
 
     expect((await read())?.attention).toEqual([]);

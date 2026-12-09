@@ -3,6 +3,7 @@
  * zeigt es, und das Ende eines Auftrags (§2.3.3) nennt daraus die Gründe eines hängenden Issues.
  */
 import type { Issue } from '../core/schemas.ts';
+import { isDecision } from './decision-read.ts';
 import type { LoopState } from './read-model-types.ts';
 import { isSplitApproval } from './split.ts';
 import { backstubeView } from './workflows.ts';
@@ -34,7 +35,7 @@ export function vetoedAttention(all: Map<string, Issue>): LoopState['attention']
   for (const [id, d] of all) {
     const by = d.props?.['backstube.asked_by'];
     if (typeof by !== 'string' || d.props?.['backstube.vetoed'] !== true) continue;
-    if (d.props.kind !== 'decision' || settled(d)) continue;
+    if (!isDecision(d) || settled(d)) continue;
     if (all.get(by)?.blocked_by?.includes(id) === true) continue;
     out.push({
       issue: by,
@@ -58,7 +59,7 @@ export function attentionOf(
   const out: LoopState['attention'] = [];
   for (const blockerId of issue.blocked_by ?? []) {
     const blocker = all.get(blockerId);
-    if (blocker === undefined || settled(blocker) || blocker.props?.kind !== 'decision') continue;
+    if (blocker === undefined || settled(blocker) || !isDecision(blocker)) continue;
     // Die Freigabe des Plansatzes (§2.5.5) ist eine Entscheidung wie jede Rückfrage.
     if (isSplitApproval(blocker, id)) {
       out.push({
@@ -70,7 +71,7 @@ export function attentionOf(
       });
       continue;
     }
-    if (blocker.props['backstube.proposal'] !== undefined) {
+    if (blocker.props?.['backstube.proposal'] !== undefined) {
       out.push({
         issue: id,
         kind: 'decision',

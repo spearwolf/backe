@@ -37,7 +37,14 @@ import {
   type OrderRow,
   RECONSTRUCT_KEY,
 } from './db/tables.ts';
-import { type Engine, type EngineInput, startEngine, type TickResult } from './engine.ts';
+import { DECISION_FORMAT } from './decision-read.ts';
+import {
+  type Engine,
+  type EngineInput,
+  roleContexts,
+  startEngine,
+  type TickResult,
+} from './engine.ts';
 import { type InstanceStatus, instanceStatus, NO_INSTANCE } from './instance.ts';
 import { backstubeView } from './issue-view.ts';
 import { m as notifyText } from './notify.messages.ts';
@@ -126,6 +133,18 @@ export type StartOutcome = {
 
 export type ServiceInput = EngineInput &
   LoopHooks & { ui: Pick<StartUi, 'showTick'>; signal: AbortSignal };
+
+/**
+ * `run` und `start` verlangen ein Backlog, das den Typ `decision` kennt, denn die Backstube legt
+ * Fragen als Entscheidungen an (rueckfragen.md §2.11.6).
+ */
+function requireDecisionFormat(snapshot: BacklogSnapshot): void {
+  const { version } = snapshot.config;
+  if (version >= DECISION_FORMAT) return;
+  throw new BackeError('validation', m.formatTooOld(version, DECISION_FORMAT), {
+    hint: m.migrateHint,
+  });
+}
 
 /** Ein unbekannter `--workflow` ist ein Bedienfehler, kein Hindernis: Er beträfe jedes Issue. */
 function checkWorkflow(cfg: LoopConfig, workflow: string | undefined): void {
@@ -385,6 +404,7 @@ export async function startOrder(input: StartInput): Promise<StartOutcome> {
   const now = input.now ?? (() => new Date());
   const paths = loopPaths(input.homes, input.backlog);
   const { snapshot } = await openSnapshot(ctx);
+  requireDecisionFormat(snapshot);
   const target = resolveOrderTarget(ctx, snapshot, args);
 
   const stored = await readLoopConfig(paths.config);
@@ -540,6 +560,8 @@ export async function runService(input: ServiceInput): Promise<void> {
   if ((await readLoopConfig(paths.config)) === undefined) {
     throw new BackeError('usage', m.notSetUp(paths.config), { hint: m.noConfigHint });
   }
+  const as = roleContexts(input.homes, input.env, input.backlog);
+  requireDecisionFormat((await openSnapshot(await as('backstube'))).snapshot);
   await loop(await startEngine(input), input, () => false);
 }
 

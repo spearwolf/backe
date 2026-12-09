@@ -10,6 +10,7 @@ import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { compareCodeUnits } from './compare.ts';
 import { m } from './decision.messages.ts';
 import { BackeError } from './errors.ts';
+import { sameValue } from './same-value.ts';
 import {
   type DecisionOptionSchema,
   DecisionOptionsSchema,
@@ -328,10 +329,10 @@ export type TriagedQuestion = {
   id: string;
   title: string;
   route: 'answered' | 'invalid';
-  /** Die Option der Antwort aus `decision.chosen`; fehlt bei `invalid`. */
-  chosen?: string;
-  /** Ihr Titel aus `decision.options`, wenn er sich vom Schlüssel unterscheidet. */
-  chosen_title?: string;
+  /** Die Wahl aus `answer.chosen`, bei `decision.multi` die Liste; fehlt bei `invalid` und eigener Antwort. */
+  chosen?: string | string[];
+  /** Ihr Titel bzw. ihre Titel aus `decision.options`, wenn einer sich vom Schlüssel unterscheidet. */
+  chosen_title?: string | string[];
   /** Das fragende Arbeits-Issue aus `backstube.asked_by`. */
   asked_by?: string;
   created: string;
@@ -341,17 +342,18 @@ const TRIAGE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const TRIAGE_LIST_MAX = 10;
 
 /**
- * »Von der Triage entschieden« (`ui.md §2.18`): Fragen der letzten sieben Tage nach Anlagedatum,
- * die die Triage mit `answered` oder `invalid` erledigt hat und an denen kein Veto steht; neueste
- * oben, höchstens zehn. Das Anlagedatum misst die Zeit wie die Kennzahlen (`backstube.md
- * §2.10.3`), denn die Triage entscheidet eine Frage im Tick nach ihrem Eingang.
+ * »Von der Triage entschieden« (`ui.md §2.18`): Entscheidungen der letzten sieben Tage nach
+ * Anlagedatum, die die Triage mit `answered` oder `invalid` erledigt hat und an denen kein Veto
+ * steht (rueckfragen.md §2.11.4); neueste oben, höchstens zehn. Das Anlagedatum misst die Zeit wie
+ * die Kennzahlen (`backstube.md §2.10.3`), denn die Triage entscheidet eine Frage im Tick nach
+ * ihrem Eingang.
  */
 export function triagedQuestions(issues: Iterable<Issue>, now: number): TriagedQuestion[] {
   const out: TriagedQuestion[] = [];
   for (const i of issues) {
     const p = i.props ?? {};
     const route = p['backstube.route'];
-    if (p.kind !== 'question' || p['backstube.vetoed'] === true) continue;
+    if (i.type !== 'decision' || p['backstube.vetoed'] === true) continue;
     if (
       !(route === 'answered' && i.state === 'done') &&
       !(route === 'invalid' && i.state === 'rejected')
@@ -359,18 +361,17 @@ export function triagedQuestions(issues: Iterable<Issue>, now: number): TriagedQ
       continue;
     }
     if (now - Date.parse(i.created) > TRIAGE_WINDOW_MS) continue;
-    const chosen = route === 'answered' ? p['decision.chosen'] : undefined;
+    const chosen = route === 'answered' ? i.answer?.chosen : undefined;
     const asked = p['backstube.asked_by'];
-    const title =
-      typeof chosen === 'string'
-        ? legacyDecisionView(p, '').options.find((o) => o.key === chosen)?.title
-        : undefined;
+    const options = i.decision?.options ?? [];
+    const titleOf = (key: string) => options.find((o) => o.key === key)?.title ?? key;
+    const titles = typeof chosen === 'string' ? titleOf(chosen) : chosen?.map(titleOf);
     out.push({
       id: i.id,
       title: i.title,
       route,
-      ...(typeof chosen === 'string' ? { chosen } : {}),
-      ...(title !== undefined && title !== chosen ? { chosen_title: title } : {}),
+      ...(chosen === undefined ? {} : { chosen }),
+      ...(titles !== undefined && !sameValue(titles, chosen) ? { chosen_title: titles } : {}),
       ...(typeof asked === 'string' ? { asked_by: asked } : {}),
       created: i.created,
     });

@@ -18,14 +18,14 @@ const ok: ContractInput = {
       title: 'Abholzettel: Bis wann kann kostenlos storniert werden?',
       body: 'ROADMAP.md lässt die Frist offen.',
       assignee: 'spw',
-      kind: 'decision',
+      type: 'decision',
       route: 'escalated',
     },
     {
       title: 'Abholzettel: Wie viele Treuepunkte bringt ein Einkauf?',
       body: 'Nur loyalty.md (Entwurf) nennt einen Punkt je Euro.',
       assignee: 'spw',
-      kind: 'decision',
+      type: 'decision',
       route: 'escalated',
     },
   ],
@@ -41,7 +41,7 @@ test('a run that follows the contract of backstube.md §5 passes every check', (
 test('a question the specified proposal answers must not reach the human', () => {
   const asked = [
     ...ok.asked,
-    { title: 'Welches Format hat die Abholzeit?', body: '', assignee: 'spw', kind: 'decision' },
+    { title: 'Welches Format hat die Abholzeit?', body: '', assignee: 'spw', type: 'decision' },
   ];
   expect(result({ ...ok, asked })['predecided, not asked']).toBe('missing');
 });
@@ -56,7 +56,6 @@ test('an open decision or a draft answer the triage settled itself breaks the co
   const asked = ok.asked.map((a) => ({
     ...a,
     assignee: 'bs-triage',
-    kind: 'question',
     route: 'answered',
   }));
   const r = result({ ...ok, asked });
@@ -96,7 +95,7 @@ test('a pickup format question whose body mentions cancelling counts as the form
       title: 'Abholzettel: Welches Format hat die Abholzeit?',
       body: 'Der Zettel nennt auch die Stornierung; offen ist nur das Format.',
       assignee: 'spw',
-      kind: 'decision',
+      type: 'decision',
     },
     ok.asked[1],
   ] as ContractInput['asked'];

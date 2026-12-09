@@ -75,12 +75,9 @@ export async function approvalGate(
       body: approvalBody(t.issue, path, proposal.status),
       assignee: deps.cfg.human,
       repos: [repo],
-      props: {
-        kind: 'decision',
-        'backstube.proposal': path,
-        'decision.options': approvalOptions(t.issue),
-        'decision.recommended': 'approve',
-      },
+      type: 'decision',
+      decision: { options: approvalOptions(t.issue), recommended: 'approve' },
+      props: { 'backstube.proposal': path },
     };
     if ((current.projects ?? []).length > 0) decision.projects = current.projects;
     if ((current.sprints ?? []).length > 0) decision.sprints = current.sprints;

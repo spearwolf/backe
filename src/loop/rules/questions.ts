@@ -1,6 +1,7 @@
 import type { Issue } from '../../core/schemas.ts';
 import type { Action, Rule } from '../actions.ts';
 import { isEscalation } from '../attention.ts';
+import { isDecision } from '../decision-read.ts';
 import { backstubeView } from '../workflows.ts';
 import { orderOf } from './shared.ts';
 
@@ -8,7 +9,7 @@ const SETTLED = ['done', 'cancelled', 'rejected'];
 
 /**
  * Die offenen Entscheidungen eines Arbeits-Issues nach `backstube.md §2.10.1`: Ziele seines
- * `blocked_by` mit `kind: decision`, dem Menschen zugewiesen und noch nicht `done`, `cancelled`
+ * `blocked_by` mit `type: decision` (rueckfragen.md §2.11.4), dem Menschen zugewiesen und noch nicht `done`, `cancelled`
  * oder `rejected`; in der Reihenfolge von `blocked_by`. Das umfasst Rückfragen, Split-Freigaben
  * und Eskalationen. Ein Ziel, das `blockers` nicht kennt, zählt nicht.
  */
@@ -17,7 +18,8 @@ export function openDecisions(issue: Issue, blockers: Map<string, Issue>, human:
   for (const id of issue.blocked_by ?? []) {
     const blocker = blockers.get(id);
     if (
-      blocker?.props?.kind === 'decision' &&
+      blocker !== undefined &&
+      isDecision(blocker) &&
       blocker.assignee === human &&
       !SETTLED.includes(blocker.state)
     ) {

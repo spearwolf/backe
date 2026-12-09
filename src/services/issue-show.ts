@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { questionnaire } from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
-import type { Comment, Issue } from '../core/schemas.ts';
+import type { Answer, Comment, Issue } from '../core/schemas.ts';
 import type { State } from '../core/state.ts';
 import { ancestors, childProgress, graphOf } from '../ops/graph.ts';
 import type { Notice } from '../ops/notice.ts';
@@ -29,6 +29,8 @@ export type CommentView = {
   kind?: 'transition';
   from?: State;
   to?: State;
+  /** Die Antwort, die ein `reopen` aus `done` entfernt hat (rueckfragen.md §2.11.2). */
+  answer?: Answer;
   body: string;
 };
 
@@ -54,12 +56,14 @@ export type IssueDetail = {
 };
 
 export function commentView(c: StoredEntity<Comment>): CommentView {
-  const { author, created, kind, from, to } = c.data;
+  const { author, created, kind, from, to, answer } = c.data;
   return {
     file: basename(c.path),
     author,
     created,
-    ...(kind === 'transition' ? { kind, from, to } : {}),
+    ...(kind === 'transition'
+      ? { kind, from, to, ...(answer === undefined ? {} : { answer }) }
+      : {}),
     body: c.body,
   };
 }
