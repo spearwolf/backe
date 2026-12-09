@@ -120,7 +120,7 @@ test('a fresh backlog gets roles, properties, repos and harness in one config; n
   expect(written).toEqual(config);
   expect(config.human).toBe('spw');
   // Rückfragen laufen nur über das Backlog (`backstube.md §3.31`): die Einrichtung schreibt `questions` nicht.
-  expect(config.questions).toEqual({ via: 'backlog', as: 'bs-ask' });
+  expect(config.questions).toEqual({ via: 'backlog', as: 'bs-ask', live_wait_min: 120 });
   expect(await readFile(configFile(), 'utf8')).not.toMatch(/questions|remote-control/);
   expect(config.harnesses['claude-acp']).toEqual({ runtime: 'acp', command: ACP, mode: 'default' });
   expect(config.notify).toBeUndefined();
@@ -731,7 +731,7 @@ describe('loopRoles and missingRepos', () => {
         ...cfg,
         slots: ['bs-w1'],
         triage: 'bs-sort',
-        questions: { via: 'backlog', as: 'q' },
+        questions: { via: 'backlog', as: 'q', live_wait_min: 120 },
       }),
     ).toEqual(['backstube', 'bs-w1', 'bs-review', 'q', 'bs-sort']);
     expect(loopRoles({ ...cfg, triage: null })).not.toContain('bs-triage');

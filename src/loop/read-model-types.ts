@@ -3,7 +3,7 @@
  * einer DOM-only-tsconfig, `src/loop/read-model.ts` re-exportiert sie.
  */
 
-export type RunStatus = 'running' | 'done' | 'failed' | 'waiting' | 'stalled' | 'killed';
+export type RunStatus = 'running' | 'done' | 'failed' | 'waiting' | 'parked' | 'stalled' | 'killed';
 export type StepStatus = 'started' | 'succeeded' | 'failed' | 'skipped';
 export type MergeJobKind = 'issue' | 'docs' | 'sprint' | 'revert';
 export type FailureKind = 'conflict' | 'verify_failed';

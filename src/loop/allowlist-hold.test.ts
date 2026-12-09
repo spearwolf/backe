@@ -39,6 +39,9 @@ const run: RunRow = {
   started_at: '2026-12-03T10:00:00Z',
   heartbeat_at: '2026-12-03T10:00:00Z',
   ended_at: '2026-12-03T10:05:00Z',
+  acp_session: null,
+  resumed_from: null,
+  asking_since: null,
 };
 
 const denied = (command: string, reason = 'not_listed'): Denial => ({

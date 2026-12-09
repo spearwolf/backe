@@ -2,6 +2,7 @@
  * Icon und Text für Status und Marken im Tab Loop (ui.md §2.18, §2.13): Graph, Liste, Details und
  * »Braucht dich« zeigen dieselben Zeichen. Nie nur Farbe.
  */
+import type { PhaseStatus } from '@backe/loop/issue-view.ts';
 import type { AttentionKind, RunStatus } from '@backe/loop/read-model-types.ts';
 import {
   Activity,
@@ -101,9 +102,11 @@ export const TONES: Partial<
 };
 
 /** Status einer Phase (`backstube.status`) und eines Laufs; `killed` kennt nur der Lauf. */
-export const STATUSES: Record<RunStatus, Badge> = {
+export const STATUSES: Record<RunStatus | PhaseStatus, Badge> = {
   running: { icon: LoaderCircle, label: () => m.statusRunning },
   waiting: { icon: Clock, label: () => m.statusWaiting },
+  asking: { icon: MessageCircleQuestion, label: () => m.statusAsking },
+  parked: { icon: Clock, label: () => m.statusParked },
   done: { icon: Check, label: () => m.statusDone },
   failed: { icon: CircleX, label: () => m.statusFailed },
   stalled: { icon: Hourglass, label: () => m.statusStalled },
@@ -114,7 +117,13 @@ export const STATUSES: Record<RunStatus, Badge> = {
  * Das Icon eines Status. Das einer laufenden Phase dreht sich langsam, außer bei
  * `prefers-reduced-motion`; `data-motion` trägt dasselbe für Tests und Hilfsmittel.
  */
-export function StatusIcon({ status, className }: { status: RunStatus; className?: string }) {
+export function StatusIcon({
+  status,
+  className,
+}: {
+  status: RunStatus | PhaseStatus;
+  className?: string;
+}) {
   const reduced = useReducedMotion();
   const Icon = STATUSES[status].icon;
   if (status !== 'running') {
@@ -135,7 +144,7 @@ export function StatusIcon({ status, className }: { status: RunStatus; className
   );
 }
 
-export function StatusLabel({ status }: { status: RunStatus }) {
+export function StatusLabel({ status }: { status: RunStatus | PhaseStatus }) {
   return (
     <span className="inline-flex items-center gap-1">
       <StatusIcon status={status} />

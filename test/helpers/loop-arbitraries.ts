@@ -80,6 +80,9 @@ export function run(issueId: string, over: Partial<RunRow> = {}): RunRow {
     started_at: RECENT,
     heartbeat_at: RECENT,
     ended_at: null,
+    acp_session: null,
+    resumed_from: null,
+    asking_since: null,
     ...over,
   };
 }

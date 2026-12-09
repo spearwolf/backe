@@ -29,6 +29,9 @@ export type RunRow = {
   started_at: string;
   heartbeat_at: string;
   ended_at: string | null;
+  acp_session: string | null;
+  resumed_from: string | null;
+  asking_since: string | null;
 };
 
 export type StepEventRow = {
@@ -137,8 +140,14 @@ function update(
 // --- runs ---------------------------------------------------------------
 
 /** `id` gibt nur die Wiederaufnahme vor (`backstube.session` eines verlorenen Runs). */
-export type RunInsert = Omit<RunRow, 'id' | 'ended_at'> & { id?: string };
-export type RunPatch = Partial<Pick<RunRow, 'status' | 'handle' | 'heartbeat_at' | 'ended_at'>>;
+export type RunInsert = Omit<
+  RunRow,
+  'id' | 'ended_at' | 'acp_session' | 'resumed_from' | 'asking_since'
+> &
+  Partial<Pick<RunRow, 'acp_session' | 'resumed_from' | 'asking_since'>> & { id?: string };
+export type RunPatch = Partial<
+  Pick<RunRow, 'status' | 'handle' | 'heartbeat_at' | 'ended_at' | 'acp_session' | 'asking_since'>
+>;
 
 /** Die kleinste freie ID `bs-<issue>-<phase>-<n>` mit `n ≥ 1`. */
 function freeRunId(db: DatabaseSync, issue: string, phase: string): string {
@@ -162,10 +171,13 @@ export function insertRun(db: DatabaseSync, row: RunInsert): RunRow {
     ...rest,
     id: id ?? freeRunId(db, row.issue_id, row.phase),
     ended_at: null,
+    acp_session: row.acp_session ?? null,
+    resumed_from: row.resumed_from ?? null,
+    asking_since: row.asking_since ?? null,
   };
   db.prepare(
-    `INSERT INTO runs (id, issue_id, phase, slot, harness, cwd, handle, status, started_at, heartbeat_at, ended_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO runs (id, issue_id, phase, slot, harness, cwd, handle, status, started_at, heartbeat_at, ended_at, acp_session, resumed_from, asking_since)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     full.id,
     full.issue_id,
@@ -178,12 +190,21 @@ export function insertRun(db: DatabaseSync, row: RunInsert): RunRow {
     full.started_at,
     full.heartbeat_at,
     full.ended_at,
+    full.acp_session,
+    full.resumed_from,
+    full.asking_since,
   );
   return full;
 }
 
 export function updateRun(db: DatabaseSync, id: string, patch: RunPatch): void {
-  update(db, 'runs', ['status', 'handle', 'heartbeat_at', 'ended_at'], id, patch);
+  update(
+    db,
+    'runs',
+    ['status', 'handle', 'heartbeat_at', 'ended_at', 'acp_session', 'asking_since'],
+    id,
+    patch,
+  );
 }
 
 /** Die Run-Zeile mit `id`, falls es sie gibt. */

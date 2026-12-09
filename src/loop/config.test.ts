@@ -38,7 +38,7 @@ test('a minimal file yields the defaults', async () => {
     reviewer: 'bs-review',
     triage: 'bs-triage',
     triage_targets: { relief_min: 0.3, veto_max: 0.1 },
-    questions: { via: 'backlog', as: 'bs-ask' },
+    questions: { via: 'backlog', as: 'bs-ask', live_wait_min: 120 },
     human: 'spw',
     gates: { plan: false, split: true, sprint: false },
     ports: { base: 41000, span: 100 },
@@ -310,4 +310,14 @@ test('notify.events takes only known events; a typo is a validation error naming
     await write(text('"question", "escalated", "stalled", "stuck", "done"')),
   );
   expect(ok?.notify?.events).toHaveLength(5);
+});
+
+test('questions.live_wait_min: Default 120, 0 gültig, negativ und gebrochen sind validation', async () => {
+  const wait = (v: string) => `{ "human": "spw", "questions": { "live_wait_min": ${v} } }`;
+  expect((await readLoopConfig(await write('{ "human": "spw" }')))?.questions.live_wait_min).toBe(
+    120,
+  );
+  expect((await readLoopConfig(await write(wait('0'))))?.questions.live_wait_min).toBe(0);
+  expect((await failure(wait('-1'))).code).toBe('validation');
+  expect((await failure(wait('1.5'))).code).toBe('validation');
 });
