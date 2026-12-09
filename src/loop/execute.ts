@@ -696,22 +696,30 @@ async function resume(
 }
 
 /**
- * Antwort im Live-Fenster (`rueckfragen.md §2.4`). Ohne offene Rückfrage der Session schreibt sie
- * nichts (`not_asking`); Regel `asking` parkt dann im nächsten Tick. Erst der Batch mit `running`,
- * dann die Antwort: Ein Write, den der Worker gleich danach schickt, findet das Issue schon
- * fortgesetzt. Nimmt die Runtime die Antwort nicht mehr an, ist die Session eben geendet:
- * `asking_since` bleibt, und Regel `asking` parkt den Run ohne Fehlversuch.
+ * Antwort im Live-Fenster (`rueckfragen.md §2.4`). Ist live nichts zu beantworten, weil die Session
+ * keine offene Rückfrage mehr hat (`not_asking`) oder `ask_call:<run>` keine Fragen nennt
+ * (`no_open_call`), parkt sie die Session sofort wie Regel `asking` (§2.5): Das Issue geht auf
+ * `waiting`, und der nächste Start setzt fort oder fällt auf den frischen Start zurück. Sonst erst
+ * der Batch mit `running`, dann die Antwort: Ein Write, den der Worker gleich danach schickt,
+ * findet das Issue schon fortgesetzt. Nimmt die Runtime die Antwort nicht mehr an, ist die Session
+ * eben geendet: `asking_since` bleibt, und Regel `asking` parkt den Run ohne Fehlversuch.
  */
 async function answerLive(
   a: Extract<Action, { kind: 'resume' }>,
   live: { run: string; handle: string },
   deps: EngineDeps,
-): Promise<{ answered: boolean } | Skipped> {
+): Promise<{ answered: boolean } | { parked: 'not_asking' | 'no_open_call' }> {
   const runtime = runtimeFor(deps, harnessOf(deps, live.run));
-  if (!runtime.asking(live.handle)) return new Skipped('not_asking');
-  const questions = await askedQuestions(deps, live.run);
-  // Ohne offenen Aufruf wäre die Antwort leer; die Rückfrage wartet, bis das Fenster sie parkt.
-  if (questions.length === 0) return new Skipped('no_open_call');
+  const questions = runtime.asking(live.handle) ? await askedQuestions(deps, live.run) : undefined;
+  if (questions === undefined || questions.length === 0) {
+    await runtime.park(live.handle);
+    await parkRun(deps, {
+      issue: a.issue,
+      run: live.run,
+      ...(a.expect ? { expect: a.expect } : {}),
+    });
+    return { parked: questions === undefined ? 'not_asking' : 'no_open_call' };
+  }
   await resume(a, deps);
   if (!runtime.answer(live.handle, acceptContent(questions))) return { answered: false };
   endAsking(deps, live.run);

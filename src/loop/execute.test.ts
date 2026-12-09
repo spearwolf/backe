@@ -3276,44 +3276,44 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
       expect(Object.keys(content)).toEqual(['question_1', 'question_1_custom', 'question_2']);
     });
 
-    test('without an open elicitation nothing is written: not_asking', async () => {
-      const { id, run, handle, q } = await asked();
-      f.runtime.asked.delete(handle);
-      await decide(q, { choice: ['a'] });
-      const d = at(T_ANSWER);
+    test.each([
+      ['not_asking', (_run: string, handle: string) => f.runtime.asked.delete(handle)],
+      ['no_open_call', (run: string) => kvDelete(f.db, `ask_call:${run}`)],
+    ] as const)(
+      'without a live answer to give (%s) the session is parked at once; the start takes over',
+      async (reason, lose) => {
+        const { id, run, handle, q } = await asked();
+        lose(run, handle);
+        await decide(q, { choice: ['a'] });
+        const d = at(T_ANSWER);
 
-      await runAll(forIssue(await plan(d), id), d);
+        await runAll(forIssue(await plan(d), id), d);
 
-      expect(statuses('resume')).toEqual(['started', 'skipped']);
-      const skipped = journal().find((e) => e.action === 'resume' && e.status === 'skipped');
-      expect(JSON.parse(skipped?.payload_json ?? '')).toEqual({ reason: 'not_asking' });
-      expect(f.runtime.answered).toEqual([]);
-      const work = await seen('backstube', id);
-      expect(work.state).toBe('blocked');
-      expect(backstubeView(work).status).toBe('asking');
-      expect(runOf(run)).toMatchObject({ asking_since: T1 });
-      expect(kvGet(f.db, `asked_ms:${run}`)).toBeUndefined();
-    });
+        expect(statuses('resume')).toEqual(['started', 'succeeded']);
+        const done = journal().find((e) => e.action === 'resume' && e.status === 'succeeded');
+        expect(JSON.parse(done?.payload_json ?? '')).toEqual({ parked: reason });
+        expect(f.runtime.answered).toEqual([]);
+        expect(f.runtime.parked).toEqual([handle]);
+        expect(runOf(run)).toMatchObject({
+          status: 'parked',
+          ended_at: T_ANSWER,
+          asking_since: null,
+        });
+        expect(kvGet(f.db, `asked_ms:${run}`)).toBeUndefined();
+        const work = await seen('backstube', id);
+        expect(work.state).toBe('blocked');
+        expect(backstubeView(work).status).toBe('waiting');
 
-    test('without an open call nothing is written: no_open_call; the window end parks', async () => {
-      const { id, run, handle, q } = await asked();
-      kvDelete(f.db, `ask_call:${run}`);
-      await decide(q, { choice: ['a'] });
-      const d = at(T_ANSWER);
+        await settleIssue(id, d);
 
-      await runAll(forIssue(await plan(d), id), d);
-
-      const skipped = journal().find((e) => e.action === 'resume' && e.status === 'skipped');
-      expect(JSON.parse(skipped?.payload_json ?? '')).toEqual({ reason: 'no_open_call' });
-      expect(f.runtime.answered).toEqual([]);
-      const work = await seen('backstube', id);
-      expect(work.state).toBe('blocked');
-      expect(backstubeView(work).status).toBe('asking');
-      expect(runOf(run)).toMatchObject({ asking_since: T1 });
-      expect(forIssue(await plan(at('2026-06-01T12:00:01.000Z')), id)).toMatchObject([
-        { rule: '2.7', kind: 'park', run, handle, reason: 'window' },
-      ]);
-    });
+        const resume = f.runtime.spawned[1]?.resume;
+        if (reason === 'not_asking') expect(resume?.session).toBe('s-1');
+        else {
+          expect(resume).toBeUndefined();
+          expect(startResult()).toMatchObject({ resume_fallback: 'call_missing' });
+        }
+      },
+    );
 
     test('the session ends between batch and answer: asking stays, the next tick parks without attempt', async () => {
       const { id, run, handle, q } = await asked();
