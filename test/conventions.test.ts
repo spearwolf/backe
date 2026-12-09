@@ -34,6 +34,8 @@ const ALLOWED: Record<string, string> = {
     'der Hinweis zeigt buchstäblich, wie ein Zahlenwert in YAML mit Anführungszeichen zu schreiben ist',
   'loop/merge/revert-message.ts':
     'die Commit-Message eines Revert-Jobs folgt der Form von git revert: Revert "<Titel>" (backstube.md §2.6.5)',
+  'loop/ask.ts':
+    'Fortsetzungs- und Veto-Prompt zitieren Frage und Labels wörtlich, fest englisch, wie rueckfragen.md §2.5 und §2.7 es vorgeben',
 };
 
 async function sources(dir: string): Promise<string[]> {
