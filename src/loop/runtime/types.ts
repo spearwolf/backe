@@ -61,3 +61,22 @@ export interface HarnessRuntime {
 }
 
 export type Runtimes = Partial<Record<'acp' | 'remote-control', HarnessRuntime>>;
+
+/** Eine Frage eines `AskUserQuestion`-Formulars (`rueckfragen.md §2.2`). */
+export type AskQuestion = {
+  /** Feldname im Formular, `question_<n>`. */
+  field: string;
+  header?: string;
+  question: string;
+  multi: boolean;
+  options: { label: string; description?: string }[];
+};
+
+/** Eine Rückfrage des Workers: das Formular samt Kontext des Workers (`rueckfragen.md §2.3`). */
+export type AskForm = { toolCallId: string; questions: AskQuestion[]; context: string };
+
+/** Inhalt einer angenommenen Elicitation: Feldname auf Wahl (Titel oder Liste) bzw. Freitext. */
+export type AskAnswer = Record<string, string | string[]>;
+
+/** Warum die Backstube eine Elicitation ablehnt (`rueckfragen.md §2.2`). */
+export type AskDecline = 'not_ask_user_question' | 'confirm' | 'invalid_form';
