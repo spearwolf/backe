@@ -3020,7 +3020,8 @@ describe('park (rueckfragen.md §2.5)', () => {
       ended_at: WINDOW_END,
       asking_since: null,
     });
-    expect(kvGet(f.db, `asked_ms:${r.id}`)).toBe(String(120 * 60_000));
+    // Ein geparkter Run läuft nie wieder; die Fortsetzung ist ein neuer Run mit eigener Frist.
+    expect(kvGet(f.db, `asked_ms:${r.id}`)).toBeUndefined();
     const work = await seen('backstube', id);
     expect(work.state).toBe('blocked');
     expect(backstubeView(work).status).toBe('waiting');
@@ -3031,19 +3032,40 @@ describe('park (rueckfragen.md §2.5)', () => {
     expect((await seen('bs-w1', next)).assignee).toBe('bs-w1');
   });
 
-  test('without a handle nothing is signalled; the asked time adds to the earlier one', async () => {
+  test('without a handle nothing is signalled and the run is parked', async () => {
     const id = await askingIssue();
     await syncNow(await f.as('backstube'), noSpawn);
     const r = runRow(id, { handle: 'gone', asking_since: T1 });
-    kvSet(f.db, `asked_ms:${r.id}`, '60000');
     const d = deps({ now: () => new Date('2026-06-01T10:10:00.000Z') });
 
     await executeAction({ rule: '2.8', kind: 'park', issue: id, run: r.id, reason: 'lost' }, d);
 
     expect(f.runtime.parked).toEqual([]);
     expect(runOf(r.id)).toMatchObject({ status: 'parked', asking_since: null });
-    expect(kvGet(f.db, `asked_ms:${r.id}`)).toBe(String(60_000 + 10 * 60_000));
+    expect(kvGet(f.db, `asked_ms:${r.id}`)).toBeUndefined();
     expect(backstubeView(await seen('backstube', id)).status).toBe('waiting');
+  });
+
+  test('the issue changed between plan and execute: the run is parked, the issue keeps asking', async () => {
+    const id = await askingIssue();
+    const handle = await spawn(id);
+    const r = runRow(id, { handle, asking_since: T1 });
+    const d = deps({ now: () => new Date(WINDOW_END) });
+    const [park] = forIssue(await plan(d), id);
+    expect(park).toMatchObject({ kind: 'park', expect: { state: 'blocked', status: 'asking' } });
+    await moveIssue(await f.b.context(), id, { to: 'on_hold' });
+    await syncNow(await f.b.context(), noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction(park as Action, d);
+
+    const failed = journal().find((e) => e.action === 'park' && e.status === 'failed');
+    expect(JSON.parse(failed?.payload_json ?? '')).toMatchObject({ error: { code: 'conflict' } });
+    expect(f.runtime.parked).toEqual([handle]);
+    expect(runOf(r.id)).toMatchObject({ status: 'parked', asking_since: null });
+    const work = await seen('backstube', id);
+    expect(work.state).toBe('on_hold');
+    expect(backstubeView(work).status).toBe('asking');
   });
 
   test('a resume that carries an answer writes nothing until the live answer exists', async () => {

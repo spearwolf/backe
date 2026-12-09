@@ -278,6 +278,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       if (a.answer !== undefined) return new Skipped('answer_pending');
       return resume(a, deps);
     case 'park':
+      if (a.handle !== undefined) await runtimeFor(deps, harnessOf(deps, a.run)).park(a.handle);
       return parkRun(deps, a);
     case 'requeue_job':
       updateMergeJob(deps.db, a.job, { status: 'pending', step: null }, deps.now());
@@ -825,11 +826,11 @@ function launchJob(deps: EngineDeps, job: MergeJobRow): void {
 
 // --- Runs -------------------------------------------------------------------------------------
 
-export function harnessOf(deps: EngineDeps, run: string): string | null {
+function harnessOf(deps: EngineDeps, run: string): string | null {
   return getRun(deps.db, run)?.harness ?? null;
 }
 
-export function runtimeFor(deps: EngineDeps, harness: string | null): HarnessRuntime {
+function runtimeFor(deps: EngineDeps, harness: string | null): HarnessRuntime {
   const kind = harness === null ? undefined : deps.cfg.harnesses[harness]?.runtime;
   const runtime = kind === undefined ? undefined : deps.runtimes[kind];
   if (runtime === undefined) throw new BackeError('validation', m.noRuntime(harness ?? ''));
