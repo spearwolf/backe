@@ -19,9 +19,17 @@ export type AttentionKind = 'escalated' | 'stalled' | 'decision' | 'on_hold' | '
  */
 export type PausedReason = { kind: 'verify_base'; target: string; sha: string; log: string };
 
+/**
+ * Warum die Backstube alles angehalten hat (`backstube.md §2.6.5`, Bremse bei systemischen
+ * Harness-Fehlern): die Sessions `runs` des Harness `harness` endeten in Folge ohne abgeschlossenen
+ * Turn.
+ */
+export type HarnessPause = { harness: string; runs: string[] };
+
 export type LoopState = {
   instance: { running: boolean; host: string | null; pid: number | null; last_tick: string | null };
-  paused: { all: boolean; repos: string[] };
+  /** `harness` nur, solange die Bremse bei systemischen Harness-Fehlern alles angehalten hat. */
+  paused: { all: boolean; repos: string[]; harness?: HarnessPause };
   orders: {
     id: number;
     kind: OrderKind;

@@ -447,6 +447,19 @@ export function pausedReasonLines(
   });
 }
 
+/**
+ * Hat die Bremse bei systemischen Harness-Fehlern alles angehalten (`backstube.md §2.6.5`): der
+ * Harness, seine Sessions ohne abgeschlossenen Turn und der Befehl, der nach dem Beheben fortsetzt.
+ */
+export function harnessPauseLines(paused: LoopState['paused']): string[] {
+  const h = paused.harness;
+  if (h === undefined) return [];
+  return [
+    `${h.harness}: ${m.pausedHarness(h.runs.length, h.runs.join(', '))}`,
+    `  ${m.pausedResume}: backe loop resume`,
+  ];
+}
+
 function statusText(s: LoopState): string {
   const instance = s.instance.running
     ? `${m.running} (${s.instance.host ?? '-'}:${s.instance.pid ?? '-'})`
@@ -455,6 +468,7 @@ function statusText(s: LoopState): string {
   const head = [
     `${m.instance}: ${instance}, ${m.lastTick}: ${s.instance.last_tick ?? m.never}`,
     ...(paused.length === 0 ? [] : [`${m.paused}: ${paused.join(', ')}`]),
+    ...harnessPauseLines(s.paused),
     ...pausedReasonLines(s.queues),
   ];
   return lines([

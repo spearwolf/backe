@@ -12,6 +12,7 @@ import { m } from './loop.messages.ts';
 import {
   attentionColumns,
   commandWords,
+  harnessPauseLines,
   outcomeText,
   pausedReasonLines,
   previewLines,
@@ -552,6 +553,25 @@ test('pausedReasonLines says why the Backstube paused a repo and how to go on, i
   setLocale('de');
   expect(pausedReasonLines([queue])[0]).toBe(
     'webapp: verify scheitert auf main selbst (0123456), ohne die Arbeit eines Issues',
+  );
+  setLocale('en');
+});
+
+test('harnessPauseLines says why the brake paused everything and how to go on, in both languages', () => {
+  const paused = {
+    all: true,
+    repos: [],
+    harness: { harness: 'claude', runs: ['r-1', 'r-2', 'r-3'] },
+  };
+  setLocale('en');
+  expect(harnessPauseLines({ all: true, repos: [] })).toEqual([]);
+  expect(harnessPauseLines(paused)).toEqual([
+    'claude: 3 sessions in a row ended without completing a prompt turn (r-1, r-2, r-3)',
+    '  Once fixed: backe loop resume',
+  ]);
+  setLocale('de');
+  expect(harnessPauseLines(paused)[0]).toBe(
+    'claude: 3 Sessions endeten in Folge, ohne einen Prompt-Turn abzuschließen (r-1, r-2, r-3)',
   );
   setLocale('en');
 });

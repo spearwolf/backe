@@ -5,7 +5,7 @@ import { tempDir } from '../../test/helpers/backlog.ts';
 import { BackeError } from '../core/errors.ts';
 import { openStateDb, openStateDbReadOnly } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
-import { kvDelete, kvGet, RECONSTRUCT_KEY } from './db/tables.ts';
+import { kvDelete, kvGet, kvSet, RECONSTRUCT_KEY } from './db/tables.ts';
 import { loopPaths } from './paths.ts';
 import { pauseRepoFor, readPausedReason, setPaused } from './pause.ts';
 import { readPaused } from './snapshot.ts';
@@ -190,5 +190,36 @@ describe('a pause of the Backstube itself (backstube.md §2.6.3)', () => {
     await setPaused({ homes: h, backlog: BACKLOG, pause: false });
     expect(reasonOf(h, 'api')).toBeUndefined();
     expect(reasonOf(h, 'webapp')).toBeUndefined();
+  });
+});
+
+describe('a pause by the brake on harness failures (backstube.md §2.6.5)', () => {
+  test('resume without repo forgets its reason and every count; resume --repo keeps them', async () => {
+    const h = await homes(true, { repos: { api: {} } });
+    const at = loopPaths(h, BACKLOG).stateDb;
+    const { db } = openStateDb(at);
+    try {
+      kvSet(db, 'paused', JSON.stringify({ all: true, repos: ['api'] }));
+      kvSet(db, 'paused_harness', JSON.stringify({ harness: 'claude', runs: ['a', 'b', 'c'] }));
+      kvSet(db, 'harness_dry:opencode', JSON.stringify(['d']));
+    } finally {
+      db.close();
+    }
+    const kv = (key: string) => {
+      const ro = openStateDbReadOnly(at);
+      try {
+        return ro === undefined ? undefined : kvGet(ro, key);
+      } finally {
+        ro?.close();
+      }
+    };
+
+    await setPaused({ homes: h, backlog: BACKLOG, pause: false, repo: 'api' });
+    expect(kv('paused_harness')).toBeDefined();
+    expect(kv('harness_dry:opencode')).toBeDefined();
+
+    await setPaused({ homes: h, backlog: BACKLOG, pause: false });
+    expect(kv('paused_harness')).toBeUndefined();
+    expect(kv('harness_dry:opencode')).toBeUndefined();
   });
 });

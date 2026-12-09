@@ -54,6 +54,7 @@ import {
   updateRun,
 } from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
+import { readHarnessPause } from './harness-brake.ts';
 import { readJournal } from './journal.ts';
 import { conflictFingerprint } from './merge/fingerprint.ts';
 import { runMergeJob } from './merge/runner.ts';
@@ -63,7 +64,7 @@ import { withdrawOrder } from './orders.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
 import type { HarnessRuntime, SpawnSpec } from './runtime/types.ts';
-import { buildSnapshot } from './snapshot.ts';
+import { buildSnapshot, readPaused } from './snapshot.ts';
 import { BUILTIN_WORKFLOWS, backstubeView, resolveStart } from './workflows.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
@@ -672,6 +673,8 @@ describe('start_phase', () => {
       'backstube.attempts': 1,
     });
     expect(statuses('start_phase')).toEqual(['started', 'failed']);
+    // Zählt für die Bremse bei systemischen Harness-Fehlern (backstube.md §2.6.5).
+    expect(JSON.parse(kvGet(f.db, `harness_dry:${run?.harness}`) ?? '[]')).toEqual([run?.id]);
   });
 
   describe('session setup', () => {
@@ -3897,6 +3900,85 @@ describe('run bookkeeping', () => {
 
     expect(statuses('kill')).toEqual(['started', 'failed']);
     expect(runOf(r.id)?.status).toBe('running');
+  });
+});
+
+describe('brake on systemic harness failures (backstube.md §2.6.5)', () => {
+  test('crash, stall and failed close of three sessions in a row without a turn pause everything and notify paused', async () => {
+    const [a, b, c] = [
+      await heldIssue(['backstube.status=running']),
+      await heldIssue(['backstube.status=running']),
+      await heldIssue(['backstube.status=failed']),
+    ];
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle = await f.runtime.spawn({
+      run: 'y',
+      issue: b,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'worktree',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+    const [r1, r2, r3] = [runRow(a), runRow(b, { handle }), runRow(c)];
+    const notices: Notice[] = [];
+    const d = deps({ notify: async (n) => void notices.push(n) });
+
+    await executeAction({ rule: '2.3', kind: 'book_crash', issue: a, run: r1.id, attempts: 1 }, d);
+    await executeAction(
+      { rule: '2.7', kind: 'stall', issue: b, run: r2.id, handle, attempts: 1 },
+      d,
+    );
+    expect(readPaused(f.db).all).toBe(false);
+    await executeAction(
+      { rule: '2.2', kind: 'close_run', issue: c, run: r3.id, runStatus: 'failed', attempts: 1 },
+      d,
+    );
+
+    expect(readPaused(f.db).all).toBe(true);
+    expect(readHarnessPause(f.db)).toEqual({ harness: 'fake', runs: [r1.id, r2.id, r3.id] });
+    expect(statuses('pause')).toEqual(['succeeded']);
+    expect(notices.filter((n) => n.event === 'paused')).toMatchObject([
+      { event: 'paused', rule: '2.2', text: expect.stringContaining('fake') },
+    ]);
+    expect(notices.find((n) => n.event === 'paused')?.text).toContain('backe loop resume');
+  });
+
+  test('a session closed as done does not count', async () => {
+    const ids = [
+      await heldIssue(['backstube.status=running']),
+      await heldIssue(['backstube.status=running']),
+      await heldIssue(['backstube.status=done']),
+    ];
+    await syncNow(await f.as('backstube'), noSpawn);
+    const runs = ids.map((id) => runRow(id));
+    const d = deps();
+
+    await executeAction(
+      { rule: '2.3', kind: 'book_crash', issue: ids[0] as string, run: runs[0]?.id, attempts: 1 },
+      d,
+    );
+    await executeAction(
+      { rule: '2.3', kind: 'book_crash', issue: ids[1] as string, run: runs[1]?.id, attempts: 1 },
+      d,
+    );
+    await executeAction(
+      {
+        rule: '2.2',
+        kind: 'close_run',
+        issue: ids[2] as string,
+        run: runs[2]?.id as string,
+        runStatus: 'done',
+      },
+      d,
+    );
+
+    expect(readPaused(f.db).all).toBe(false);
   });
 });
 

@@ -732,6 +732,8 @@ export class AcpRuntime implements HarnessRuntime {
     // Eine geparkte Session bekommt keinen Prompt mehr; ihr Turn endet ohne Bewertung.
     if (s.parking) return;
     await prompt(first);
+    // Ein abgeschlossener Turn zeigt, dass der Harness arbeitet (`backstube.md §2.6.5`, Bremse).
+    if (!s.parking) this.report({ run: spec.run, kind: 'turn', status: 'succeeded', payload: {} });
     // Erst den Status lesen, dann `parking` prüfen: `park` kann landen, während er gelesen wird.
     if ((await this.status(spec)) !== 'running' || s.parking) return;
     this.report({

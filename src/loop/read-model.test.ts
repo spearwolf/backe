@@ -730,6 +730,16 @@ describe('readLoopState', () => {
     expect(state?.queues[0]?.paused).toBe(true);
   });
 
+  test('a pause by the brake on harness failures carries its reason in paused (backstube.md §2.6.5)', async () => {
+    await f.issue({ title: 'x', state: 'todo' });
+    await syncAll();
+    const harness = { harness: 'claude', runs: ['r-1', 'r-2', 'r-3'] };
+    kvSet(f.db, 'paused', JSON.stringify({ all: true, repos: [] }));
+    kvSet(f.db, 'paused_harness', JSON.stringify(harness));
+
+    expect((await read())?.paused).toEqual({ all: true, repos: [], harness });
+  });
+
   test('a blocked_by target missing from the backlog raises nothing', async () => {
     const gone = await f.issue({ title: 'gone', state: 'todo' });
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });

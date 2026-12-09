@@ -106,6 +106,8 @@ export const m = catalog({
     paused: 'paused',
     pausedVerifyBase: (target: string, sha: string) =>
       `verify fails on ${target} itself (${sha}), without the work of any issue`,
+    pausedHarness: (n: number, runs: string) =>
+      `${n} sessions in a row ended without completing a prompt turn (${runs})`,
     pausedLog: 'Log',
     pausedResume: 'Once fixed',
     pausedAll: 'all',
@@ -232,6 +234,8 @@ export const m = catalog({
     paused: 'pausiert',
     pausedVerifyBase: (target: string, sha: string) =>
       `verify scheitert auf ${target} selbst (${sha}), ohne die Arbeit eines Issues`,
+    pausedHarness: (n: number, runs: string) =>
+      `${n} Sessions endeten in Folge, ohne einen Prompt-Turn abzuschließen (${runs})`,
     pausedLog: 'Log',
     pausedResume: 'Nach dem Beheben',
     pausedAll: 'alles',

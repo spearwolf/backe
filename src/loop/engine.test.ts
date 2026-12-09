@@ -1046,6 +1046,16 @@ describe('runtime events', () => {
     expect(listRuns(engine.deps.db)[0]?.acp_session).toBe('s-1');
   });
 
+  test('a turn event starts the count of the brake on harness failures anew (backstube.md §2.6.5)', async () => {
+    await heldIssue();
+    const engine = await start();
+    await engine.tick();
+    const [run] = listRuns(engine.deps.db);
+    kvSet(engine.deps.db, `harness_dry:${run?.harness}`, JSON.stringify(['a', 'b']));
+    engine.runtimeEvent({ run: run?.id as string, kind: 'turn', status: 'succeeded', payload: {} });
+    expect(kvGet(engine.deps.db, `harness_dry:${run?.harness}`)).toBeUndefined();
+  });
+
   test('after stop an event is dropped without an error', async () => {
     const engine = await start();
     await stop(engine);

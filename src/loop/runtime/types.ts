@@ -48,7 +48,7 @@ export type SpawnSpec = {
 /** Ereignis einer Runtime für das Journal; `payload` trägt englische Keys. */
 export type RuntimeEvent = {
   run: string;
-  kind: 'session' | 'permission' | 'follow_up' | 'turn_end' | 'elicitation';
+  kind: 'session' | 'permission' | 'turn' | 'follow_up' | 'turn_end' | 'elicitation';
   status: 'succeeded' | 'skipped' | 'failed';
   payload: unknown;
 };

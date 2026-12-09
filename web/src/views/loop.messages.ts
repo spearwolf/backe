@@ -11,6 +11,8 @@ export const m = catalog({
     noTick: 'no tick yet',
     pausedAll: 'paused',
     pausedRepos: (repos: string) => `paused: ${repos}`,
+    pausedHarness: (harness: string, n: number) =>
+      `${n} sessions of ${harness} in a row ended without completing a prompt turn. Check the harness, then resume.`,
     pause: 'Pause',
     resume: 'Resume',
     resumeTitle: 'Resume the loop?',
@@ -156,6 +158,8 @@ export const m = catalog({
     noTick: 'noch kein Tick',
     pausedAll: 'pausiert',
     pausedRepos: (repos: string) => `pausiert: ${repos}`,
+    pausedHarness: (harness: string, n: number) =>
+      `${n} Sessions von ${harness} endeten in Folge, ohne einen Prompt-Turn abzuschließen. Harness prüfen, dann fortsetzen.`,
     pause: 'Pause',
     resume: 'Weiter',
     resumeTitle: 'Loop fortsetzen?',

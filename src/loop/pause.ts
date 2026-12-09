@@ -5,6 +5,7 @@ import { assertRepoName } from '../core/names.ts';
 import { readLoopConfig } from './config.ts';
 import { hasKvTable, openStateDb, openStateDbReadOnly } from './db/open.ts';
 import { kvDelete, kvDeletePrefix, kvGet, kvSet, RECONSTRUCT_KEY } from './db/tables.ts';
+import { HARNESS_DRY_PREFIX, HARNESS_PAUSE_KEY } from './harness-brake.ts';
 import { loopPaths } from './paths.ts';
 import { m } from './pause.messages.ts';
 import type { PausedReason } from './read-model-types.ts';
@@ -127,8 +128,12 @@ export async function setPaused(
       kvSet(db, 'paused', JSON.stringify(next));
       // Wer fortsetzt, hat den Grund behoben; ein Grund ohne Pause stünde sonst für immer da.
       if (!input.pause) {
-        if (input.repo === undefined) kvDeletePrefix(db, PAUSED_REASON_PREFIX);
-        else kvDelete(db, pausedReasonKey(input.repo));
+        if (input.repo === undefined) {
+          kvDeletePrefix(db, PAUSED_REASON_PREFIX);
+          // Die Bremse bei Harness-Fehlern zählt nach dem Fortsetzen von vorn (`backstube.md §2.6.5`).
+          kvDelete(db, HARNESS_PAUSE_KEY);
+          kvDeletePrefix(db, HARNESS_DRY_PREFIX);
+        } else kvDelete(db, pausedReasonKey(input.repo));
       }
       if (fresh) kvSet(db, RECONSTRUCT_KEY, '1');
       db.exec('COMMIT');

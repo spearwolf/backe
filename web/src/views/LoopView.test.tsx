@@ -69,6 +69,16 @@ test('resume asks first and calls loop_resume after the confirmation', async () 
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+test('a pause by the brake on harness failures says why in the status line (backstube.md §2.6.5)', () => {
+  view({
+    state: loopState({
+      paused: { all: true, repos: [], harness: { harness: 'claude', runs: ['r-1', 'r-2', 'r-3'] } },
+    }),
+  });
+  expect(within(status()).getByText(m.pausedHarness('claude', 3))).toBeTruthy();
+  expect(within(status()).getByRole('button', { name: m.resume })).toBeTruthy();
+});
+
 test('cancelling the resume dialog calls nothing', async () => {
   const user = userEvent.setup();
   view({ state: loopState({ paused: { all: true, repos: [] } }) });

@@ -21,7 +21,6 @@ Offene Entscheidungen in BS §4.1.
 | Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                      |
 | Ablage aus `sources` in der Session          | BS §4.1       | Vorschlag: Start-Prompt           |
 | Modell je Phase und für die Triage           | BS §4.1       | nach Messung im Betrieb           |
-| Bremse bei systemischen Harness-Fehlern      | BS §4.1       | Vorschlag                         |
 | `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |
 | Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf       |
 | Mehrere Triage-Sessions                      | RF §4.2       | Vorschlag: vorerst eine           |

@@ -34,6 +34,7 @@ import {
 } from './db/tables.ts';
 import { m } from './engine.messages.ts';
 import { backgroundJobs, type EngineDeps, executeAction } from './execute.ts';
+import { harnessTurned } from './harness-brake.ts';
 import { acquireInstance, instanceStatus, releaseInstance } from './instance.ts';
 import { journalEvent, journaled, journalFailed } from './journal.ts';
 import { createNotifier } from './notify.ts';
@@ -331,6 +332,8 @@ function journalRuntimeEvent(deps: EngineDeps, e: RuntimeEvent): void {
   if (run !== undefined && e.kind === 'session' && typeof sessionId === 'string') {
     updateRun(deps.db, run.id, { acp_session: sessionId });
   }
+  if (run !== undefined && e.kind === 'turn' && e.status === 'succeeded')
+    harnessTurned(deps.db, run);
   journalEvent(
     deps.db,
     {

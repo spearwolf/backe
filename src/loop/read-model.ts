@@ -30,6 +30,7 @@ import {
   type StepEventRow,
   selectStepEventsSince,
 } from './db/tables.ts';
+import { readHarnessPause } from './harness-brake.ts';
 import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { loopPaths } from './paths.ts';
@@ -264,7 +265,11 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
     const scopeIds = [...scope].sort();
 
     const runs = db === undefined ? [] : listRuns(db);
-    const paused = db === undefined ? { all: false, repos: [] } : readPaused(db);
+    const harness = db === undefined ? undefined : readHarnessPause(db);
+    const paused: LoopState['paused'] =
+      db === undefined
+        ? { all: false, repos: [] }
+        : { ...readPaused(db), ...(harness === undefined ? {} : { harness }) };
     const workflows = resolveWorkflows(cfg);
     const denials = db === undefined ? new Map() : listedDenials(db);
     // Wie `heldAtAllowlist` im Planer: jüngster Lauf, Auftrag des Issues (`backstube.md §2.11.2`).

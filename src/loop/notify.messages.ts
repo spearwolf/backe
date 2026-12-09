@@ -1,6 +1,7 @@
 import { catalog } from '../i18n/catalog.ts';
 import type { EscalationReason } from './actions.ts';
 import { durationText, ORDER_KIND_EN, orderReportComment } from './backlog-texts.ts';
+import type { HarnessPause } from './harness-brake.ts';
 import { type Hanging, namedDecisions, type OrderReport } from './order-end.ts';
 import type { PausedReason } from './pause.ts';
 import type { OrderKind } from './read-model-types.ts';
@@ -83,6 +84,8 @@ export const m = catalog({
       `${id} »${title}« is waiting for your decision: ${decisions.join(', ')}`,
     pausedVerifyBase: (repo: string, r: PausedReason) =>
       `The Backstube paused project repo ${repo}: verify fails on ${r.target} itself (${r.sha.slice(0, 7)}), without the work of any issue. Nothing merges until that is fixed. Log: ${r.log}. Fix the branch, repos.${repo}.verify or prepare, or the host, then run: backe loop resume --repo ${repo}`,
+    pausedHarness: (r: HarnessPause) =>
+      `The Backstube paused everything: ${r.runs.length} sessions of harness ${r.harness} in a row ended without completing a single prompt turn (${r.runs.join(', ')}). Check the harness (start, login, usage limit), then run: backe loop resume`,
     done: (r: OrderReport) => orderReportComment(r),
     stuck: (o: OrderName, hanging: readonly Hanging[]) =>
       `${ORDER_KIND_EN[o.kind]} ${o.ref} is stuck and waits for you:\n${hangingLines(hanging, (h) => h.reason)}`,
@@ -96,6 +99,8 @@ export const m = catalog({
       `${id} »${title}« wartet auf deine Entscheidung: ${decisions.join(', ')}`,
     pausedVerifyBase: (repo: string, r: PausedReason) =>
       `Die Backstube hat das Project-Repo ${repo} angehalten: verify scheitert auf ${r.target} selbst (${r.sha.slice(0, 7)}), ohne die Arbeit eines Issues. Bis das behoben ist, wird nichts gemergt. Log: ${r.log}. Branch, repos.${repo}.verify bzw. prepare oder den Host in Ordnung bringen, dann: backe loop resume --repo ${repo}`,
+    pausedHarness: (r: HarnessPause) =>
+      `Die Backstube hat alles angehalten: ${r.runs.length} Sessions des Harness ${r.harness} endeten in Folge, ohne einen einzigen Prompt-Turn abzuschließen (${r.runs.join(', ')}). Den Harness prüfen (Start, Anmeldung, Nutzungslimit), dann: backe loop resume`,
     done: (r: OrderReport) => doneDe(r),
     stuck: (o: OrderName, hanging: readonly Hanging[]) =>
       `${KIND_DE[o.kind]} ${o.ref} hängt und wartet auf dich:\n${hangingLines(hanging, reasonDe)}`,

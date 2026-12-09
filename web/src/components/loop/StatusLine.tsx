@@ -13,7 +13,7 @@ type Props = { loop: LoopStore; now: number };
 
 /**
  * Statuszeile des Tabs Loop (ui.md §2.18): läuft die Instanz, Zeit seit dem letzten Tick, Pause
- * für alles oder einzelne Repos, dazu die Knöpfe. Pause wirkt sofort und ohne Rückfrage; Weiter
+ * für alles oder einzelne Repos, bei der Bremse für Harness-Fehler mit Grund, dazu die Knöpfe. Pause wirkt sofort und ohne Rückfrage; Weiter
  * steht da, sobald irgendetwas pausiert ist, und hebt alles auf. Ohne Schreibrecht gibt es keine
  * Knöpfe.
  */
@@ -46,6 +46,11 @@ export function StatusLine({ loop, now }: Props) {
         <span className="inline-flex items-center gap-1 font-medium">
           <CirclePause className="size-4" aria-hidden="true" />
           {m.pausedAll}
+        </span>
+      )}
+      {paused?.harness !== undefined && (
+        <span className="text-muted-foreground">
+          {m.pausedHarness(paused.harness.harness, paused.harness.runs.length)}
         </span>
       )}
       {!all && repos.length > 0 && (

@@ -19,7 +19,7 @@ import { listIssues, listIssuesIn } from '../services/issue-list.ts';
 import type { NextQuery } from '../services/next.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
-import type { Action, Expect } from './actions.ts';
+import type { Action, Expect, RuleId } from './actions.ts';
 import { approvalGate, specifyInBranch } from './approval.ts';
 import { acceptContent, resumePrompt } from './ask.ts';
 import { backlogLineOf } from './backlog-line.ts';
@@ -80,7 +80,8 @@ import {
 } from './db/tables.ts';
 import { isDecision } from './decision-read.ts';
 import { m } from './execute.messages.ts';
-import { type JournalEntry, journaled, journalFailed, Skipped } from './journal.ts';
+import { harnessFailed } from './harness-brake.ts';
+import { type JournalEntry, journalEvent, journaled, journalFailed, Skipped } from './journal.ts';
 import { conflictFingerprint } from './merge/fingerprint.ts';
 import {
   attached,
@@ -249,10 +250,12 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       return closeAndBook(deps, a, a.runStatus);
     case 'book_crash':
       if (a.run !== undefined) closeRun(deps, a.run, 'failed');
-      return writeProps(deps, a, {
+      await writeProps(deps, a, {
         'backstube.attempts': a.attempts,
         'backstube.status': 'failed',
       });
+      if (a.run !== undefined) await sessionFailed(deps, a.rule, a.run);
+      return undefined;
     case 'stall':
       await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       closeRun(deps, a.run, 'stalled');
@@ -271,6 +274,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
           getRun(deps.db, a.run)?.phase ?? '',
         ),
       }));
+      await sessionFailed(deps, a.rule, a.run);
       return undefined;
     case 'escalate':
       return escalate(a, deps);
@@ -327,6 +331,9 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       if (a.handle !== undefined) await runtimeFor(deps, harnessOf(deps, a.run)).kill(a.handle);
       closeRun(deps, a.run, a.runStatus);
       setTriageAttempts(deps.db, a.issue, a.attempts);
+      if (a.runStatus === 'failed' || a.runStatus === 'stalled') {
+        await sessionFailed(deps, a.rule, a.run);
+      }
       return undefined;
     case 'escalate_triage':
       return escalateTriage(a, deps);
@@ -909,7 +916,7 @@ function closeReplaced(deps: EngineDeps, run: string): void {
 
 async function closeAndBook(
   deps: EngineDeps,
-  a: Target & { run: string; attempts?: number; failWaiting?: true },
+  a: Target & { rule: RuleId; run: string; attempts?: number; failWaiting?: true },
   status: RunStatus,
 ): Promise<undefined> {
   closeRun(deps, a.run, status);
@@ -918,7 +925,34 @@ async function closeAndBook(
     ...(a.failWaiting === true ? { 'backstube.status': 'failed' } : {}),
   };
   if (Object.keys(props).length > 0) await writeProps(deps, a, props);
+  if (status === 'failed' || status === 'stalled') await sessionFailed(deps, a.rule, a.run);
   return undefined;
+}
+
+/**
+ * Bremse bei systemischen Harness-Fehlern (`backstube.md §2.6.5`): zählt eine gescheiterte Session
+ * ihres Harness; zieht die dritte in Folge ohne abgeschlossenen Turn die Bremse, stehen Pause und
+ * Grund im Journal, und die Meldung `paused` geht hinaus.
+ */
+async function sessionFailed(deps: EngineDeps, rule: RuleId, runId: string): Promise<void> {
+  const run = getRun(deps.db, runId);
+  if (run === undefined) return;
+  const reason = harnessFailed(deps.db, run);
+  if (reason === undefined) return;
+  journalEvent(
+    deps.db,
+    {
+      tick: deps.tick,
+      action: 'pause',
+      rule,
+      run_id: run.id,
+      issue_id: run.issue_id,
+      payload: reason,
+    },
+    'succeeded',
+    deps.now,
+  );
+  await tell(deps, async () => ({ event: 'paused', rule, text: notifyText.pausedHarness(reason) }));
 }
 
 /**
@@ -1293,6 +1327,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
         ...(from === undefined ? {} : { 'backstube.session': from.id }),
       }),
     );
+    await sessionFailed(deps, a.rule, run.id);
     const reason = error instanceof Error ? error.message : String(error);
     throw new BackeError('unexpected', m.spawnFailed(run.id, reason));
   }

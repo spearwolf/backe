@@ -271,6 +271,7 @@ test('spawn starts its own group and sends initialize, session/new, set_mode and
         additional_directories: 'passed',
       },
     },
+    { run: 'run-1', kind: 'turn', status: 'succeeded', payload: {} },
   ]);
 });
 
@@ -337,6 +338,7 @@ test.each([
       status: 'succeeded',
       payload: { handle, session_id: 'fake-session-1', ...payload },
     },
+    { run: 'run-1', kind: 'turn', status: 'succeeded', payload: {} },
   ]);
 });
 
@@ -399,9 +401,23 @@ test('a phase still running gets exactly one follow-up prompt, then turn_end fai
   expect(phaseStatus).toHaveBeenCalledTimes(2);
   expect(s.events.map((e) => [e.kind, e.status, e.payload])).toEqual([
     ['session', 'succeeded', expect.anything()],
+    ['turn', 'succeeded', {}],
     ['follow_up', 'succeeded', { status: 'running' }],
     ['turn_end', 'failed', { reason: 'still_running' }],
   ]);
+});
+
+test('a completed start prompt is reported once as turn, before any follow-up', async () => {
+  const s = await setup({ turns: [{}, {}] }, { phaseStatus: async () => 'running' });
+  const handle = await s.spawn();
+  await s.exits.exited(handle);
+  expect(s.events.map((e) => [e.kind, e.status])).toEqual([
+    ['session', 'succeeded'],
+    ['turn', 'succeeded'],
+    ['follow_up', 'succeeded'],
+    ['turn_end', 'failed'],
+  ]);
+  expect(s.events[1]).toEqual({ run: 'run-1', kind: 'turn', status: 'succeeded', payload: {} });
 });
 
 test('a worker that finishes after the follow-up prompt gets no turn_end', async () => {
@@ -410,7 +426,7 @@ test('a worker that finishes after the follow-up prompt gets no turn_end', async
   const handle = await s.spawn();
   await s.exits.exited(handle);
   expect(await requests(s.record, 'session/prompt')).toHaveLength(2);
-  expect(s.events.map((e) => e.kind)).toEqual(['session', 'follow_up']);
+  expect(s.events.map((e) => e.kind)).toEqual(['session', 'turn', 'follow_up']);
 });
 
 test.each<PhaseStatus | undefined>(['asking', 'waiting', 'failed', 'stalled', undefined])(
@@ -420,7 +436,7 @@ test.each<PhaseStatus | undefined>(['asking', 'waiting', 'failed', 'stalled', un
     const handle = await s.spawn();
     await s.exits.exited(handle);
     expect(await requests(s.record, 'session/prompt')).toHaveLength(1);
-    expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    expect(s.events.map((e) => e.kind)).toEqual(['session', 'turn']);
   },
 );
 
@@ -653,7 +669,7 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
     expect(await elicitations(s.record)).toEqual([
       { id: 't-2', result: { action: 'accept', content: { question_0: 'blue' } } },
     ]);
-    expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    expect(s.events.map((e) => e.kind)).toEqual(['session', 'turn']);
   });
 
   test('the worker context keeps the last 4000 characters', async () => {
@@ -884,13 +900,13 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
       {
         when: 'after the start prompt',
         before: [] as PhaseStatus[],
-        kinds: ['session'],
+        kinds: ['session', 'turn'],
         prompts: 1,
       },
       {
         when: 'after the follow-up prompt',
         before: ['running'] as PhaseStatus[],
-        kinds: ['session', 'follow_up'],
+        kinds: ['session', 'turn', 'follow_up'],
         prompts: 2,
       },
     ])(
@@ -1079,6 +1095,7 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
             resume: 'resumed',
           },
         },
+        { run: 'run-1', kind: 'turn', status: 'succeeded', payload: {} },
       ]);
     });
 
@@ -1173,6 +1190,7 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
               resume: fallback,
             },
           },
+          { run: 'run-1', kind: 'turn', status: 'succeeded', payload: {} },
         ]);
       },
     );
