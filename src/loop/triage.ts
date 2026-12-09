@@ -281,10 +281,13 @@ export async function bookVeto(
   if (booked === undefined) return new Skipped('no_veto');
   const comments = await listIssueComments(await deps.as('backstube'), a.issue);
   const label = vetoedLabel(booked, comments);
-  // Ein Veto gegen `invalid` trägt keine Antwort; die Session bekam live »Not answered: …«.
-  const old = label ?? NOT_ANSWERED;
+  // Ein Veto gegen `invalid` hat keine Antwort verworfen; die Session bekam live »Not answered: …«.
+  // Fehlt sonst das alte Label, weil die Frage seither noch einmal bewegt wurde, merkt es nichts.
+  const old = booked.props?.['backstube.route'] === 'invalid' ? NOT_ANSWERED : label;
   const session =
-    work === undefined ? {} : await resumeAfterVeto(deps, runtimeOf, work, booked, old);
+    work === undefined || old === undefined
+      ? {}
+      : await resumeAfterVeto(deps, runtimeOf, work, booked, old);
   return { ...(label === undefined ? {} : { vetoed: label }), ...session };
 }
 

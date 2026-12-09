@@ -15,10 +15,18 @@ import {
   vetoFollowUpText,
 } from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
-import { getRun, insertRun, kvGet, kvSet, listRuns, type RunStatus } from './db/tables.ts';
+import {
+  getRun,
+  insertRun,
+  kvGet,
+  kvSet,
+  listRuns,
+  type RunStatus,
+  updateRun,
+} from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
-import type { HarnessRuntime, SpawnSpec } from './runtime/types.ts';
+import type { HarnessRuntime } from './runtime/types.ts';
 
 /** Der Executor der Triage (`backstube.md §2.10.3`): Start, Ende, Eskalation und Veto. */
 
@@ -387,20 +395,36 @@ describe('veto', () => {
     status: RunStatus,
     o: { live?: boolean; from?: string } = {},
   ): Promise<string> {
-    const live = status === 'running' && o.live === true;
-    const handle = live ? await f.runtime.spawn({ slot: 'bs-w1' } as SpawnSpec) : 'h-gone';
-    return insertRun(f.db, {
+    const run = insertRun(f.db, {
       issue_id: asker,
       phase,
       slot: 'bs-w1',
       harness: 'fake',
       cwd: f.paths.dir,
-      handle: status === 'running' ? handle : null,
+      handle: status === 'running' ? 'h-gone' : null,
       status,
       started_at: T1,
       heartbeat_at: T1,
       ...(o.from === undefined ? {} : { resumed_from: o.from }),
-    }).id;
+    });
+    if (status === 'running' && o.live === true) {
+      const handle = await f.runtime.spawn({
+        run: run.id,
+        issue: asker,
+        phase,
+        slot: 'bs-w1',
+        harness: 'fake',
+        prompt: '',
+        cwd: f.paths.dir,
+        mode: 'scratch',
+        addDirs: [],
+        env: {},
+        mcpServers: [],
+        allow: [],
+      });
+      updateRun(f.db, run.id, { handle });
+    }
+    return run.id;
   }
 
   /** Die Session `run` hat die Frage `q` gestellt (`backstube.ask`, rueckfragen.md §2.3). */
@@ -614,6 +638,27 @@ describe('veto', () => {
       state: 'blocked',
       props: { 'backstube.status': 'waiting' },
     });
+  });
+
+  test('a veto on answered without the old answer in the latest transition notes nothing', async () => {
+    const [asker, q1] = await bundle();
+    await sessionOf(asker, 'run', 'parked', { asks: q1 });
+    // Kommentare derselben Sekunde stünden in zufälliger Reihenfolge; nur `Date` ist gefälscht.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-06-01T10:00:00.000Z'));
+      await vetoed(q1);
+      // Danach noch einmal bewegt: Der jüngste Transition-Kommentar trägt keine Antwort.
+      vi.setSystemTime(new Date('2026-06-01T10:01:00.000Z'));
+      await pushed(moveIssue(await f.b.context(), q1, { to: 'on_hold', reason: 'Later.' }));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(vetoes(asker)).toBeNull();
+    expect(lastVeto()).toEqual({});
   });
 
   test('a veto against invalid is noted with the old label "not answered"', async () => {
