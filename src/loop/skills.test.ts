@@ -81,13 +81,23 @@ describe('the packaged skills', () => {
     for (const word of ['`answered`', '`invalid`', '`escalated`', '`backstube-clarify`']) {
       expect(text).toContain(word);
     }
-    for (const prop of ['decision.chosen', 'decision.options', 'decision.recommended']) {
-      expect(text).toContain(`\`${prop}\``);
+    // Die Triage schreibt `answered` mit `issue.decide` und liest Optionen aus `decision`.
+    for (const word of ['`issue.decide`', '`decision.options`', '`recommended`']) {
+      expect(text).toContain(word);
     }
-    // Mit Triage fragt der Worker die Triage, ohne den Menschen (`backstube.md §2.10.2`).
+    expect(text).not.toContain('decision.chosen');
+    // Mit Triage fragt der Worker die Triage, ohne den Menschen (`rueckfragen.md §2.11.4`).
     const worker = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
-    expect(worker).toContain('`kind: "question"`');
+    expect(worker).toContain('`type: "decision"`');
     expect(worker).toContain('`decision.options`');
+    expect(worker).toContain('`decision.own: true`');
+    expect(worker).not.toMatch(/kind: "(question|decision)"|decision\.chosen/);
+    // Präzedenzfälle fragt man über `decided_by`, nie über eine Property.
+    for (const name of ['backe', 'backstube-clarify']) {
+      const skill = await readFile(join(pkg, name, 'SKILL.md'), 'utf8');
+      expect(skill).toContain('decided_by: "human"');
+      expect(skill).not.toContain('kind=decision');
+    }
   });
 
   test('the packaged skills include backstube-intake (backstube.md §2.5.4)', async () => {

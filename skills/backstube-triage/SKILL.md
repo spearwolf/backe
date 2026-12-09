@@ -23,9 +23,9 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
 ## 1. Load the context
 
 - `issue_get` for each question with `comments: "all"`: the body (the decision template of the
-  worker), `props.decision.options`, `props.decision.recommended`, state and assignee. Skip a
-  question that is no longer `kind: question` with you as assignee, or that is settled already:
-  the human answered it in the meantime.
+  worker), `decision` (`options`, `recommended`, `own`), state and assignee. Skip a question that
+  is no longer an open decision (`todo`) with you as assignee, or that is settled already: the
+  human answered it in the meantime.
 - `issue_get` for the asking issue with `comments: "all"`: its goal and scope, the phase, and the
   "Decided in advance" entries of earlier phases.
 - The session runs in the working directory of the asking issue (its branch with spec and plan),
@@ -34,8 +34,8 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
 ## 2. Check the sources
 
 Run `backstube-clarify` on every question, independently of the worker: its proposal is a hint,
-not a source. Search the sources in its order. Only a decision a human closed counts as
-precedent; an answer of a triage never does, your own earlier ones included. Its list of what is
+not a source. Search the sources in its order. Only a decision a human answered counts as
+precedent (`issue_list` with `decided_by: "human"`); an answer of a triage never does, your own earlier ones included. Its list of what is
 never decided in advance binds the worker, who judges in its own cause; you decide by 4. and 5.
 of this skill. A question the worker had to ask can still be yours to answer.
 
@@ -94,44 +94,45 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
 2. **One `batch`** with every outcome of the bundle. Every `from` is the current value from
    `issue_get`, and `null` when the property is not set. Use full IDs, never short ones.
    - `answered`:
-     - `comment.add` on the question: the answer, the reasoning and the evidence (path and
-       section, ADR number, decision ID). Name the harness and the model you run as.
-     - `issue.edit` with `props`: `decision.chosen` to the key of the chosen option (from
-       `decision.options`; without them, the option as the body names it) and
-       `backstube.route` from `null` to `answered`.
-     - `issue.move` to `done`. In a strict backlog, move along the main line step by step, one
-       `issue.move` per neighbouring state.
+     - `issue.edit` with `props`: `backstube.route` from `null` to `answered`.
+     - `issue.decide` with `id` and `answer`: `chosen` the key of the chosen option (from
+       `decision.options`; a list only when `decision.multi` is set), or `own` when you answer
+       freely and `decision.own` allows it; `reason` the answer's reasoning and its evidence
+       (path and section, ADR number, decision ID), naming the harness and the model you run
+       as; `at` the current UTC time as `YYYY-MM-DDTHH:MM:SSZ`, without milliseconds. The
+       answer is the comment: add no `comment.add` and no `issue.move`.
    - `invalid`:
      - `comment.add` on the question with the reasoning; the worker reads it when its issue
        resumes.
      - `issue.edit` with `props`: `backstube.route` from `null` to `invalid`.
-     - `issue.move` to `rejected`.
+     - `issue.move` to `rejected`, with `reason`.
    - `escalated`:
      - `comment.add` on the question: why it goes to the human (the rule from 5., or the source
        that is missing) and what you checked.
      - `issue.edit` with `set`: `assignee` from your handle to the handle after `human` in the
-       start prompt; and `props`: `kind` from `question` to `decision`, `backstube.route` from
-       `null` to `escalated`, `decision.recommended` to the key of your proposal. The question
-       needs two or three options in `decision.options`, each with its consequence, as a JSON
-       list of `{"key", "title", "consequence"}`: keep the worker's when they are right,
-       otherwise set the list (`from` is the current list, `null` when there is none).
+       start prompt, and `decision` from the current value to the same value with your
+       `recommended` set to the key of your proposal and, where needed, sharper consequences.
+       Keep the worker's options when they are right; otherwise set two or three options, each
+       with its consequence. Labels and order of the options stay as they are. And `props`:
+       `backstube.route` from `null` to `escalated`. The type stays `decision`.
 
 For example, one question answered and one escalated:
 
 ```json
 {"ops": [
-  {"op": "comment.add", "id": "<q1>", "body": "<answer, reasoning, evidence> (Claude Code, <model>)"},
   {"op": "issue.edit", "id": "<q1>", "props": {
-    "decision.chosen": {"from": null, "to": "a"},
     "backstube.route": {"from": null, "to": "answered"}}},
-  {"op": "issue.move", "id": "<q1>", "from": "backlog", "to": "done"},
+  {"op": "issue.decide", "id": "<q1>", "answer": {
+    "chosen": "a",
+    "reason": "<answer, reasoning, evidence> (Claude Code, <model>)",
+    "at": "<YYYY-MM-DDTHH:MM:SSZ>"}},
   {"op": "comment.add", "id": "<q2>", "body": "<why it goes to the human, what was checked>"},
   {"op": "issue.edit", "id": "<q2>",
-   "set": {"assignee": {"from": "<triage>", "to": "<human>"}},
-   "props": {
-    "kind": {"from": "question", "to": "decision"},
-    "backstube.route": {"from": null, "to": "escalated"},
-    "decision.recommended": {"from": "a", "to": "b"}}}
+   "set": {
+    "assignee": {"from": "<triage>", "to": "<human>"},
+    "decision": {"from": {"options": [...], "recommended": "a"},
+                 "to": {"options": [...], "recommended": "b"}}},
+   "props": {"backstube.route": {"from": null, "to": "escalated"}}}
 ]}
 ```
 

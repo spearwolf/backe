@@ -110,7 +110,7 @@ Regeln:
 
 ### 2.4 Issue
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Felder `type`, `decision` und `answer` einer Entscheidung (RF §2.11.1). Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Felder `type`, `decision` und `answer` einer Entscheidung (RF §2.11.1). RF §2.11 beschreibt für Entscheidungen den gebauten Stand und geht vor.
 
 ```markdown
 ---
@@ -173,7 +173,7 @@ Die Beschreibung ist freies Markdown. `backe` fasst den Body nie an, außer der 
 
 ### 2.6 Zustandsmodell
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Der Lebenszyklus einer Entscheidung (RF §2.11.2). Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Der Lebenszyklus einer Entscheidung (RF §2.11.2). RF §2.11 beschreibt für Entscheidungen den gebauten Stand und geht vor.
 
 ```
            ┌──────────── Hauptlinie ────────────┐
@@ -444,7 +444,7 @@ Liegt in einem Project-Repo oder Arbeitsverzeichnis. `.backlog.jsonc` ist zum Ei
 
 #### 2.15.3 Backlog-Config `.backe/backlog.jsonc`
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Formatversion `2` und die Umstellung per `backe backlog migrate` (RF §2.11.6). Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Formatversion `2` und die Umstellung per `backe backlog migrate` (RF §2.11.6). RF §2.11 beschreibt für Entscheidungen den gebauten Stand und geht vor.
 
 ```jsonc
 {
@@ -530,7 +530,7 @@ Lesende Befehle arbeiten auf dem lokalen Stand. Bei `sync.mode: auto` stößt ei
 
 #### 2.16.4 Operationen und semantisches Replay
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Operation `issue.decide` und `set.decision` in `issue.edit` (RF §2.11.1, §2.11.3). Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Operation `issue.decide` und `set.decision` in `issue.edit` (RF §2.11.1, §2.11.3). RF §2.11 beschreibt für Entscheidungen den gebauten Stand und geht vor.
 
 > **Siehe RP §2.6 (`repos.md`):** Inhalt und Replay der Operation `repo.add`.
 
@@ -668,7 +668,7 @@ Regeln einzelner Befehle:
 
 ### 2.19 MCP-Modus
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Das Tool `issue_decide`, `type` und `decision` in `issue_create` und die Entscheidungen im Skill `backe` (RF §2.11.3, §2.11.4). Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Das Tool `issue_decide`, `type` und `decision` in `issue_create` und die Entscheidungen im Skill `backe` (RF §2.11.3, §2.11.4). RF §2.11 beschreibt für Entscheidungen den gebauten Stand und geht vor.
 
 > **Siehe RP §2.5, §2.7 (`repos.md`):** Ergebnis von `repo_locate` und der Repo-Kontext in `context_get` (Quelle, `new`); `issue_create` trägt einen Kandidaten ein (RP §2.6).
 
@@ -847,7 +847,7 @@ Ein Issue darf beliebige eigene Properties tragen — etwa die ID eines gespiege
 
 ### 2.25 Referenz-Anwendung: Audit- und Remediation-Skills
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Für Entscheidungen: eingebauter Typ statt `props.kind`, Antwort in `answer`, Mehrfachauswahl, keine Optionen aus dem Body (RF §2.8, §2.11). Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Für Entscheidungen: eingebauter Typ statt `props.kind`, Antwort in `answer`, Mehrfachauswahl, keine Optionen aus dem Body (RF §2.8, §2.11). RF §2.11 beschreibt für Entscheidungen den gebauten Stand und geht vor.
 
 Die Skills `js-ts-project-audit` (erzeugt Findings) und `js-ts-audit-remediation` (arbeitet sie in Paketen ab) sind der Maßstab dafür, ob `backe` als Grundlage für agentische Arbeit trägt. Verbindlich für `backe` sind die Features, die diese Abbildung nutzt; die Konventionen selbst (Property-Namen, Body-Aufbau) gehören den Skills und werden dort spezifiziert.
 
@@ -954,7 +954,7 @@ Die Signaturen sollen ausschließlich sicherstellen, dass sich niemand als jeman
 
 ### 3.11 Weiche Reihenfolge als eingebautes Feld, Entscheidungen als Issues
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Begründung für den Entscheidungstyp steht in RF §3.9 bis §3.12. Hier steht der gebaute Stand.
+> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Begründung für den Entscheidungstyp steht in RF §3.9 bis §3.12. RF §2.11 beschreibt für Entscheidungen den gebauten Stand und geht vor.
 
 `rank` ist ein eingebautes Feld, weil Menschen Issues bequem umsortieren wollen (`issue rank --before`) und dafür kein Prop-Name verabredet werden soll. Eine Reihenfolge über `depends_on` wäre ein harter Zwang, wo »verschiebbar« gemeint ist.
 

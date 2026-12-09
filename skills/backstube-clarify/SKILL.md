@@ -19,9 +19,10 @@ or stays open. Writing the question as an issue is the job of `backstube-worker`
 
 ## 1. Sources, searched in this order
 
-1. Human decisions in the project: `issue_list` with `prop: ["kind=decision"]`,
-   `state: ["done"]` and `project: ["<project of the issue>"]`. Only a decision a human closed
-   counts. An answer a triage gave never does.
+1. Human decisions in the project: `issue_list` with `decided_by: "human"` and
+   `project: ["<project of the issue>"]` (it implies decisions in state `done`). Only a decision a
+   human answered counts. An answer a triage gave never does, and `decided_by: "human"` leaves it
+   out.
 2. Proposals with status `spezifiziert`, `in Umsetzung` or `gebaut`. Which one rules a statement
    is decided by the responsibilities and the precedence rule in the proposal index.
 3. ADRs with status `akzeptiert`, only inside their scope.
@@ -78,8 +79,8 @@ of the spec, with a proof per item. The review checks the proofs; as reviewer, a
 not carry the answer is a finding (verdict changes), not a new issue. The count of the entries
 you decided in this session goes to `backstube.predecided` as `backstube-worker` describes it.
 
-A human who objects to a decision in advance creates a `kind: decision` in the project. Once it
-is `done` it is source 1 from the next phase on. Work already built on the old answer is found by
+A human who objects to a decision in advance creates an issue of `type: "decision"` in the
+project. Once a human answered it, it is source 1 from the next phase on. Work already built on the old answer is found by
 the review: as reviewer, check every "Decided in advance" entry and "Constraints" item also
 against human decisions that came after it; a contradiction is a finding (verdict changes), and
 the build that follows brings constraints, spec and plan in line with the decision first.
