@@ -86,6 +86,33 @@ test('hang lebt bis kill; kill ist idempotent, link leer, list zeigt Lebende', a
   expect(await fx.runtime.list()).toEqual([]);
 });
 
+test.each(['kill', 'finish', 'park'] as const)(
+  'ein fragender Handle fragt nach %s nicht mehr',
+  async (end) => {
+    step = end === 'finish' ? { kind: 'finish', write: async () => {} } : { kind: 'hang' };
+    const exits: string[] = [];
+    fx.runtime.onExit((h) => exits.push(h));
+    const handle = await fx.runtime.spawn(spec());
+    fx.runtime.asked.add(handle);
+    expect(fx.runtime.asking(handle)).toBe(true);
+    if (end === 'finish') await fx.runtime.settle();
+    else await fx.runtime[end](handle);
+    expect(fx.runtime.asking(handle)).toBe(false);
+    expect(exits).toEqual([handle]);
+    expect(await fx.runtime.alive(handle)).toBe(false);
+  },
+);
+
+test('park merkt sich den Handle, beendet ihn einmal und ist idempotent', async () => {
+  step = { kind: 'hang' };
+  const handle = await fx.runtime.spawn(spec());
+  await fx.runtime.park(handle);
+  await fx.runtime.park(handle);
+  await fx.runtime.park('unbekannt');
+  expect(fx.runtime.parked).toEqual([handle]);
+  expect(fx.runtime.killed).toEqual([]);
+});
+
 test('ein werfender finish-Write tötet den Handle und landet in errors', async () => {
   const boom = new Error('boom');
   step = {

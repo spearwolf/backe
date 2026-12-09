@@ -38,6 +38,11 @@ export type SpawnSpec = {
    * `AskUserQuestion` kommt als Elicitation (`rueckfragen.md §2.2`). Nie für die Triage.
    */
   elicitation?: true;
+  /**
+   * Nimmt die geparkte Session `session` wieder auf und schickt statt `prompt` den
+   * Fortsetzungs-Prompt; scheitert das, startet die Phase frisch mit `prompt` (`rueckfragen.md §2.5`).
+   */
+  resume?: { session: string; prompt: string };
 };
 
 /** Ereignis einer Runtime für das Journal; `payload` trägt englische Keys. */
@@ -62,6 +67,12 @@ export interface HarnessRuntime {
   asking(handle: string): boolean;
   /** Beantwortet die offene Rückfrage mit `accept`; `false`, wenn keine offen ist. */
   answer(handle: string, content: AskAnswer): boolean;
+  /**
+   * Parkt die Session (`rueckfragen.md §2.5`): zieht eine offene Rückfrage per `session/cancel`
+   * zurück, ohne sie zu beantworten, und beendet die Gruppe, sobald der Turn endet, spätestens nach
+   * der Frist bis zum `SIGKILL`. Nie ein Folge-Prompt, nie ein `turn_end` als Fehlschlag.
+   */
+  park(handle: string): Promise<void>;
   /**
    * Wartet ab, bis jede beendete Session ihre Gruppe ganz verloren hat, längstens die Frist bis
    * zum `SIGKILL`; `stop` der Engine ruft es nach dem Beenden der Sessions.

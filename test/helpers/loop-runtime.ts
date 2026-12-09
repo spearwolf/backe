@@ -2,9 +2,10 @@ import type { ResolvedContext } from '../../src/context/resolve.ts';
 import type { AskAnswer, HarnessRuntime, SpawnSpec } from '../../src/loop/runtime/types.ts';
 
 /** Rückfragen einer Runtime, die keine kennt: zum Einmischen in Test-Literale vom Typ `HarnessRuntime`. */
-export const askless: Pick<HarnessRuntime, 'asking' | 'answer'> = {
+export const askless: Pick<HarnessRuntime, 'asking' | 'answer' | 'park'> = {
   asking: () => false,
   answer: () => false,
+  park: async () => {},
 };
 
 /** Was eine Fake-Session tut: als Slot schreiben und enden, ohne Write sterben oder bis `kill` leben. */
@@ -20,6 +21,8 @@ export type FakeStep =
 export class FakeRuntime implements HarnessRuntime {
   readonly spawned: SpawnSpec[] = [];
   readonly killed: string[] = [];
+  /** Was `park` beendet hat, in Reihenfolge. */
+  readonly parked: string[] = [];
   /** Fehler aus `finish`-Writes; der Handle ist dann trotzdem tot. */
   readonly errors: unknown[] = [];
   /** Was `kill` und `drain` sahen, in Reihenfolge: `kill:<handle>` bzw. `drain`. */
@@ -97,6 +100,13 @@ export class FakeRuntime implements HarnessRuntime {
     if (!this.live.has(handle)) return;
     this.killed.push(handle);
     this.calls.push(`kill:${handle}`);
+    this.exit(handle);
+  }
+
+  /** Beendet den Handle wie `kill`, merkt ihn aber unter `parked`. */
+  async park(handle: string): Promise<void> {
+    if (!this.live.has(handle)) return;
+    this.parked.push(handle);
     this.exit(handle);
   }
 

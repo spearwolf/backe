@@ -1,7 +1,8 @@
 /**
  * Runtime `acp` der Worker (`backstube.md §2.11.2`): je Run ein Agent-Prozess in eigener
  * Prozessgruppe, ACP über stdio, Permission-Antworten nach der Allowlist, Rückfragen als Elicitation
- * (`rueckfragen.md §2.2`) und genau ein Folge-Prompt.
+ * (`rueckfragen.md §2.2`) und genau ein Folge-Prompt; geparkte Sessions nimmt sie per `session/resume`
+ * bzw. `session/load` wieder auf (`rueckfragen.md §2.5`).
  * Beendet wird immer die ganze Gruppe, damit Test-Runner und Dev-Server des Agents mit verschwinden:
  * `SIGTERM`, nach der Frist `SIGKILL` (§2.9.4).
  */
@@ -118,6 +119,15 @@ type Session = {
   gone: boolean;
   /** `drive` ist durch, samt `end`. */
   finished: boolean;
+  /** Der Lauf von `drive`; `park` wartet auf ihn. */
+  driven?: Promise<void>;
+  peer: RpcPeer;
+  /** ID der ACP-Session, sobald `session/new`, `session/resume` oder `session/load` durch ist. */
+  sessionId?: string;
+  /** `park` läuft: kein Prompt mehr, kein Fehlschlag. */
+  parking: boolean;
+  /** `session/load` läuft; sein Replay wertet `update` nicht aus (`rueckfragen.md §2.5`). */
+  loading: boolean;
   /** Text der `agent_message_chunk`-Updates seit dem letzten Tool-Call, höchstens ein Zeichen über `CONTEXT_LIMIT`. */
   text: string;
   /** Kontext des Workers je gemeldetem `AskUserQuestion`-Tool-Call, bis dessen Elicitation kommt. */
@@ -299,6 +309,7 @@ export class AcpRuntime implements HarnessRuntime {
     // Spätere Fehler (etwa ein Signal an einen toten Prozess) dürfen nicht als Event hochkommen.
     child.on('error', () => undefined);
     const handle = `acp:${pid}:${this.now().getTime()}`;
+    const peer = new RpcPeer(child.stdout, child.stdin);
     const session: Session = {
       handle,
       pgid: pid,
@@ -308,6 +319,9 @@ export class AcpRuntime implements HarnessRuntime {
       stopping: false,
       gone: false,
       finished: false,
+      peer,
+      parking: false,
+      loading: false,
       text: '',
       asks: new Map(),
     };
@@ -332,13 +346,12 @@ export class AcpRuntime implements HarnessRuntime {
     });
     // `session/update` liest die Runtime nur für den Kontext von Rückfragen: Lebenszeichen ist
     // allein `alive` (§2.11.2).
-    const peer = new RpcPeer(child.stdout, child.stdin);
     peer.onRequest('session/request_permission', async (params) =>
       this.permission(session, params),
     );
     peer.onNotification('session/update', (params) => this.update(session, params));
     peer.onRequest('elicitation/create', (params) => this.elicit(session, params));
-    void this.drive(session, peer, harness);
+    session.driven = this.drive(session, harness);
     return handle;
   }
 
@@ -386,6 +399,28 @@ export class AcpRuntime implements HarnessRuntime {
     s.ask = undefined;
     ask.resolve({ action: 'accept', content });
     return true;
+  }
+
+  /**
+   * Parkt eine eigene Session (`rueckfragen.md §2.5`): Die offene Rückfrage fällt weg, ohne je
+   * beantwortet zu werden; `session/cancel` lässt den Adapter sie zurückziehen und den Turn mit
+   * `cancelled` beenden. Die Gruppe endet, sobald `drive` durch ist, spätestens nach `graceMs`. Ein
+   * fremder Handle endet wie mit `kill`.
+   */
+  async park(handle: string): Promise<void> {
+    const s = this.sessions.get(handle);
+    if (s === undefined) return this.kill(handle);
+    s.parking = true;
+    s.ask = undefined;
+    if (s.sessionId !== undefined) s.peer.notify('session/cancel', { sessionId: s.sessionId });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.deps.graceMs ?? GRACE_MS);
+      timer.unref();
+    });
+    await Promise.race([s.driven, late]);
+    clearTimeout(timer);
+    if (!s.finished) await this.end(s);
   }
 
   async list(): Promise<string[]> {
@@ -474,6 +509,7 @@ export class AcpRuntime implements HarnessRuntime {
    * ist der ein `AskUserQuestion`, bleibt der Text bis zu dessen Elicitation an seiner ID.
    */
   private update(s: Session, params: unknown): void {
+    if (s.loading) return;
     const update = isRecord(params) && isRecord(params.update) ? params.update : {};
     if (update.sessionUpdate === 'agent_message_chunk') {
       const content = isRecord(update.content) ? update.content : {};
@@ -515,7 +551,9 @@ export class AcpRuntime implements HarnessRuntime {
     }
     const form = readAskForm(params, context === undefined ? undefined : ASK_TOOL);
     if ('decline' in form) return decline(form.decline);
-    if (s.stopping || s.exited) return decline('intake_failed', 'session is ending');
+    if (s.stopping || s.exited || s.parking) {
+      return decline('intake_failed', 'session is ending');
+    }
     if (s.ask !== undefined) return decline('busy');
     const ask: NonNullable<Session['ask']> = { open: false, resolve: () => undefined };
     const answered = new Promise<unknown>((resolve) => {
@@ -533,11 +571,11 @@ export class AcpRuntime implements HarnessRuntime {
   }
 
   /** Der ganze Ablauf einer Session; lehnt nie ab und endet immer mit beendeter Gruppe. */
-  private async drive(s: Session, peer: RpcPeer, harness: AcpHarness): Promise<void> {
+  private async drive(s: Session, harness: AcpHarness): Promise<void> {
     try {
-      await this.converse(s, peer, harness);
+      await this.converse(s, harness);
     } catch (error) {
-      if (!s.stopping) {
+      if (!s.stopping && !s.parking) {
         this.report({
           run: s.spec.run,
           kind: 'turn_end',
@@ -579,10 +617,13 @@ export class AcpRuntime implements HarnessRuntime {
     return live;
   }
 
-  private async converse(s: Session, peer: RpcPeer, harness: AcpHarness): Promise<void> {
-    const { spec } = s;
+  private async converse(s: Session, harness: AcpHarness): Promise<void> {
+    const { spec, peer } = s;
     const init = await peer.request<{
-      agentCapabilities?: { sessionCapabilities?: { additionalDirectories?: unknown } };
+      agentCapabilities?: {
+        loadSession?: unknown;
+        sessionCapabilities?: { additionalDirectories?: unknown; resume?: unknown };
+      };
     }>('initialize', {
       protocolVersion: 1,
       clientCapabilities: {
@@ -592,14 +633,11 @@ export class AcpRuntime implements HarnessRuntime {
       },
       clientInfo: { name: 'backe', version: pkg.version },
     });
-    const dirs = init.agentCapabilities?.sessionCapabilities?.additionalDirectories !== undefined;
+    const caps = init.agentCapabilities;
+    const dirs = caps?.sessionCapabilities?.additionalDirectories !== undefined;
     const meta =
       spec.guard === undefined ? harness.sessionMeta : withGuard(harness.sessionMeta, spec.guard);
-    const created = await peer.request<{
-      sessionId: string;
-      modes?: unknown;
-      configOptions?: unknown;
-    }>('session/new', {
+    const setup = {
       cwd: spec.cwd,
       mcpServers: spec.mcpServers.map((server) => ({
         name: server.name,
@@ -609,8 +647,46 @@ export class AcpRuntime implements HarnessRuntime {
       })),
       ...(dirs ? { additionalDirectories: spec.addDirs } : {}),
       ...(meta === undefined ? {} : { _meta: meta }),
-    });
+    };
+    type Opened = { sessionId: string; modes?: unknown; configOptions?: unknown };
+    // Wiederaufnahme mit denselben Angaben wie `session/new`; scheitert sie, startet die Phase
+    // frisch, und das Ereignis `session` nennt den Grund (`rueckfragen.md §2.5`).
+    let opened: Opened | undefined;
+    let first = spec.prompt;
+    let resumed:
+      | 'resumed'
+      | 'loaded'
+      | { fallback: 'not_supported' | 'error'; message?: string }
+      | undefined;
+    if (spec.resume !== undefined) {
+      const method =
+        caps?.sessionCapabilities?.resume !== undefined
+          ? 'session/resume'
+          : caps?.loadSession === true
+            ? 'session/load'
+            : undefined;
+      if (method === undefined) {
+        resumed = { fallback: 'not_supported' };
+      } else {
+        s.loading = method === 'session/load';
+        try {
+          const sessionId = spec.resume.session;
+          opened = {
+            ...(await peer.request<Omit<Opened, 'sessionId'>>(method, { sessionId, ...setup })),
+            sessionId,
+          };
+          resumed = method === 'session/resume' ? 'resumed' : 'loaded';
+          first = spec.resume.prompt;
+        } catch (error) {
+          resumed = { fallback: 'error', message: errorText(error) };
+        } finally {
+          s.loading = false;
+        }
+      }
+    }
+    const created = opened ?? (await peer.request<Opened>('session/new', setup));
     const { sessionId } = created;
+    s.sessionId = sessionId;
     const modeId = spec.permissionMode ?? harness.mode;
     const mode =
       modeId === undefined
@@ -646,12 +722,15 @@ export class AcpRuntime implements HarnessRuntime {
         ...(model ? { model } : {}),
         additional_directories:
           spec.addDirs.length === 0 ? 'none' : dirs ? 'passed' : 'not_supported',
+        ...(resumed === undefined ? {} : { resume: resumed }),
       },
     });
     const prompt = (text: string) =>
       peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
-    await prompt(spec.prompt);
-    if ((await this.status(spec)) !== 'running') return;
+    // Eine geparkte Session bekommt keinen Prompt mehr; ihr Turn endet ohne Bewertung.
+    if (s.parking) return;
+    await prompt(first);
+    if (s.parking || (await this.status(spec)) !== 'running') return;
     this.report({
       run: spec.run,
       kind: 'follow_up',
@@ -659,7 +738,7 @@ export class AcpRuntime implements HarnessRuntime {
       payload: { status: 'running' },
     });
     await prompt(FOLLOW_UP_PROMPT);
-    if ((await this.status(spec)) === 'running') {
+    if (!s.parking && (await this.status(spec)) === 'running') {
       this.report({
         run: spec.run,
         kind: 'turn_end',

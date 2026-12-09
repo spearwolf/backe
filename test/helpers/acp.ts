@@ -53,6 +53,12 @@ export type FakeTurn = {
   childLifeline?: string;
   /** SIGTERM und das Ende von stdin werden ignoriert (für den SIGKILL-Pfad der Runtime). */
   ignoreSigterm?: boolean;
+  /**
+   * `session/cancel` lässt den Turn weiterlaufen. Ohne das zieht der Fake auf `session/cancel` jede
+   * offene Elicitation per `$/cancel_request` zurück und beendet den Turn mit `cancelled`, wie der
+   * Adapter (`rueckfragen.md §3.8`).
+   */
+  ignoreCancel?: boolean;
   /** `mid_turn`: Prozess endet vor der Antwort auf `session/prompt`; `after_turn`: danach. */
   exit?: 'after_turn' | 'mid_turn' | 'never';
   stopReason?: 'end_turn' | 'cancelled';
@@ -75,7 +81,16 @@ export type FakeScript = {
    * nehmen. Ohne Schlüssel oder Eintrag gelten `sessions` bzw. `turns`.
    */
   prompts?: Record<string, FakeTurn[][]>;
-  capabilities?: { additionalDirectories?: boolean };
+  /**
+   * Was `initialize` anbietet: `additionalDirectories` und `resume` unter `sessionCapabilities`,
+   * `loadSession` als eigenes Flag. `session/resume` und `session/load` beantwortet der Fake immer,
+   * mit `modes` und `configOptions` wie `session/new`, aber ohne `sessionId`; `session/load` spielt
+   * vorher einen Verlauf ab: ein `tool_call` von `AskUserQuestion` und ein `agent_message_chunk`
+   * `replay`.
+   */
+  capabilities?: { additionalDirectories?: boolean; loadSession?: boolean; resume?: boolean };
+  /** `session/resume` und `session/load` scheitern mit -32603 `session not found`. */
+  resumeError?: true;
   /**
    * Wie die Session ihre Modi anbietet: `modes` (Default, wie Claude Code) oder als Config-Option
    * der Kategorie `mode` mit `build` und `plan`, aktiv `build` (wie OpenCode, `backstube.md §3.33`).

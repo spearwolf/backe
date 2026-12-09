@@ -14,6 +14,7 @@ import {
   agentEnv,
   FOLLOW_UP_PROMPT,
   parseEtime,
+  withGuard,
 } from './acp.ts';
 import type { AskForm, RuntimeEvent, SpawnSpec } from './types.ts';
 
@@ -793,6 +794,261 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
     await s.exits.exited(handle);
     expect(s.rt.asking(handle)).toBe(false);
     expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(false);
+  });
+
+  describe('park and resume (rueckfragen.md §2.5, §3.8)', () => {
+    /** `deps.ask`, das die Rückfrage annimmt; nach `opened()` ist sie offen (`asking`). */
+    function intake() {
+      const asked = gate<void>();
+      const written = gate<void>();
+      return {
+        ask: () => {
+          asked.resolve();
+          return written.promise;
+        },
+        opened: async () => {
+          await asked.promise;
+          written.resolve();
+          // Die Runtime wartet direkt auf dieses Versprechen; ihre Fortsetzung läuft vor dieser.
+          await written.promise;
+        },
+      };
+    }
+
+    test('park withdraws the open question by session/cancel: no answer, no follow-up, no turn_end, onExit', async () => {
+      const take = intake();
+      const phaseStatus = vi.fn(async (): Promise<PhaseStatus> => 'running');
+      const s = await setup(
+        { turns: [{ ask: [{ form: colour }] }, {}] },
+        { phaseStatus, deps: { ask: take.ask } },
+      );
+      const handle = await s.spawn({ elicitation: true });
+      await take.opened();
+      expect(s.rt.asking(handle)).toBe(true);
+
+      await s.rt.park(handle);
+      expect(s.rt.asking(handle)).toBe(false);
+      expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(false);
+      await s.exits.exited(handle);
+
+      const rec = await readRecord(s.record);
+      expect(rec.filter((r) => r.method === 'session/cancel').map((r) => r.params)).toEqual([
+        { sessionId: 'fake-session-1' },
+      ]);
+      expect(rec.filter((r) => r.method === '$/cancel_request')).toHaveLength(1);
+      expect(await elicitations(s.record)).toEqual([]);
+      expect(await requests(s.record, 'session/prompt')).toHaveLength(1);
+      expect(
+        rec
+          .filter((r) => r.method === 'session/prompt' && r.result !== undefined)
+          .map((r) => r.result),
+      ).toEqual([{ stopReason: 'cancelled' }]);
+      expect(phaseStatus).not.toHaveBeenCalled();
+      expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    });
+
+    test('park ends the group after graceMs when the agent ignores session/cancel', async () => {
+      const take = intake();
+      const s = await setup(
+        { turns: [{ ask: [{ form: colour }], ignoreCancel: true }] },
+        { deps: { ask: take.ask, graceMs: 1000 } },
+      );
+      const handle = await s.spawn({ elicitation: true });
+      await take.opened();
+      const pgid = pgidOf(handle);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const kill = vi.spyOn(process, 'kill');
+      let parked = false;
+      const park = s.rt.park(handle).then(() => {
+        parked = true;
+      });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(kill).not.toHaveBeenCalled();
+      expect(parked).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await park;
+      expect(kill.mock.calls).toEqual([[-pgid, 'SIGTERM']]);
+      await s.exits.exited(handle);
+      expect(await elicitations(s.record)).toEqual([]);
+      expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    });
+
+    test('park of a foreign handle ends its group like kill', async () => {
+      const status = gate<PhaseStatus>();
+      const asked = gate<void>();
+      const s = await setup(
+        { turns: [{}] },
+        {
+          phaseStatus: () => {
+            asked.resolve();
+            return status.promise;
+          },
+        },
+      );
+      const handle = await s.spawn();
+      await asked.promise;
+      await new AcpRuntime({ ...s.deps }).park(handle);
+      await s.exits.exited(handle);
+      expect(await requests(s.record, 'session/cancel')).toEqual([]);
+      status.resolve('done');
+    });
+
+    const RESUME = { session: 'parked-1', prompt: 'Backstube resume. Continue.' };
+
+    test('resume: session/resume with the setup of session/new, then mode and model as at start and the resume prompt', async () => {
+      const meta = { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } };
+      const s = await setup(
+        { turns: [{}], capabilities: { resume: true, loadSession: true } },
+        { harness: { mode: 'default', sessionMeta: meta } },
+      );
+      const handle = await s.spawn({
+        guard: 'guard-cmd',
+        model: 'opus',
+        mcpServers: [{ name: 'backe', command: ['/usr/bin/backe', 'mcp'], env: { A: 'b' } }],
+        resume: RESUME,
+      });
+      await s.exits.exited(handle);
+
+      const rec = await readRecord(s.record);
+      expect(rec.filter((r) => r.method === 'session/new' || r.method === 'session/load')).toEqual(
+        [],
+      );
+      expect(rec.find((r) => r.method === 'session/resume')?.params).toEqual({
+        sessionId: 'parked-1',
+        cwd: s.dir,
+        mcpServers: [
+          {
+            name: 'backe',
+            command: '/usr/bin/backe',
+            args: ['mcp'],
+            env: [{ name: 'A', value: 'b' }],
+          },
+        ],
+        _meta: withGuard(meta, 'guard-cmd'),
+      });
+      expect(rec.find((r) => r.method === 'session/set_mode')?.params).toEqual({
+        sessionId: 'parked-1',
+        modeId: 'default',
+      });
+      expect(rec.find((r) => r.method === 'session/set_config_option')?.params).toEqual({
+        sessionId: 'parked-1',
+        configId: 'model',
+        value: 'opus',
+      });
+      expect((await requests(s.record, 'session/prompt')).map((p) => p.params)).toEqual([
+        { sessionId: 'parked-1', prompt: [{ type: 'text', text: RESUME.prompt }] },
+      ]);
+      expect(s.events).toEqual([
+        {
+          run: 'run-1',
+          kind: 'session',
+          status: 'succeeded',
+          payload: {
+            handle,
+            session_id: 'parked-1',
+            mode: { id: 'default', state: 'set' },
+            model: { id: 'opus', state: 'set' },
+            additional_directories: 'none',
+            resume: 'resumed',
+          },
+        },
+      ]);
+    });
+
+    test('only loadSession: session/load, whose replay yields no context; session event loaded', async () => {
+      const asked = gate<AskForm>();
+      const s = await setup(
+        {
+          turns: [{ ask: [{ text: 'After the load.', form: colour }] }],
+          capabilities: { loadSession: true },
+        },
+        {
+          deps: {
+            ask: async (_spec, form) => {
+              asked.resolve(form);
+              throw new Error('enough');
+            },
+          },
+        },
+      );
+      const handle = await s.spawn({ elicitation: true, resume: RESUME });
+      expect((await asked.promise).context).toBe('After the load.');
+      await s.exits.exited(handle);
+
+      const rec = await readRecord(s.record);
+      expect(
+        rec.filter((r) => r.method === 'session/new' || r.method === 'session/resume'),
+      ).toEqual([]);
+      expect(rec.find((r) => r.method === 'session/load')?.params).toEqual({
+        sessionId: 'parked-1',
+        cwd: s.dir,
+        mcpServers: [],
+      });
+      expect((await requests(s.record, 'session/prompt')).map((p) => p.params)).toEqual([
+        { sessionId: 'parked-1', prompt: [{ type: 'text', text: RESUME.prompt }] },
+      ]);
+      expect(s.events.find((e) => e.kind === 'session')?.payload).toEqual({
+        handle,
+        session_id: 'parked-1',
+        additional_directories: 'none',
+        resume: 'loaded',
+      });
+    });
+
+    test.each([
+      {
+        name: 'neither resume nor loadSession',
+        script: {},
+        tried: [],
+        fallback: { fallback: 'not_supported' },
+      },
+      {
+        name: 'session/resume failing',
+        script: { capabilities: { resume: true }, resumeError: true as const },
+        tried: ['session/resume'],
+        fallback: { fallback: 'error', message: 'session not found' },
+      },
+      {
+        name: 'session/load failing',
+        script: { capabilities: { loadSession: true }, resumeError: true as const },
+        tried: ['session/load'],
+        fallback: { fallback: 'error', message: 'session not found' },
+      },
+    ])(
+      '$name: session/new and the start prompt, the session event names the fallback',
+      async ({ script, tried, fallback }) => {
+        const s = await setup({ turns: [{}], ...script });
+        const handle = await s.spawn({ resume: RESUME });
+        await s.exits.exited(handle);
+
+        const rec = await readRecord(s.record);
+        expect(
+          rec
+            .filter((r) => r.method === 'session/resume' || r.method === 'session/load')
+            .map((r) => r.method),
+        ).toEqual(tried);
+        expect(rec.filter((r) => r.method === 'session/new')).toHaveLength(1);
+        expect((await requests(s.record, 'session/prompt')).map((p) => p.params)).toEqual([
+          {
+            sessionId: 'fake-session-1',
+            prompt: [{ type: 'text', text: 'Start the build phase of bk-1.' }],
+          },
+        ]);
+        expect(s.events).toEqual([
+          {
+            run: 'run-1',
+            kind: 'session',
+            status: 'succeeded',
+            payload: {
+              handle,
+              session_id: 'fake-session-1',
+              additional_directories: 'none',
+              resume: fallback,
+            },
+          },
+        ]);
+      },
+    );
   });
 });
 
