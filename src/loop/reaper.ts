@@ -15,6 +15,7 @@ import { kvDelete, kvKeys, listRuns, type RunRow } from './db/tables.ts';
 import { clearPrepareFailures, type EngineDeps } from './execute.ts';
 import { isNotFound } from './fs-errors.ts';
 import { type JournalEntry, journaled, journalFailed, pruneJournal } from './journal.ts';
+import { resumeVetoesKey } from './park.ts';
 import { ASK_CALL_PREFIX, ASKED_MS_PREFIX } from './snapshot.ts';
 import { errnoText } from './workdirs.ts';
 import { backstubeView } from './workflows.ts';
@@ -64,6 +65,7 @@ export async function reap(deps: EngineDeps): Promise<void> {
   pruneJournal(deps.db, deps.now());
   forgetAskedMs(deps);
   await forgetAskCalls(deps);
+  await forgetResumeVetoes(deps);
 }
 
 /**
@@ -98,6 +100,22 @@ async function forgetAskCalls(deps: EngineDeps): Promise<void> {
       !FINISHED.includes(issue.state) &&
       backstubeView(issue).session === run?.id;
     if (run?.status !== 'running' && !resumable) kvDelete(deps.db, key);
+  }
+}
+
+/**
+ * `resume_vetoes:<issue>` braucht nur ein unerledigtes Issue, dessen nächster Start die Vetos in
+ * den Fortsetzungs-Prompt legt (`rueckfragen.md §2.7`); für ein erledigtes oder fehlendes fällt
+ * der Schlüssel weg.
+ */
+async function forgetResumeVetoes(deps: EngineDeps): Promise<void> {
+  const prefix = resumeVetoesKey('');
+  const keys = kvKeys(deps.db, prefix);
+  if (keys.length === 0) return;
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  for (const key of keys) {
+    const issue = snapshot.issues.get(key.slice(prefix.length))?.data;
+    if (issue === undefined || FINISHED.includes(issue.state)) kvDelete(deps.db, key);
   }
 }
 

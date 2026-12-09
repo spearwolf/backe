@@ -213,6 +213,23 @@ test('keeps ask_call only for running runs and for the parked session of an open
   expect(kept).toEqual([running.id, parked.id]);
 });
 
+test('drops resume_vetoes of finished or missing issues (rueckfragen.md §2.10)', async () => {
+  const open = await f.issue({ title: 'open', state: 'in_progress' });
+  const todo = await f.issue({ title: 'todo', state: 'todo' });
+  const finished = await Promise.all(
+    (['done', 'cancelled', 'rejected'] as const).map((state) => f.issue({ title: state, state })),
+  );
+  const all = [open, todo, ...finished, 'bk-gone'];
+  for (const id of all) kvSet(f.db, `resume_vetoes:${id}`, '[{"id":"bk-q","old":"A"}]');
+
+  await reap(deps());
+
+  expect(all.filter((id) => kvGet(f.db, `resume_vetoes:${id}`) !== undefined)).toEqual([
+    open,
+    todo,
+  ]);
+});
+
 /** Die Fake-Runtime, wie eine neue Instanz sie sieht: `list()` kennt keinen früheren Handle. */
 function restarted(): HarnessRuntime {
   return {
