@@ -92,8 +92,10 @@ ssh-keygen -q -t ed25519 -N '' -f "$T/key" >/dev/null || fail "ssh-keygen gesche
 
 run() { "$@" >"$T/out.log" 2>&1 || { cat "$T/out.log" >&2; fail "gescheitert: $*"; }; }
 
-run "$BACKE" init "$T/wc" --name smoke --prefix sm --remote "$T/remote.git" --key "$T/key.pub" --user-name Smoke
-cd "$T/wc"
+WC="$("$BACKE" init --name smoke --prefix sm --remote "$T/remote.git" --key "$T/key.pub" --user-name Smoke 2>"$T/out.log")" ||
+  { cat "$T/out.log" >&2; fail "init gescheitert"; }
+[ "$WC" = "$BACKE_HOME/backlogs/smoke/clone" ] || fail "init meldet '$WC'"
+cd "$WC"
 run "$BACKE" config set backlogs.smoke.sync.mode manual
 ID="$("$BACKE" new -t "Smoke-Test")" || fail "new gescheitert"
 [ -n "$ID" ] || fail "new lieferte keine ID"
