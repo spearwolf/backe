@@ -8,6 +8,8 @@
 import { withFileLock } from '../context/lock.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
+import { shortSha } from '../core/ids.ts';
+import { sameValue } from '../core/same-value.ts';
 import { listCommits, resolveCommit } from '../git/history.ts';
 import { parseCommitMessage, TRAILER_OP } from '../git/message.ts';
 import { gitTreeSource } from '../git/tree-source.ts';
@@ -20,7 +22,7 @@ import type { ClaimDeps } from './claim.ts';
 import { doneInfos, migrateOp } from './decision-history.ts';
 import { scheduleDeferred } from './schedule.ts';
 import { foregroundLock, syncHeld, syncRemote } from './sync.ts';
-import { syncFile } from './sync-state.ts';
+import { listConflicts, syncFile } from './sync-state.ts';
 import { ensureWorkingCopy } from './working-copy.ts';
 import { executeWrite, requireHeadConfig } from './write.ts';
 
@@ -55,18 +57,38 @@ async function planAt(wc: string, rev: string, s: BacklogSnapshot): Promise<Migr
   return planMigration(s, await doneInfos(wc, rev, s));
 }
 
+const opOf = (c: { message: string }) =>
+  migrateOp(parseCommitMessage(c.message).trailers.get(TRAILER_OP) ?? []);
+
 /**
- * Der Umstellungs-Commit auf HEAD nach der Push-Runde: der jüngste Commit mit `backlog.migrate`
- * zwischen dem Parent von `written` (dem Stand, auf den geschrieben wurde) und HEAD — `written`
- * selbst oder sein Neubau beim Replay. `undefined`, wenn das Replay ihn beiseitegelegt hat.
+ * Wo die Umstellung nach der Push-Runde steht. Gesucht wird zwischen dem Parent von `written` (dem
+ * Stand, auf den geschrieben wurde) und HEAD: `landed` ist der jüngste Commit mit genau unserer
+ * Operation — `written` selbst oder sein Neubau beim Replay. Fehlt er, hat das Replay sie
+ * beiseitegelegt; `other` nennt dann einen fremden Umstellungs-Commit, falls jemand anderes das
+ * Backlog inzwischen umgestellt hat.
  */
-async function landedMigration(wc: string, written: string): Promise<string | undefined> {
+async function landedMigration(
+  wc: string,
+  written: string,
+): Promise<{ landed?: string; other?: string }> {
   const base = await resolveCommit(wc, `${written}^`);
+  const [own] = await listCommits(wc, { from: base, to: written });
+  const ours = own === undefined ? undefined : opOf(own);
   const head = await resolveCommit(wc, 'HEAD');
-  const commits = await listCommits(wc, { from: base, to: head });
-  return commits.findLast(
-    (c) => migrateOp(parseCommitMessage(c.message).trailers.get(TRAILER_OP) ?? []) !== undefined,
-  )?.sha;
+  const migrations = (await listCommits(wc, { from: base, to: head })).filter(
+    (c) => opOf(c) !== undefined,
+  );
+  const landed = migrations.findLast((c) => sameValue(opOf(c), ours))?.sha;
+  if (landed !== undefined) return { landed };
+  const other = migrations.at(-1)?.sha;
+  return other === undefined ? {} : { other };
+}
+
+/** Die Gründe, aus denen das Replay die Umstellung in die Konfliktablage gelegt hat. */
+async function setAsideReasons(wc: string, ids: readonly string[]): Promise<string> {
+  const entries = (await listConflicts(wc)).filter((e) => ids.includes(e.id));
+  const entry = entries.find((e) => e.units[0]?.ops.some((op) => op.op === 'backlog.migrate'));
+  return entry?.reason.message ?? '';
 }
 
 const admin = (s: BacklogSnapshot, handle: string): boolean =>
@@ -131,9 +153,13 @@ export async function migrateBacklog(
         const round = await syncHeld(ctx, deps);
         warnings.push(...round.notices);
         // Die Push-Runde kann die Umstellung neu gebaut oder in die Konfliktablage gelegt haben.
-        const landed = await landedMigration(wc, w.commit);
+        const { landed, other } = await landedMigration(wc, w.commit);
         if (landed === undefined) {
-          throw new BackeError('conflict', m.migrationSetAside, {
+          const message =
+            other === undefined
+              ? m.migrationSetAside(await setAsideReasons(wc, round.conflicts))
+              : m.migratedElsewhere(shortSha(other));
+          throw new BackeError('conflict', message, {
             hint: m.migrateAgainHint,
             details: {
               ...report(w.plan, { dry_run: false, commit: undefined, warnings }),

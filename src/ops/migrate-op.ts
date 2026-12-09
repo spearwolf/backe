@@ -29,13 +29,14 @@ export type DoneInfo = {
   commit: string;
   actor: string;
   at: string;
-  /** `decision.chosen` und `decision.multi` in diesem Commit. */
+  /** `decision.chosen` in diesem Commit. */
   chosen: PropValue | undefined;
   /**
    * Die Optionen, die in diesem Commit galten: aus `decision.options`, sonst aus dem Body
    * (`legacyDecisionView`). Ändert ein späterer Body-Edit sie, gehört die Wahl nicht mehr ihm.
    */
   options: DecisionOption[];
+  /** `decision.multi` in diesem Commit. */
   multi: PropValue | undefined;
   reason?: string;
 };

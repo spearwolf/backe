@@ -182,13 +182,45 @@ describe('backe backlog migrate around other commits', () => {
     expect(fired).toBe(true);
     expect([err.code, err.message, err.hint]).toEqual([
       'conflict',
-      expect.stringContaining('beiseitegelegt'),
+      expect.stringMatching(/passt nicht mehr zum Plan.*from_commit/),
       expect.stringContaining('backe backlog migrate'),
     ]);
     expect(err.details).toMatchObject({ commit: undefined, migrated: [] });
     expect(await version()).toBe(1);
     expect((await issue(id)).props?.kind).toBe('decision');
     expect((await verifyRange(v.b.root)).invalid).toEqual([]);
+  });
+
+  test('when another admin migrated first, ours is set aside and the report says so', async () => {
+    v = await v1Backlog({ remote: true });
+    await v.create('spw', { title: 'Export?', state: 'todo', props: PROPS });
+    await syncNow(v.as.spw, noSleep);
+    const other = await (await otherHost(v.b, 'spw', v.b.key.priv)).context();
+    await syncNow(other, noSleep);
+    let fired = false;
+    // Vor unserem Push stellt dasselbe Backlog auf einem anderen Host um, mit einem Issue mehr.
+    const beforePush = async (_round: number, sha: string) => {
+      const subject = await git(['log', '-1', '--format=%s', sha], { cwd: v.b.root });
+      if (fired || !subject.stdout.startsWith('backlog migrate')) return;
+      fired = true;
+      await executeWrite(other, {
+        kind: 'op',
+        op: { op: 'issue.create', title: 'Noch eine', state: 'todo', props: PROPS },
+      });
+      await migrateBacklog(other, { dryRun: false }, noSleep);
+    };
+
+    const err = await catchErrAsync(() =>
+      migrateBacklog(v.as.spw, { dryRun: false }, { ...noSleep, hooks: { beforePush } }),
+    );
+
+    expect(fired).toBe(true);
+    expect([err.code, err.message]).toEqual([
+      'conflict',
+      expect.stringContaining('schon umgestellt'),
+    ]);
+    expect(err.details).toMatchObject({ commit: undefined, migrated: [] });
+    expect(await version()).toBe(2);
   });
 
   test('after a rebuild in the push round the report names the new HEAD', async () => {
