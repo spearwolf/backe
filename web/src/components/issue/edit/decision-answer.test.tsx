@@ -1,6 +1,6 @@
 import { m as decisionText } from '@backe/core/decision.messages.ts';
 import { setLocale } from '@backe/i18n/locale.ts';
-import { act, screen, within } from '@testing-library/react';
+import { act, cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   call,
@@ -341,4 +341,145 @@ test('the block texts exist in English and German', () => {
     'Entscheidungsvorlage',
     'Vorlage lesen',
   ]);
+});
+
+// --- Entscheidungen mit Typ (rueckfragen.md §2.11.3, §2.11.5; ui.md §2.9.6) ------------------------
+
+const typed = (n: number, decision: Record<string, unknown> = {}, extra = {}) =>
+  testIssue(n, {
+    type: 'decision',
+    state: 'todo',
+    assignee: 'spw',
+    decision: {
+      options: [
+        { key: 'rye', title: 'Rye', consequence: 'Darker bread.' },
+        { key: 'wheat', title: 'Wheat', consequence: 'Lighter bread.' },
+        { key: 'spelt', title: 'Spelt', consequence: 'Costs more.' },
+      ],
+      recommended: 'wheat',
+      ...decision,
+    },
+    ...extra,
+  });
+
+test('a typed decision shows the options of its field, the recommendation first, and answers with issue_decide', async () => {
+  view([typed(1)]);
+  await flush();
+  expect(cards()).toEqual(['wheat · Wheat', 'rye · Rye', 'spelt · Spelt']);
+  await userEvent.type(within(block()).getByLabelText(m.answerNote), 'passt');
+  await userEvent.click(screen.getByRole('button', { name: m.choose('rye · Rye') }));
+  expectOneCall('issue_decide', { id: ID, chosen: 'rye', reason: 'passt' });
+});
+
+test('a typed decision on hold is open and shows its block', async () => {
+  view([typed(1, {}, { state: 'on_hold', paused_from: 'todo' })]);
+  await flush();
+  expect(cards()).toHaveLength(3);
+});
+
+test('the own answer exists only with decision.own', async () => {
+  view([typed(1)]);
+  await flush();
+  expect(screen.queryByLabelText(m.answerOwn)).toBeNull();
+  cleanup();
+  view([typed(1, { own: true })]);
+  await flush();
+  await userEvent.type(screen.getByLabelText(m.answerOwn), 'erst morgen');
+  await userEvent.click(screen.getByRole('button', { name: m.answerSubmit }));
+  expectOneCall('issue_decide', { id: ID, own: 'erst morgen' });
+});
+
+test('decision.multi takes several options with one choose button, in the order of the options', async () => {
+  view([typed(1, { multi: true })]);
+  await flush();
+  expect(within(block()).queryByRole('button', { name: m.choose('rye · Rye') })).toBeNull();
+  const choose = within(block()).getByRole('button', { name: m.chooseShort });
+  expect((choose as HTMLButtonElement).disabled).toBe(true);
+  await userEvent.click(screen.getByRole('checkbox', { name: m.choose('spelt · Spelt') }));
+  await userEvent.click(screen.getByRole('checkbox', { name: m.choose('rye · Rye') }));
+  await userEvent.click(choose);
+  expectOneCall('issue_decide', { id: ID, chosen: ['rye', 'spelt'] });
+});
+
+test('a questionnaire answers every answered question with its own issue.decide in one batch', async () => {
+  const ask = { 'backstube.ask': { run: 'r1' } };
+  view([
+    typed(1, {}, { props: ask }),
+    typed(2, {}, { title: 'Second question', props: ask }),
+    typed(3, {}, { title: 'Third question', props: ask }),
+    typed(4, {}, { title: 'Other run', props: { 'backstube.ask': { run: 'r2' } } }),
+  ]);
+  await flush();
+  expect(within(block()).queryByText('Other run')).toBeNull();
+  const second = within(block()).getByRole('region', { name: 'Second question' });
+  const first = within(block()).getByRole('region', { name: 'Issue 1' });
+  await userEvent.click(within(first).getByRole('radio', { name: m.choose('rye · Rye') }));
+  await userEvent.click(within(second).getByRole('radio', { name: m.choose('spelt · Spelt') }));
+  await userEvent.type(within(block()).getByLabelText(m.answerNote), 'alles klar');
+  await userEvent.click(within(block()).getByRole('button', { name: m.chooseShort }));
+  const at = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  expectOneCall('batch', {
+    ops: [
+      { op: 'issue.decide', id: tid(1), answer: { at, chosen: 'rye', reason: 'alles klar' } },
+      { op: 'issue.decide', id: tid(2), answer: { at, chosen: 'spelt', reason: 'alles klar' } },
+    ],
+  });
+});
+
+test('in a questionnaire nothing is sent before a question is answered', async () => {
+  const ask = { 'backstube.ask': { run: 'r1' } };
+  view([typed(1, {}, { props: ask }), typed(2, {}, { props: ask })]);
+  await flush();
+  const choose = within(block()).getByRole('button', { name: m.chooseShort });
+  expect((choose as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('a questionnaire waited on shows once, however many of its questions block the issue', async () => {
+  const ask = { 'backstube.ask': { run: 'r1' } };
+  view([
+    testIssue(1, { state: 'blocked', paused_from: 'todo', blocked_by: [tid(2), tid(3)] }),
+    typed(2, {}, { props: ask }),
+    typed(3, {}, { props: ask }),
+  ]);
+  await flush();
+  expect(screen.getAllByRole('region', { name: new RegExp(`^${m.answerTitle}`) })).toHaveLength(1);
+});
+
+test('a decided decision shows its answer with who, when and why', async () => {
+  view([
+    typed(
+      1,
+      {},
+      {
+        state: 'done',
+        answer: {
+          chosen: 'rye',
+          by: 'alice',
+          at: '2026-11-18T10:00:05Z',
+          reason: 'Darker is better',
+        },
+      },
+    ),
+  ]);
+  await flush();
+  expect(screen.queryByRole('region', { name: m.answerTitle })).toBeNull();
+  const result = screen.getByRole('region', { name: m.answerResult });
+  expect(within(result).getByText('rye · Rye')).toBeTruthy();
+  expect(within(result).getByText('alice')).toBeTruthy();
+  expect(within(result).getByText('Darker is better')).toBeTruthy();
+  expect(within(result).getByText(m.answeredBy)).toBeTruthy();
+  expect(within(result).getByText(m.answeredAt)).toBeTruthy();
+});
+
+test('a decided decision shows an own answer as given', async () => {
+  view([
+    typed(
+      1,
+      { own: true },
+      { state: 'done', answer: { own: 'erst morgen', by: 'alice', at: '2026-11-18T10:00:05Z' } },
+    ),
+  ]);
+  await flush();
+  const result = screen.getByRole('region', { name: m.answerResult });
+  expect(within(result).getByText('erst morgen')).toBeTruthy();
 });

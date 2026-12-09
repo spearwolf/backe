@@ -85,6 +85,8 @@ test('claim is offered only where it can change the assignee', async () => {
   expect(await offered(testIssue(1, { state: 'on_hold', paused_from: 'todo' }))).toBe(false);
   // Eine Entscheidung beantwortet der Mensch im Block, übernommen wird sie nicht (backe.md §2.25).
   expect(await offered(testIssue(1, { state: 'todo', props: { kind: 'decision' } }))).toBe(false);
+  const typed = { type: 'decision' as const, decision: { options: [] } };
+  expect(await offered(testIssue(1, { state: 'todo', ...typed }))).toBe(false);
   // Ebenso die Frage eines Workers: Sie gehört der Triage oder dem Menschen (backstube.md §2.10.3).
   expect(await offered(testIssue(1, { state: 'backlog', props: { kind: 'question' } }))).toBe(
     false,

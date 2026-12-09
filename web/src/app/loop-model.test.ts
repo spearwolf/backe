@@ -526,3 +526,21 @@ test('merge step labels count from 1 of 6', () => {
   expect(mergeStepLabel(null)).toBeUndefined();
   expect(mergeStepLabel('bogus')).toBeUndefined();
 });
+
+test('typed decisions count as decisions, typed questions to the triage wait on it', () => {
+  const typed = { type: 'decision' as const, decision: { options: [] } };
+  const s = snapshot(
+    testIssue(1, { assignee: 'spw', ...typed }),
+    testIssue(2, { assignee: 'alice', ...typed }),
+    testIssue(3, { state: 'blocked', blocked_by: [T(4)] }),
+    testIssue(4, { assignee: 'bs-triage', ...typed }),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3), T(4)],
+    slots: [{ handle: 'bs-triage', role: 'triage' }],
+  });
+  expect(loopNode(s, l, T(1), 'spw').tone).toBe('answer');
+  expect(loopNode(s, l, T(2), 'spw')).toMatchObject({ tone: 'decision', assignee: 'alice' });
+  expect(loopNode(s, l, T(3), 'spw')).toMatchObject({ tone: 'triage', waitsOn: [T(4)] });
+  expect(loopNode(s, l, T(4), 'spw').tone).toBe('idle');
+});

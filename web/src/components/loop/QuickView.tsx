@@ -21,7 +21,7 @@ import { formatDate } from '../../lib/format.ts';
 import { cn } from '../../lib/utils.ts';
 import { Markdown } from '../../markdown/index.tsx';
 import { m } from '../../views/loop.messages.ts';
-import { DecisionFor } from '../issue/edit/DecisionAnswer.tsx';
+import { DecisionsFor } from '../issue/edit/DecisionAnswer.tsx';
 import { Author } from '../issue/parts.tsx';
 import { StateIcon } from '../StateIcon.tsx';
 import { Button } from '../ui/button.tsx';
@@ -409,9 +409,7 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
       <a href={href} onClick={go(href)} className="text-sm underline underline-offset-2">
         {m.openIssue}
       </a>
-      {[id, ...blockers].map((d) => (
-        <DecisionFor key={d} id={d} backlog={backlog} />
-      ))}
+      <DecisionsFor ids={[id, ...blockers]} backlog={backlog} />
       <details>
         <summary className="cursor-pointer text-sm font-medium">{m.moreDetails}</summary>
         <div className="mt-2 space-y-3">

@@ -222,6 +222,7 @@ export type ToolArgs = {
   issue_move: { id: string; to: string; reason?: string; blocked_by?: string[]; force?: boolean };
   issue_resume: { id: string; reason?: string };
   issue_reopen: { id: string; to?: string; reason?: string };
+  issue_decide: { id: string; chosen?: string | string[]; own?: string; reason?: string };
   issue_rank: {
     id: string;
     top?: boolean;

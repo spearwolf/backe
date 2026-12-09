@@ -34,6 +34,7 @@ const FULL: { [K in UiToolName]: Required<ToolArgs[K]> } = {
   issue_move: { id: 'bk-1', to: 'done', reason: 'r', blocked_by: ['bk-2'], force: true },
   issue_resume: { id: 'bk-1', reason: 'r' },
   issue_reopen: { id: 'bk-1', to: 'open', reason: 'r' },
+  issue_decide: { id: 'bk-1', chosen: 'a', own: 'x', reason: 'r' },
   issue_rank: { id: 'bk-1', top: true, bottom: false, before: 'bk-2', after: 'bk-3', value: 1.5 },
   issue_claim: { id: 'bk-1' },
   issue_delete: { id: 'bk-1', force: true, children: 'orphan' },
