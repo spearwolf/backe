@@ -66,6 +66,7 @@ import {
   GITATTRIBUTES,
   hasLfsRule,
   isLfsPath,
+  parseIssuePath,
   QUARANTINE,
 } from '../store/layout.ts';
 import {
@@ -480,6 +481,31 @@ export function assertTypeAllowed(version: number, ops: readonly Operation[]): v
   if (version >= 2 || !ops.some(introducesType)) return;
   throw new BackeError('validation', m.typeNeedsVersion2, { hint: m.migrateHint });
 }
+
+/**
+ * Auf Formatversion 1 kommen `type`, `decision` und `answer` auch nicht per Hand-Edit in eine
+ * Issue-Datei: dieselbe Abweisung wie bei den Operationen, damit das Backlog erst migriert wird.
+ */
+function assertManualTypeAllowed(version: number, steps: readonly Step[]): void {
+  if (version >= 2) return;
+  for (const step of steps) {
+    if (step.kind !== 'manual') continue;
+    for (const { path, content } of step.changes) {
+      if (typeof content !== 'string' || parseIssuePath(path) === undefined) continue;
+      let keys: string[];
+      try {
+        keys = parseEntityFile(content, path).keys;
+      } catch {
+        continue; // Ungültiges Frontmatter meldet die spätere Prüfung.
+      }
+      if (TYPE_KEYS.some((k) => keys.includes(k))) {
+        throw new BackeError('validation', m.typeNeedsVersion2, { hint: m.migrateHint });
+      }
+    }
+  }
+}
+
+const TYPE_KEYS = ['type', 'decision', 'answer'];
 
 async function loadComments(
   wc: string,
@@ -1032,6 +1058,7 @@ export async function executeWrite(
     if (resolved === undefined) return empty;
     if (version !== undefined) assertTypeAllowed(version, opsOf(resolved, edits));
     const planned = await plan(wc, snapshot, head, resolved, edits, handle, deps);
+    if (version !== undefined) assertManualTypeAllowed(version, planned.steps);
     const kindProp =
       version !== undefined && version >= 2 ? kindPropNotice(planned.recorded) : undefined;
     if (kindProp !== undefined) planned.notices.push(kindProp);

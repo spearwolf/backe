@@ -778,6 +778,31 @@ describe('the type needs format version 2', () => {
       expect(await revParse(b.root, 'HEAD')).toBe(before);
     });
 
+    test('a hand-made issue file with type, decision or answer is refused, a plain one goes through', async () => {
+      const path = issueFile('bk-t0042');
+      const file = (extra: string) => `---\nid: bk-t0042\ntitle: Hand\n${extra}---\n`;
+      const before = await revParse(b.root, 'HEAD');
+      for (const extra of ['type: decision\n', 'decision: {}\n', 'answer: {}\n']) {
+        const input: WriteInput = {
+          kind: 'manual',
+          subject: 'hand',
+          changes: [{ path, content: file(extra) }],
+        };
+        const err = await catchErrAsync(() => run(input));
+        expect([err.code, err.hint]).toEqual([
+          'validation',
+          expect.stringContaining('backe backlog migrate'),
+        ]);
+      }
+      expect(await revParse(b.root, 'HEAD')).toBe(before);
+      const ok = await run({
+        kind: 'manual',
+        subject: 'hand',
+        changes: [{ path, content: file('') }],
+      });
+      expect(ok.commit).toBeDefined();
+    });
+
     test('an ordinary write and a kind property go through', async () => {
       const id = await createdId();
       const r = await run({
