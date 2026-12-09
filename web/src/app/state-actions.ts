@@ -29,10 +29,23 @@ function allowed(issue: IssueJson, to: State, strict: boolean): boolean {
   }
 }
 
+/** Dieselbe Prüfung wie der Server: eine Entscheidung öffnet nur nach `todo` (rueckfragen.md §2.11.2). */
+function reopenAllowed(issue: IssueJson, to: State): boolean {
+  try {
+    return planTransition(issue, 'reopen', { to }) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /** Erlaubte Wechsel in `ALL_STATES`-Reihenfolge, geprüft mit `planTransition` (strict aus der Config). */
 export function stateActions(issue: IssueJson, strict: boolean): StateAction[] {
   if (isSettled(issue.state)) {
-    return REOPEN_TARGETS.map((to) => ({ to, tool: 'issue_reopen', needsBlockedBy: false }));
+    return REOPEN_TARGETS.filter((to) => reopenAllowed(issue, to)).map((to) => ({
+      to,
+      tool: 'issue_reopen',
+      needsBlockedBy: false,
+    }));
   }
   const resumeTo =
     (issue.state === 'blocked' || issue.state === 'on_hold') && issue.paused_from !== undefined

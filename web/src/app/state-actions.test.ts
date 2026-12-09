@@ -16,6 +16,13 @@ test('settled issues only reopen', () => {
   expect(stateActions(testIssue(1, { state: 'cancelled' }), true)).toEqual(actions);
 });
 
+test('settled decisions only reopen to todo', () => {
+  const issue = testIssue(1, { state: 'rejected', type: 'decision' });
+  expect(stateActions(issue, false)).toEqual([
+    { to: 'todo', tool: 'issue_reopen', needsBlockedBy: false },
+  ]);
+});
+
 test('paused issues resume to paused_from', () => {
   const issue = testIssue(1, {
     state: 'blocked',

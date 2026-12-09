@@ -120,6 +120,18 @@ test('reopen asks for target and reason', async () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+test('reopening a decision offers todo only and preselects it', async () => {
+  view([testIssue(1, { state: 'rejected', type: 'decision' })]);
+  await flush();
+  await userEvent.click(button(m.reopen));
+  const dialog = screen.getByRole('dialog');
+  const radios = within(dialog).getAllByRole('radio') as HTMLInputElement[];
+  expect(radios.map((r) => r.value)).toEqual(['todo']);
+  expect(radios[0]?.checked).toBe(true);
+  await userEvent.click(button(m.reopen, dialog));
+  expectOneCall('issue_reopen', { id: ID, to: 'todo' });
+});
+
 test('delete asks orphan or recursive for sub-issues', async () => {
   view([
     testIssue(1),
