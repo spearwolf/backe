@@ -26,7 +26,9 @@ function readOptions(list: unknown): AskQuestion['options'] | undefined {
   const options: AskQuestion['options'] = [];
   for (const entry of list) {
     const label = text(rec(entry)?.const);
-    if (label === undefined) return undefined;
+    // Das Label wird Optionstitel (eine Zeile) und Antwort an den Worker (eindeutig).
+    if (label === undefined || /[\r\n]/.test(label) || options.some((o) => o.label === label))
+      return undefined;
     const description = text(rec(entry)?.description);
     options.push(description === undefined ? { label } : { label, description });
   }
@@ -56,7 +58,8 @@ export function readAskForm(
     const multi = rec(field?.items)?.anyOf !== undefined;
     const options = readOptions(multi ? rec(field?.items)?.anyOf : field?.oneOf);
     // Bei genau einer Frage steht der Text in `message`, sonst in `description` des Feldes.
-    const question = text(field?.description) ?? text(p.message);
+    const question =
+      text(field?.description) ?? (fields.length === 1 ? text(p.message) : undefined);
     if (options === undefined || question === undefined) return invalid;
     const header = text(field?.title);
     questions.push({
@@ -83,7 +86,11 @@ export function askOf(issue: Issue): { run: string; field: string } | undefined 
 }
 
 const title = (question: string): string => {
-  const line = (question.split('\n', 1)[0] ?? '').trim();
+  const line =
+    question
+      .split('\n')
+      .find((l) => l.trim() !== '')
+      ?.trim() ?? '';
   return line.length <= TITLE_LIMIT ? line : `${line.slice(0, TITLE_LIMIT - 1)}…`;
 };
 
@@ -166,14 +173,16 @@ function chosenTitles(q: AskedQuestion): string[] {
   return q.decision.options.filter((o) => keys.includes(o.key)).map((o) => o.title);
 }
 
+const reasonOf = (q: AskedQuestion): string => q.reason || 'no reason given';
+
 /** Inhalt der angenommenen Elicitation nach `rueckfragen.md §2.4`. */
 export function acceptContent(qs: AskedQuestion[]): AskAnswer {
   const content: AskAnswer = {};
   for (const q of qs) {
     const custom = `${q.field}_custom`;
     const a = q.answer;
-    if (q.state === 'rejected') content[custom] = `Not answered: ${q.reason}`;
-    else if (q.state === 'cancelled') content[custom] = `Withdrawn: ${q.reason}`;
+    if (q.state === 'rejected') content[custom] = `Not answered: ${reasonOf(q)}`;
+    else if (q.state === 'cancelled') content[custom] = `Withdrawn: ${reasonOf(q)}`;
     else if (a?.own !== undefined) content[custom] = a.reason ? `${a.own}\n\n${a.reason}` : a.own;
     else {
       const titles = chosenTitles(q);
@@ -188,8 +197,8 @@ export type VetoNote = { question: string; old: string; label: string; note?: st
 
 function answerLine(q: AskedQuestion, n: number): string {
   const head = `${n}. "${q.title}" →`;
-  if (q.state === 'rejected') return `${head} not answered: "${q.reason}"`;
-  if (q.state === 'cancelled') return `${head} withdrawn: "${q.reason}"`;
+  if (q.state === 'rejected') return `${head} not answered: "${reasonOf(q)}"`;
+  if (q.state === 'cancelled') return `${head} withdrawn: "${reasonOf(q)}"`;
   const label = q.answer?.own ?? chosenTitles(q).join(', ');
   const note = q.answer?.reason ? `, note: "${q.answer.reason}"` : '';
   return `${head} "${label}" (by ${q.byTriage ? 'triage' : 'human'})${note}`;
@@ -206,7 +215,7 @@ export function resumePrompt(i: { answers: AskedQuestion[]; vetoes: VetoNote[] }
   if (i.answers.length > 0)
     parts.push(
       'Your questions were answered while the session was parked:',
-      ...i.answers.map((q, n) => answerLine(q, n + 1)),
+      `${i.answers.map((q, n) => answerLine(q, n + 1)).join('; ')}.`,
       'Continue the phase where you stopped. Do not ask these questions again.',
     );
   parts.push(...i.vetoes.map(vetoLine));

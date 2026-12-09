@@ -89,6 +89,24 @@ describe('readAskForm', () => {
       'AskUserQuestion',
       'confirm',
     ],
+    [
+      'mehrere Fragen, Beschreibung fehlt',
+      form({ question_0: single(TWO, undefined, 'q'), question_1: single(TWO) }),
+      'AskUserQuestion',
+      'invalid_form',
+    ],
+    [
+      'Label mit Zeilenumbruch',
+      form({ question_0: single([opt('A\nB'), opt('C')]) }, 'Q?'),
+      'AskUserQuestion',
+      'invalid_form',
+    ],
+    [
+      'doppelte Labels',
+      form({ question_0: single([opt('A'), opt('A')]) }, 'Q?'),
+      'AskUserQuestion',
+      'invalid_form',
+    ],
     ['Refusal-Feld choice', form({ choice: single(TWO) }), 'AskUserQuestion', 'invalid_form'],
     ['keine Felder', form({}), 'AskUserQuestion', 'invalid_form'],
     ['eine Option', form({ question_0: single([opt('A')]) }), 'AskUserQuestion', 'invalid_form'],
@@ -227,6 +245,7 @@ describe('questionOps', () => {
 
   test.each([
     ['kurz', 'x'.repeat(200), 'x'.repeat(200)],
+    ['erste nichtleere Zeile', '\n  \nFirst\nSecond', 'First'],
     ['zu lang', 'y'.repeat(201), `${'y'.repeat(199)}…`],
   ])('Titel: %s', (_n, question, title) => {
     const [q] = questionOps({
@@ -298,6 +317,11 @@ describe('acceptContent', () => {
       aq({ state: 'cancelled', reason: 'moot' }),
       { question_0_custom: 'Withdrawn: moot' },
     ],
+    [
+      'rejected ohne Begründung',
+      aq({ state: 'rejected' }),
+      { question_0_custom: 'Not answered: no reason given' },
+    ],
   ])('%s', (_n, q, expected) => {
     expect(acceptContent([q])).toEqual(expected);
   });
@@ -323,19 +347,19 @@ describe('resumePrompt', () => {
       'Option vom Menschen',
       [aq({ answer: ans({ chosen: 'a' }) })],
       [],
-      `${PREFIX}1. "Q?" → "Alpha" (by human)${SUFFIX}`,
+      `${PREFIX}1. "Q?" → "Alpha" (by human).${SUFFIX}`,
     ],
     [
       'Option von Triage mit Notiz',
       [aq({ byTriage: true, answer: ans({ chosen: 'b', reason: 'r' }) })],
       [],
-      `${PREFIX}1. "Q?" → "Beta" (by triage), note: "r"${SUFFIX}`,
+      `${PREFIX}1. "Q?" → "Beta" (by triage), note: "r".${SUFFIX}`,
     ],
     [
       'Mehrfachauswahl',
       [aq({ decision: { ...D, multi: true }, answer: ans({ chosen: ['c', 'a'] }) })],
       [],
-      `${PREFIX}1. "Q?" → "Alpha, Gamma" (by human)${SUFFIX}`,
+      `${PREFIX}1. "Q?" → "Alpha, Gamma" (by human).${SUFFIX}`,
     ],
     [
       'eigene Antwort, rejected, cancelled',
@@ -345,13 +369,19 @@ describe('resumePrompt', () => {
         aq({ title: 'C?', state: 'cancelled', reason: 'moot' }),
       ],
       [],
-      `${PREFIX}1. "Q?" → "mine" (by human) 2. "R?" → not answered: "bad" 3. "C?" → withdrawn: "moot"${SUFFIX}`,
+      `${PREFIX}1. "Q?" → "mine" (by human); 2. "R?" → not answered: "bad"; 3. "C?" → withdrawn: "moot".${SUFFIX}`,
+    ],
+    [
+      'fehlende Begründung',
+      [aq({ state: 'rejected' }), aq({ title: 'C?', state: 'cancelled' })],
+      [],
+      `${PREFIX}1. "Q?" → not answered: "no reason given"; 2. "C?" → withdrawn: "no reason given".${SUFFIX}`,
     ],
     [
       'Antworten und Veto',
       [aq({ answer: ans({ chosen: 'a' }) })],
       [{ question: 'Q?', old: 'Alpha', label: 'Beta', note: 'no' }],
-      `${PREFIX}1. "Q?" → "Alpha" (by human)${SUFFIX} ${VETO}`,
+      `${PREFIX}1. "Q?" → "Alpha" (by human).${SUFFIX} ${VETO}`,
     ],
     [
       'nur Veto',
