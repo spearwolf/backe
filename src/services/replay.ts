@@ -22,10 +22,12 @@ import { parseCommitMessage, TRAILER_ACTOR, TRAILER_OP } from '../git/message.ts
 import { gitTreeSource } from '../git/tree-source.ts';
 import { type ApplyContext, applyOperation, commentsNeeded } from '../ops/apply.ts';
 import { applyBatch } from '../ops/batch.ts';
+import { violation } from '../ops/invariants.ts';
 import type { Notice } from '../ops/notice.ts';
 import {
   decodeBatchBody,
   type Operation,
+  type OpOf,
   parseOpTrailer,
   substituteIds,
 } from '../ops/operation.ts';
@@ -39,6 +41,7 @@ import {
   type StoredEntity,
 } from '../store/snapshot.ts';
 import { overlaySource, type TreeSource } from '../store/source.ts';
+import { checkMigration } from './decision-history.ts';
 import { isoNow } from './env.ts';
 import { type ManualResolver, manualChanges } from './manual-merge.ts';
 import { m } from './replay.messages.ts';
@@ -334,6 +337,30 @@ function reasonOf(err: BackeError): ConflictEntry['reason'] {
 // --- Replay ---------------------------------------------------------------------------------
 
 /**
+ * Eine Umstellung, die auf `head` neu angewendet wird, muss dort auch nach der Historie stimmen
+ * (rueckfragen.md §2.11.6): Das Apply sieht keine Historie, `checkMigration` schon. Passt sie nicht
+ * mehr — etwa weil der Remote eine Entscheidung inzwischen neu beantwortet hat —, ist das eine
+ * verletzte Vorbedingung, und die Einheit geht in die Konfliktablage statt in einen Commit, den
+ * `verify` ablehnt.
+ */
+async function assertMigrationFits(
+  wc: string,
+  head: string,
+  op: OpOf<'backlog.migrate'>,
+  changes: readonly FileChange[],
+  actor: string,
+): Promise<void> {
+  const texts = changes.map((c) => ({
+    path: c.path,
+    after: c.content === null ? null : Buffer.from(c.content).toString('utf8'),
+  }));
+  const { reasons } = await checkMigration(wc, head, op, texts, actor);
+  if (reasons.length > 0) {
+    throw violation('precondition', reasons.join('; '), { hint: m.migrateAgainHint });
+  }
+}
+
+/**
  * Wendet `units` der Reihe nach auf `onto` an (backe.md §2.16.4) und baut je Einheit mit Wirkung
  * einen neuen signierten Commit. `op`/`batch`: Kollisionen umschreiben, dann voll geprüft
  * anwenden; eine Verletzung legt die Einheit samt ihrer Folgeeinheiten ab. Claims nie: Die
@@ -419,6 +446,9 @@ export async function replayOnto(wc: string, input: ReplayInput): Promise<Replay
       } else {
         const r = applyOperation(snapshot, ops[0] as Operation, ctx);
         applied = { ...r, recorded: [r.recorded] };
+        if (r.recorded.op === 'backlog.migrate') {
+          await assertMigrationFits(wc, head, r.recorded, r.changes, unit.actor);
+        }
       }
     } catch (err) {
       if (!isViolation(err)) throw err;

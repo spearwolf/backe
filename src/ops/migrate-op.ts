@@ -29,8 +29,10 @@ export type DoneInfo = {
   commit: string;
   actor: string;
   at: string;
-  /** `decision.chosen` in diesem Commit. */
+  /** `decision.chosen`, `decision.options` und `decision.multi` in diesem Commit. */
   chosen: PropValue | undefined;
+  options: PropValue | undefined;
+  multi: PropValue | undefined;
   reason?: string;
 };
 
@@ -43,11 +45,21 @@ export type MigrationSkipReason =
   /** Die Wahl passt nicht zu den Optionen und eine eigene Antwort nimmt die Entscheidung nicht. */
   | 'invalid_answer'
   /** Kein gültig signierter Commit belegt, wer die Entscheidung wann nach `done` brachte. */
-  | 'no_done_commit';
+  | 'no_done_commit'
+  /**
+   * Wahl, Optionen oder `multi` stehen heute anders da als im Commit, der die Entscheidung nach
+   * `done` brachte: Die heutige Wahl gehört nicht seinem Signierer.
+   */
+  | 'answer_changed_after_done';
 
 export type MigrationSkip = { id: string; reason: MigrationSkipReason };
 
-export type MigrationPlan = { op: OpOf<'backlog.migrate'>; skipped: MigrationSkip[] };
+export type MigrationPlan = {
+  op: OpOf<'backlog.migrate'>;
+  skipped: MigrationSkip[];
+  /** Umgestellte Entscheidungen, die nicht `done` sind und deren `decision.chosen` entfällt. */
+  dropped: string[];
+};
 
 /** Properties, die die Umstellung entfernt. */
 const CLEANED_PROPS: readonly string[] = [
@@ -58,10 +70,23 @@ const CLEANED_PROPS: readonly string[] = [
   'decision.chosen',
 ];
 
-/** Optionen einer Eskalation der Backstube, die ohne Optionen entstand (backstube.md §2.7.4). */
+/**
+ * Optionen einer Eskalation der Backstube, die ohne Optionen entstand (backstube.md §2.7.4). Die
+ * Texte werden Daten des Backlogs, die `verify` auf jedem Host nachrechnet; sie stehen darum fest
+ * auf Englisch wie die übrigen Texte der Backstube im Backlog, nicht in der Sprache der Locale.
+ */
 const ESCALATION = [
-  { key: 'continue', title: 'continue', consequence: '' },
-  { key: 'hold', title: 'hold', consequence: '' },
+  {
+    key: 'continue',
+    title: 'Continue with reset counters',
+    consequence: 'The Backstube resumes the escalated issue in its slot and worktree.',
+  },
+  {
+    key: 'hold',
+    title: 'Put it on hold',
+    consequence:
+      'The escalated issue goes on_hold with reset counters; resume it to continue later.',
+  },
 ];
 
 /** Ein Issue ohne Typ mit `props.kind` `decision` oder `question`. */
@@ -145,6 +170,7 @@ export function planMigration(
   for (const { data } of s.issues.values()) if (data.parent !== undefined) parents.add(data.parent);
   const issues: MigrationEntry[] = [];
   const skipped: MigrationSkip[] = [];
+  const dropped: string[] = [];
   for (const id of [...s.issues.keys()].sort(compareCodeUnits)) {
     const { data: issue, body } = s.issues.get(id) as { data: Issue; body: string };
     if (!isMigrationCandidate(issue)) continue;
@@ -163,15 +189,23 @@ export function planMigration(
         if (chosen === undefined) return 'done_without_answer';
         const info = done.get(id);
         if (info === undefined) return 'no_done_commit';
+        const props = issue.props ?? {};
+        const same =
+          sameValue(info.chosen, chosen) &&
+          sameValue(info.options, props['decision.options']) &&
+          sameValue(info.multi, props['decision.multi']);
+        if (!same) return 'answer_changed_after_done';
         entry.answer = answerOf(decision, chosen, info);
         if (entry.answer === undefined) return 'invalid_answer';
       }
       issues.push(entry);
+      if (entry.state !== 'done' && issue.props?.['decision.chosen'] !== undefined)
+        dropped.push(id);
       return undefined;
     })();
     if (reason !== undefined) skipped.push({ id, reason });
   }
-  return { op: { op: 'backlog.migrate', issues }, skipped };
+  return { op: { op: 'backlog.migrate', issues }, skipped, dropped };
 }
 
 /**
@@ -197,17 +231,24 @@ export function migratedIssue(issue: Issue, entry: MigrationEntry): Issue {
   };
 }
 
-/** Was `op` je Antwort über ihren Done-Commit sagt, als `DoneInfo`. */
-function doneOf(op: OpOf<'backlog.migrate'>): Map<string, DoneInfo> {
+/**
+ * Was `op` je Antwort über ihren Done-Commit sagt, als `DoneInfo`; Wahl, Optionen und `multi`
+ * nimmt sie aus `s`. Ob sie zur Historie passen, prüft das Apply nicht (es kennt keine), sondern
+ * `checkMigration` in `services/decision-history.ts`.
+ */
+function doneOf(s: BacklogSnapshot, op: OpOf<'backlog.migrate'>): Map<string, DoneInfo> {
   const done = new Map<string, DoneInfo>();
   for (const { id, answer } of op.issues) {
     if (answer === undefined) continue;
     const { from_commit: commit, by: actor, at, reason } = answer;
+    const props = s.issues.get(id)?.data.props ?? {};
     done.set(id, {
       commit,
       actor,
       at,
-      chosen: undefined,
+      chosen: props['decision.chosen'],
+      options: props['decision.options'],
+      multi: props['decision.multi'],
       ...(reason === undefined ? {} : { reason }),
     });
   }
@@ -225,7 +266,7 @@ export function backlogMigrate(d: Draft, op: OpOf<'backlog.migrate'>): OpOf<'bac
   if (!isAdmin(d.config, actor, d.findEntity('user', actor)?.data)) {
     throw violation('policy', m.adminsOnly(actor));
   }
-  if (!sameValue(planMigration(d.snapshot, doneOf(op)).op, op)) {
+  if (!sameValue(planMigration(d.snapshot, doneOf(d.snapshot, op)).op, op)) {
     throw violation('precondition', m.migrationStale, { hint: m.migrationStaleHint });
   }
   for (const entry of op.issues) d.putIssue(entry.id, migratedIssue(d.issue(entry.id).data, entry));

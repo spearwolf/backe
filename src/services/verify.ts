@@ -37,7 +37,7 @@ import { propViolations } from '../ops/props.ts';
 import { checkCommitPolicy, type TreeChange } from '../ops/verify-policy.ts';
 import { BACKLOG_CONFIG, classifyPath, QUARANTINE } from '../store/layout.ts';
 import { loadSnapshot, readableComments, type StoredEntity } from '../store/snapshot.ts';
-import { checkMigration } from './decision-history.ts';
+import { checkMigration, migrateOp, migrationRevert } from './decision-history.ts';
 import { requireRoot } from './read.ts';
 import { m } from './verify.messages.ts';
 import {
@@ -128,17 +128,6 @@ function opNotice(sha: string, ops: readonly string[]): string[] {
   }
 }
 
-/** Die Operation `backlog.migrate`, wenn sie der einzige lesbare `Backe-Op` des Commits ist. */
-function migrateOp(ops: readonly string[]): OpOf<'backlog.migrate'> | undefined {
-  if (ops.length !== 1) return undefined;
-  try {
-    const trailer = parseOpTrailer(ops[0] as string);
-    return trailer.kind === 'op' && trailer.op.op === 'backlog.migrate' ? trailer.op : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function anchorReasons(state: State, actor: string | undefined, ops: readonly string[]): string[] {
   const reasons: string[] = [];
   if (ops.length !== 1 || ops[0] !== 'init') reasons.push(m.anchorWithoutInit);
@@ -220,6 +209,28 @@ async function changesOf(wc: string, parent: string, sha: string): Promise<TreeC
 }
 
 /**
+ * Issues, deren Umstellung der Commit `sha` als Quarantäne mit `reverted` umkehrt: je Eintrag, den
+ * er in `.backe/quarantine.jsonc` neu setzt, die IDs aus `migrationRevert`.
+ */
+async function revertedMigrations(
+  wc: string,
+  parent: string,
+  sha: string,
+  changes: readonly TreeChange[],
+): Promise<string[]> {
+  if (!changes.some((c) => c.path === QUARANTINE && c.status !== 'D')) return [];
+  const [was, now] = await Promise.all([quarantineAt(wc, parent), quarantineAt(wc, sha)]);
+  if (typeof now !== 'object') return [];
+  const known = new Set(typeof was === 'object' ? was.entries.map((e) => e.sha) : []);
+  const ids: string[] = [];
+  for (const e of now.entries) {
+    if (e.decision !== 'reverted' || known.has(e.sha)) continue;
+    ids.push(...(await migrationRevert(wc, e.sha, changes)));
+  }
+  return ids;
+}
+
+/**
  * Identitätsschutz und Quarantäne-Datei eines Nicht-Anker-Commits. `before` ist der Stand, gegen
  * den er beurteilt wird; die Änderungen sind seine eigenen gegenüber seinem Parent.
  */
@@ -237,6 +248,10 @@ async function contentReasons(
   const check =
     migrate === undefined ? undefined : await checkMigration(wc, parent, migrate, changes, actor);
   reasons.push(...(check?.reasons ?? []));
+  const migration = new Set([
+    ...(check?.migration ?? []),
+    ...(await revertedMigrations(wc, parent, commit.sha, changes)),
+  ]);
   if (typeof before.config === 'string' || typeof after.config === 'string') {
     const message = typeof after.config === 'string' ? after.config : before.config;
     reasons.push(m.notVerifiable(BACKLOG_CONFIG, message as string));
@@ -249,7 +264,7 @@ async function contentReasons(
         after: { config: after.config, users: after.users },
         changes,
         removedHandles: addsUser ? await removedHandles(wc, parent) : new Set(),
-        ...(check === undefined ? {} : { migration: check.migration }),
+        ...(migration.size === 0 ? {} : { migration }),
       }),
     );
   }

@@ -30,6 +30,8 @@ export type MigrationReport = {
   migrated: string[];
   /** Nicht umstellbare Entscheidungen; sie bleiben Aufgaben mit ihren Properties. */
   skipped: MigrationSkip[];
+  /** Umgestellte Entscheidungen, die nicht `done` sind und deren `decision.chosen` entfällt. */
+  dropped_chosen: string[];
   /** Nach der Push-Runde gepushter Commit, falls gepusht wurde. */
   pushed?: string;
   /** Hinweise der Sync-Runden und eines frischen Klons. */
@@ -43,6 +45,7 @@ const report = (
   ...extra,
   migrated: plan.op.issues.map((e) => e.id),
   skipped: plan.skipped,
+  dropped_chosen: plan.dropped,
 });
 
 /** Plan der Umstellung für den Stand `s` von `rev`, samt Historie der beantworteten Entscheidungen. */
@@ -50,11 +53,8 @@ async function planAt(wc: string, rev: string, s: BacklogSnapshot): Promise<Migr
   return planMigration(s, await doneInfos(wc, rev, s));
 }
 
-function assertAdmin(s: BacklogSnapshot, handle: string): void {
-  if (!isAdmin(s.config, handle, s.users.get(handle)?.data)) {
-    throw violation('policy', m.adminsOnly(handle));
-  }
-}
+const admin = (s: BacklogSnapshot, handle: string): boolean =>
+  isAdmin(s.config, handle, s.users.get(handle)?.data);
 
 export async function migrateBacklog(
   ctx: ResolvedContext,
@@ -69,11 +69,11 @@ export async function migrateBacklog(
     return report(await planAt(wc, head, atHead), {
       dry_run: true,
       commit: undefined,
-      warnings: notices,
+      warnings: admin(atHead, handle) ? notices : [...notices, m.dryRunNeedsAdmin(handle)],
     });
   }
   // Vor jeder Sync-Runde: Ein Nicht-Admin soll nichts anstoßen, was er nicht abschließen darf.
-  assertAdmin(atHead, handle);
+  if (!admin(atHead, handle)) throw violation('policy', m.adminsOnly(handle));
 
   const planned: { plan?: MigrationPlan } = {};
   const write = async () => {

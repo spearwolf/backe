@@ -36,6 +36,7 @@ function migrationText(r: MigrationReport): string {
   const out = [r.dry_run ? m.wouldMigrate(r.migrated.length) : m.migrated(r.migrated.length)];
   if (r.migrated.length > 0) out.push(`  ${r.migrated.join(' ')}`);
   for (const s of r.skipped) out.push(m.skipped(s.id, m.skipReason(s.reason)));
+  if (r.dropped_chosen.length > 0) out.push(m.droppedChosen(r.dropped_chosen.join(' ')));
   if (r.commit !== undefined) out.push(m.commitLine(shortSha(r.commit)));
   return safeText(lines(out));
 }

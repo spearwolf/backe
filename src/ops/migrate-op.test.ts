@@ -24,8 +24,26 @@ const DONE: DoneInfo = {
   actor: 'alice',
   at: '2026-12-01T10:00:00Z',
   chosen: undefined,
+  options: undefined,
+  multi: undefined,
   reason: 'Der Report braucht beides.',
 };
+
+/** Done-Commit von `id`, dessen Wahl, Optionen und `multi` dem Stand in `s` gleichen. */
+function historyOf(s: BacklogSnapshot, id = I(1), info: DoneInfo = DONE): Map<string, DoneInfo> {
+  const props = s.issues.get(id)?.data.props ?? {};
+  return new Map([
+    [
+      id,
+      {
+        ...info,
+        chosen: props['decision.chosen'],
+        options: props['decision.options'],
+        multi: props['decision.multi'],
+      },
+    ],
+  ]);
+}
 
 const ctx = (actor = 'spw'): ApplyContext => ({
   actor,
@@ -67,13 +85,9 @@ describe('planMigration (rueckfragen.md §2.11.6)', () => {
 
   test('an escalation of the Backstube without options takes continue and hold, no own answer', () => {
     const e = entry(one({ creator: 'backstube', props: { kind: 'decision' } }));
-    expect(e?.decision).toEqual({
-      options: [
-        { key: 'continue', title: 'continue', consequence: '' },
-        { key: 'hold', title: 'hold', consequence: '' },
-      ],
-      recommended: 'continue',
-    });
+    expect(e?.decision.options.map((o) => o.key)).toEqual(['continue', 'hold']);
+    expect(e?.decision.options.every((o) => o.consequence !== '')).toBe(true);
+    expect([e?.decision.recommended, e?.decision.own]).toEqual(['continue', undefined]);
   });
 
   test('a question of the Backstube with asked_by takes no own answer', () => {
@@ -104,7 +118,7 @@ describe('planMigration (rueckfragen.md §2.11.6)', () => {
 
   test('done with a key becomes chosen, by and at from the done commit, reason from its comment', () => {
     const s = one({ state: 'done', props: { ...PROPS, 'decision.chosen': 'b' } });
-    expect(entry(s, new Map([[I(1), DONE]]))?.answer).toEqual({
+    expect(entry(s, historyOf(s))?.answer).toEqual({
       chosen: 'b',
       by: 'alice',
       reason: 'Der Report braucht beides.',
@@ -116,7 +130,7 @@ describe('planMigration (rueckfragen.md §2.11.6)', () => {
   test('done with free text becomes own', () => {
     const s = one({ state: 'done', props: { ...PROPS, 'decision.chosen': 'Beides, aber später' } });
     const { reason: _, ...info } = DONE;
-    expect(entry(s, new Map([[I(1), info]]))?.answer).toEqual({
+    expect(entry(s, historyOf(s, I(1), info))?.answer).toEqual({
       own: 'Beides, aber später',
       by: 'alice',
       at: '2026-12-01T10:00:00Z',
@@ -129,7 +143,7 @@ describe('planMigration (rueckfragen.md §2.11.6)', () => {
       state: 'done',
       props: { ...PROPS, 'decision.multi': true, 'decision.chosen': ['b', 'a'] },
     });
-    expect(entry(s, new Map([[I(1), DONE]]))?.answer?.chosen).toEqual(['a', 'b']);
+    expect(entry(s, historyOf(s))?.answer?.chosen).toEqual(['a', 'b']);
   });
 
   test.each([
@@ -141,8 +155,34 @@ describe('planMigration (rueckfragen.md §2.11.6)', () => {
       'invalid_answer',
     ],
   ] as [string, Partial<Issue>, string][])('%s is skipped', (_, issue, reason) => {
-    const r = plan(one(issue), new Map([[I(1), DONE]]));
+    const s = one(issue);
+    const r = plan(s, historyOf(s));
     expect([r.op.issues, r.skipped]).toEqual([[], [{ id: I(1), reason }]]);
+  });
+
+  test.each([
+    ['decision.chosen', { chosen: 'a' }],
+    ['decision.options', { options: OPTIONS.slice().reverse() }],
+    ['decision.multi', { multi: true }],
+  ] as [string, Partial<DoneInfo>][])(
+    '%s changed after the done commit is skipped, never attributed to its signer',
+    (_, then) => {
+      const s = one({ state: 'done', props: { ...PROPS, 'decision.chosen': 'b' } });
+      const history = historyOf(s);
+      const info = history.get(I(1)) as DoneInfo;
+      const r = plan(s, new Map([[I(1), { ...info, ...then }]]));
+      expect([r.op.issues, r.skipped]).toEqual([
+        [],
+        [{ id: I(1), reason: 'answer_changed_after_done' }],
+      ]);
+    },
+  );
+
+  test('a dropped decision.chosen of an open or settled decision is named', () => {
+    const s = one({ state: 'rejected', props: { ...PROPS, 'decision.chosen': 'a' } }, '', [
+      { id: I(2), state: 'cancelled', props: PROPS },
+    ]);
+    expect(plan(s).dropped).toEqual([I(1)]);
   });
 
   test('done without a provable done commit is skipped', () => {
@@ -163,7 +203,11 @@ describe('planMigration (rueckfragen.md §2.11.6)', () => {
         { id: I(3), type: 'decision', decision: { options: OPTIONS }, props: { kind: 'decision' } },
       ],
     });
-    expect(plan(s)).toEqual({ op: { op: 'backlog.migrate', issues: [] }, skipped: [] });
+    expect(plan(s)).toEqual({
+      op: { op: 'backlog.migrate', issues: [] },
+      skipped: [],
+      dropped: [],
+    });
   });
 });
 
@@ -174,8 +218,7 @@ describe('backlog.migrate', () => {
       { id: I(3), state: 'on_hold', props: PROPS },
       { id: I(4), state: 'done', props: { ...PROPS, 'decision.chosen': 'a' } },
     ]);
-  const done = new Map([[I(4), DONE]]);
-  const op = () => plan(s(), done).op;
+  const op = () => plan(s(), historyOf(s(), I(4))).op;
   const data = (r: ReturnType<typeof applyOperation>, id: string): Issue =>
     (r.snapshot.issues.get(id) as { data: Issue }).data;
 

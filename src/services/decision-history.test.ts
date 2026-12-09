@@ -35,6 +35,7 @@ test('after a reopen the younger answer wins; actor is the signer, reason the co
     actor: 'bob',
     at: await timeOf(head),
     chosen: 'b',
+    options: OPTIONS,
     reason: 'Der Report braucht beides.\n\nZweiter Absatz.',
   });
 });
@@ -50,6 +51,7 @@ test('an answer without reason has none; an open issue has no done commit', asyn
     actor: 'spw',
     at: await timeOf(head),
     chosen: 'Gar nicht',
+    options: OPTIONS,
   });
   expect(await findDoneCommit(v.b.root, head, issueFile(open))).toBeUndefined();
 });

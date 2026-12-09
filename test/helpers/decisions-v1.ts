@@ -132,6 +132,24 @@ export async function v1Variants(v: V1Backlog) {
   });
   const noChosen = await v.create('spw', { title: 'Ohne Wahl', state: 'todo', props: PROPS });
   await move(noChosen, 'todo', 'done');
+  const rejected = await v.create('spw', {
+    title: 'Verworfen',
+    state: 'todo',
+    props: { ...PROPS, 'decision.chosen': 'a' },
+  });
+  await move(rejected, 'todo', 'rejected', { reason: 'Frage ungültig' });
+  // Nach der Antwort von bob ändert spw die Wahl: Sie gehört nicht mehr bob.
+  const edited = await v.create('spw', {
+    title: 'Nachträglich geändert',
+    state: 'todo',
+    props: PROPS,
+  });
+  await v.answer('bob', edited, { choice: 'a' });
+  await v.write('spw', {
+    op: 'issue.edit',
+    id: edited,
+    props: { 'decision.chosen': { from: 'a', to: 'b' } },
+  });
   const parent = await v.create('spw', { title: 'Mit Kindern', state: 'todo', props: PROPS });
   await v.create('spw', { title: 'Kind', state: 'todo', parent });
   const noOptions = await v.create('spw', {
@@ -153,5 +171,7 @@ export async function v1Variants(v: V1Backlog) {
     noChosen,
     parent,
     noOptions,
+    rejected,
+    edited,
   };
 }

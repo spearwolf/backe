@@ -12,10 +12,15 @@ import {
 } from '../../test/helpers/git.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
-import { encodeOp, type OpOf } from '../ops/operation.ts';
+import { applyOperation } from '../ops/apply.ts';
+import { type DoneInfo, planMigration } from '../ops/migrate-op.ts';
+import { encodeBatchBody, encodeOp, type OpOf } from '../ops/operation.ts';
 import { BACKLOG_CONFIG, issueFile } from '../store/layout.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
 import { migrateBacklog } from './backlog-migrate.ts';
+import { doneInfos, findDoneCommit } from './decision-history.ts';
+import { decideIssue } from './issues.ts';
+import { quarantineCommit } from './quarantine.ts';
 import { syncNow } from './sync.ts';
 import { verifyRange } from './verify.ts';
 import { executeWrite } from './write.ts';
@@ -26,6 +31,8 @@ beforeEach(async () => {
   v = await v1Backlog();
 });
 
+const PROPS = { kind: 'decision', 'decision.options': OPTIONS };
+const noSleep = { sleep: async () => {} };
 const head = () => revParse(v.b.root, 'HEAD');
 const issue = async (id: string): Promise<Issue> =>
   (await loadSnapshot(v.b.root)).issues.get(id)?.data as Issue;
@@ -54,6 +61,7 @@ describe('backe backlog migrate', () => {
         ids.doneKey,
         ids.doneOwn,
         ids.multi,
+        ids.rejected,
       ].sort(),
     );
     expect(r.skipped).toEqual(
@@ -61,9 +69,21 @@ describe('backe backlog migrate', () => {
         { id: ids.noChosen, reason: 'done_without_answer' },
         { id: ids.parent, reason: 'has_children' },
         { id: ids.noOptions, reason: 'no_options' },
+        { id: ids.edited, reason: 'answer_changed_after_done' },
       ]),
     );
-    expect(r.skipped).toHaveLength(3);
+    expect(r.skipped).toHaveLength(4);
+    expect(r.dropped_chosen).toEqual([ids.rejected]);
+    expect(r.warnings).toEqual([]);
+  });
+
+  test('--dry-run of a non-admin says that the real run needs an admin', async () => {
+    await v.create('spw', { title: 'Export?', state: 'todo', props: PROPS });
+
+    const r = await migrateBacklog(v.as.bob, { dryRun: true });
+
+    expect(r.migrated).toHaveLength(1);
+    expect(r.warnings).toEqual([expect.stringContaining('Admin')]);
   });
 
   test('migrates every variant in one signed commit and raises the version', async () => {
@@ -96,6 +116,7 @@ describe('backe backlog migrate', () => {
     ]);
     expect(await issue(ids.held)).toMatchObject({ state: 'on_hold', paused_from: 'todo' });
     expect((await issue(ids.noChosen)).props?.kind).toBe('decision');
+    expect((await issue(ids.edited)).props?.['decision.chosen']).toBe('b');
     expect(answered).not.toBe(r.commit);
 
     const report = await verifyRange(v.b.root);
@@ -112,9 +133,6 @@ describe('backe backlog migrate', () => {
     expect(await head()).toBe(before);
   });
 });
-
-const PROPS = { kind: 'decision', 'decision.options': OPTIONS };
-const noSleep = { sleep: async () => {} };
 
 describe('backe backlog migrate around other commits', () => {
   test('a sync round brings in remote and unpushed local decisions first, then pushes the migration', async () => {
@@ -135,6 +153,37 @@ describe('backe backlog migrate around other commits', () => {
     expect(r.pushed).toBe(await head());
     const tip = await git(['rev-parse', 'main'], { cwd: v.b.remote as string });
     expect(tip.stdout.trim()).toBe(r.commit);
+    expect((await verifyRange(v.b.root)).invalid).toEqual([]);
+  });
+
+  test('a migration that no longer fits the history after a replay goes to the conflict store', async () => {
+    v = await v1Backlog({ remote: true });
+    const id = await v.create('spw', { title: 'Export?', state: 'todo', props: PROPS });
+    await v.answer('bob', id, { choice: 'b' });
+    await syncNow(v.as.spw, noSleep);
+    const bob = await (await otherHost(v.b, 'bob', (await testKey('bob')).priv)).context();
+    await syncNow(bob, noSleep);
+    let fired = false;
+    // Vor dem Push der Umstellung beantwortet bob dieselbe Frage neu: gleiche Wahl, neuer Commit.
+    const beforePush = async (_round: number, sha: string) => {
+      const subject = await git(['log', '-1', '--format=%s', sha], { cwd: v.b.root });
+      if (fired || !subject.stdout.startsWith('backlog migrate')) return;
+      fired = true;
+      await executeWrite(bob, { kind: 'op', op: { op: 'issue.reopen', id, from: 'done' } });
+      await decideIssue(bob, id, { choice: ['b'] });
+      await syncNow(bob, noSleep);
+    };
+
+    const r = await migrateBacklog(
+      v.as.spw,
+      { dryRun: false },
+      { ...noSleep, hooks: { beforePush } },
+    );
+
+    expect(fired).toBe(true);
+    expect(r.warnings).toEqual(expect.arrayContaining([expect.stringContaining('Konfliktablage')]));
+    expect(await version()).toBe(1);
+    expect((await issue(id)).props?.kind).toBe('decision');
     expect((await verifyRange(v.b.root)).invalid).toEqual([]);
   });
 
@@ -186,6 +235,7 @@ describe('verify of the migration commit', () => {
     ['a forged by', 'by: bob', 'by: spw', 'answer.by'],
     ['a wrong at', /\bat: [\dTZ:-]+/, 'at: 2020-01-01T00:00:00Z', 'answer.at'],
     ['a wrong chosen', 'chosen: b', 'chosen: a', 'answer.chosen'],
+    ['a forged reason', 'Der Report braucht beides.', 'Erfunden.', 'answer.reason'],
   ] as [string, string | RegExp, string, string][])('%s is invalid', async (_, from, to, field) => {
     const { ids, op, files } = await honest();
     const path = issueFile(ids.doneKey);
@@ -194,6 +244,106 @@ describe('verify of the migration commit', () => {
     const reasons = await reasonsOf(await forge(forged, op));
 
     expect(reasons).toEqual(expect.arrayContaining([expect.stringContaining(field)]));
+  });
+
+  test('an unrelated file in the commit is invalid', async () => {
+    const { op, files } = await honest();
+    const reasons = await reasonsOf(await forge({ ...files, 'notes.txt': 'x\n' }, op));
+    expect(reasons).toEqual([expect.stringContaining('notes.txt')]);
+  });
+
+  test('an operation forged consistently with the file is still invalid', async () => {
+    const { ids, op, files } = await honest();
+    const path = issueFile(ids.doneKey);
+    const issues = op.issues.map((e) =>
+      e.id === ids.doneKey && e.answer !== undefined
+        ? { ...e, answer: { ...e.answer, chosen: 'a' } }
+        : e,
+    );
+    const forged = { ...files, [path]: (files[path] as string).replace('chosen: b', 'chosen: a') };
+
+    const reasons = await reasonsOf(await forge(forged, { ...op, issues }));
+
+    expect(reasons).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('answer.chosen'),
+        expect.stringContaining('aufgezeichnete Operation'),
+      ]),
+    );
+  });
+
+  test('an issue left out of the commit is invalid', async () => {
+    const { ids, op, files } = await honest();
+    const { [issueFile(ids.options)]: _, ...rest } = files;
+    const issues = op.issues.filter((e) => e.id !== ids.options);
+
+    const reasons = await reasonsOf(await forge(rest, { ...op, issues }));
+
+    expect(reasons).toEqual(
+      expect.arrayContaining([expect.stringContaining(`${ids.options} ist nicht umgestellt`)]),
+    );
+  });
+
+  test('a config change beyond the version is invalid', async () => {
+    const { op, files } = await honest();
+    const config = (files[BACKLOG_CONFIG] as string).replace('"spw"', '"spw", "bob"');
+
+    const reasons = await reasonsOf(await forge({ ...files, [BACKLOG_CONFIG]: config }, op));
+
+    expect(reasons).toEqual([expect.stringContaining('darf sich nur in version ändern')]);
+  });
+
+  test('backlog.migrate in a batch trailer gets no exception', async () => {
+    const { op, files } = await honest();
+    const sha = await rawCommit(v.b.root, {
+      files,
+      key: v.b.key,
+      actor: 'spw',
+      op: 'batch',
+      body: encodeBatchBody([op]),
+    });
+
+    expect(await reasonsOf(sha)).toEqual(
+      expect.arrayContaining([expect.stringContaining('type von')]),
+    );
+  });
+
+  test('a conversion of an answer changed after done is invalid even if forced', async () => {
+    const ids = await v1Variants(v);
+    const s = await loadSnapshot(v.b.root);
+    const done = await doneInfos(v.b.root, await head(), s);
+    const info = (await findDoneCommit(v.b.root, await head(), issueFile(ids.edited))) as DoneInfo;
+    done.set(ids.edited, { ...info, chosen: 'b' });
+    const forced = planMigration(s, done).op;
+    expect(forced.issues.map((e) => e.id)).toContain(ids.edited);
+    const r = applyOperation(s, forced, { actor: 'spw', now: '2026-12-09T00:00:00Z' });
+    const files = Object.fromEntries(
+      r.changes.map((c) => [c.path, Buffer.from(c.content ?? '').toString('utf8')]),
+    );
+
+    const reasons = await reasonsOf(await forge(files, forced));
+
+    expect(reasons).toEqual(
+      expect.arrayContaining([expect.stringContaining(issueFile(ids.edited))]),
+    );
+  });
+
+  test('a forged migration can be reverted by quarantine, and the chain verifies', async () => {
+    const { ids, op, files } = await honest();
+    const path = issueFile(ids.doneKey);
+    const forged = await forge(
+      { ...files, [path]: (files[path] as string).replace('by: bob', 'by: spw') },
+      op,
+    );
+
+    await quarantineCommit(v.as.spw, { sha: forged, decision: 'reverted', reason: 'gefälscht' });
+
+    const report = await verifyRange(v.b.root);
+    expect(report.invalid).toEqual([]);
+    expect(report.quarantined.map((q) => q.sha)).toEqual([forged]);
+    expect(await version()).toBe(1);
+    const back = await issue(ids.doneKey);
+    expect([back.type, back.answer, back.props?.kind]).toEqual([undefined, undefined, 'decision']);
   });
 
   test('a from_commit outside the history is invalid', async () => {

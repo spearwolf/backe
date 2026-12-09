@@ -10,7 +10,8 @@ import { BackeError } from '../core/errors.ts';
 import { shortSha } from '../core/ids.ts';
 import { sameValue } from '../core/same-value.ts';
 import { type Issue, type PropValue, validateEntity } from '../core/schemas.ts';
-import { listCommits, pathCommits, readBlobs, treeChanges } from '../git/history.ts';
+import { listCommits, pathCommits, readBlobs, resolveCommit, treeChanges } from '../git/history.ts';
+import { parseCommitMessage, TRAILER_OP } from '../git/message.ts';
 import { gitTreeSource } from '../git/tree-source.ts';
 import { CATALOG_TEXTS } from '../i18n/catalog.ts';
 import { isAdmin } from '../ops/admin.ts';
@@ -21,8 +22,7 @@ import {
   migratedIssue,
   planMigration,
 } from '../ops/migrate-op.ts';
-import type { OpOf } from '../ops/operation.ts';
-import type { TreeChange } from '../ops/verify-policy.ts';
+import { type OpOf, parseOpTrailer } from '../ops/operation.ts';
 import { entriesInFileOrder, parseEntityFile } from '../store/frontmatter.ts';
 import { readJsonc } from '../store/jsonc.ts';
 import { BACKLOG_CONFIG, classifyPath, issueFile, parseCommentFileName } from '../store/layout.ts';
@@ -30,6 +30,59 @@ import { type BacklogSnapshot, loadSnapshotFrom } from '../store/snapshot.ts';
 import { m } from './decision-history.messages.ts';
 import { isoNow } from './env.ts';
 import { loadStates, signatureCache, signatureReasons } from './verify-state.ts';
+
+/** Eine Dateiänderung eines Commits mit dem Text danach (`null`: gelöscht oder nicht gelesen). */
+export type FileText = { path: string; after: string | null };
+
+/** Die Operation `backlog.migrate`, wenn sie der einzige lesbare `Backe-Op` eines Commits ist. */
+export function migrateOp(ops: readonly string[]): OpOf<'backlog.migrate'> | undefined {
+  if (ops.length !== 1) return undefined;
+  try {
+    const trailer = parseOpTrailer(ops[0] as string);
+    return trailer.kind === 'op' && trailer.op.op === 'backlog.migrate' ? trailer.op : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Die Umkehr eines Commits mit `backlog.migrate` durch eine Quarantäne (rueckfragen.md §2.11.6):
+ * Setzt `changes` jede Datei, die der Commit `sha` änderte, genau auf ihren Inhalt in seinem
+ * Parent zurück, sind das die IDs seiner Issues — für sie gilt die Ausnahme von der
+ * Unveränderlichkeit von `type` wie beim Umstellen selbst. Sonst, und für jeden anderen Commit,
+ * eine leere Menge. Gemeinsam für die Vorabprüfung der Quarantäne und `verify`.
+ */
+export async function migrationRevert(
+  wc: string,
+  sha: string,
+  changes: readonly FileText[],
+): Promise<Set<string>> {
+  const none = new Set<string>();
+  const parent = await resolveCommit(wc, `${sha}^`).catch((err: unknown) => {
+    if (err instanceof BackeError) return undefined;
+    throw err;
+  });
+  if (parent === undefined) return none;
+  const [commit] = await listCommits(wc, { from: parent, to: sha });
+  const ops =
+    commit === undefined ? [] : (parseCommitMessage(commit.message).trailers.get(TRAILER_OP) ?? []);
+  if (migrateOp(ops) === undefined) return none;
+  const raw = await treeChanges(wc, parent, sha);
+  const blobs = await readBlobs(
+    wc,
+    raw.map((c) => `${parent}:${c.path}`),
+  );
+  const after = new Map(changes.map((c) => [c.path, c.after]));
+  for (const c of raw) {
+    const before = blobs.get(`${parent}:${c.path}`)?.toString('utf8') ?? null;
+    if (!after.has(c.path) || after.get(c.path) !== before) return none;
+  }
+  const ids = raw.flatMap((c) => {
+    const cls = classifyPath(c.path);
+    return cls.kind === 'issue' ? [cls.id] : [];
+  });
+  return new Set(ids);
+}
 
 /** Frontmatter einer Issue-Datei, ohne Schema; unlesbar → `undefined`. */
 function frontmatter(
@@ -76,19 +129,21 @@ async function commentReason(
   return reasonOf(parseEntityFile(blob.toString('utf8'), first).body);
 }
 
+/** Der Commit auf der Kette von `path`, der das Issue zuletzt nach `done` brachte, noch ohne Signierer. */
+type Located = {
+  path: string;
+  sha: string;
+  parent: string;
+  time: number;
+  props: Record<string, PropValue> | undefined;
+};
+
 /**
- * Der Commit, der das Issue von `path` zuletzt nach `done` brachte, von `head` aus: der jüngste
- * Commit auf der Kette von `path`, in dessen Parent das Issue nicht `done` war. Akteur ist, wer ihn
- * gültig signiert hat (Signatur gegen die Users seines Parents); `at` seine Commit-Zeit;
- * `chosen` `decision.chosen` darin; `reason` der Text des Kommentars, den der Akteur im selben
- * Commit anlegte, ohne die Zeile der Antwort. `undefined`, wenn das Issue bei `head` nicht `done`
- * ist oder der Commit keinen gültigen Signierer hat.
+ * Der jüngste Commit auf der Kette von `path` ab `head`, in dessen Parent das Issue nicht `done`
+ * war: ein `git log` und ein `cat-file` für alle Fassungen. `undefined`, wenn das Issue bei `head`
+ * nicht `done` ist oder schon im Wurzel-Commit so dastand.
  */
-export async function findDoneCommit(
-  wc: string,
-  head: string,
-  path: string,
-): Promise<DoneInfo | undefined> {
+async function locateDone(wc: string, head: string, path: string): Promise<Located | undefined> {
   const chain = await pathCommits(wc, head, path);
   const blobs = await readBlobs(
     wc,
@@ -102,26 +157,75 @@ export async function findDoneCommit(
   if (chain[0] === undefined || !doneAt(chain[0].sha)) return undefined;
   const found = chain.find((c) => !doneAt(c.parent));
   if (found?.parent === undefined) return undefined;
-  const { sha, parent } = found;
-  const [commit] = await listCommits(wc, { from: parent, to: sha });
-  const state = (await loadStates(wc, [parent])).get(parent);
-  if (commit === undefined || state === undefined) return undefined;
-  const sig = await signatureCache(wc).of(commit, state);
-  if (sig?.status !== 'G' || signatureReasons(sig, commit.gpgsig, state.users).length > 0) {
-    return undefined;
-  }
-  const actor = sig.principal;
-  const props = frontmatter(blobs.get(`${sha}:${path}`), path)?.props as
+  const props = frontmatter(blobs.get(`${found.sha}:${path}`), path)?.props as
     | Record<string, PropValue>
     | undefined;
-  const reason = await commentReason(wc, parent, sha, path, actor);
-  return {
-    commit: sha,
-    actor,
-    at: isoNow(new Date(found.time * 1000)),
-    chosen: props?.['decision.chosen'],
-    ...(reason === undefined ? {} : { reason }),
-  };
+  return { path, sha: found.sha, parent: found.parent, time: found.time, props };
+}
+
+/**
+ * Signierer, Zeit, Wahl und Begründung der gefundenen Done-Commits. Die Users-Stände der Parents
+ * kommen mit einem `loadStates`, die Signaturen über einen gemeinsamen `signatureCache`, je
+ * Users-Stand ein git-Aufruf. Ohne gültigen Signierer `undefined`.
+ */
+async function attribute(
+  wc: string,
+  located: readonly Located[],
+): Promise<(DoneInfo | undefined)[]> {
+  const states = await loadStates(wc, [...new Set(located.map((l) => l.parent))]);
+  const entries = [];
+  for (const l of located) {
+    const [commit] = await listCommits(wc, { from: l.parent, to: l.sha });
+    entries.push({ l, commit, state: states.get(l.parent) });
+  }
+  const sigs = signatureCache(wc);
+  await sigs.prefetch(
+    entries.flatMap(({ commit, state }) =>
+      commit === undefined || state === undefined ? [] : [{ commit, state }],
+    ),
+  );
+  const out: (DoneInfo | undefined)[] = [];
+  for (const { l, commit, state } of entries) {
+    const sig = commit && state && (await sigs.of(commit, state));
+    if (
+      commit === undefined ||
+      state === undefined ||
+      sig?.status !== 'G' ||
+      signatureReasons(sig, commit.gpgsig, state.users).length > 0
+    ) {
+      out.push(undefined);
+      continue;
+    }
+    const actor = sig.principal;
+    const reason = await commentReason(wc, l.parent, l.sha, l.path, actor);
+    out.push({
+      commit: l.sha,
+      actor,
+      at: isoNow(new Date(l.time * 1000)),
+      chosen: l.props?.['decision.chosen'],
+      options: l.props?.['decision.options'],
+      multi: l.props?.['decision.multi'],
+      ...(reason === undefined ? {} : { reason }),
+    });
+  }
+  return out;
+}
+
+/**
+ * Der Commit, der das Issue von `path` zuletzt nach `done` brachte, von `head` aus: der jüngste
+ * Commit auf der Kette von `path`, in dessen Parent das Issue nicht `done` war. Akteur ist, wer ihn
+ * gültig signiert hat (Signatur gegen die Users seines Parents); `at` seine Commit-Zeit;
+ * `chosen`, `options`, `multi` die Properties `decision.*` darin; `reason` der Text des Kommentars,
+ * den der Akteur im selben Commit anlegte, ohne die Zeile der Antwort. `undefined`, wenn das Issue
+ * bei `head` nicht `done` ist oder der Commit keinen gültigen Signierer hat.
+ */
+export async function findDoneCommit(
+  wc: string,
+  head: string,
+  path: string,
+): Promise<DoneInfo | undefined> {
+  const located = await locateDone(wc, head, path);
+  return located === undefined ? undefined : (await attribute(wc, [located]))[0];
 }
 
 /** `findDoneCommit` für jede Entscheidung ohne Typ in `s`, die `done` mit `decision.chosen` ist. */
@@ -130,13 +234,22 @@ export async function doneInfos(
   head: string,
   s: BacklogSnapshot,
 ): Promise<Map<string, DoneInfo>> {
-  const done = new Map<string, DoneInfo>();
+  const located: { id: string; l: Located }[] = [];
   for (const [id, { data }] of s.issues) {
     if (!isMigrationCandidate(data) || data.state !== 'done') continue;
     if (data.props?.['decision.chosen'] === undefined) continue;
-    const info = await findDoneCommit(wc, head, issueFile(id));
-    if (info !== undefined) done.set(id, info);
+    const l = await locateDone(wc, head, issueFile(id));
+    if (l !== undefined) located.push({ id, l });
   }
+  const infos = await attribute(
+    wc,
+    located.map((x) => x.l),
+  );
+  const done = new Map<string, DoneInfo>();
+  located.forEach(({ id }, i) => {
+    const info = infos[i];
+    if (info !== undefined) done.set(id, info);
+  });
   return done;
 }
 
@@ -216,7 +329,7 @@ export async function checkMigration(
   wc: string,
   parent: string,
   op: OpOf<'backlog.migrate'>,
-  changes: readonly TreeChange[],
+  changes: readonly FileText[],
   actor: string,
 ): Promise<MigrationCheck> {
   let s: BacklogSnapshot;

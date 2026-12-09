@@ -34,7 +34,9 @@ export const m = catalog({
         has_children: 'has sub-issues',
         invalid_answer: 'decision.chosen fits neither the options nor an own answer',
         no_done_commit: 'no validly signed commit brought it to done',
+        answer_changed_after_done: 'decision.chosen, options or multi changed after it went done',
       })[reason] ?? reason,
+    droppedChosen: (ids: string) => `decision.chosen dropped (not done): ${ids}`,
     commitLine: (sha: string) => `commit: ${sha}`,
   },
   de: {
@@ -70,7 +72,9 @@ export const m = catalog({
         has_children: 'hat Sub-Issues',
         invalid_answer: 'decision.chosen passt weder zu den Optionen noch als eigene Antwort',
         no_done_commit: 'kein gültig signierter Commit brachte sie nach done',
+        answer_changed_after_done: 'decision.chosen, Optionen oder multi nach done geändert',
       })[reason] ?? reason,
+    droppedChosen: (ids: string) => `decision.chosen entfällt (nicht done): ${ids}`,
     commitLine: (sha: string) => `commit: ${sha}`,
   },
 });

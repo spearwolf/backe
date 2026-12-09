@@ -279,6 +279,8 @@ export type RawCommitSpec = {
   actor?: string | string[];
   op?: string;
   subject?: string;
+  /** Body der Nachricht, etwa die Operationen eines Batches. */
+  body?: string;
   parents?: string[];
 };
 
@@ -367,7 +369,11 @@ export async function rawCommit(wc: string, spec: RawCommitSpec): Promise<string
             ? {}
             : { GIT_AUTHOR_DATE: spec.date, GIT_COMMITTER_DATE: spec.date }),
         },
-        input: formatCommitMessage({ subject, trailers }),
+        input: formatCommitMessage({
+          subject,
+          trailers,
+          ...(spec.body === undefined ? {} : { body: spec.body }),
+        }),
       },
     );
     const sha = created.stdout.trim();
