@@ -1,21 +1,21 @@
 ---
 name: backstube-clarify
-description: Pre-clarification for Backstube sessions. Use before asking a human anything — in a worker session (`backstube-worker`, "Questions") and in a triage session — to answer what the project has already decided, with proof, and to tell what must stay a question.
+description: Source check for Backstube sessions. Use in a triage session, and in phase `spec` of a worker session for the constraints — to answer what the project has already decided, with proof, to tell what must stay a question, and to prepare an escalation for the human.
 ---
 
 # Backstube clarify
 
 Many questions an agent would ask, the project answered long ago: in a proposal, an ADR, a
-guardrail. This skill turns such a question into an answer with proof before
-anybody asks a human. Run it for every open question of the phase, in the worker itself (in
-phase `spec` before the brainstorming) and, with triage, a second time and independently in the
-triage session. Both search the sources below. The worker decides in advance only what sections
-2 and 3 allow; the triage has more leeway for what stays open here, and `backstube-triage` says
-how much.
+guardrail. This skill turns such a question into an answer with proof before a human is asked. It
+belongs to the triage session, which checks every question of a bundle independently of the
+worker, and to the collection of constraints in phase `spec` of a worker session. A worker does
+not run it to answer its own questions: it asks (`backstube-worker`, "Questions"), and the triage
+checks. The triage has leeway for what stays open here; `backstube-triage` says how much. When
+the triage cannot answer a question, this skill also says how to prepare it for the human (5.).
 
 This skill builds on `backe` for tools and on `backstube-worker` or `backstube-triage` for the
-contract of the session; it does not repeat them. It decides only whether a question is answered
-or stays open. Writing the question as an issue is the job of `backstube-worker` ("Questions").
+contract of the session; it does not repeat them. It decides whether a question is answered or
+stays open and prepares what stays open. Writing the outcome is the job of `backstube-triage`.
 
 ## 1. Sources, searched in this order
 
@@ -41,7 +41,9 @@ each other, do not pick one: escalate.
 ## 2. Decided in advance
 
 A question is decided in advance only if the answer follows necessarily from a source and you
-can prove it: file and section, ADR number or decision ID. "Obvious" or "the code mostly does it
+can prove it: file and section, ADR number or decision ID. This is the strict measure of the
+constraints in phase `spec`; the triage answers by the wider measure of `backstube-triage` (4.).
+"Obvious" or "the code mostly does it
 this way" is not enough. Your own confidence is no threshold; the rules here carry the load, and
 confidence is at most an extra filter. If in doubt, it is a question.
 
@@ -64,7 +66,8 @@ These are never decided in advance; each one becomes a question:
 
 ## 4. Record it and object to it
 
-Write every decision in advance as a block in the result comment:
+A constraint of phase `spec` is recorded in the spec; an entry from an earlier phase of the issue
+still reads as follows in the comments:
 
 ```
 Decided in advance
@@ -73,10 +76,9 @@ Decided in advance
   Proof: <file and section | ADR number | decision ID>
 ```
 
-In phase `spec` the same entries also go into the spec as a section "Constraints" at the start
+In phase `spec` the binding constraints go into the spec as a section "Constraints" at the start
 of the spec, with a proof per item. The review checks the proofs; as reviewer, a proof that does
-not carry the answer is a finding (verdict changes), not a new issue. The count of the entries
-you decided in this session goes to `backstube.predecided` as `backstube-worker` describes it.
+not carry the answer is a finding (verdict changes), not a new issue.
 
 A human who objects to a decision in advance says so in a comment on the issue. The objection
 overrides the entry from the next phase on; a rule beyond this issue belongs in a proposal or an
@@ -84,3 +86,24 @@ ADR. Work already built on the old answer is found by the review: as reviewer, c
 "Decided in advance" entry and "Constraints" item also against objections on the issue that came
 after it; a contradiction is a finding (verdict changes), and the build that follows brings
 constraints, spec and plan in line with the objection first.
+
+## 5. Prepare an escalation
+
+A question the triage escalates gets a body the human can answer without prior knowledge. Write it
+in English, in this order:
+
+1. **Question** in one sentence, worded so that it is clear without the history; the worker's
+   wording below it.
+2. **Background:** the goal of the asking issue, where the worker stands, and what the sources
+   already settle, each with proof (path and section, ADR number, decision ID).
+3. **Why it goes to the human:** the rule of the mandatory escalation, or the source that is
+   missing.
+4. **Options:** per option the reasons for and against, and the impact: what changes, which
+   parts are affected, whether and how expensively the choice can be reversed later. The short
+   form of the impact goes into `decision.options[].consequence`.
+5. **Recommendation** with its reasoning (`decision.recommended`) and the tipping point: what
+   would overturn it.
+
+Sharpen options, never rename or reorder them: the worker gets the label of the chosen option back
+as the answer. An option the sources suggest and the worker lacks goes under "Recommendation" as an
+answer of its own, not into the options.
