@@ -17,11 +17,13 @@ import { git } from '../git/exec.ts';
 import type { DoctorCheck } from '../services/doctor.ts';
 import { openSnapshot } from '../services/read.ts';
 import { locateRepo } from '../services/repo-local.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { updateLoopConfig } from './config-write.ts';
 import { hasKvTable, openStateDbPlain, openStateDbReadOnly } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
 import { kvDelete, kvGet, listMergeJobs } from './db/tables.ts';
+import { DECISION_FORMAT } from './decision-read.ts';
 import { m } from './doctor.messages.ts';
 import { targetCheckedOut } from './merge/git.ts';
 import { mergeWorktreePath, resetMergeWorktree } from './merge/worktree.ts';
@@ -114,8 +116,15 @@ async function checkIdentities(
   );
 }
 
-async function checkProps(ctx: ResolvedContext): Promise<DoctorCheck> {
-  const { snapshot } = await openSnapshot(ctx);
+/** Die Backstube legt Fragen als Entscheidungen an und verlangt Format 2 (rueckfragen.md §2.11.6). */
+function checkFormat(snapshot: BacklogSnapshot): DoctorCheck {
+  const { version } = snapshot.config;
+  return version < DECISION_FORMAT
+    ? check('loop.format', 'fail', m.formatOld(version, DECISION_FORMAT), m.migrateHint)
+    : check('loop.format', 'ok', m.formatOk(version));
+}
+
+function checkProps(snapshot: BacklogSnapshot): DoctorCheck {
   const declared = snapshot.config.props;
   const missing: string[] = [];
   const differ: string[] = [];
@@ -681,7 +690,8 @@ export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck
 
   if (cfg !== undefined) checks.push(await checkIdentities(ctx, homes, cfg));
   else checks.push(check('loop.skipped', 'warn', m.skippedWithoutConfig));
-  checks.push(await checkProps(ctx));
+  const { snapshot } = await openSnapshot(ctx);
+  checks.push(checkFormat(snapshot), checkProps(snapshot));
   checks.push(checkDb(paths.stateDb));
   if (cfg !== undefined) {
     checks.push(...(await checkHarnesses(env, cfg)));

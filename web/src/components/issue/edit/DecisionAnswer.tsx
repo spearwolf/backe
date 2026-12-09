@@ -1,7 +1,13 @@
-import { decisionAnswerOps, decisionView, takesContinue } from '@backe/core/decision.ts';
+import {
+  decisionAnswerOp,
+  isLegacyDecision,
+  isTriageAnswered,
+  legacyDecisionAnswerOps,
+  questionnaire,
+} from '@backe/core/decision.ts';
 import { isSettled } from '@backe/core/state.ts';
 import type { IssueJson } from '@backe/ui/api.ts';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useLinkClick } from '../../../app/router.ts';
 import { routeHref } from '../../../app/routes.ts';
 import { fetchIssue } from '../../../data/issue-api.ts';
@@ -10,74 +16,56 @@ import { useSignal } from '../../../data/use-signal.ts';
 import { useWrites } from '../../../data/write-context.tsx';
 import { cn } from '../../../lib/utils.ts';
 import { m } from '../../../views/issue.messages.ts';
-import { Badge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { Input } from '../../ui/input.tsx';
 import { ActionError } from '../../write/ActionError.tsx';
 import { useAction } from '../../write/use-action.ts';
 import { Author } from '../parts.tsx';
+import {
+  AnsweredQuestion,
+  DecisionResult,
+  type Question,
+  QuestionCards,
+  questionOf,
+} from './DecisionQuestion.tsx';
 
-/** Offen ist eine Entscheidung mit `kind: decision`, die nicht erledigt ist (backstube.md §2.10.1). */
-export const isOpenDecision = (issue: IssueJson | undefined): issue is IssueJson =>
-  issue?.props?.kind === 'decision' && !isSettled(issue.state);
+/**
+ * Offen ist eine Entscheidung (`type: decision`, ersatzweise `props.kind: decision` in einem
+ * Backlog der Version 1), die nicht erledigt ist (rueckfragen.md §2.11, backstube.md §2.10.1).
+ * `version` ist die Formatversion aus der Backlog-Config; ohne geladene Config zählt nur der Typ.
+ */
+const isOpen = (issue: IssueJson, version: number | undefined): boolean =>
+  (issue.type === 'decision' || (version !== undefined && isLegacyDecision(issue, version))) &&
+  !isSettled(issue.state);
+
+export const isOpenDecision = (
+  issue: IssueJson | undefined,
+  version: number | undefined,
+): issue is IssueJson => issue !== undefined && isOpen(issue, version);
 
 /**
  * »Deine« ist eine offene Entscheidung nur, wenn sie dir zugewiesen ist (backstube.md §2.10.1);
  * ohne eigenes Handle ist keine deine. Nur dann tragen Block und Vorlage den Bernstein.
  */
-export const isYourDecision = (issue: IssueJson | undefined, me: string | null): boolean =>
-  isOpenDecision(issue) && me !== null && issue.assignee === me;
+export const isYourDecision = (
+  issue: IssueJson | undefined,
+  me: string | null,
+  version: number | undefined,
+): boolean => isOpenDecision(issue, version) && me !== null && issue.assignee === me;
 
-/** Eine Option, wie die Karte sie zeigt; `label` steht im Namen des Knopfs. */
-type Choice = { key: string; heading: string; detail: string; label: string };
-
-type Option = { key: string; title: string; consequence: string };
-
-/** Überschrift einer Option: Zeilen `- <wert>: <Text>` haben keinen eigenen Titel, dann der Text. */
-const headingOf = (o: Option) => (o.title === o.key ? o.consequence : o.title);
-
-/**
- * Schlüssel und Überschrift einer Option, wie Knopf und Tab Loop sie nennen. Den Antwortkommentar
- * schreibt `decisionAnswerOps` wie das CLI.
- */
-export function optionLabel(o: Option): string {
-  const heading = headingOf(o);
-  return heading === '' ? o.key : `${o.key} · ${heading.replace(/\.$/, '')}`;
-}
-
-/**
- * Optionen aus `decision.options`, ersatzweise aus dem Body (backe.md §2.25), der Vorschlag vorn.
- * Eine Eskalation der Backstube ohne Optionen bekommt `continue` (ui.md §2.9.6).
- */
-function choicesOf(issue: IssueJson, body: string): { choices: Choice[]; recommended?: string } {
-  const props = issue.props ?? {};
-  const view = decisionView(props, body);
-  const options = takesContinue(issue, view)
-    ? [{ key: 'continue', title: m.answerContinue, consequence: m.continueConsequence }]
-    : view.options;
-  const rec = view.recommended;
-  const ordered = [
-    ...options.filter((o) => o.key === rec),
-    ...options.filter((o) => o.key !== rec),
-  ];
-  const choices = ordered.map(
-    (o): Choice => ({
-      key: o.key,
-      heading: headingOf(o),
-      detail: o.title === o.key ? '' : o.consequence,
-      label: optionLabel(o),
-    }),
-  );
-  return rec === undefined ? { choices } : { choices, recommended: rec };
-}
+/** Eine Antwort auf eine Frage: Optionen (bei `multi` mehrere) oder eigener Text. */
+type Answer = { choice: string[] } | { own: string };
 
 /**
  * Der Block »Deine Entscheidung« (ui.md §2.9.6): je Option eine Karte mit Schlüssel, Titel, Folge
- * und »Wählen«, der Vorschlag vorn. Rückfragen nehmen auch eine eigene Antwort, eine Begründung
- * geht immer. »Wählen« schreibt Kommentar, `decision.chosen` und `done` in einem Batch, die
- * Antwort aus backstube.md §2.10.1. Ohne Schreibrecht stehen die Optionen ohne Knöpfe da. Ist die
- * Entscheidung nicht deine, heißt der Block »Entscheidung«, nennt ihren Assignee und bleibt ohne
- * Bernstein.
+ * und »Wählen«, der Vorschlag vorn. Mit Typ kommen Optionen und Eigene Antwort aus `decision`, die
+ * Antwort schreibt `issue_decide` (rueckfragen.md §2.11.3). Gehört die Frage zu einem Fragebogen
+ * (§2.11.5), stehen alle seine offenen Fragen im Block, dazu die von der Triage beantworteten mit
+ * Antwort und Veto; ein einziges »Wählen« schreibt je beantworteter Frage ein `issue.decide` in
+ * einem Batch, die übrigen bleiben offen. Ohne Typ (Backlog der Version 1) schreibt »Wählen«
+ * Kommentar, `decision.chosen` und `done` in einem Batch (backe.md §2.25). Ohne Schreibrecht stehen
+ * die Optionen ohne Knöpfe da. Ist die Entscheidung nicht deine, heißt der Block »Entscheidung«,
+ * nennt ihren Assignee und bleibt ohne Bernstein.
  *
  * `foreign`: der Block einer anderen Entscheidung (aus `blocked_by` oder in der Schnellansicht des
  * Tabs Loop) mit ihrer ID und ihrem Titel; »Vorlage lesen« führt dann in ihren Issue-Tab.
@@ -90,28 +78,132 @@ export function DecisionAnswer(props: {
   const { issue, body, foreign } = props;
   const { canWrite, me, writes } = useWrites();
   const { busy, error, run } = useAction();
-  const strict = useSignal(useStore().config)?.workflow.strict ?? false;
+  const store = useStore();
+  const config = useSignal(store.config);
+  const strict = config?.workflow.strict ?? false;
+  const version = config?.version;
+  const snapshot = useSignal(store.toSnapshot);
   const go = useLinkClick();
-  const [own, setOwn] = useState('');
+  const [ownTexts, setOwnTexts] = useState<Record<string, string>>({});
+  const [picks, setPicks] = useState<Record<string, string[]>>({});
   const [note, setNote] = useState('');
   const headingId = useId();
-  const ownId = useId();
   const noteId = useId();
-  if (!isOpenDecision(issue)) return null;
+  const others = useMemo(
+    () =>
+      snapshot !== undefined && issue.type === 'decision'
+        ? questionnaire(snapshot, issue, { triaged: true })
+        : [],
+    [snapshot, issue],
+  );
 
-  const { choices, recommended } = choicesOf(issue, body ?? '');
-  // Derselbe Batch wie `backe issue decide` (backe.md §2.25).
-  const answer = (input: { choice: string } | { own: string }) =>
-    run(() =>
-      writes.run('batch', {
-        ops: decisionAnswerOps(issue, body ?? '', { ...input, reason: note }, strict),
+  const open = isOpen(issue, version);
+  const triaged = isTriageAnswered(issue);
+  const entries = [issue, ...others];
+  const openQuestions = entries
+    .filter((i) => isOpen(i, version))
+    .map((i) => questionOf(i, i === issue ? (body ?? '') : ''));
+  if (openQuestions.length === 0) {
+    if (issue.type !== 'decision') return null;
+    return <DecisionResult issue={issue} veto={triaged} />;
+  }
+  const typed = issue.type === 'decision';
+  // Eine Auswahl mit einem Knopf für alle Fragen; sonst antwortet der Klick auf eine Option sofort.
+  const select = openQuestions.length > 1 || openQuestions.some((q) => q.multi);
+  const reason = note.trim() === '' ? {} : { reason: note.trim() };
+
+  const decide = (q: Question, input: Answer) => {
+    const chosen = (list: string[]) => {
+      const [only, ...rest] = list;
+      return q.multi || only === undefined || rest.length > 0 ? list : only;
+    };
+    return run(() =>
+      writes.run('issue_decide', {
+        id: q.issue.id,
+        ...('own' in input ? { own: input.own } : { chosen: chosen(input.choice) }),
+        ...reason,
       }),
     );
+  };
+  // Derselbe Batch wie `backe issue decide` ohne Typ (backe.md §2.25).
+  const decideLegacy = (q: Question, input: { choice: string } | { own: string }) =>
+    run(() =>
+      writes.run('batch', {
+        ops: legacyDecisionAnswerOps(q.issue, body ?? '', { ...input, ...reason }, strict),
+      }),
+    );
+  const choose = (q: Question, key: string) =>
+    typed ? decide(q, { choice: [key] }) : decideLegacy(q, { choice: key });
+  const chooseOwn = (q: Question, own: string) =>
+    typed ? decide(q, { own }) : decideLegacy(q, { own });
+
+  const answers = openQuestions.flatMap((q): { q: Question; input: Answer }[] => {
+    const keys = picks[q.issue.id] ?? [];
+    const own = (ownTexts[q.issue.id] ?? '').trim();
+    const order = q.issue.decision?.options.map((o) => o.key) ?? [];
+    if (keys.length > 0) return [{ q, input: { choice: order.filter((k) => keys.includes(k)) } }];
+    return own === '' ? [] : [{ q, input: { own } }];
+  });
+  const submit = () => {
+    const only = answers[0];
+    if (openQuestions.length === 1 && only !== undefined) return decide(only.q, only.input);
+    // Jede beantwortete Frage ein eigenes `issue.decide`, alle in einem Commit; `at` setzt der Write.
+    return run(() =>
+      writes.run('batch', {
+        ops: answers.map(({ q, input }) => decisionAnswerOp(q.issue, { ...input, ...reason })),
+      }),
+    );
+  };
+
+  const setPick = (q: Question, key: string, on: boolean) => {
+    const id = q.issue.id;
+    setOwnTexts((t) => ({ ...t, [id]: '' }));
+    setPicks((p) => {
+      const was = p[id] ?? [];
+      if (!q.multi) return { ...p, [id]: [key] };
+      return { ...p, [id]: on ? [...was, key] : was.filter((k) => k !== key) };
+    });
+  };
+  const setOwn = (q: Question, text: string) => {
+    setOwnTexts((t) => ({ ...t, [q.issue.id]: text }));
+    if (text !== '') setPicks((p) => ({ ...p, [q.issue.id]: [] }));
+  };
+
   const href =
     foreign === undefined
       ? undefined
       : routeHref({ kind: 'issue', backlog: foreign.backlog, id: issue.id });
-  const yours = isYourDecision(issue, me);
+  const yours = openQuestions.some((q) => isYourDecision(q.issue, me, version));
+  const several = entries.length > 1;
+
+  const questions = entries.map((i) => {
+    const q = openQuestions.find((x) => x.issue === i);
+    if (q === undefined)
+      return <AnsweredQuestion key={i.id} issue={i} veto={isTriageAnswered(i)} />;
+    return (
+      <QuestionCards
+        key={i.id}
+        q={q}
+        select={select}
+        titled={several}
+        yours={yours}
+        canWrite={canWrite}
+        busy={busy}
+        picked={picks[i.id] ?? []}
+        ownText={ownTexts[i.id] ?? ''}
+        onPick={(key, on) => setPick(q, key, on)}
+        onOwn={(text) => setOwn(q, text)}
+        onChoose={(key) => void choose(q, key)}
+        onOwnSubmit={(text) => void chooseOwn(q, text)}
+      />
+    );
+  });
+  const noteField = canWrite && (
+    <div className="grid gap-1 text-xs">
+      <label htmlFor={noteId}>{select && several ? m.answerNoteAll : m.answerNote}</label>
+      <Input id={noteId} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
+    </div>
+  );
 
   return (
     <section
@@ -143,7 +235,7 @@ export function DecisionAnswer(props: {
           </dd>
         </dl>
       )}
-      {body !== undefined && body !== '' && (
+      {open && body !== undefined && body !== '' && (
         <a
           href={href ?? '#issue-description'}
           {...(href === undefined ? {} : { onClick: go(href) })}
@@ -152,72 +244,31 @@ export function DecisionAnswer(props: {
           {m.readTemplate}
         </a>
       )}
-      <div className="grid gap-2">
-        {choices.map((c) => (
-          <fieldset
-            key={c.key}
-            aria-label={c.label}
-            className="min-w-0 space-y-1 rounded-md border bg-card p-2"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs break-all">{c.key}</span>
-              {c.key === recommended && (
-                <Badge variant="outline" className={cn(yours && 'border-attention text-attention')}>
-                  {m.recommended}
-                </Badge>
-              )}
-            </div>
-            {c.heading !== '' && <p className="text-sm font-medium break-words">{c.heading}</p>}
-            {c.detail !== '' && (
-              <p className="text-xs break-words text-muted-foreground">{c.detail}</p>
-            )}
-            {canWrite && (
-              <Button
-                type="button"
-                size="sm"
-                variant={c.key === recommended ? 'default' : 'outline'}
-                aria-label={m.choose(c.label)}
-                disabled={busy}
-                onClick={() => void answer({ choice: c.key })}
-              >
-                {m.chooseShort}
-              </Button>
-            )}
-          </fieldset>
-        ))}
-      </div>
-      {canWrite && issue.creator !== 'backstube' && (
+      {select ? (
+        // Enter in einem Textfeld schickt die Auswahl ab, wie das Feld »Eigene Antwort« allein.
         <form
-          className="flex flex-wrap items-end gap-2"
+          className="space-y-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (own.trim() !== '') void answer({ own });
+            if (canWrite && answers.length > 0) void submit();
           }}
         >
-          <div className="grid min-w-40 flex-1 gap-1 text-xs">
-            <label htmlFor={ownId}>{m.answerOwn}</label>
-            <Input
-              id={ownId}
-              value={own}
-              onChange={(e) => setOwn(e.target.value)}
-              disabled={busy}
-            />
-          </div>
-          <Button type="submit" size="sm" variant="outline" disabled={busy || own.trim() === ''}>
-            {m.answerSubmit}
-          </Button>
+          {questions}
+          {noteField}
+          {canWrite && (
+            <>
+              <Button type="submit" size="sm" disabled={busy || answers.length === 0}>
+                {m.chooseShort}
+              </Button>
+              {several && <p className="text-xs text-muted-foreground">{m.answerStaysOpen}</p>}
+            </>
+          )}
         </form>
-      )}
-      {canWrite && (
-        <div className="grid gap-1 text-xs">
-          <label htmlFor={noteId}>{m.answerNote}</label>
-          <Input
-            id={noteId}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            disabled={busy}
-          />
-        </div>
+      ) : (
+        <>
+          {questions}
+          {noteField}
+        </>
       )}
       <ActionError error={error} />
     </section>
@@ -254,6 +305,36 @@ function RemoteDecision({ issue, backlog }: { issue: IssueJson; backlog: string 
  * Issue, das auf sie wartet, und für die Schnellansicht des Tabs Loop (ui.md §2.9.6, §2.18).
  */
 export function DecisionFor({ id, backlog }: { id: string; backlog: string }) {
-  const issue = useSignal(useStore().issues.get(id));
-  return isOpenDecision(issue) ? <RemoteDecision issue={issue} backlog={backlog} /> : null;
+  const store = useStore();
+  const issue = useSignal(store.issues.get(id));
+  const version = useSignal(store.config)?.version;
+  return isOpenDecision(issue, version) ? <RemoteDecision issue={issue} backlog={backlog} /> : null;
+}
+
+/**
+ * Die Blöcke mehrerer anderer offener Entscheidungen; die Fragen eines Fragebogens stehen
+ * zusammen in einem Block statt je einmal (rueckfragen.md §2.11.5). `own` ist die Entscheidung,
+ * deren Block schon woanders steht: ihr Fragebogen entfällt.
+ */
+export function DecisionsFor(props: { ids: string[]; backlog: string; own?: string }) {
+  const { ids, backlog, own } = props;
+  const snapshot = useSignal(useStore().toSnapshot);
+  const shown = new Set<string>();
+  const cover = (id: string) => {
+    shown.add(id);
+    const issue = snapshot?.issues.get(id)?.data;
+    if (
+      snapshot !== undefined &&
+      issue?.type === 'decision' &&
+      isOpenDecision(issue, snapshot.config.version)
+    ) {
+      for (const i of questionnaire(snapshot, issue)) shown.add(i.id);
+    }
+  };
+  if (own !== undefined) cover(own);
+  return ids.map((id) => {
+    if (shown.has(id)) return null;
+    cover(id);
+    return <DecisionFor key={id} id={id} backlog={backlog} />;
+  });
 }

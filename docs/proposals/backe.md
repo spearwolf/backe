@@ -1,7 +1,7 @@
 # backe — Git-basiertes Backlog für Menschen und Agents
 
 > **Status: gebaut.** Verbindlicher Spec, beschreibt den gebauten Stand; veröffentlicht auf npm als `@spearwolf/backe`. Keine offenen Entscheidungen; späterer Ausbau und bekannte Grenzen in §4.2.
-> Bezug: RP (`repos.md`) regelt Ort der Backlogs und Project-Repos; die betroffenen Abschnitte verweisen dorthin.
+> Bezug: RP (`repos.md`) regelt Ort der Backlogs und Project-Repos; die betroffenen Abschnitte verweisen dorthin. RF (`rueckfragen.md`, §2.8, §2.11) spezifiziert den Entscheidungstyp im Einzelnen; die betroffenen Abschnitte nennen, was gilt, und verweisen für Einzelheiten dorthin.
 
 ## 0. Problem & Abgrenzung
 
@@ -110,8 +110,6 @@ Regeln:
 
 ### 2.4 Issue
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Felder `type`, `decision` und `answer` einer Entscheidung (RF §2.11.1). Hier steht der gebaute Stand.
-
 ```markdown
 ---
 id: bk-7f3k2
@@ -158,7 +156,12 @@ Nach dem Refresh des Access-Tokens landet der User wieder auf `/login`.
 | `repos` | nein | `nick` oder `nick@ref`; der Nick muss ein Project-Repo des Backlogs sein (RP §2.4); `ref` ist Branch, Tag oder Commit; höchstens ein Eintrag je Nick (`issue link` ersetzt den Ref) |
 | `attachments` | nein | §2.8 |
 | `created` | ja | UTC, unveränderlich |
+| `type` | nein | einziger Wert `decision` (§2.25); ohne `type` ist das Issue eine Aufgabe. Nur beim Anlegen, danach unveränderlich (§2.13) |
+| `decision` | bei `type: decision` | Optionen, Vorschlag, `multi` und `own` einer Entscheidung (RF §2.11.1); sonst verboten |
+| `answer` | genau bei einer Entscheidung in `done` | Wahl oder eigene Antwort, `by`, `reason`, `at` (RF §2.11.1) |
 | `props` | nein | beliebige Custom Properties (§2.24); steht immer als letzter Key |
+
+`type`, `decision` und `answer` stehen in dieser Reihenfolge nach `created` und vor `props`; ein Beispiel und die Regeln jedes Unterfelds stehen in RF §2.11.1.
 
 Die Beschreibung ist freies Markdown. `backe` fasst den Body nie an, außer der User ändert ihn ausdrücklich; nur Zeilenenden und der Schluss-Newline werden beim Write normalisiert (§2.3).
 
@@ -172,8 +175,6 @@ Die Beschreibung ist freies Markdown. `backe` fasst den Body nie an, außer der 
 - **Kurzform:** Überall, wo eine ID erwartet wird, genügt ein eindeutiger Anfang des Zufallsteils ohne Backlog-Präfix (`7f3` statt `bk-7f3k2`), analog zu Git-Short-Hashes. Verglichen wird ohne Groß-/Kleinschreibung; der Präfix des Backlogs darf davorstehen (`bk-7f3`), ein fremder Präfix (`ac-7f3` in einem `bk`-Backlog) passt nie (`not_found`). Ein exakter Treffer des ganzen Zufallsteils gewinnt vor Mehrdeutigkeit. Ab zwei Zeichen muss `backe` dafür nur einen Shard lesen. Mehrdeutig → Exit-Code 2 mit Kandidatenliste. Die Kurzform braucht mindestens 3 Zeichen, kürzer ist `validation`.
 
 ### 2.6 Zustandsmodell
-
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Der Lebenszyklus einer Entscheidung (RF §2.11.2). Hier steht der gebaute Stand.
 
 ```
            ┌──────────── Hauptlinie ────────────┐
@@ -202,6 +203,7 @@ Schreibweise in Dateien: `snake_case`. Das CLI akzeptiert zusätzlich `kebab-cas
 - **Issue mit offenen Sub-Issues → `done`** wird abgelehnt (Exit-Code 4, Liste der offenen Sub-Issues); `--force` setzt es trotzdem. Offen heißt: nicht `done`, `cancelled` oder `rejected` (§2.23). Umgekehrt kommt kein Kind unter einem `done`-Parent in einen offenen State: Anlegen, Umhängen, `move`, `resume` und `reopen` eines Kindes scheitern dann mit Exit-Code 4 und dem Hinweis `backe issue reopen <parent>`; `move --force` übergeht das wie die `done`-Sperre.
 - **`blocked_by` ist nicht `depends_on`.** `blocked_by` beschreibt ein akutes Hindernis während der Arbeit, gehört zum State `blocked` und löst sich nur durch ein ausdrückliches `resume`. `depends_on` (§2.22) ist ein beim Planen gesetzter harter Zwang, gilt in jedem State, ändert den State nie und löst sich von selbst, sobald die Abhängigkeiten erledigt sind. Die weiche Reihenfolge ist keins von beiden, sondern `rank`.
 - **`done`, `cancelled`, `rejected`:** nur über `backe issue reopen <id> [--to todo]` verlassbar (Default `backlog`).
+- **Entscheidungen** (`type: decision`, §2.25) haben einen eigenen Lebenszyklus: nur `todo`, `on_hold`, `done`, `rejected` und `cancelled`; angelegt in `todo`, nach `done` nur über `backe issue decide`, `reopen` immer nach `todo`; kein Claim und keine Sub-Issues. Ein Write in einen anderen State scheitert wie ein unzulässiger Übergang, mit Hinweis auf `backe issue decide`; `workflow.strict` ändert daran nichts. Einzelheiten in RF §2.11.2.
 - **Begründung:** Ein `--reason` (Markdown, inline, aus Datei oder stdin) wird als Kommentar mit `kind: transition` gespeichert (§2.7), nicht im Frontmatter. `backe issue show` zeigt beim State die Begründung aus dem jüngsten Transition-Kommentar, dessen `to` der aktuelle State ist.
 
 ### 2.7 Kommentare
@@ -218,6 +220,7 @@ Warte auf Freigabe der Redirect-URIs durch das IdP-Team.
 ```
 
 - `kind`: `comment` (Default) oder `transition` (mit `from`, `to`).
+- `answer`: nur an dem Transition-Kommentar, den ein `reopen` einer entschiedenen Entscheidung im selben Commit anlegt. Er trägt die entfernte Antwort unverändert; der Text ist die Begründung des Reopens und darf leer sein (RF §2.11.2).
 - Dateiname `<created als YYYYMMDDTHHMMSSZ>-<author>-<3 Zeichen Zufall>.md` — chronologisch sortierbar, kollisionsfrei, append-only. Parallele Kommentare erzeugen nie Konflikte.
 - **Reihenfolge** ist die der Dateinamen. Kommentare derselben Sekunde ordnet damit das Zufallssuffix: beliebig, aber für gegebene Dateien stabil.
 - Bearbeiten und Löschen nur durch den Autor (geprüft in §2.13). `comment edit|delete <id> <kommentar>` nimmt den vollen Dateinamen oder den 1-basierten Index aus `comment list`.
@@ -324,6 +327,7 @@ Arbeitet Sprints im Projekt web ab.
      - neue Agent-User legt jedes Mitglied an, sofern `operator` es selbst ist und kein bestehender User den neuen Handle als `operator` nennt; neue menschliche User anlegen, einen früher entfernten Handle wieder anlegen, User entfernen und `.backe/**` ändern nur Admins (`admins` in `backlog.jsonc`) — sonst ließe sich die Verifikation abschalten. Admin ist nur, wer in `admins` steht und als menschlicher User existiert;
      - für alle, auch Admins: Keys sind über alle User eindeutig, Widerruf ist endgültig und betrifft nur eigene Keys (§2.12), der `operator` eines Agents ist ein Mensch, und ein Operator von Agents wird nicht zum Agent;
      - `creator` eines neuen Issues = Akteur; `creator`, `id`, `created` sind danach unveränderlich;
+     - eine neue oder geänderte Antwort einer Entscheidung hat den Akteur als `answer.by`, und `type` entsteht nur mit dem Issue (sonst ließe sich jemandem eine Entscheidung zuschreiben). Ausgenommen sind der Commit mit `backlog.migrate`, den `verify` stattdessen aus der Historie nachrechnet, und seine Umkehr per Quarantäne (RF §2.11.6);
      - ein neuer Kommentar hat den Akteur als `author`, und `author` passt zum Dateinamen und ist unveränderlich; einen Kommentar ändern oder einzeln löschen nur sein Autor (sonst ließen sich jemandem Worte in den Mund legen). Wer ein ganzes Issue löscht, löscht dessen Kommentare mit — das ist keine Anmaßung, die Historie zeigt, wer gelöscht hat;
   5. keine Symlinks, keine Submodule, kein Pfad, der nur in Groß-/Kleinschreibung vom Layout abweicht (auf Dateisystemen ohne Unterscheidung landete er im geschützten Verzeichnis);
   6. jede geänderte Users-, Issue- oder Kommentar-Datei ist parsebar und gültig — sonst ist der Commit »not verifiable« und damit ungültig. Ein fehlendes `Backe-Op` ist ein Hinweis, kein Verstoß.
@@ -444,12 +448,10 @@ Liegt in einem Project-Repo oder Arbeitsverzeichnis. `.backlog.jsonc` ist zum Ei
 
 #### 2.15.3 Backlog-Config `.backe/backlog.jsonc`
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Formatversion `2` und die Umstellung per `backe backlog migrate` (RF §2.11.6). Hier steht der gebaute Stand.
-
 ```jsonc
 {
   "$schema": "https://…/schemas/backlog.schema.json",
-  "version": 1,
+  "version": 2,
   "name": "acme",
   "id_prefix": "bk",
   "admins": ["spw"],
@@ -475,7 +477,7 @@ Liegt in einem Project-Repo oder Arbeitsverzeichnis. `.backlog.jsonc` ist zum Ei
 }
 ```
 
-`version` ist die Formatversion des Backlogs. Eine neuere Major-Version als die von `backe` unterstützte → nur lesen, Writes verweigert, Hinweis auf Update.
+`version` ist die Formatversion des Backlogs; `backe init` legt Version `2` an. Eine neuere Major-Version als die von `backe` unterstützte → nur lesen, Writes verweigert, Hinweis auf Update. Ein Backlog der Version `1` kennt den Entscheidungstyp nicht: `backe` schreibt dort weiter, lehnt aber jeden Write, der `type`, `decision`, `answer` oder `issue.decide` einführt, auch per Hand-Edit, mit Hinweis auf `backe backlog migrate` ab; eine Entscheidung mit `props.kind: decision` beantwortet `issue decide` dort mit Kommentar, Property und `done` (§2.25). `backe backlog migrate [--dry-run]` stellt auf Version `2` um, nur für Admins und synchron mit dem Remote wie ein Claim (§2.16.5); was es umstellt, wie das Replay damit umgeht und wie `verify` es prüft, steht in RF §2.11.6.
 
 Wirksamer Sync-Modus ist `backlogs.<name>.sync.mode` der User-Config, sonst `sync.mode` aus `.backe/backlog.jsonc` im `HEAD` der Arbeitskopie. `manual` heißt: kein automatischer Sync nach Writes und Reads; `backe sync` läuft trotzdem, und der Claim ist nur lokal (§2.16.5).
 
@@ -530,8 +532,6 @@ Lesende Befehle arbeiten auf dem lokalen Stand. Bei `sync.mode: auto` stößt ei
 
 #### 2.16.4 Operationen und semantisches Replay
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Operation `issue.decide` und `set.decision` in `issue.edit` (RF §2.11.1, §2.11.3). Hier steht der gebaute Stand.
-
 > **Siehe RP §2.6 (`repos.md`):** Inhalt und Replay der Operation `repo.add`.
 
 Jede Mutation ist eine serialisierbare Operation mit Vorbedingungen, z. B.:
@@ -542,14 +542,15 @@ Jede Mutation ist eine serialisierbare Operation mit Vorbedingungen, z. B.:
 {"op":"issue.edit","id":"bk-7f3k2","body":{"from_hash":"9c1e…","to":"…"}}
 {"op":"issue.edit","id":"bk-7f3k2","props":{"estimate_h":{"from":4,"to":6}}}
 {"op":"comment.add","id":"bk-7f3k2","body":"…","file":"20261118T100400Z-spw-q8x.md"}
+{"op":"issue.decide","id":"bk-q4m7d","answer":{"chosen":"b","reason":"…","at":"2026-12-08T10:40:00Z"}}
 {"op":"project.mv","from":"web/auth","to":"platform/auth"}
 {"op":"issue.rank","id":"bk-7f3k2","from":3000,"before":"bk-a91c0"}
 {"op":"props.declare","props":{"backstube.skip":{"type":"boolean","description":"…"}}}
 ```
 
-`issue.edit` hat die Abschnitte `set` (Setzen mit Vorbedingung `from`/`to` für `title`, `parent`, `assignee`), `add`/`remove` (Mengen-Operationen auf Listen), `props` (je Key `from`/`to`, §2.24) und `body` (`from_hash` = SHA-256 des alten Bodys). Damit bleibt `issue edit` mit mehreren Flags eine Operation; `issue assign` ist `issue.edit` mit `set.assignee`, `user create-agent` ist `user.add`. Body-Hashes rechnen ohne Rücksicht auf den Zeilenende-Stil.
+`issue.edit` hat die Abschnitte `set` (Setzen mit Vorbedingung `from`/`to` für `title`, `parent`, `assignee` und, solange eine Entscheidung keine Antwort hat, `decision` als ganzen Wert), `add`/`remove` (Mengen-Operationen auf Listen), `props` (je Key `from`/`to`, §2.24) und `body` (`from_hash` = SHA-256 des alten Bodys). Damit bleibt `issue edit` mit mehreren Flags eine Operation; `issue assign` ist `issue.edit` mit `set.assignee`, `user create-agent` ist `user.add`. Body-Hashes rechnen ohne Rücksicht auf den Zeilenende-Stil. `issue.decide` beantwortet eine Entscheidung; `by` ist der Akteur und steht nicht in der Operation. Vorbedingung, Prüfung und Replay (dieselbe Antwort ein No-op, eine andere eine Verletzung) stehen in RF §2.11.3.
 
-**Inhalt einer Operation.** Operationen tragen ihre Nutzlast selbst (Issue-Body, Kommentartext). Erzeugte Werte — Issue-ID, `created`, Kommentar-Dateinamen, der von `repo.add` abgeleitete Nick — stehen in der aufgezeichneten Operation, damit das Replay dasselbe erzeugt. Anhangsinhalte stehen nicht darin; die liest das Replay aus dem Ursprungs-Commit (§2.8).
+**Inhalt einer Operation.** Operationen tragen ihre Nutzlast selbst (Issue-Body, Kommentartext). Erzeugte Werte — Issue-ID, `created`, Kommentar-Dateinamen, der von `repo.add` abgeleitete Nick, `answer.at` von `issue.decide` — stehen in der aufgezeichneten Operation, damit das Replay dasselbe erzeugt. Anhangsinhalte stehen nicht darin; die liest das Replay aus dem Ursprungs-Commit (§2.8).
 
 **Eine Operation je Befehl, aufgezeichnet als Absicht.** Ein CLI-Befehl oder MCP-Aufruf ergibt genau eine Operation; sie beschreibt, was der Akteur wollte, nicht welche Dateien sich änderten. Zusammengesetzte Befehle bleiben eine Operation: `issue edit` mit mehreren Flags (jedes Feld mit eigener Vorbedingung, alles atomar), `project mv`, `issue delete --orphan/--recursive` samt Referenzbereinigung, `issue link` mit einer URL, die ein Project-Repo einträgt (RP §2.7), `sprint close --carry-over`, `issue rank` samt Neunummerierung. Beim Replay wird die Absicht gegen den neuen Stand neu ausgewertet: `project.mv` erfasst dann auch Issues, die inzwischen jemand dem alten Pfad zugeordnet hat; `issue.rank --before` rechnet den Wert gegen die aktuellen Nachbarn neu.
 
@@ -596,7 +597,7 @@ Konventionen wie `gh`: `backe <nomen> <verb>`, für die häufigsten Befehle Top-
 
 ```
 backe init | doctor | context | verify | commit | batch | mcp [--allow-delete]
-backe backlog  list | use | clone | import | remove | show
+backe backlog  list | use | clone | import | remove | show | migrate
 backe issue    create | list | show | edit | move | resume | reopen
               | assign | claim | rank | link | unlink | delete | decide
 backe next     [--sprint s] [--project p] [--level leaf|top] [--claim]
@@ -621,17 +622,20 @@ Ausgewählte Signaturen:
 backe issue create -t <titel> [-d <md> | -F <datei> | -d -] [-p <projekt>]… [-s <sprint>]…
                   [-a <user|me>] [--repo <name[@ref]>]… [--dep <id>]… [--parent <id>]
                   [--prop <key>=<wert> | --prop <key>:=<json>]… [--state <state>]
+                  [--type decision --decision <json|@datei>]
 backe issue list   [--state <s>[,<s>]] [-p …] [-s …] [-a <user|me|none>] [--creator …]
                   [--repo …] [--blocked | --unblockable | --ready] [--parent <id> | --top-level]
                   [--prop <key>=<wert>[,<wert>] | --prop <key>>=<wert> | --prop <key><=<wert>]…
                   [--has-prop <key>]… [--tree] [--sort rank|created] [-q <text>] [-A] [--limit n]
+                  [--type decision]
+backe issue decide <id> [<key>…] [--own <text>] [--reason <md> | --reason-file <f> | --reason -]
 backe issue rank   <id> (--top | --bottom | --before <id> | --after <id> | <zahl>)
 backe batch        [-f <ops.jsonl> | -]
 backe issue move   <id> <state> [--reason <md> | --reason-file <f> | --reason -] [--blocked-by <id>]…
 backe issue edit   <id> [--title …] [--add-project …] [--rm-project …] [--add-sprint …]
                   [--rm-sprint …] [--add-dep <id>]… [--rm-dep <id>]…
                   [--parent <id> | --no-parent] [--prop <key>=<wert> | --prop <key>:=<json>]…
-                  [--unset-prop <key>]… [--body-file <f>]
+                  [--unset-prop <key>]… [--body-file <f>] [--decision <json|@datei>]
                                                              ohne Flags: $EDITOR
 backe attach add   <id> --name <n> (<datei> | --url <u> | --json <json|->)
 ```
@@ -640,7 +644,7 @@ backe attach add   <id> --name <n> (<datei> | --url <u> | --json <json|->)
 
 Regeln einzelner Befehle:
 
-- **`issue create`** ohne `--state` legt in `backlog` an. Mit `--parent` erben `projects`, `sprints` und `repos` ohne eigene Angabe vom Parent (§2.23); eine leere Liste (`[]`, auch im Batch) heißt ausdrücklich leer.
+- **`issue create`** ohne `--state` legt in `backlog` an, eine Entscheidung (`--type decision`) immer in `todo` (§2.6). Mit `--parent` erben `projects`, `sprints` und `repos` ohne eigene Angabe vom Parent (§2.23); eine leere Liste (`[]`, auch im Batch) heißt ausdrücklich leer.
 - **Beschreibung aus stdin:** Leeres stdin bei `-d -` oder `--body-file -` ist `validation` (»Description is empty«); `-d ''` oder eine leere Datei leeren den Body bewusst.
 - **`issue edit` mit Flags:** Derselbe Wert in `--add-x` und `--rm-x`, in `--prop` und `--unset-prop` sowie `--parent` zusammen mit `--no-parent` sind `usage`. Werte gleich dem Ist-Stand fallen weg; bleibt nichts, ist das `unchanged: <summary>` mit Exit-Code 0, wie `issue move` in den aktuellen State.
 - **`issue edit` per Editor** (ohne Änderungs-Flags): Editor ist `BACKE_EDITOR`, sonst `VISUAL`, dann `EDITOR` — die beiden letzten nur, wenn stdin und stdout ein Terminal sind; sonst `usage` »Nothing to change« mit Hinweis auf `BACKE_EDITOR`. Aufgerufen wird `sh -c '<editor> "$1"' backe-editor <datei>` mit einer Temp-Datei `backe-<id>-<6 hex>.md` (Modus 0600), die den Dateiinhalt wie auf der Platte enthält. Unverändert → `unchanged`, Exit-Code 0; Editor-Exit ≠ 0 → `unexpected`, nichts geändert; Parse- oder Schemafehler → `validation` mit `datei:zeile`, die Temp-Datei bleibt und der Hinweis nennt sie; ein Ergebnis ohne Operations-Entsprechung → `validation` mit dem Hinweis, die Datei direkt zu bearbeiten und `backe commit` zu nutzen. Mehrere Operationen (etwa Edit und Move) werden ein Batch-Commit. Nach Erfolg wird die Temp-Datei gelöscht.
@@ -668,8 +672,6 @@ Regeln einzelner Befehle:
 
 ### 2.19 MCP-Modus
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Das Tool `issue_decide`, `type` und `decision` in `issue_create` und die Entscheidungen im Skill `backe` (RF §2.11.3, §2.11.4). Hier steht der gebaute Stand.
-
 > **Siehe RP §2.5, §2.7 (`repos.md`):** Ergebnis von `repo_locate` und der Repo-Kontext in `context_get` (Quelle, `new`); `issue_create` trägt einen Kandidaten ein (RP §2.6).
 
 `backe mcp [--allow-delete]` startet einen MCP-Server über stdio (offizielles TypeScript-SDK v2, Paket `@modelcontextprotocol/server`). Der Server bedient über `serveStdio` beide Protokoll-Generationen: Clients mit `initialize`-Handshake (Revisionen bis 2025-11-25) und Clients der Revision 2026-07-28. Die globalen Optionen `-B`/`--backlog` und `--as` dürfen vor oder nach `mcp` stehen.
@@ -688,13 +690,14 @@ Regeln einzelner Befehle:
   | Tool | Entspricht | Parameter |
   | --- | --- | --- |
   | `context_get` | `backe context` | `props?` |
-  | `issue_list` | `issue list` | `state?[]`, `project?[]`, `exact?`, `sprint?[]`, `repo?[]`, `assignee?`, `creator?`, `mode?` (`blocked`\|`unblockable`\|`ready`), `parent?`, `top_level?`, `prop?[]`, `has_prop?[]`, `query?`, `tree?`, `sort?` (`rank`\|`created`), `all?`, `limit?` (≥ 1), `fields?[]` |
+  | `issue_list` | `issue list` | `state?[]`, `project?[]`, `exact?`, `sprint?[]`, `repo?[]`, `assignee?`, `creator?`, `mode?` (`blocked`\|`unblockable`\|`ready`), `parent?`, `top_level?`, `prop?[]`, `has_prop?[]`, `query?`, `tree?`, `sort?` (`rank`\|`created`), `all?`, `limit?` (≥ 1), `fields?[]`, `type?` (`decision`) |
   | `issue_get` | `issue show`; enthält `depends_on`, `parent` und die abgeleiteten `dependents` und `children` | `id`, `comments?` (`none` Default \|`last`\|`all`), `fields?[]` |
-  | `issue_create` | `issue create` | `title`, `body?`, `state?`, `projects?[]`, `sprints?[]`, `repos?[]`, `assignee?`, `depends_on?[]`, `parent?`, `props?` (Objekt) |
-  | `issue_update` | `issue edit` und `issue assign` (über `assignee`; kein eigenes Tool; Patch-Semantik) | `id`, `title?`, `body?`, `add_projects?[]`, `rm_projects?[]`, `add_sprints?[]`, `rm_sprints?[]`, `add_deps?[]`, `rm_deps?[]`, `parent?` (`null` löst), `assignee?` (Handle oder `me`; `null` entfernt), `props?` (Objekt; `null` als Wert entfernt die Property) |
+  | `issue_create` | `issue create` | `title`, `body?`, `state?`, `projects?[]`, `sprints?[]`, `repos?[]`, `assignee?`, `depends_on?[]`, `parent?`, `props?` (Objekt), `type?` (`decision`), `decision?` (Objekt) |
+  | `issue_update` | `issue edit` und `issue assign` (über `assignee`; kein eigenes Tool; Patch-Semantik) | `id`, `title?`, `body?`, `add_projects?[]`, `rm_projects?[]`, `add_sprints?[]`, `rm_sprints?[]`, `add_deps?[]`, `rm_deps?[]`, `parent?` (`null` löst), `assignee?` (Handle oder `me`; `null` entfernt), `props?` (Objekt; `null` als Wert entfernt die Property), `decision?` (Objekt; ersetzt den ganzen Wert, solange keine Antwort steht) |
   | `issue_move` | `issue move` | `id`, `to`, `reason?`, `blocked_by?[]`, `force?` |
   | `issue_resume` | `issue resume` | `id`, `reason?` |
   | `issue_reopen` | `issue reopen` | `id`, `to?`, `reason?` |
+| `issue_decide` | `issue decide` mit Antwort | `id`, genau eins von `chosen` (Schlüssel, bei `decision.multi` auch eine Liste) und `own`, `reason?` |
   | `issue_rank` | `issue rank` | `id`, genau eins von `top`, `bottom`, `before`, `after`, `value` |
   | `issue_claim` | `issue claim` | `id` |
   | `issue_next` | `next` | `level?` (`leaf`\|`top`), `project?`, `sprint?`, `repo?`, `all?`, `claim?`, `fields?[]` |
@@ -704,7 +707,7 @@ Regeln einzelner Befehle:
   | `project_list`, `sprint_list` | `project list`, `sprint list` | — |
   | `sprint_get` | `sprint show` | `slug`, `project?[]`, `repo?[]`, `all?`, `sort?` |
   | `repo_locate` | `repo where` — Nick → lokaler Pfad der Bindung, dazu `url` und Default-Ref, sofern gesetzt | `name` |
-  | `batch` | `batch` (§2.16.6), beschränkt auf `issue.create`, `issue.edit`, `issue.move`, `issue.resume`, `issue.reopen`, `issue.rank`, `comment.add`, `attach.add` (nur `url`) und mit `--allow-delete` `issue.delete` | `ops` (Array von Objekten, je eine Zeile im Format von §2.16.6; mindestens eine) |
+  | `batch` | `batch` (§2.16.6), beschränkt auf `issue.create`, `issue.edit`, `issue.decide`, `issue.move`, `issue.resume`, `issue.reopen`, `issue.rank`, `comment.add`, `attach.add` (nur `url`) und mit `--allow-delete` `issue.delete` | `ops` (Array von Objekten, je eine Zeile im Format von §2.16.6; mindestens eine) |
   | `sync_now` | `sync` (blockierend) | — |
   | `issue_delete` | `issue delete`; nur mit `--allow-delete` registriert | `id`, `force?`, `children?` (`orphan`\|`recursive`) |
 
@@ -715,12 +718,13 @@ Regeln einzelner Befehle:
   - `issue_next` mit `claim` verhält sich wie `next --claim` (§2.16.5).
   - `fields` in `issue_list`, `issue_get` und `issue_next` wird vor jedem Service-Aufruf geprüft; ein unbekanntes Feld ist `usage`, bevor gelesen oder übernommen wird.
   - `batch` lehnt jede Operation außerhalb der Liste in der Tabelle ab, bevor etwas geschrieben wird: `validation` `line <n>: '<op>' is not available in MCP mode`.
+  - `answer.at` setzt der Server aus seiner Uhr: `issue_decide` hat dafür keinen Parameter, und in `issue.decide` im `batch` fällt ein vom Client mitgegebenes `at` weg (RF §2.11.3).
 - **Nicht exponiert**, auch nicht über `batch`: `user *`, `backlog *`, `config *`, Änderungen an `.backe/` und die CLI-only-Befehle aus §4.2. `issue_delete` und `issue.delete` im Batch gibt es nur mit `--allow-delete`.
 - **Resources:** `backe://issue/{id}` liefert die Issue-Datei als Markdown (`text/markdown`); `{id}` darf eine Kurz-ID sein, die Antwort trägt die volle ID im URI. Die Resource hat keine Liste (ein Backlog kann zehntausende Issues haben); eine unbekannte ID ist ein MCP-Fehler mit der Meldung des Service.
 - **Skill `backe`:** Der Server liefert über die Skills-Erweiterung von MCP (`io.modelcontextprotocol/skills`; im SDK `@modelcontextprotocol/server/ext/skills`) genau einen Skill aus: `backe`, die Arbeitsanleitung für Agents. Er liegt im Paket unter `skills/backe/` (`SKILL.md`, bei Bedarf `references/`) und ist englisch wie alle Texte des MCP-Modus. Die übrigen Skills unter `skills/` (`backstube.md` §2.14) liefert der Server nicht aus.
   - **Erreichbar** auf zwei Wegen: als Skill für Clients, die die Erweiterung aushandeln, und als Resource `skill://backe/SKILL.md` für jeden Client mit Resource-Support, auch ohne die Erweiterung (headless Sessions, ACP). Solange der Skill geladen ist, tragen die `instructions` zusätzlich einen Satz, der auf diese Resource verweist: Für States, Claim, `issue_next`, Kommentare und Batches den Skill `backe` lesen. Die `instructions` bleiben insgesamt unter 4 096 Zeichen, weil Claude Code längere abschneidet.
   - **Laden:** Der Katalog wird einmal beim Start geladen und von jeder Verbindung geteilt. Gesucht wird `skills/` im Paket, also im nächsten Ordner mit `package.json` oberhalb des Codes. Scheitert das Laden oder fehlt der Skill, startet der Server trotzdem: ohne Skill, ohne den Verweis in den `instructions`, mit je einer Zeile `backe mcp: skill catalog: …` auf stderr. Warnungen des SDK zum Skill stehen ebenso dort. Tools und die Resource `backe://issue/{id}` bleiben unberührt.
-  - **Inhalt:** Was ein Agent braucht, um ohne dieses Proposal mit dem Backlog zu arbeiten: Entitäten und Kurz-IDs; das Zustandsmodell mit seinen Übergängen (§2.6); der Arbeitsfluss `issue_next` mit `claim` → Arbeit → `review` oder `done` samt Kommentar; wann `blocked` mit `blocked_by`, wann `on_hold`, `depends_on` oder `rank` (§2.6, §2.22, §3.11); Sub-Issues und die `done`-Sperre (§2.23); Begründungen als `reason`; offene Entscheidungen als eigene Issues mit `props.kind: decision` und der Antwort in `props.decision.chosen` (§2.25, §3.11); `batch` für zusammengehörige Writes; Properties (§2.24); Fehlerobjekt und Hints. Der Skill ist kein Spec: Er nennt keine Abschnitte dieses Proposals und keine Grenzwerte, die sich ändern können. Widerspricht er diesem Proposal, gilt das Proposal, und der Skill wird nachgezogen.
+  - **Inhalt:** Was ein Agent braucht, um ohne dieses Proposal mit dem Backlog zu arbeiten: Entitäten und Kurz-IDs; das Zustandsmodell mit seinen Übergängen (§2.6); der Arbeitsfluss `issue_next` mit `claim` → Arbeit → `review` oder `done` samt Kommentar; wann `blocked` mit `blocked_by`, wann `on_hold`, `depends_on` oder `rank` (§2.6, §2.22, §3.11); Sub-Issues und die `done`-Sperre (§2.23); Begründungen als `reason`; offene Entscheidungen als Issues mit `type: decision`, beantwortet mit `issue_decide`, wobei eine Antwort keine Regel für spätere Arbeit ist (§2.25, §3.11); `batch` für zusammengehörige Writes; Properties (§2.24); Fehlerobjekt und Hints. Der Skill ist kein Spec: Er nennt keine Abschnitte dieses Proposals und keine Grenzwerte, die sich ändern können. Widerspricht er diesem Proposal, gilt das Proposal, und der Skill wird nachgezogen.
   - **Drift:** Ein Test lädt den Skill mit `strict` über das SDK (keine Warnung erlaubt) und prüft, dass jeder Tool-Name, den er nennt, im Tool-Katalog für `mcp` registriert ist und jeder State im Zustandsmodell steht.
 
 ### 2.20 Technik
@@ -786,7 +790,7 @@ Die Reihenfolge ergibt sich aus zwei Feldern: `depends_on` legt harte Zwänge fe
 
 - **Richtung:** `depends_on` steht am abhängigen Issue. `B.depends_on: [A]` heißt: B ist erst dran, wenn A erledigt ist. Die Gegenrichtung (`dependents`) wird beim Lesen berechnet und nie gespeichert — so ändert eine neue Abhängigkeit genau eine Datei.
 - **Erledigt** im Sinne von `depends_on` ist eine Abhängigkeit in `done`, `cancelled` oder `rejected`. Hängt ein Issue an einer `cancelled`- oder `rejected`-Abhängigkeit, gilt es als bereit, aber `backe next` und `issue show` weisen darauf hin, weil die Voraussetzung vielleicht nie geliefert wurde.
-- **Bereit** (`issue list --ready`): State `todo` oder `backlog`, alle `depends_on` erledigt, keine offenen Sub-Issues (§2.23) — und dasselbe für die Vorfahren: Kein Parent bis zur Wurzel ist `blocked` oder `on_hold`, und die `depends_on` aller Parents sind erledigt. Hängt ein Paket an einer offenen Entscheidung oder ist es pausiert, sind damit auch seine Sub-Issues nicht bereit.
+- **Bereit** (`issue list --ready`): keine Entscheidung (§2.25), State `todo` oder `backlog`, alle `depends_on` erledigt, keine offenen Sub-Issues (§2.23) — und dasselbe für die Vorfahren: Kein Parent bis zur Wurzel ist `blocked` oder `on_hold`, und die `depends_on` aller Parents sind erledigt. Hängt ein Paket an einer offenen Entscheidung oder ist es pausiert, sind damit auch seine Sub-Issues nicht bereit.
 - **Claimbar** (§2.16.5): bereit, oder bereits `in_progress` mit Assignee = ich — und nicht belegt (§2.23, »Arbeitseinheit Teilbaum«), außer die Belegung ist meine eigene.
 - **Grenzen:** Abhängigkeiten dürfen über Sprints und Projekte hinweg zeigen; `next --sprint X` berücksichtigt auch Abhängigkeiten außerhalb von X. Zyklen werden beim Setzen abgelehnt, die Fehlermeldung nennt den Zyklus. Eine Abhängigkeit auf sich selbst ist verboten.
 - **`backe next`** liefert zuerst ein Issue, das ich schon bearbeite (`in_progress`, Assignee = ich, Vorfahren nicht pausiert, im Kontext) — ein Agent, der nach einem Absturz neu startet, setzt so dort fort, wo er war. Sonst wählt es aus den bereiten Issues des Kontexts (Sprint, Projekt, Repo) mit Assignee leer oder ich:
@@ -847,8 +851,6 @@ Ein Issue darf beliebige eigene Properties tragen — etwa die ID eines gespiege
 
 ### 2.25 Referenz-Anwendung: Audit- und Remediation-Skills
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Für Entscheidungen: eingebauter Typ statt `props.kind`, Antwort in `answer`, Mehrfachauswahl, keine Optionen aus dem Body (RF §2.8, §2.11). Hier steht der gebaute Stand.
-
 Die Skills `js-ts-project-audit` (erzeugt Findings) und `js-ts-audit-remediation` (arbeitet sie in Paketen ab) sind der Maßstab dafür, ob `backe` als Grundlage für agentische Arbeit trägt. Verbindlich für `backe` sind die Features, die diese Abbildung nutzt; die Konventionen selbst (Property-Namen, Body-Aufbau) gehören den Skills und werden dort spezifiziert.
 
 | Skills | `backe` |
@@ -869,17 +871,20 @@ Die Skills `js-ts-project-audit` (erzeugt Findings) und `js-ts-audit-remediation
 | Audit anlegen, Folgelauf zusammenführen | `backe batch` (§2.16.6) — ein Commit je Schritt |
 | Runner-Rollen A, B, N | Agent-Identitäten (§2.12); jeder Write ist zurechenbar |
 
-**Entscheidungen sind eigene Issues.** Eine offene Entscheidung (im Audit `finding.decision`, im Lauf eine Rückfrage eines Runners) wird ein Issue mit `props.kind: decision`, zugewiesen einem Menschen. Sie trägt die Form der Entscheidungsvorlage: im Body Frage mit den Alternativen, Auslöser, Kipp-Punkt und Geprüft/Angenommen; die Optionen maschinenlesbar in zwei Properties, damit CLI und UI sie zeigen und beantworten, ohne den Body zu deuten:
+**Entscheidungen sind eigene Issues.** Eine offene Entscheidung (im Audit `finding.decision`, im Lauf eine Rückfrage eines Runners) wird ein Issue mit `type: decision` (§2.4), zugewiesen einem Menschen. Sie trägt die Form der Entscheidungsvorlage: im Body Frage mit den Alternativen, Auslöser, Kipp-Punkt und Geprüft/Angenommen; die Optionen maschinenlesbar im Feld `decision`, damit CLI und UI sie zeigen und beantworten, ohne den Body zu deuten:
 
-- `decision.options`: JSON-Liste von zwei bis fünf Optionen `{"key", "title", "consequence"}`. `key` ist der Wert, den die Antwort nach `decision.chosen` schreibt (Buchstaben, Ziffern, `-` und `_`, höchstens 24 Zeichen, eindeutig), `title` eine Zeile, `consequence` die Folge der Wahl in ein bis drei Sätzen.
+- `decision.options`: zwei bis fünf Optionen `{key, title, consequence}`. `key` ist der Wert, den die Antwort nach `answer.chosen` schreibt (Buchstaben, Ziffern, `-` und `_`, höchstens 24 Zeichen, eindeutig), `title` eine Zeile, `consequence` die Folge der Wahl in ein bis drei Sätzen.
 - `decision.recommended`: der `key` des Vorschlags.
+- `decision.multi: true` erlaubt mehrere `key`s in der Antwort (RF §2.8), `decision.own: true` eine eigene Antwort statt einer Option.
 
-Fehlen sie oder sind sie ungültig, liest `backe` die Optionen ersatzweise aus dem Body: Zeilen einer nummerierten oder Aufzählungsliste, die mit einem fetten Titel beginnen (`1. **Titel**`, `- **A — Titel:** Folge`), und Zeilen `- <wert>: <Text>` unter `Options:`; der Rest der Zeile ist dann die Folge, ein Vorschlag ist eine Option mit »Vorschlag« oder »recommended« im Titel. Wie das Betroffene daran hängt, richtet sich danach, wann die Frage entsteht:
+Optionen liest `backe` bei einer Entscheidung nur aus `decision.options`, nie aus dem Body. Angelegt wird sie mit `backe issue create --type decision --decision <json>` (MCP: `issue_create` mit `type` und `decision`). Wie das Betroffene daran hängt, richtet sich danach, wann die Frage entsteht:
 
 - **Vor Arbeitsbeginn** (`finding.decision` aus dem Audit, Klärungsrunde vor dem Plan): Das Finding oder Paket bekommt `depends_on: [<Entscheidung>]` und ist damit nicht bereit — `backe next` reicht es keinem Agent, solange die Entscheidung offen ist.
 - **Mitten in der Arbeit** (ein Runner stellt eine Rückfrage, Status `question`): Das ist ein akutes Hindernis. Das Paket geht auf `blocked` mit `blocked_by: [<Entscheidung>]` und wird nach der Antwort per `resume` fortgesetzt.
 
-Ein Agent übernimmt das Entscheidungs-Issue selbst nicht, weil es einem Menschen zugewiesen ist. Die Antwort kommt als Kommentar des Menschen, die gewählte Option nach `props.decision.chosen`, danach `done`. `backe issue decide <id>` zeigt Frage, Optionen mit Folge und Vorschlag; `backe issue decide <id> <key> [--reason <md>]` schreibt die Antwort als ein Commit, `--own <text>` eine eigene Antwort statt einer Option. Eine Entscheidung mit `creator: backstube` nimmt nur ihre Optionen an (`backstube.md` §2.10.1). `issue show` zeigt bei einer offenen Entscheidung die Optionen ebenso. Entscheidungen, die als Regel für spätere Läufe gelten, sind damit abfragbar: `backe issue list --prop kind=decision --state done -p <app>`.
+Ein Agent übernimmt das Entscheidungs-Issue nicht; eine Entscheidung lässt sich nicht claimen (§2.6). Die Antwort ist ein Datensatz im Feld `answer`: die Wahl (`chosen`) oder eine eigene Antwort (`own`), wer entschieden hat (`by`, der Signierer), optional warum (`reason`) und wann (`at`); nach `done` kommt eine Entscheidung nur so. `backe issue decide <id>` zeigt Frage, Optionen mit Folge und Vorschlag; `backe issue decide <id> <key>… [--reason <md>]` schreibt die Antwort als ein Commit, mehrere `key`s nur bei `decision.multi`, `--own <text>` eine eigene Antwort statt einer Option, nur bei `decision.own` (RF §2.11.3). Freigaben und Eskalationen der Backstube haben kein `decision.own` und nehmen damit nur ihre Optionen an (`backstube.md` §2.10.1). `issue show` zeigt bei einer offenen Entscheidung die Optionen ebenso, bei einer entschiedenen die Antwort. `backe issue list --type decision` listet Entscheidungen. Eine Antwort gilt für ihre Frage und die Arbeit, die daran hängt, nicht als Regel für spätere Läufe; was im Projekt gilt, steht in Proposals und ADRs (RF §2.11.4).
+
+`props.kind: decision` macht in einem Backlog der Version `2` (§2.15.3) kein Issue zur Entscheidung; ein Write, der es setzt, gelingt mit dem Hinweis, die Entscheidung mit `--type decision` anzulegen. In einem Backlog der Version `1` ist ein Issue mit `props.kind: decision` die Entscheidung, bis `backe backlog migrate` es umstellt: Optionen und Vorschlag stehen dort in den Properties `decision.options` und `decision.recommended`, fehlen sie oder sind sie ungültig, liest `backe` die Optionen aus dem Body (Zeilen einer nummerierten oder Aufzählungsliste, die mit einem fetten Titel beginnen, `1. **Titel**`, `- **A — Titel:** Folge`, und Zeilen `- <wert>: <Text>` unter `Options:`; der Rest der Zeile ist die Folge, ein Vorschlag ist eine Option mit »Vorschlag« oder »recommended« im Titel), und `issue decide` schreibt Kommentar, `decision.chosen` und `done` als ein Commit.
 
 **Grenze zum Report.** `backe` hält die Findings und alles, was an ihnen hängt. Was einen Audit-Lauf als Ganzes beschreibt — gemessener Umfang, Scores, Portrait, Score-Verlauf, Fix-Bilanz —, bleibt in der `audit.html`; deren Build liest die offenen Findings aus `backe` (`issue list --json`).
 
@@ -954,11 +959,9 @@ Die Signaturen sollen ausschließlich sicherstellen, dass sich niemand als jeman
 
 ### 3.11 Weiche Reihenfolge als eingebautes Feld, Entscheidungen als Issues
 
-> **RF (`rueckfragen.md`) löst diesen Abschnitt ab:** Die Begründung für den Entscheidungstyp steht in RF §3.9 bis §3.12. Hier steht der gebaute Stand.
-
 `rank` ist ein eingebautes Feld, weil Menschen Issues bequem umsortieren wollen (`issue rank --before`) und dafür kein Prop-Name verabredet werden soll. Eine Reihenfolge über `depends_on` wäre ein harter Zwang, wo »verschiebbar« gemeint ist.
 
-Offene Entscheidungen werden eigene Issues, an denen das Betroffene per `depends_on` hängt. So braucht der Kern kein Entscheidungskonzept, `next` überspringt Unentschiedenes von selbst, und beantwortete Entscheidungen bleiben als Regeln abfragbar. ADR-008.
+Offene Entscheidungen werden eigene Issues, an denen das Betroffene per `depends_on` hängt. So überspringt `next` Unentschiedenes von selbst, und die Antwort bleibt mit Frage und Optionen im Backlog nachvollziehbar. Als eingebauter Typ (§2.25) setzt `backe` ihren Lebenszyklus und ihre Antwort bei jedem Write und im Replay selbst durch, statt sich auf Skills und Schreiber zu verlassen; wer entschieden hat, steht an der Antwort. Die Begründung im Einzelnen steht in RF §3.9 bis §3.12. ADR-015.
 
 ### 3.12 Arbeitsanleitung als Skill über MCP, eine Datei als Quelle
 

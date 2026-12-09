@@ -491,10 +491,10 @@ export function splitApprovalBody(a: {
     [
       'Options:',
       '- approve: create the sub-issues as listed; the approval covers the whole set.',
-      `- revise: send it back; add your hint as a comment here, and ${a.issue} returns to the phase that wrote the manifest.`,
+      `- revise: send it back; give your hint as the reason of the answer, and ${a.issue} returns to the phase that wrote the manifest.`,
       `- cancel: split nothing; ${a.issue} goes on_hold until you resume it.`,
     ].join('\n'),
-    'Answer: set decision.chosen to approve, revise or cancel, then mark this decision done.',
+    'Answer: backe issue decide with approve, revise or cancel; a hint goes into --reason.',
   ].join('\n\n');
 }
 
@@ -510,7 +510,7 @@ export function splitApprovalOptions(issue: string): DecisionOption[] {
     {
       key: 'revise',
       title: 'Send it back',
-      consequence: `Add your hint as a comment here; ${issue} returns to the phase that wrote the manifest.`,
+      consequence: `Give your hint as the reason of the answer; ${issue} returns to the phase that wrote the manifest.`,
     },
     {
       key: 'cancel',

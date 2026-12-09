@@ -4,23 +4,27 @@ import { useMemo } from 'react';
 import { triageDecided } from '../../app/loop-model.ts';
 import { useStore } from '../../data/store-context.tsx';
 import { useSignal } from '../../data/use-signal.ts';
-import { useWrites } from '../../data/write-context.tsx';
 import { m } from '../../views/loop.messages.ts';
-import { optionLabel } from '../issue/edit/DecisionAnswer.tsx';
+import { optionLabel } from '../issue/edit/DecisionQuestion.tsx';
 import { useFocusRescue } from '../issue/edit/use-focus-return.ts';
-import { Button } from '../ui/button.tsx';
-import { ActionError } from '../write/ActionError.tsx';
-import { useAction } from '../write/use-action.ts';
 import { IssueLink } from './IssueLink.tsx';
+import { VetoButton } from './VetoButton.tsx';
 
-/** Was die Triage gewählt hat: die Option mit Titel, bei `invalid` »ungültig«. */
+/**
+ * Was die Triage gewählt hat: die Option aus `answer.chosen` mit Titel, bei Mehrfachauswahl alle,
+ * ihre eigene Antwort aus `answer.own`, bei `invalid` »ungültig« (rueckfragen.md §2.11.4).
+ */
 function verdict(q: IssueJson): string | undefined {
-  const props = q.props ?? {};
-  if (props['backstube.route'] === 'invalid') return m.triageInvalid;
-  const chosen = props['decision.chosen'];
-  if (typeof chosen !== 'string') return undefined;
-  const option = decisionView(props, '').options.find((o) => o.key === chosen);
-  return m.triageChose(option === undefined ? chosen : optionLabel(option));
+  if (q.props?.['backstube.route'] === 'invalid') return m.triageInvalid;
+  if (q.answer?.own !== undefined) return m.triageChose(q.answer.own);
+  const chosen = q.answer?.chosen;
+  if (chosen === undefined) return undefined;
+  const { options } = decisionView(q);
+  const label = (key: string) => {
+    const option = options.find((o) => o.key === key);
+    return option === undefined ? key : optionLabel(option);
+  };
+  return m.triageChose([chosen].flat().map(label).join(', '));
 }
 
 /**
@@ -57,8 +61,6 @@ export function TriagePanel({ backlog, now }: { backlog: string; now: number }) 
 }
 
 function Row({ backlog, question: q }: { backlog: string; question: IssueJson }) {
-  const { canWrite, writes } = useWrites();
-  const { busy, error, run } = useAction();
   const asker = q.props?.['backstube.asked_by'];
   const said = verdict(q);
   // Neutraler Rand: Die Fragen sind erledigt; Lila gehört der laufenden Arbeit (ui.md §2.13).
@@ -67,20 +69,7 @@ function Row({ backlog, question: q }: { backlog: string; question: IssueJson })
       <div className="flex flex-wrap items-center gap-x-2">
         <IssueLink backlog={backlog} id={q.id} />
         {said !== undefined && <span className="font-medium">{said}</span>}
-        {canWrite && (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            className="ml-auto"
-            aria-label={m.vetoOf(q.id)}
-            data-focus-return
-            disabled={busy}
-            onClick={() => void run(() => writes.run('issue_reopen', { id: q.id }))}
-          >
-            {m.veto}
-          </Button>
-        )}
+        <VetoButton id={q.id} />
       </div>
       <span className="block min-w-0 truncate" title={q.title}>
         {q.title}
@@ -91,7 +80,6 @@ function Row({ backlog, question: q }: { backlog: string; question: IssueJson })
           <IssueLink backlog={backlog} id={asker} />
         </p>
       )}
-      <ActionError error={error} />
     </li>
   );
 }

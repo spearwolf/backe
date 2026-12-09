@@ -50,7 +50,8 @@ export function generateIssueId(
   throw new BackeError('unexpected', m.noFreeId(MAX_ID_ATTEMPTS));
 }
 
-const FULL_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+/** Voller Commit-Hash, SHA-1 oder SHA-256. */
+export const FULL_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 /** Kurzform eines Commit-Hashs für Meldungen: 7 Zeichen eines vollen Hashs; alles andere unverändert. */
 export function shortSha(sha: string): string {

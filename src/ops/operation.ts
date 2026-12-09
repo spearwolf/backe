@@ -8,9 +8,11 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
-import { isIssueId } from '../core/ids.ts';
+import { FULL_SHA_RE, isIssueId } from '../core/ids.ts';
 import { isHandle, isProjectPath, isRepoName, isSprintSlug, PROP_KEY_RE } from '../core/names.ts';
 import {
+  AnswerSchema,
+  DecisionSchema,
   IssueSchema,
   KEY_ORDER,
   ProjectSchema,
@@ -102,6 +104,8 @@ const IssueCreate = z.strictObject({
   title: Title,
   body: z.string().optional(),
   state: State.optional(),
+  type: issueFields.type,
+  decision: issueFields.decision,
   blocked_by: RefList.optional(),
   paused_from: issueFields.paused_from,
   parent: IssueRef.optional(),
@@ -136,6 +140,7 @@ const IssueEdit = z
         title: fromTo(Title).optional(),
         parent: fromTo(IssueRef.nullable()).optional(),
         assignee: fromTo(Handle.nullable()).optional(),
+        decision: fromTo(DecisionSchema).optional(),
       })
       .refine(hasKeys, NOT_EMPTY)
       .optional(),
@@ -184,15 +189,28 @@ const IssueResume = z
   })
   .superRefine(reasonFileNeedsReason);
 
-const IssueReopen = z
-  .strictObject({
-    op: z.literal('issue.reopen'),
-    id: IssueRef,
-    from: State.extract(['done', 'cancelled', 'rejected']),
-    to: State.extract(['backlog', 'todo', 'in_progress', 'review']).optional(),
-    ...reasonFields,
-  })
-  .superRefine(reasonFileNeedsReason);
+/**
+ * Ohne `reason` darf `reason_file` stehen: Das Reopen einer entschiedenen Entscheidung schreibt den
+ * Transition-Kommentar mit der alten Antwort auch ohne Text (rueckfragen.md §2.11.2).
+ */
+const IssueReopen = z.strictObject({
+  op: z.literal('issue.reopen'),
+  id: IssueRef,
+  from: State.extract(['done', 'cancelled', 'rejected']),
+  to: State.extract(['backlog', 'todo', 'in_progress', 'review']).optional(),
+  ...reasonFields,
+});
+
+/**
+ * Antwort einer Entscheidung (rueckfragen.md §2.11.3); `by` ist der Akteur und steht nicht drin.
+ * `at` fehlt in der Anfrage und setzt der Write aus seiner Uhr; die aufgezeichnete Operation trägt
+ * es, damit Replay denselben Wert nimmt (wie `created` bei `issue.create`).
+ */
+const IssueDecide = z.strictObject({
+  op: z.literal('issue.decide'),
+  id: IssueRef,
+  answer: AnswerSchema.omit({ by: true }).partial({ at: true }),
+});
 
 const IssueClaim = z.strictObject({ op: z.literal('issue.claim'), id: IssueRef });
 
@@ -357,6 +375,34 @@ const PropsDeclare = z.strictObject({
   props: PropDeclarationsSchema.refine(hasKeys, NOT_EMPTY),
 });
 
+/** Eine umgestellte Antwort: wie `answer`, dazu der Commit, der das Issue zuletzt nach `done` brachte. */
+const MigratedAnswer = z.strictObject({
+  ...AnswerSchema.shape,
+  from_commit: z.string().regex(FULL_SHA_RE, { error: () => m.commitExpected }),
+});
+
+/**
+ * Umstellung auf Formatversion 2 (rueckfragen.md §2.11.6): je umgestelltem Issue die Felder des
+ * Typs und der State danach; `verify` rechnet jede Antwort aus `from_commit` nach. Nur als
+ * eigener Write, nie im Batch.
+ */
+const BacklogMigrate = z.strictObject({
+  op: z.literal('backlog.migrate'),
+  issues: z
+    .array(
+      z.strictObject({
+        id: IssueId,
+        type: z.literal('decision'),
+        decision: DecisionSchema,
+        state: State.extract(['todo', 'on_hold', 'done', 'rejected', 'cancelled']),
+        answer: MigratedAnswer.optional(),
+      }),
+    )
+    .refine((list) => new Set(list.map((i) => i.id)).size === list.length, {
+      error: () => m.duplicates,
+    }),
+});
+
 const ENTITY_KEY_CHECKS = {
   project: isProjectPath,
   sprint: isSprintSlug,
@@ -425,6 +471,7 @@ export const OperationSchema = z.discriminatedUnion(
     IssueMove,
     IssueResume,
     IssueReopen,
+    IssueDecide,
     IssueClaim,
     IssueRank,
     IssueLink,
@@ -447,6 +494,7 @@ export const OperationSchema = z.discriminatedUnion(
     UserRm,
     EntityEdit,
     PropsDeclare,
+    BacklogMigrate,
   ],
   {
     error: (iss) => {
@@ -593,6 +641,8 @@ function subjectOf(op: Operation): string | undefined {
       return `${op.kind} ${op.key}`;
     case 'props.declare':
       return propsSubject(Object.keys(op.props));
+    case 'backlog.migrate':
+      return `${op.issues.length}`;
     default:
       return op.id;
   }
@@ -614,6 +664,8 @@ function detailOf(op: Operation): string | undefined {
       return op.to;
     case 'issue.rank':
       return rankFlag(op);
+    case 'issue.decide':
+      return op.answer.own !== undefined ? 'own' : [op.answer.chosen].flat().join(',') || undefined;
     default:
       return undefined;
   }

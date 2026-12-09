@@ -291,7 +291,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       attention: [
         ...scopeIds.flatMap((id) => {
           const issue = all.get(id) as Issue;
-          return settled(issue) ? [] : attentionOf(issue, all, allowlist(issue));
+          return settled(issue) ? [] : attentionOf(issue, all, cfg, allowlist(issue));
         }),
         ...vetoedAttention(all),
       ],

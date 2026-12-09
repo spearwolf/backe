@@ -52,6 +52,7 @@ function listQuery(a: {
   sort?: IssueListQuery['sort'] | undefined;
   all?: boolean | undefined;
   limit?: number | undefined;
+  type?: 'decision' | undefined;
 }): IssueListQuery {
   const q: IssueListQuery = {};
   if (a.state !== undefined) q.states = a.state;
@@ -71,6 +72,7 @@ function listQuery(a: {
   if (a.sort !== undefined) q.sort = a.sort;
   if (a.all === true) q.all = true;
   if (a.limit !== undefined) q.limit = a.limit;
+  if (a.type !== undefined) q.type = a.type;
   return q;
 }
 
@@ -123,6 +125,7 @@ export const READ_TOOLS: readonly ToolDef[] = [
       sort: sortSchema.optional(),
       all: z.boolean().optional(),
       limit: z.number().int().min(1).optional(),
+      type: z.literal('decision').optional(),
       fields: strings.optional(),
     }),
     kind: 'read',

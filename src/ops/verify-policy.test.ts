@@ -91,6 +91,8 @@ function check(o: {
   changes: TreeChange[];
   after?: PolicyState;
   removed?: string[];
+  migration?: ReadonlySet<string>;
+  typeRestore?: ReadonlySet<string>;
 }) {
   const parent = state(o.admins ?? ['spw']);
   return checkCommitPolicy({
@@ -99,6 +101,8 @@ function check(o: {
     after: o.after ?? parent,
     changes: o.changes,
     removedHandles: new Set(o.removed ?? []),
+    ...(o.migration && { migration: o.migration }),
+    ...(o.typeRestore && { typeRestore: o.typeRestore }),
   });
 }
 
@@ -345,4 +349,104 @@ describe('checkCommitPolicy', () => {
         ],
       }),
     ).toEqual([]));
+});
+
+describe('decision issues', () => {
+  const decision = {
+    options: [
+      { key: 'a', title: 'A', consequence: '' },
+      { key: 'b', title: 'B', consequence: '' },
+    ],
+  };
+  const open = { type: 'decision', decision };
+  const answer = (by: string, over: Record<string, unknown> = {}) => ({
+    chosen: 'a',
+    by,
+    at: CREATED,
+    ...over,
+  });
+  const done = (by: string, over: Record<string, unknown> = {}) => ({
+    ...open,
+    state: 'done',
+    answer: answer(by, over),
+  });
+  const edit = (before: Record<string, unknown>, after: Record<string, unknown>): TreeChange => ({
+    ...editIssue(),
+    before: issueText(before),
+    after: issueText(after),
+  });
+  const mismatch = (by: string, actor: string) =>
+    `answer.by von ${ID} ist ${by}, Akteur ist ${actor}`;
+  const typeChanged = `type von ${ID} geändert`;
+
+  test('a new issue may carry a type', () =>
+    expect(check({ changes: [addIssue(ID, open)] })).toEqual([]));
+
+  test('a new issue with a foreign answer.by is reported', () =>
+    expect(check({ changes: [addIssue(ID, done('alice'))] })).toEqual([mismatch('alice', 'spw')]));
+
+  test('adding a type to an existing issue is reported', () =>
+    expect(check({ changes: [edit({}, open)] })).toEqual([typeChanged]));
+
+  test('removing the type is reported', () =>
+    expect(check({ changes: [edit(open, { type: undefined, decision: undefined })] })).toEqual([
+      typeChanged,
+    ]));
+
+  test('a newly set answer needs by equal to the actor', () => {
+    expect(check({ changes: [edit(open, done('spw'))] })).toEqual([]);
+    expect(check({ changes: [edit(open, done('alice'))] })).toEqual([mismatch('alice', 'spw')]);
+  });
+
+  test('a changed answer needs by equal to the actor', () => {
+    const before = done('alice');
+    expect(check({ changes: [edit(before, done('alice', { chosen: 'b' }))] })).toEqual([
+      mismatch('alice', 'spw'),
+    ]);
+    expect(check({ changes: [edit(before, done('spw', { chosen: 'b' }))] })).toEqual([]);
+  });
+
+  test('changing only reason or at under a foreign by is reported', () => {
+    const before = done('alice');
+    expect(check({ changes: [edit(before, done('alice', { reason: 'neu' }))] })).toEqual([
+      mismatch('alice', 'spw'),
+    ]);
+    expect(check({ changes: [edit(before, done('alice', { at: OTHER }))] })).toEqual([
+      mismatch('alice', 'spw'),
+    ]);
+  });
+
+  test('re-setting an identical answer passes', () =>
+    expect(check({ changes: [edit(done('alice'), done('alice'))] })).toEqual([]));
+
+  test('an unchanged answer passes when only props change', () =>
+    expect(
+      check({ changes: [edit(done('alice'), { ...done('alice'), props: { x: 1 } })] }),
+    ).toEqual([]));
+
+  test('removing the answer on reopen passes', () =>
+    expect(check({ changes: [edit(done('alice'), { ...open, state: 'todo' })] })).toEqual([]));
+
+  test('a migrated issue skips the by and type checks', () => {
+    const migration = new Set([ID]);
+    expect(check({ changes: [edit({}, done('alice'))], migration })).toEqual([]);
+    expect(check({ changes: [edit({}, done('alice'))], migration: new Set([I(2)]) })).toEqual([
+      typeChanged,
+      mismatch('alice', 'spw'),
+    ]);
+  });
+
+  test('a restored type skips only the type check, never the by check', () => {
+    const typeRestore = new Set([ID]);
+    expect(check({ changes: [edit(open, {})], typeRestore })).toEqual([]);
+    expect(check({ changes: [edit({}, done('alice'))], typeRestore })).toEqual([
+      mismatch('alice', 'spw'),
+    ]);
+  });
+
+  test('an open decision without answer gets its type in a migration commit', () => {
+    const change = edit({}, open);
+    expect(check({ changes: [change], migration: new Set([ID]) })).toEqual([]);
+    expect(check({ changes: [change] })).toEqual([typeChanged]);
+  });
 });

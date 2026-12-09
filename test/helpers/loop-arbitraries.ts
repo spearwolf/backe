@@ -131,22 +131,39 @@ export function failure(
   };
 }
 
+/** Zwei Optionen für Entscheidungen in Fixtures (rueckfragen.md §2.11.1). */
+export const OPTIONS = [
+  { key: 'a', title: 'A', consequence: '' },
+  { key: 'b', title: 'B', consequence: '' },
+];
+
+/** Eine Entscheidung (`type: decision`); mit `chosen` beantwortet von `by` und `done`. */
+export function typedDecision(
+  id: string,
+  over: Partial<Issue> & { chosen?: string; by?: string } = {},
+): Issue {
+  const { chosen, by = 'spw', ...rest } = over;
+  return issue(id, {
+    type: 'decision',
+    decision: { options: OPTIONS },
+    ...(chosen === undefined ? {} : { state: 'done', answer: { chosen, by, at: RECENT } }),
+    ...rest,
+  });
+}
+
 /** Eine Rückfrage an den Menschen, gestellt aus der Arbeit an `asker` (`backstube.md §2.10.2`). */
 export function decision(
   id: string,
   asker: string,
   answer: 'open' | 'done' | 'cancelled' = 'open',
 ): Issue {
-  return issue(id, {
+  return typedDecision(id, {
     title: `Question of ${asker}`,
     assignee: 'spw',
     creator: 'backstube',
     state: answer === 'open' ? 'todo' : answer,
-    props: {
-      kind: 'decision',
-      'backstube.asked_by': asker,
-      ...(answer === 'done' ? { 'decision.chosen': '1' } : {}),
-    },
+    ...(answer === 'done' ? { chosen: 'a' } : {}),
+    props: { 'backstube.asked_by': asker },
   });
 }
 
@@ -399,20 +416,19 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
         );
         if (blocker) {
           const asDecision = blocker.decision !== 'none';
+          const fields = {
+            state: blocker.done ? ('done' as const) : ('todo' as const),
+            creator: blocker.byBackstube ? 'backstube' : 'spw',
+          };
           blockers.push(
-            issue(blockerId, {
-              state: blocker.done ? 'done' : 'todo',
-              creator: blocker.byBackstube ? 'backstube' : 'spw',
-              ...(asDecision
-                ? {
-                    assignee: 'spw',
-                    props: {
-                      kind: 'decision',
-                      ...(blocker.decision === 'asked' ? { 'backstube.asked_by': id } : {}),
-                    },
-                  }
-                : {}),
-            }),
+            asDecision
+              ? typedDecision(blockerId, {
+                  ...fields,
+                  ...(blocker.done ? { chosen: 'a' } : {}),
+                  assignee: 'spw',
+                  ...(blocker.decision === 'asked' ? { props: { 'backstube.asked_by': id } } : {}),
+                })
+              : issue(blockerId, fields),
           );
           if (blocker.seen === 'blocker') askSeen[id] = [blockerId];
           if (blocker.seen === 'other') askSeen[id] = ['bck-gone'];

@@ -36,6 +36,8 @@ export type IssueSelector = {
   bodyHits?: ReadonlySet<string>;
   tree?: boolean;
   sort?: 'rank' | 'created';
+  /** Nur Issues dieses Typs (rueckfragen.md §2.11.4). */
+  type?: 'decision';
 };
 
 export type SelectedIssue = { issue: Issue; depth?: number; openDeps: boolean };
@@ -110,6 +112,7 @@ export function selectIssues(s: BacklogSnapshot, q: IssueSelector): SelectedIssu
       return false;
     }
     if (!matchesFilter(issue, q.filter, q.exact === true)) return false;
+    if (q.type !== undefined && issue.type !== q.type) return false;
     if (
       assignee === 'none'
         ? issue.assignee !== undefined

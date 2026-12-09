@@ -85,3 +85,40 @@ test('bodyHits replace the body search, the title still matches', () => {
   expect(ids(selectIssues(withBody, q))).toEqual([I(1), I(2)]);
   expect(ids(selectIssues(withBody, { ...q, bodyHits: new Set([I(3)]) }))).toEqual([I(1), I(3)]);
 });
+
+describe('decisions: type (rueckfragen.md §2.11.4)', () => {
+  const decision = {
+    options: [
+      { key: 'a', title: 'A', consequence: '' },
+      { key: 'b', title: 'B', consequence: '' },
+    ],
+  };
+  const answered = (by: string) => ({
+    type: 'decision' as const,
+    decision,
+    state: 'done' as const,
+    answer: { chosen: 'a', by, at: '2026-12-08T10:00:00Z' },
+  });
+  const s = snap({
+    issues: [
+      { id: I(1), ...answered('spw') },
+      { id: I(2), ...answered('claude-1') },
+      { id: I(3), ...answered('bob') },
+      { id: I(4), type: 'decision', decision },
+      { id: I(5), state: 'done', props: { kind: 'decision', 'decision.chosen': 'a' } },
+      { id: I(6), ...answered('gone') },
+      { id: I(7) },
+    ],
+  });
+
+  test('type decision keeps only typed decisions in the given states', () => {
+    expect(ids(selectIssues(s, { filter: {}, type: 'decision' }))).toEqual([I(4)]);
+    expect(ids(selectIssues(s, { filter: {}, type: 'decision', states: 'all' }))).toEqual([
+      I(1),
+      I(2),
+      I(3),
+      I(4),
+      I(6),
+    ]);
+  });
+});

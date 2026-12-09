@@ -15,7 +15,7 @@ import { git } from '../git/exec.ts';
 import { addAttachment, getAttachment } from '../services/attachments.ts';
 import { claimIssue } from '../services/claim.ts';
 import { listIssueComments } from '../services/comments.ts';
-import { editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issues.ts';
+import { decideIssue, editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issues.ts';
 import { createProject } from '../services/projects.ts';
 import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
@@ -455,7 +455,9 @@ describe('start_phase', () => {
       to: 'done' | 'cancelled',
       d: EngineDeps,
     ): Promise<void> {
-      await moveIssue(await f.b.context(), decision, { to });
+      const human = await f.b.context();
+      if (to === 'done') await decideIssue(human, decision, { choice: ['approve'] });
+      else await moveIssue(human, decision, { to });
       await syncNow(await f.b.context(), noSpawn);
       await runAll(await plan(d), d);
       await runAll(await plan(d), d);
@@ -486,13 +488,13 @@ describe('start_phase', () => {
         assignee: f.cfg.human,
         creator: 'backstube',
         repos: ['webapp'],
-        props: {
-          kind: 'decision',
-          'backstube.proposal': PROPOSAL,
-          'decision.options': approvalOptions(id),
-          'decision.recommended': 'approve',
-        },
+        type: 'decision',
+        decision: { options: approvalOptions(id), recommended: 'approve' },
+        props: { 'backstube.proposal': PROPOSAL },
       });
+      // Freigaben nehmen nur ihre Optionen (rueckfragen.md §2.11.4).
+      expect(approval.decision).not.toHaveProperty('own');
+      expect(approval.props).toEqual({ 'backstube.proposal': PROPOSAL });
       const comments = await listIssueComments(await f.as('backstube'), id);
       expect(comments.at(-1)?.body).toContain(approval.id);
     });
@@ -1432,15 +1434,15 @@ describe('escalate', () => {
     expect(decision).toMatchObject({
       assignee: f.cfg.human,
       creator: 'backstube',
-      props: {
-        kind: 'decision',
-        'decision.options': escalationOptions(id),
-        'decision.recommended': 'continue',
-      },
+      type: 'decision',
+      decision: { options: escalationOptions(id), recommended: 'continue' },
       projects: ['p1'],
       sprints: ['s1'],
     });
     expect(decision.title).toContain(id);
+    expect(decision.decision).not.toHaveProperty('own');
+    expect(decision.props).toBeUndefined();
+    expect(escalationOptions(id).map((o) => o.key)).toEqual(['continue', 'hold']);
     const comments = await listIssueComments(await f.as('backstube'), id);
     expect(comments.at(-1)?.body).toContain('failed 2 times');
     const done = journal().find((e) => e.action === 'escalate' && e.status === 'succeeded');
@@ -3438,10 +3440,7 @@ describe('split (backstube.md §2.5.5)', () => {
     const decision = kvGet(mf.db, gateKey()) as string;
     const owner = await mf.b.context();
     if (chosen === 'cancelled') await moveIssue(owner, decision, { to: 'cancelled' });
-    else {
-      await editIssue(owner, decision, { props: [`decision.chosen=${chosen}`] });
-      await moveIssue(owner, decision, { to: 'done' });
-    }
+    else await decideIssue(owner, decision, { choice: [chosen] });
     await resumeIssue(owner, mf.id);
   }
 
@@ -3502,13 +3501,12 @@ describe('split (backstube.md §2.5.5)', () => {
     expect(decision).toMatchObject({
       title: `Split ${mf.id} into sub-issues?`,
       assignee: mf.b.handle,
-      props: {
-        kind: 'decision',
-        'backstube.asked_by': mf.id,
-        'decision.options': splitApprovalOptions(mf.id),
-        'decision.recommended': 'approve',
-      },
+      type: 'decision',
+      decision: { options: splitApprovalOptions(mf.id), recommended: 'approve' },
+      props: { 'backstube.asked_by': mf.id },
     });
+    expect(decision?.decision).not.toHaveProperty('own');
+    expect(decision?.props).toEqual({ 'backstube.asked_by': mf.id });
     const { snapshot } = await openSnapshot(await mf.as('backstube'));
     const body = snapshot.issues.get(decision?.id as string)?.body ?? '';
     expect(body).toContain('- p2 Part p2 (depends on p1)');

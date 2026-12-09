@@ -31,8 +31,9 @@ skills, and so does this contract.
 - When the issue resumes after a question, read the answers: `issue_list` with
   `prop: ["backstube.asked_by=<full id of this issue>"]` and `state: ["all"]` finds the
   questions you asked (`blocked_by` is gone after the resume). Read each with `issue_get`:
-  comments, `props.decision.chosen`, state. A question on `rejected` was invalid: its comment
-  says why, and you continue without it.
+  `answer` (`chosen`, `own`, `reason`), state. A question on `rejected` was invalid: its comment
+  says why, and you continue without it. When the human vetoed a triage answer, the question is
+  open again or answered anew; the old answer is the field `answer` of the transition comment.
 
 ## 2. Exactly one phase
 
@@ -76,10 +77,10 @@ the end of this phase.
      `running` to `done`. Every `from` is the current value from `issue_get`, and `null` when
      the property is not set: in the first phase of a workflow `backstube.phase` usually is not.
    - `issue.edit` with `props`: `backstube.predecided` `from` the current value (`null` when
-     unset) `to` the old count (0 when unset) plus the number of entries you decided in advance in this session (see
-     `backstube-clarify`); omit it when there are none. Count only entries decided in this
-     session, not those an earlier comment already records: after a question the phase runs
-     again and clarifies again.
+     unset) `to` the old count (0 when unset) plus the number of entries you decided in advance in
+     this session (see `backstube-clarify`); omit it when there are none. Count only entries
+     decided in this session, not those an earlier comment already records: after a question the
+     phase runs again and clarifies again.
    - `issue.edit` with `props`: `backstube.choices`, when you made process choices in this
      phase (Process choices).
    - `issue.move` from the current state, if the phase ends with a state change and the issue is
@@ -129,15 +130,16 @@ answer and never ask in the session's output.
    advance" (question, answer, proof) as that skill describes. What it leaves open continues
    here.
 2. **Collect.** Gather all questions that block the phase before you ask any; do not ask one at a
-   time. Write each as a decision template as in the skill `backe` ("Decisions and questions"),
+   time. Write each as a decision as in the skill `backe` ("Decisions and questions"),
    so that someone without your context can decide it:
    - the body: the question with its alternatives, what triggered it, the tipping point (what
      would make another option the better one), and what you checked and what you assumed. If
      your proposal rests on a proposal with status `Pre-Proposal` or `Entwurf`, say so there.
-   - `decision.options`: two or three options as a JSON list of
+   - `decision.options`: two or three options as a list of
      `{"key": "<key>", "title": "<one line>", "consequence": "<one to three sentences>"}`; a key
      has letters, digits, `-` and `_`, at most 24 characters.
    - `decision.recommended`: the key of your proposal.
+   - `decision.own: true`: a question accepts a free answer of the decider besides the options.
 3. **Save the intermediate state.** In mode `worktree`, commit the draft you have (spec, plan,
    partial work) to the branch. In modes `repo` and `scratch` there is nothing to commit; leave
    the files. In phase `integrate` never commit an unfinished merge (conflict markers): leave the
@@ -146,37 +148,37 @@ answer and never ask in the session's output.
    - `comment.add` on this issue: a short summary of the state of the work, and the block
      "Decided in advance" if you decided anything in advance;
    - per question an `issue.create`: `ref` (`$q1`, `$q2`, …), `title`, `body` (the decision
-     template), `props` with `decision.options`, `decision.recommended` and
-     `backstube.asked_by` the full ID of this issue (never a short ID), and `projects` and
-     `sprints` as this issue has them (`issue_get`). When the start prompt names a `triage`,
-     the question goes to it: `assignee` the handle after `triage`, `kind: "question"`. Without
-     `triage` it goes to the human: `assignee` the handle after `human`, `kind: "decision"`.
+     template), `type: "decision"`, `decision` (`options`, `recommended`, `own: true`),
+     `props` with `backstube.asked_by` the full ID of this issue (never a short ID), and
+     `projects` and `sprints` as this issue has them (`issue_get`). When the start prompt names
+     a `triage`, the question goes to it: `assignee` the handle after `triage`. Without
+     `triage` it goes to the human: `assignee` the handle after `human`.
      The triage decides what the project's sources settle and hands the rest to the human;
      either way, you get the answer the same way (1.);
    - `issue.move` of this issue from its current state to `blocked` with `blocked_by` the
      placeholders (`["$q1", "$q2"]`);
    - `issue.edit` with `props`: `backstube.status` from `running` to `waiting`; when you decided
-     anything in advance in this session, `backstube.predecided` `from` the current value (`null` when
-     unset) `to` the old count (0 when unset) plus the number of entries.
+     anything in advance in this session, `backstube.predecided` `from` the current value (`null`
+     when unset) `to` the old count (0 when unset) plus the number of entries.
    - Not `backstube.phase`: the phase stays the same, because it runs again after the answers.
 5. **Stop.** The Backstube ends the session and frees the slot. Do not finish the phase with the
    batch from 4.: this batch replaces it.
 
-When the issue resumes, section 1 has you read the answers: the comment, `props.decision.chosen`
-and state `done` on each question, or `rejected` with the reason. Continue from the intermediate
-state; do not ask the same question again, and ask a new one only if the answers raise it.
+When the issue resumes, section 1 has you read the answers: `answer.chosen` or `answer.own` with
+`answer.reason`, state `done` on each question, or `rejected` with the reason. Continue from the
+intermediate state; do not ask the same question again, and ask a new one only if the answers raise
+it.
 
-**A later decision contradicts an earlier answer.** The human objects to an answer decided in
-advance by creating a decision in the project, possibly after work was built on that answer.
-Nobody asks you to go back; the review finds it:
+**A later objection contradicts an earlier answer.** The human objects to an answer decided in
+advance with a comment on this issue, possibly after work was built on that answer. Nobody asks
+you to go back; the review finds it:
 
 - As reviewer, check every "Decided in advance" entry in the comments of this issue and every
-  "Constraints" item of the spec against the done human decisions of the project (source 1 of
-  `backstube-clarify`), including those created after the entry. A contradiction is a finding
-  like an error in the code: the verdict is changes, and the comment names the decision ID and
-  the entry it contradicts.
+  "Constraints" item of the spec against the objections of the human on this issue, including
+  those written after the entry. A contradiction is a finding like an error in the code: the
+  verdict is changes, and the comment names the objection and the entry it contradicts.
 - In `build` after such a review, first bring the "Constraints", the spec and the plan in the
-  branch in line with the decision and commit that, then change the code to match.
+  branch in line with the objection and commit that, then change the code to match.
 
 ## 7. Never
 
@@ -280,13 +282,14 @@ A single plan needs no manifest: a manifest with one part is no split.
 When the start prompt of phase `plan` carries `, gate plan`, the plan gate is active. At the end
 of a single plan, ask "Approve the plan?" as a question (6., items 2 to 5) with the options
 `approve`, `revise` (the human adds a hint what to change) and `cancel`, the plan committed. It
-is an approval of the human, also with a triage: `kind: "decision"`, `assignee` the handle after
-`human`; nothing decides it in advance.
+is an approval of the human, also with a triage: `assignee` the handle after `human`, and
+`decision` with these three options, `recommended: "approve"` and without `own`; nothing decides
+it in advance.
 
-When the phase runs again after the answer, read `props.decision.chosen` (1.):
+When the phase runs again after the answer, read `answer.chosen` (1.):
 
 - `approve`: finish with the batch from 4.
-- `revise`: revise the plan by the hint in the decision's comments, commit it, and ask again.
+- `revise`: revise the plan by the hint in `answer.reason`, commit it, and ask again.
 - `cancel`: one batch with `comment.add`, `issue.edit` with `props`: `backstube.status` from
   `running` to `null`, and `issue.move` from the current state to `on_hold`. `backstube.phase`
   stays `plan`, so a later resume starts phase `plan` again.

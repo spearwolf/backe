@@ -202,7 +202,7 @@ export type Action = { rule: RuleId; expect?: Expect } & (
     }
   /**
    * Regel 2.13: nach `attempts` Fehlversuchen gehen die offenen Fragen des Bündels unverändert an
-   * den Menschen (`kind: decision`, Assignee `human`, `backstube.route: escalated`, Kommentar).
+   * den Menschen (Assignee `human`, `backstube.route: escalated`, Kommentar; der Typ bleibt).
    */
   | { kind: 'escalate_triage'; issue: string; questions: string[]; attempts: number }
   /**

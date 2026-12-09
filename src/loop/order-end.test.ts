@@ -7,6 +7,7 @@ import {
   run,
   type SnapInput,
   snapshot,
+  typedDecision,
 } from '../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../core/schemas.ts';
 import { setLocale } from '../i18n/locale.ts';
@@ -27,18 +28,18 @@ const D = 'bck-0000d';
 const X = 'bck-0000x';
 const P = 'bck-0000p';
 
-/** Eine Rückfrage eines Workers an den Menschen (`backstube.md §2.10.2`). */
-function question(id: string, asker: string): Issue {
-  return issue(id, {
-    assignee: 'spw',
+/** Eine Rückfrage eines Workers an den Menschen oder an `assignee` (`backstube.md §2.10.2`). */
+function question(id: string, asker: string, assignee = 'spw'): Issue {
+  return typedDecision(id, {
+    assignee,
     creator: 'bs-w1',
-    props: { kind: 'decision', 'backstube.asked_by': asker },
+    props: { 'backstube.asked_by': asker },
   });
 }
 
 /** Eine Eskalation: Entscheidung von `backstube` ohne `backstube.asked_by` (§2.7.4). */
 function escalation(id: string): Issue {
-  return issue(id, { assignee: 'spw', creator: 'backstube', props: { kind: 'decision' } });
+  return typedDecision(id, { assignee: 'spw', creator: 'backstube' });
 }
 
 function end(i: SnapInput, touched: string[] = []) {
@@ -47,6 +48,19 @@ function end(i: SnapInput, touched: string[] = []) {
     ? { kind: r.kind, hanging: r.hanging.map((h) => [h.issue, h.kind]) }
     : { kind: r.kind };
 }
+
+describe('orderEnd without triage (triage: null)', () => {
+  test('an issue blocked on an open question waits for the human: the order is stuck', () => {
+    const s = snapshot({
+      issues: [issue(A, { state: 'blocked', blocked_by: [D] })],
+      blockers: [question(D, A, 'bs-triage')],
+    });
+    const r = orderEnd(s, planConfig({ triage: null }), new Set(), 1);
+    expect(r.kind === 'stuck' && r.hanging.map((h) => [h.issue, h.kind, h.on])).toEqual([
+      [A, 'decision', [D]],
+    ]);
+  });
+});
 
 describe('orderEnd', () => {
   test.each<[string, SnapInput, string[], ReturnType<typeof end>]>([
@@ -102,6 +116,15 @@ describe('orderEnd', () => {
       },
       [],
       { kind: 'stuck', hanging: [[A, 'decision']] },
+    ],
+    [
+      'blocked on an open question at the triage: it waits on the triage, not the human',
+      {
+        issues: [issue(A, { state: 'blocked', blocked_by: [D] })],
+        blockers: [question(D, A, 'bs-triage')],
+      },
+      [],
+      { kind: 'running' },
     ],
     [
       'blocked on an escalation',
@@ -403,17 +426,16 @@ describe('buildOrderReport', () => {
 
   test('questions the triage settled are questions, not work (backstube.md §2.10.3)', () => {
     const triaged = (id: string, state: Issue['state'], route: string): Issue =>
-      issue(id, {
+      typedDecision(id, {
         state,
         assignee: 'bs-triage',
-        props: { kind: 'question', 'backstube.asked_by': A, 'backstube.route': route },
+        props: { 'backstube.asked_by': A, 'backstube.route': route },
       });
     const answered = triaged('bck-0000q', 'done', 'answered');
     const invalid = triaged('bck-0000r', 'rejected', 'invalid');
     const vetoed: Issue = {
       ...triaged('bck-0000s', 'done', 'escalated'),
       props: {
-        kind: 'decision',
         'backstube.asked_by': A,
         'backstube.route': 'escalated',
         'backstube.vetoed': true,

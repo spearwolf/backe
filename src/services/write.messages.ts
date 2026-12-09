@@ -13,6 +13,8 @@ export const m = catalog({
     backlogFormatTooNew: (version: number, supported: number) =>
       `Backlog format ${version} is newer than this backe (${supported})`,
     updateBackeHint: 'update backe; reading still works.',
+    typeNeedsVersion2: 'The decision type needs backlog format 2; this backlog has format 1',
+    migrateHint: 'backe backlog migrate',
     splitChangeHint: 'split the change into two backe commit runs',
     notCheckable: (config: string, reason: string) => `not verifiable: ${config}: ${reason}`,
     quarantineInvalid: (reason: string) => `quarantine.jsonc invalid: ${reason}`,
@@ -36,6 +38,8 @@ export const m = catalog({
     backlogFormatTooNew: (version: number, supported: number) =>
       `Backlog-Format ${version} ist neuer als dieses backe (${supported})`,
     updateBackeHint: 'backe aktualisieren; lesen geht weiter.',
+    typeNeedsVersion2: 'Der Typ decision braucht Backlog-Format 2; dieses Backlog hat Format 1',
+    migrateHint: 'backe backlog migrate',
     splitChangeHint: 'Änderung auf zwei backe commit aufteilen',
     notCheckable: (config: string, reason: string) => `nicht prüfbar: ${config}: ${reason}`,
     quarantineInvalid: (reason: string) => `quarantine.jsonc ungültig: ${reason}`,

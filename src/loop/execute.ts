@@ -77,6 +77,7 @@ import {
   updateMergeJob,
   updateRun,
 } from './db/tables.ts';
+import { isDecision } from './decision-read.ts';
 import { m } from './execute.messages.ts';
 import { type JournalEntry, journaled, journalFailed, Skipped } from './journal.ts';
 import { conflictFingerprint } from './merge/fingerprint.ts';
@@ -92,7 +93,7 @@ import {
 import { errorLine, type JobPoint, runMergeJob } from './merge/runner.ts';
 import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
-import { buildOrderReport, isAsked, type OrderReport } from './order-end.ts';
+import { buildOrderReport, type OrderReport } from './order-end.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import { checkProposal } from './proposal.ts';
@@ -375,11 +376,8 @@ async function escalate(
       title: escalationTitle(a.issue),
       body: escalationBody(a.issue, a.reason),
       assignee: human,
-      props: {
-        kind: 'decision',
-        'decision.options': escalationOptions(a.issue, a.reason),
-        'decision.recommended': 'continue',
-      },
+      type: 'decision',
+      decision: { options: escalationOptions(a.issue, a.reason), recommended: 'continue' },
     };
     if ((issue.projects ?? []).length > 0) decision.projects = issue.projects;
     if ((issue.sprints ?? []).length > 0) decision.sprints = issue.sprints;
@@ -495,7 +493,7 @@ async function finishOrder(
   const report = buildOrderReport({
     order,
     scope: all.filter((x) => scope.has(x.id as string)),
-    questions: all.filter(isAsked),
+    questions: all.filter(isDecision),
     jobs: listMergeJobs(deps.db).filter((j) => scope.has(j.issue_id)),
     sprintClosed: snapshot.sprints.get(order.ref)?.data.closed === true && order.kind === 'sprint',
     now,

@@ -125,7 +125,11 @@ describe('approvalOf', () => {
       creator: 'backstube',
       assignee: 'spw',
       repos: [REPO],
-      props: { kind: 'decision', 'backstube.proposal': PATH },
+      type: 'decision',
+      props: { 'backstube.proposal': PATH },
+      ...(state === 'done'
+        ? { answer: { chosen: 'approve', by: 'spw', at: '2026-06-01T09:00:00Z' } }
+        : {}),
       ...over,
     } as Issue;
   }
@@ -140,7 +144,7 @@ describe('approvalOf', () => {
 
   test('done with the option decline declines like a cancelled decision', () => {
     const declined = decision('done', {
-      props: { kind: 'decision', 'backstube.proposal': PATH, 'decision.chosen': 'decline' },
+      answer: { chosen: 'decline', by: 'spw', at: '2026-06-01T09:00:00Z' },
     });
     expect(approvalOf([declined], PATH, REPO)).toEqual({ state: 'declined', id: declined.id });
   });
@@ -159,8 +163,12 @@ describe('approvalOf', () => {
     const others = [
       decision('done', { creator: 'spw' }),
       decision('done', { repos: ['other'] }),
-      decision('done', { props: { kind: 'decision', 'backstube.proposal': 'docs/x.md' } }),
-      decision('done', { props: { 'backstube.proposal': PATH } }),
+      decision('done', { props: { 'backstube.proposal': 'docs/x.md' } }),
+      // Ohne Typ keine Entscheidung, auch nicht mit `props.kind` (rueckfragen.md §2.11.4).
+      decision('done', {
+        type: undefined,
+        props: { kind: 'decision', 'backstube.proposal': PATH },
+      }),
     ];
     expect(approvalOf(others, PATH, REPO)).toBeUndefined();
   });

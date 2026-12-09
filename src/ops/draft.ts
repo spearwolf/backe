@@ -10,6 +10,7 @@ import { BackeError } from '../core/errors.ts';
 import { CROCKFORD, defaultRandomBytes } from '../core/ids.ts';
 import { sameValue } from '../core/same-value.ts';
 import {
+  type Answer,
   type EntityKind,
   type Issue,
   type Project,
@@ -86,7 +87,7 @@ const labelOf = (kind: NamedKind | 'issue'): string => m[LABEL_KEY[kind]];
 
 const MAP_NAMES: readonly MapName[] = ['issues', 'users', 'projects', 'sprints', 'repos'];
 const MAX_NAME_ATTEMPTS = 100;
-export type CommentHead = { kind?: 'transition'; from?: State; to?: State };
+export type CommentHead = { kind?: 'transition'; from?: State; to?: State; answer?: Answer };
 
 /** Top-Level-Keys mit `undefined` entfallen, damit gleiche Daten auch gleich aussehen. */
 function compact<T extends object>(o: T): T {
@@ -313,6 +314,15 @@ export class Draft {
     if (text === undefined) throw new BackeError('unexpected', m.configTextMissing(BACKLOG_CONFIG));
     this.#configText = applyConfigEdit(text, ['props', key], decl);
     this.#config = { ...this.#config, props: { ...this.#config.props, [key]: decl } };
+    this.putFile(BACKLOG_CONFIG, this.#configText);
+  }
+
+  /** Setzt `version` in `.backe/backlog.jsonc` wie `declareProp`: nur diese Stelle des Texts. */
+  setFormatVersion(version: number): void {
+    const text = this.#configText;
+    if (text === undefined) throw new BackeError('unexpected', m.configTextMissing(BACKLOG_CONFIG));
+    this.#configText = applyConfigEdit(text, ['version'], version);
+    this.#config = { ...this.#config, version };
     this.putFile(BACKLOG_CONFIG, this.#configText);
   }
 

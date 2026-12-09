@@ -99,8 +99,14 @@ export const m = catalog({
     resumeDescription: 'Leave blocked or on_hold, back to paused_from',
     reopenDescription: 'Reopen a finished issue',
     decideDescription:
-      'Answer a decision: without an option it shows question, options and proposal',
-    ownOption: 'Own answer instead of an option (not for decisions of the Backstube)',
+      'Answer a decision: without an option it shows question, options, proposal and the other open questions of its questionnaire',
+    ownOption: 'Own answer instead of an option (only where the decision allows one)',
+    typeOption: 'Issue type; the only one is decision',
+    decisionOption: 'Options of a decision as JSON, inline or @file',
+    editDecisionOption: 'Replace the options of an unanswered decision (JSON, inline or @file)',
+    typeFilterOption: 'Only issues of this type (decision)',
+    unknownType: (value: string) => `Unknown type '${value}'; the only type is decision`,
+    decisionNotJson: (detail: string) => `--decision is not valid JSON: ${detail}`,
     reasonNeedsAnswer: '--reason needs an option or --own <text>',
     toOption: 'Target state',
 
@@ -225,8 +231,15 @@ export const m = catalog({
     resumeDescription: 'blocked oder on_hold verlassen, zurück nach paused_from',
     reopenDescription: 'erledigtes Issue wieder öffnen',
     decideDescription:
-      'Entscheidung beantworten: ohne Option zeigt es Frage, Optionen und Vorschlag',
-    ownOption: 'eigene Antwort statt einer Option (nicht bei Entscheidungen der Backstube)',
+      'Entscheidung beantworten: ohne Option zeigt es Frage, Optionen, Vorschlag und die übrigen offenen Fragen des Fragebogens',
+    ownOption: 'eigene Antwort statt einer Option (nur, wo die Entscheidung eine zulässt)',
+    typeOption: 'Issue-Typ; der einzige ist decision',
+    decisionOption: 'Optionen einer Entscheidung als JSON, inline oder @datei',
+    editDecisionOption:
+      'Optionen einer unbeantworteten Entscheidung ersetzen (JSON, inline oder @datei)',
+    typeFilterOption: 'nur Issues dieses Typs (decision)',
+    unknownType: (value: string) => `Unbekannter Typ »${value}«; der einzige Typ ist decision`,
+    decisionNotJson: (detail: string) => `--decision ist kein gültiges JSON: ${detail}`,
     reasonNeedsAnswer: '--reason braucht eine Option oder --own <text>',
     toOption: 'Zielzustand',
 

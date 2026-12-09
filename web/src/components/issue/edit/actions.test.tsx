@@ -13,7 +13,7 @@ import {
   testComment,
   view,
 } from '../../../test/issue-view.tsx';
-import { testIssue, testPatch, tid } from '../../../test/state.ts';
+import { testConfig, testIssue, testPatch, tid } from '../../../test/state.ts';
 import { m } from '../../../views/issue.messages.ts';
 import { m as w } from '../../write/write.messages.ts';
 
@@ -71,9 +71,9 @@ test('claim shows progress and the conflict hint', async () => {
 });
 
 test('claim is offered only where it can change the assignee', async () => {
-  const offered = async (issue: ReturnType<typeof testIssue>) => {
+  const offered = async (issue: ReturnType<typeof testIssue>, version = 1) => {
     cleanup();
-    view([issue]);
+    view([issue], { config: testConfig({ version }) });
     await flush();
     return screen.queryByRole('button', { name: m.claim }) !== null;
   };
@@ -85,10 +85,17 @@ test('claim is offered only where it can change the assignee', async () => {
   expect(await offered(testIssue(1, { state: 'on_hold', paused_from: 'todo' }))).toBe(false);
   // Eine Entscheidung beantwortet der Mensch im Block, übernommen wird sie nicht (backe.md §2.25).
   expect(await offered(testIssue(1, { state: 'todo', props: { kind: 'decision' } }))).toBe(false);
+  const typed = { type: 'decision' as const, decision: { options: [] } };
+  expect(await offered(testIssue(1, { state: 'todo', ...typed }))).toBe(false);
   // Ebenso die Frage eines Workers: Sie gehört der Triage oder dem Menschen (backstube.md §2.10.3).
   expect(await offered(testIssue(1, { state: 'backlog', props: { kind: 'question' } }))).toBe(
     false,
   );
+  // Ab Formatversion 2 macht `props.kind` keine Entscheidung: eine Aufgabe wie jede (backe.md §2.25).
+  for (const kind of ['decision', 'question']) {
+    expect(await offered(testIssue(1, { state: 'todo', props: { kind } }), 2)).toBe(true);
+  }
+  expect(await offered(testIssue(1, { state: 'todo', ...typed }), 2)).toBe(false);
 });
 
 test('an issue on hold offers resume in the header', async () => {
@@ -116,6 +123,18 @@ test('reopen asks for target and reason', async () => {
   expectOneCall('issue_reopen', { id: ID, to: 'todo', reason: 'nochmal' });
   await flush();
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('reopening a decision offers todo only and preselects it', async () => {
+  view([testIssue(1, { state: 'rejected', type: 'decision' })]);
+  await flush();
+  await userEvent.click(button(m.reopen));
+  const dialog = screen.getByRole('dialog');
+  const radios = within(dialog).getAllByRole('radio') as HTMLInputElement[];
+  expect(radios.map((r) => r.value)).toEqual(['todo']);
+  expect(radios[0]?.checked).toBe(true);
+  await userEvent.click(button(m.reopen, dialog));
+  expectOneCall('issue_reopen', { id: ID, to: 'todo' });
 });
 
 test('delete asks orphan or recursive for sub-issues', async () => {

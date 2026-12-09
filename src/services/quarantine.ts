@@ -35,6 +35,7 @@ import { parseEntityFile } from '../store/frontmatter.ts';
 import { readJsonc } from '../store/jsonc.ts';
 import { BACKLOG_CONFIG, classifyPath, QUARANTINE } from '../store/layout.ts';
 import { type BacklogSnapshot, loadSnapshot } from '../store/snapshot.ts';
+import { migrationRevert } from './decision-history.ts';
 import { m } from './quarantine.messages.ts';
 import { blobsAt, nextCommitBasis, treeChangesWithContent } from './verify.ts';
 import { activeFingerprints, zodMessage } from './verify-state.ts';
@@ -139,12 +140,24 @@ async function revertChanges(
       ),
   );
   const addsUser = planned.some((c) => c.status === 'A' && classifyPath(c.path).kind === 'user');
+  // Die Umkehr einer Umstellung nimmt `type` wieder weg; das darf sie wie die Umstellung selbst.
+  const restored = new Map(changes.map((c) => [c.path, c.content]));
+  const typeRestore = await migrationRevert(wc, sha, checked, async (paths) => {
+    const unchanged = await blobsAt(wc, checked)(paths.filter((p) => !restored.has(p)));
+    return new Map(
+      paths.map((p) => {
+        const content = restored.has(p) ? restored.get(p) : unchanged.get(p);
+        return [p, content == null ? null : Buffer.from(content)];
+      }),
+    );
+  });
   const reasons = checkCommitPolicy({
     actor: admin,
     parent: basis,
     after: plannedState(snapshot, planned),
     changes: planned,
     removedHandles: addsUser ? await removedHandles(wc, checked) : new Set(),
+    ...(typeRestore.size === 0 ? {} : { typeRestore }),
   });
   if (reasons.length > 0) throw manual(reasons.join('; '));
   return changes;

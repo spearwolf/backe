@@ -15,6 +15,8 @@ import type { DoctorCheck } from '../services/doctor.ts';
 import { doctorFailure } from '../services/doctor.ts';
 import { declareProps } from '../services/props-declare.ts';
 import { addRepo } from '../services/repos.ts';
+import { executeWrite } from '../services/write.ts';
+import { BACKLOG_CONFIG } from '../store/layout.ts';
 import { LoopConfigSchema } from './config.ts';
 import { openStateDb } from './db/open.ts';
 import { SCHEMA_VERSION } from './db/schema.ts';
@@ -133,6 +135,7 @@ test('a complete setup reports ok for every check and no failure', async () => {
   expect(checks.map((c) => c.id)).toEqual([
     'loop.config',
     'loop.identities',
+    'loop.format',
     'loop.props',
     'loop.db',
     'loop.harness.claude-acp',
@@ -160,6 +163,7 @@ describe('loop.config', () => {
     expect(checks.map((c) => c.id)).toEqual([
       'loop.config',
       'loop.skipped',
+      'loop.format',
       'loop.props',
       'loop.db',
     ]);
@@ -218,6 +222,33 @@ describe('loop.identities', () => {
     const c = await one('loop.identities');
     expect(c.status).toBe('fail');
     expect(c.detail).toContain('bs-sort');
+  });
+});
+
+describe('loop.format (rueckfragen.md §2.11.6)', () => {
+  test('a backlog of format 2 is ok', async () => {
+    expect(await one('loop.format')).toEqual({
+      id: 'loop.format',
+      status: 'ok',
+      detail: m.formatOk(2),
+    });
+  });
+
+  test('a backlog of format 1 fails and names backe backlog migrate', async () => {
+    const text = await readFile(join(b.root, BACKLOG_CONFIG), 'utf8');
+    await executeWrite(ctx, {
+      kind: 'manual',
+      subject: 'format 1',
+      changes: [{ path: BACKLOG_CONFIG, content: text.replace(/"version": \d+/, '"version": 1') }],
+    });
+    const c = await one('loop.format');
+    expect(c).toEqual({
+      id: 'loop.format',
+      status: 'fail',
+      detail: m.formatOld(1, 2),
+      hint: 'backe backlog migrate',
+    });
+    expect(doctorFailure(await run())).toBeDefined();
   });
 });
 

@@ -1,7 +1,8 @@
+import type { PropValue } from '@backe/core/schemas.ts';
 import type { LoopState } from '@backe/loop/read-model-types.ts';
 import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
 import { Store } from '../data/store.ts';
-import { testIssue, testState, tid } from '../test/state.ts';
+import { testConfig, testIssue, testState, tid } from '../test/state.ts';
 import { DEP_NODE_LIMIT } from './dep-graph.ts';
 import {
   type LoopRow,
@@ -314,6 +315,20 @@ test('the tone tells working, waiting on the human, the human to act, failed and
   expect(tone(10)).toBe('waiting');
 });
 
+test('in a backlog of version 2 props.kind makes no decision: the node runs its workflow', () => {
+  const store = new Store();
+  const props = { kind: 'decision', 'backstube.workflow': 'direct' };
+  store.load(
+    testState([testIssue(1, { assignee: 'spw', props })], { config: testConfig({ version: 2 }) }),
+  );
+  const s = store.toSnapshot() as BacklogSnapshot;
+  store.dispose();
+  const l = loop({ scope: [T(1)] });
+  const node = loopNode(s, l, T(1), 'spw');
+  expect(node.tone).toBe('idle');
+  expect(node.stepper.map((p) => p.phase)).toEqual(l.workflows.direct);
+});
+
 test('an open decision needs your answer only when it is assigned to you, others stay neutral', () => {
   const s = snapshot(
     testIssue(1, { assignee: 'spw', props: { kind: 'decision' } }),
@@ -351,14 +366,20 @@ test('an open decision needs your answer only when it is assigned to you, others
 
 test('an issue waiting on open questions to the triage says »triage reviewing« with their ids', () => {
   const question = (n: number, over: Partial<ReturnType<typeof testIssue>> = {}) =>
-    testIssue(n, { assignee: 'bs-triage', props: { kind: 'question' }, ...over });
+    testIssue(n, {
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options: [] },
+      ...over,
+    });
   const s = snapshot(
-    testIssue(1, { state: 'blocked', blocked_by: [T(2), T(3), T(4)] }),
+    testIssue(1, { state: 'blocked', blocked_by: [T(2), T(3), T(4), T(7)] }),
     question(2),
     question(3, { state: 'done' }),
     question(4, { assignee: 'spw' }),
     testIssue(5, { state: 'blocked', blocked_by: [T(6)] }),
     question(6, { assignee: 'bs-judge' }),
+    testIssue(7, { assignee: 'bs-triage', props: { kind: 'question' } }),
   );
   // Der Slot mit Rolle `triage` nennt die Identität (backstube.md §2.10.3).
   const triageLoop = loop({
@@ -381,11 +402,18 @@ test('decided by the triage: answered or invalid, settled, without veto, last 7 
   const NOW = Date.parse('2026-11-28T10:00:00Z');
   const day = 24 * 3600 * 1000;
   const at = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z');
-  const q = (n: number, ageDays: number, props: Record<string, unknown>, state = 'done') =>
+  const options = [
+    { key: 'a', title: 'A', consequence: '' },
+    { key: 'b', title: 'B', consequence: '' },
+  ];
+  const q = (n: number, ageDays: number, props: Record<string, PropValue>, state = 'done') =>
     testIssue(n, {
       state: state as never,
       created: at(NOW - ageDays * day),
-      props: { kind: 'question', ...props },
+      type: 'decision',
+      decision: { options },
+      ...(state === 'done' ? { answer: { chosen: 'a', by: 'bs-triage', at: at(NOW) } } : {}),
+      props,
     });
   const answered = { 'backstube.route': 'answered' };
   const s = snapshot(
@@ -395,7 +423,8 @@ test('decided by the triage: answered or invalid, settled, without veto, last 7 
     q(4, 8, answered),
     q(5, 1, { 'backstube.route': 'escalated' }),
     q(6, 1, answered, 'todo'),
-    testIssue(7, { state: 'done', props: { 'backstube.route': 'answered' } }),
+    // Ohne Typ keine Frage, auch nicht mit `props.kind` (rueckfragen.md §2.11.4).
+    testIssue(7, { state: 'done', props: { kind: 'question', 'backstube.route': 'answered' } }),
     ...Array.from({ length: 12 }, (_, i) => q(20 + i, 3 + i / 10, answered)),
   );
   const got = triageDecided(s, NOW).map((i) => i.id);
@@ -516,4 +545,22 @@ test('merge step labels count from 1 of 6', () => {
   expect(mergeStepLabel('base')).toBe('1/5 base');
   expect(mergeStepLabel(null)).toBeUndefined();
   expect(mergeStepLabel('bogus')).toBeUndefined();
+});
+
+test('typed decisions count as decisions, typed questions to the triage wait on it', () => {
+  const typed = { type: 'decision' as const, decision: { options: [] } };
+  const s = snapshot(
+    testIssue(1, { assignee: 'spw', ...typed }),
+    testIssue(2, { assignee: 'alice', ...typed }),
+    testIssue(3, { state: 'blocked', blocked_by: [T(4)] }),
+    testIssue(4, { assignee: 'bs-triage', ...typed }),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3), T(4)],
+    slots: [{ handle: 'bs-triage', role: 'triage' }],
+  });
+  expect(loopNode(s, l, T(1), 'spw').tone).toBe('answer');
+  expect(loopNode(s, l, T(2), 'spw')).toMatchObject({ tone: 'decision', assignee: 'alice' });
+  expect(loopNode(s, l, T(3), 'spw')).toMatchObject({ tone: 'triage', waitsOn: [T(4)] });
+  expect(loopNode(s, l, T(4), 'spw').tone).toBe('idle');
 });

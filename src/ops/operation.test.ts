@@ -54,13 +54,65 @@ describe('operation validation details', () => {
   test.each([
     { op: 'issue.move', id: ID, from: 'todo', to: 'in_progress' },
     { op: 'issue.resume', id: ID, from: 'blocked' },
-    { op: 'issue.reopen', id: ID, from: 'done' },
   ])('reason_file without reason is rejected for $op', (base) => {
     const text = JSON.stringify({ ...base, reason_file: '20261119T080000Z-spw-abc.md' });
     expect(invalid(text)).toBe('validation');
     expect(catchErr(() => decodeOp(text)).message).toContain('nur zusammen mit');
     const ok = { ...base, reason: 'warum', reason_file: '20261119T080000Z-spw-abc.md' };
     expect(() => decodeOp(JSON.stringify(ok))).not.toThrow();
+  });
+});
+
+describe('issue.decide and decision fields', () => {
+  const opt = (key: string) => ({ key, title: key, consequence: '' });
+  const decide = {
+    op: 'issue.decide',
+    id: ID,
+    answer: { chosen: 'b', reason: 'Darum.', at: '2026-12-08T10:40:00Z' },
+  } as const;
+
+  test('issue.decide roundtrips and summarizes with the choice', () => {
+    expect(decodeOp(encodeOp(decide))).toEqual(decide);
+    expect(summarizeOp(decide)).toBe(`issue decide ${ID} b`);
+    const own = { ...decide, answer: { own: 'x', at: decide.answer.at } };
+    expect(summarizeOp(own)).toBe(`issue decide ${ID} own`);
+  });
+
+  test('an answer without a choice summarizes without a trailing space', () => {
+    const empty = { ...decide, answer: { at: decide.answer.at } };
+    expect(summarizeOp(empty)).toBe(`issue decide ${ID}`);
+  });
+
+  test('issue.decide takes no by and no unknown keys', () => {
+    expect(invalidOp({ ...decide, answer: { ...decide.answer, by: 'spw' } })).toBe('validation');
+    expect(invalidOp({ ...decide, extra: 1 })).toBe('validation');
+  });
+
+  test('issue.decide names its target for placeholder substitution', () => {
+    const op = { ...decide, id: '$q' };
+    expect(referencedIds(op)).toEqual(['$q']);
+    expect(substituteIds(op, new Map([['$q', ID]]))).toEqual(decide);
+  });
+
+  test('issue.create carries type and decision, issue.edit set.decision', () => {
+    const decision = { options: [opt('a'), opt('b')] };
+    const withType = { op: 'issue.create', title: 'Q', type: 'decision', decision } as const;
+    expect(decodeOp(encodeOp(withType))).toEqual(withType);
+    const edit = { op: 'issue.edit', id: ID, set: { decision: { from: decision, to: decision } } };
+    expect(decodeOp(encodeOp(edit as never))).toEqual(edit);
+    expect(
+      invalidOp({ op: 'issue.edit', id: ID, set: { type: { from: null, to: 'decision' } } }),
+    ).toBe('validation');
+  });
+
+  test('issue.reopen may carry reason_file alone (the comment holds the old answer)', () => {
+    const op = {
+      op: 'issue.reopen',
+      id: ID,
+      from: 'done',
+      reason_file: '20261119T080000Z-spw-abc.md',
+    };
+    expect(() => decodeOp(JSON.stringify(op))).not.toThrow();
   });
 });
 

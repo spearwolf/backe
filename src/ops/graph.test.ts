@@ -18,6 +18,7 @@ import {
   readiness,
 } from './graph.ts';
 import { LayeredMap } from './layered-map.ts';
+import { selectNext } from './next.ts';
 
 type SnapIssue = NonNullable<SnapSpec['issues']>[number];
 type CycleField = 'parent' | 'depends_on' | 'blocked_by';
@@ -619,5 +620,25 @@ describe('childProgress', () => {
     expect(childProgress(s, I(1))).toEqual({ settled: 3, total: 5 });
     expect(childProgress(s, I(4))).toEqual({ settled: 1, total: 1 });
     expect(childProgress(s, I(7))).toBeUndefined();
+  });
+});
+
+describe('readiness of a decision (rueckfragen.md §2.11.2)', () => {
+  const opt = (key: string) => ({ key, title: key, consequence: '' });
+  const decision = {
+    type: 'decision' as const,
+    decision: { options: [opt('a'), opt('b')] },
+  };
+
+  test('an open decision is never ready', () => {
+    const s = snap({ issues: [{ id: I(1), ...decision }] });
+    expect(readiness(s, I(1), leaf)).toEqual({ ready: false, reason: 'decision', ids: [] });
+    expect(readiness(s, I(1), top)).toEqual({ ready: false, reason: 'decision', ids: [] });
+  });
+
+  test('selectNext never hands out a decision, not even at level top', () => {
+    const s = snap({ issues: [{ id: I(1), ...decision }] });
+    expect(selectNext(s, { actor: 'claude-1', level: 'top', filter: {} }).id).toBeUndefined();
+    expect(selectNext(s, { actor: 'claude-1', level: 'leaf', filter: {} }).id).toBeUndefined();
   });
 });

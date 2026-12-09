@@ -429,3 +429,146 @@ test('every optional parameter reaches its service', () =>
     },
     { allowDelete: true },
   ));
+
+const decision = {
+  options: [
+    { key: 'a', title: 'Erste', consequence: '' },
+    { key: 'b', title: 'Zweite', consequence: '' },
+  ],
+};
+
+/** Legt eine Entscheidung an und liefert ihre ID. */
+async function createDecision(m: Mcp, extra: object = {}): Promise<string> {
+  const r = await m.call('issue_create', { title: 'Wahl', type: 'decision', decision, ...extra });
+  if (!('ok' in r)) throw new Error(JSON.stringify(r));
+  return r.ok.id as string;
+}
+
+test('issue_create with type and decision creates a decision', () =>
+  withMcp(async (m) => {
+    const id = await createDecision(m);
+    const got = await m.call('issue_get', { id });
+    expect(got).toMatchObject({ ok: { type: 'decision', decision } });
+  }));
+
+test('issue_create accepts false for multi and own and stores neither', () =>
+  withMcp(async (m, b) => {
+    const id = await createDecision(m, { decision: { ...decision, multi: false, own: false } });
+    const text = await readFile(join(b.root, issueFile(id)), 'utf8');
+    expect(text).not.toMatch(/multi|own/);
+    expect(await m.call('issue_get', { id })).toMatchObject({ ok: { type: 'decision', decision } });
+  }));
+
+test('batch accepts false for multi and own and stores neither', () =>
+  withMcp(async (m, b) => {
+    const r = await m.call('batch', {
+      ops: [
+        {
+          op: 'issue.create',
+          title: 'Wahl',
+          type: 'decision',
+          decision: { ...decision, multi: false, own: false },
+          ref: '$a',
+        },
+      ],
+    });
+    if (!('ok' in r)) throw new Error(JSON.stringify(r));
+    const id = (r.ok as { refs: Record<string, string> }).refs.$a as string;
+    expect(await readFile(join(b.root, issueFile(id)), 'utf8')).not.toMatch(/multi|own/);
+  }));
+
+test('issue_update replaces the decision of an unanswered decision', () =>
+  withMcp(async (m) => {
+    const id = await createDecision(m);
+    const next = { options: [...decision.options, { key: 'c', title: 'Dritte', consequence: '' }] };
+    const r = await m.call('issue_update', { id, decision: next });
+    expect(r).toMatchObject({ ok: { op: { op: 'issue.edit' } } });
+    expect(await m.call('issue_get', { id })).toMatchObject({ ok: { decision: next } });
+  }));
+
+test('issue_decide with a single string writes issue.decide', () =>
+  withMcp(async (m) => {
+    const id = await createDecision(m);
+    const r = await m.call('issue_decide', { id, chosen: 'a', reason: 'passt' });
+    expect(r).toMatchObject({ ok: { op: { op: 'issue.decide', id } } });
+    expect(await m.call('issue_get', { id })).toMatchObject({
+      ok: { state: 'done', answer: { chosen: 'a' } },
+    });
+  }));
+
+test('batch ignores a client-supplied answer time and records the one of the Write', () =>
+  withMcp(async (m) => {
+    const id = await createDecision(m);
+    await m.call('batch', {
+      ops: [{ op: 'issue.decide', id, answer: { chosen: 'a', at: '1999-01-01T00:00:00Z' } }],
+    });
+    const got = await m.call('issue_get', { id });
+    if (!('ok' in got)) throw new Error(JSON.stringify(got));
+    const at = (got.ok as { answer: { at: string } }).answer.at;
+    expect(at).not.toBe('1999-01-01T00:00:00Z');
+    expect(at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  }));
+
+test('issue_decide takes a list and own answers', () =>
+  withMcp(async (m) => {
+    const id = await createDecision(m, { decision: { ...decision, multi: true, own: true } });
+    expect(await m.call('issue_decide', { id, chosen: ['a', 'b'] })).toMatchObject({
+      ok: { op: { op: 'issue.decide' } },
+    });
+    const other = await createDecision(m, { decision: { ...decision, own: true } });
+    expect(await m.call('issue_decide', { id: other, own: 'anders' })).toMatchObject({
+      ok: { op: { op: 'issue.decide' } },
+    });
+  }));
+
+test('issue_decide rejects an empty chosen list before writing', () =>
+  withMcp(async (m, b) => {
+    const id = await createDecision(m);
+    const before = await count(b);
+    const r = await m.call('issue_decide', { id, chosen: [] });
+    expect('error' in r).toBe(true);
+    expect(await count(b)).toBe(before);
+  }));
+
+test('issue_list filters by type', () =>
+  withMcp(async (m) => {
+    const plain = await create(m, 'Plain');
+    const id = await createDecision(m);
+    await m.call('issue_decide', { id, chosen: 'a' });
+    const open = await createDecision(m);
+    const ids = async (args: object) => {
+      const r = await m.call('issue_list', {
+        state: ['backlog', 'todo', 'done'],
+        all: true,
+        ...args,
+      });
+      if (!('ok' in r)) throw new Error(JSON.stringify(r));
+      return (r.ok.issues as { id: string }[]).map((i) => i.id).sort();
+    };
+    expect(await ids({ type: 'decision' })).toEqual([id, open].sort());
+    expect(await ids({})).toContain(plain);
+  }));
+
+test('batch accepts issue.decide', () =>
+  withMcp(async (m) => {
+    const id = await createDecision(m);
+    const r = await m.call('batch', {
+      ops: [{ op: 'issue.decide', id, answer: { chosen: 'b', at: '2026-12-08T10:40:00Z' } }],
+    });
+    expect('ok' in r).toBe(true);
+    expect(await m.call('issue_get', { id })).toMatchObject({
+      ok: { state: 'done', answer: { chosen: 'b' } },
+    });
+  }));
+
+test('issue_decide with chosen and own, or with neither, errors without a commit', () =>
+  withMcp(async (m, b) => {
+    const id = await createDecision(m, { decision: { ...decision, own: true } });
+    const before = await count(b);
+    for (const args of [{ chosen: 'a', own: 'x' }, {}]) {
+      expect(await m.call('issue_decide', { id, ...args })).toMatchObject({
+        error: { code: 'usage' },
+      });
+    }
+    expect(await count(b)).toBe(before);
+  }));

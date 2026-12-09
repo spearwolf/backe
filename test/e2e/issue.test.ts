@@ -1,4 +1,4 @@
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Env } from '../../src/context/paths.ts';
 import type { ResolvedContext } from '../../src/context/resolve.ts';
@@ -9,7 +9,7 @@ import { addRepo } from '../../src/services/repos.ts';
 import { createSprint } from '../../src/services/sprints.ts';
 import { addUser } from '../../src/services/users.ts';
 import { executeWrite, type WriteDeps } from '../../src/services/write.ts';
-import { issueFile } from '../../src/store/layout.ts';
+import { BACKLOG_CONFIG, issueFile } from '../../src/store/layout.ts';
 import { tempDir } from '../helpers/backlog.ts';
 import { gitInit } from '../helpers/context.ts';
 import { rawCommit, revParse, type TestBacklog, testBacklog, testKey } from '../helpers/git.ts';
@@ -999,6 +999,19 @@ test('exit codes: not found 3, precondition 4', async () => {
 
 test('decide shows question and options, answers as one commit, refuses unknown options', async () => {
   const s = await setup();
+  // Ohne Typ ist `props.kind: decision` nur in Formatversion 1 eine Entscheidung (backe.md §2.25).
+  const config = await readFile(join(s.b.root, BACKLOG_CONFIG), 'utf8');
+  await executeWrite(
+    s.ctx,
+    {
+      kind: 'manual',
+      subject: 'format 1',
+      changes: [
+        { path: BACKLOG_CONFIG, content: config.replace(/"version": \d+/, '"version": 1') },
+      ],
+    },
+    s.deps,
+  );
   const r = await executeWrite(
     s.ctx,
     {
@@ -1060,4 +1073,96 @@ test('decide shows question and options, answers as one commit, refuses unknown 
   expect(shown).not.toContain('Vorschlag');
   const comments = await listIssueComments(s.ctx, q);
   expect(comments.at(-1)?.body.trim()).toBe('Antwort: B · Cent-Reste sammeln\n\nFairer');
+});
+
+test('typed decision: create from a file, decide several options, list by who decided', async () => {
+  const s = await setup();
+  const decision = {
+    options: [
+      { key: 'a', title: 'Rot', consequence: 'Warm.' },
+      { key: 'b', title: 'Grün', consequence: '' },
+      { key: 'c', title: 'Blau', consequence: 'Kühl.' },
+    ],
+    recommended: 'a',
+    multi: true,
+    own: false,
+  };
+  const file = join(s.cwd, 'decision.json');
+  await writeFile(file, JSON.stringify(decision));
+  const q = ok(
+    await run(s, [
+      'issue',
+      'create',
+      '-t',
+      'Welche Farben?',
+      '--type',
+      'decision',
+      '--decision',
+      '@decision.json',
+    ]),
+  ).trim();
+  const inline = ok(
+    await run(s, [
+      'new',
+      '-t',
+      'Noch eine',
+      '--type',
+      'decision',
+      '--decision',
+      JSON.stringify(decision),
+    ]),
+  ).trim();
+
+  const created = JSON.parse(ok(await run(s, ['show', q, '--json']))) as Record<string, unknown>;
+  expect(created).toMatchObject({ state: 'todo', type: 'decision', decision: { multi: true } });
+  expect(created.decision).not.toHaveProperty('own');
+
+  expect(ok(await run(s, ['issue', 'decide', q]))).toContain(
+    `Antwort: backe issue decide ${q} <option>... [--reason <text>]\n`,
+  );
+  expect(ok(await run(s, ['issue', 'decide', q, 'c', 'a', '--reason', 'Kontrast']))).toBe(
+    `issue decide ${q} a c\n`,
+  );
+  const answered = JSON.parse(ok(await run(s, ['show', q, '--json']))) as Record<string, unknown>;
+  expect(answered).toMatchObject({
+    state: 'done',
+    answer: { chosen: ['a', 'c'], by: 'spw', reason: 'Kontrast' },
+  });
+
+  const listed = JSON.parse(
+    ok(await run(s, ['issue', 'list', '--type', 'decision', '--state', 'done', '--json'])),
+  ) as {
+    issues: Record<string, unknown>[];
+  };
+  expect(listed.issues.map((i) => i.id)).toEqual([q]);
+  expect(listed.issues[0]).toMatchObject({
+    type: 'decision',
+    decision: { recommended: 'a' },
+    answer: { chosen: ['a', 'c'], by: 'spw' },
+  });
+  expect(
+    ok(await run(s, ['ls', '--type', 'decision']))
+      .trim()
+      .split('\n'),
+  ).toEqual([expect.stringMatching(new RegExp(`^${inline} `))]);
+
+  const replaced = { options: decision.options.slice(0, 2) };
+  ok(await run(s, ['issue', 'edit', inline, '--decision', JSON.stringify(replaced)]));
+  const edited = JSON.parse(ok(await run(s, ['show', inline, '--json']))) as Record<
+    string,
+    unknown
+  >;
+  expect(edited.decision).toEqual(replaced);
+  const late = await run(s, ['issue', 'edit', q, '--decision', JSON.stringify(replaced)]);
+  expect(late.code).not.toBe(0);
+  expect(late.stderr).toContain(
+    `${q}: die Entscheidung ist beantwortet und nicht mehr änderbar; erst reopen`,
+  );
+
+  const wrongType = await run(s, ['new', '-t', 'X', '--type', 'bug']);
+  expect(wrongType.code).not.toBe(0);
+  expect(wrongType.stderr).toContain('»bug«');
+  const broken = await run(s, ['new', '-t', 'X', '--type', 'decision', '--decision', '{']);
+  expect(broken.code).not.toBe(0);
+  expect(broken.stderr).toContain('--decision');
 });

@@ -1,12 +1,12 @@
 import {
   held,
-  issue,
   planConfig,
   planCtx,
   RECENT,
   run,
   STALE,
   snapshot,
+  typedDecision,
 } from '../../../test/helpers/loop-arbitraries.ts';
 import type { Issue } from '../../core/schemas.ts';
 import type { Action } from '../actions.ts';
@@ -34,12 +34,16 @@ const triageActions = (actions: Action[]) =>
     ['start_triage', 'end_triage', 'escalate_triage', 'forget_triage', 'veto'].includes(a.kind),
   );
 
-/** Eine Frage an die Triage, gestellt von `asker`, angelegt `minute` Minuten nach acht. */
+/**
+ * Eine Frage an die Triage, gestellt von `asker`, angelegt `minute` Minuten nach acht: eine
+ * Entscheidung mit der Triage-Identität als Assignee (rueckfragen.md §2.11.4).
+ */
 function question(id: string, asker: string | undefined, minute = 0, over: Partial<Issue> = {}) {
-  return issue(id, {
+  return typedDecision(id, {
     assignee: 'bs-triage',
+    creator: 'bs-w1',
     created: `2026-06-01T08:${String(minute).padStart(2, '0')}:00.000Z`,
-    props: { kind: 'question', ...(asker === undefined ? {} : { 'backstube.asked_by': asker }) },
+    props: asker === undefined ? {} : { 'backstube.asked_by': asker },
     ...over,
   });
 }
@@ -82,7 +86,7 @@ describe('3.5 triage dispatch', () => {
     ['done', { state: 'done' }],
     ['cancelled', { state: 'cancelled' }],
     ['assigned to the human', { assignee: 'spw' }],
-    ['a decision', { props: { kind: 'decision', 'backstube.asked_by': W } }],
+    ['no decision', { type: undefined, decision: undefined }],
   ])('a question that is %s is not open at the triage', (_, over) => {
     const s = snapshot({ issues: [question(Q1, W, 1, over)] });
     expect(triageActions(plan(s))).toEqual([]);
@@ -156,7 +160,7 @@ describe('2.13 triage ended', () => {
       issues: [
         question(Q1, W, 1, {
           state: 'done',
-          props: { kind: 'question', 'backstube.asked_by': W, 'backstube.route': 'answered' },
+          props: { 'backstube.asked_by': W, 'backstube.route': 'answered' },
         }),
       ],
       runs: [r],
@@ -172,7 +176,7 @@ describe('2.13 triage ended', () => {
     const r = triageRun(Q1);
     const escalated = question(Q1, W, 1, {
       assignee: 'spw',
-      props: { kind: 'decision', 'backstube.asked_by': W, 'backstube.route': 'escalated' },
+      props: { 'backstube.asked_by': W, 'backstube.route': 'escalated' },
     });
     const s = snapshot({ issues: [escalated, question(Q2, W, 2)], runs: [r], live: [] });
     expect(triageActions(plan(s))).toEqual([
@@ -260,7 +264,7 @@ describe('2.10 veto', () => {
   const answered = (state: Issue['state'], route = 'answered') =>
     question(Q1, W, 1, {
       state,
-      props: { kind: 'question', 'backstube.asked_by': W, 'backstube.route': route },
+      props: { 'backstube.asked_by': W, 'backstube.route': route },
     });
 
   test.each([
@@ -285,7 +289,6 @@ describe('2.10 veto', () => {
     question(Q1, W, 1, {
       assignee: 'spw',
       props: {
-        kind: 'decision',
         'backstube.asked_by': W,
         'backstube.route': 'escalated',
         'backstube.vetoed': true,
@@ -311,7 +314,7 @@ describe('2.10 veto', () => {
   test('an escalated decision reopened by the human is no veto', () => {
     const escalated = question(Q1, W, 1, {
       assignee: 'spw',
-      props: { kind: 'decision', 'backstube.asked_by': W, 'backstube.route': 'escalated' },
+      props: { 'backstube.asked_by': W, 'backstube.route': 'escalated' },
     });
     expect(triageActions(plan(snapshot({ issues: [escalated] })))).toEqual([]);
   });
@@ -357,19 +360,35 @@ describe('2.13 questions no triage takes', () => {
       issues: [
         asking(W, [Q1, Q2]),
         question(Q1, W, 1, {
-          props: { kind: 'question', 'backstube.asked_by': W, 'backstube.route': 'answered' },
+          props: { 'backstube.asked_by': W, 'backstube.route': 'answered' },
           state: 'done',
         }),
         question(Q2, W, 2, {
           assignee: 'spw',
-          props: { kind: 'decision', 'backstube.asked_by': W, 'backstube.route': 'escalated' },
+          props: { 'backstube.asked_by': W, 'backstube.route': 'escalated' },
         }),
         // Ohne `backstube.asked_by` ist es keine Frage eines Workers.
-        issue(Q3, { assignee: 'spw', props: { kind: 'question' } }),
+        typedDecision(Q3, { assignee: 'bs-judge' }),
       ],
     });
     expect(
       plan(s, planConfig({ triage: null })).filter((a) => a.kind === 'orphan_question'),
     ).toEqual([]);
+  });
+
+  test('a question the worker put to the human directly is no orphan, even after its asker settled', () => {
+    const direct = question(Q1, W, 1, { assignee: 'spw' });
+    for (const asker of [asking(W, [Q1]), held(W, { phase: 'build' }, { state: 'done' })]) {
+      const s = snapshot({ issues: [asker, direct] });
+      expect(
+        plan(s, planConfig({ triage: null })).filter((a) => a.kind === 'orphan_question'),
+      ).toEqual([]);
+    }
+  });
+
+  test('an approval of the Backstube with backstube.asked_by is no question of a worker', () => {
+    const approval = question(Q1, W, 1, { creator: 'backstube', assignee: 'bs-judge' });
+    const s = snapshot({ issues: [held(W, { phase: 'build' }, { state: 'done' }), approval] });
+    expect(plan(s).filter((a) => a.kind === 'orphan_question')).toEqual([]);
   });
 });

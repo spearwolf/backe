@@ -82,6 +82,7 @@ test('the server reports its identity and the instructions', async () => {
         'comment_add',
         'context_get',
         'issue_create',
+        'issue_decide',
         'issue_get',
         'issue_claim',
         'issue_list',

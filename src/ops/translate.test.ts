@@ -393,6 +393,63 @@ describe('translateEdits', () => {
     });
   });
 
+  describe('type and decision', () => {
+    const options = [
+      { key: 'a', title: 'A', consequence: '' },
+      { key: 'b', title: 'B', consequence: '' },
+      { key: 'c', title: 'C', consequence: '' },
+    ];
+    const asked = snap({
+      issues: [
+        { id: I(1), title: 'Frage', type: 'decision', decision: { options } },
+        { id: I(2), title: 'Aufgabe' },
+      ],
+    });
+    const editAsked = (id: string, patch: Partial<Issue>): EditedFile => {
+      const e = asked.issues.get(id);
+      if (e === undefined) throw new Error(`Issue ${id} fehlt`);
+      const path = issueFile(id);
+      return {
+        path,
+        before: textAt(asked, path),
+        after: serializeEntityFile('issue', { ...e.data, ...patch }, e.body, e.extra),
+      };
+    };
+
+    test('changing the type of an existing issue is a policy error', () => {
+      const toDecision = editAsked(I(2), { type: 'decision', decision: { options } });
+      expect(reasonOf(() => translateEdits(asked, [toDecision], asSpw))).toBe('policy');
+      const toTask = editAsked(I(1), { type: undefined, decision: undefined });
+      expect(reasonOf(() => translateEdits(asked, [toTask], asSpw))).toBe('policy');
+    });
+
+    test('changing the decision or the answer by hand is manual', () => {
+      const other = { options: options.slice(0, 2) };
+      const answer = { chosen: 'a', by: 'spw', at: '2026-12-08T10:40:00Z' };
+      const r = translateEdits(asked, [editAsked(I(1), { decision: other })], asSpw);
+      expect([r.ops, r.manual]).toEqual([[], [issueFile(I(1))]]);
+      const answered = translateEdits(asked, [editAsked(I(1), { state: 'done', answer })], asSpw);
+      expect([answered.ops, answered.manual]).toEqual([[], [issueFile(I(1))]]);
+    });
+
+    test('a new issue with a type is manual', () => {
+      const file = added(
+        issueFile(I(9)),
+        issueText({
+          id: I(9),
+          title: 'Neu',
+          state: 'todo',
+          creator: 'spw',
+          created: '2026-11-19T08:00:00Z',
+          type: 'decision',
+          decision: { options },
+        }),
+      );
+      const r = translateEdits(asked, [file], asSpw);
+      expect([r.ops, r.manual]).toEqual([[], [issueFile(I(9))]]);
+    });
+  });
+
   describe('identity and validation', () => {
     test('changing creator is a policy error', () => {
       expect(

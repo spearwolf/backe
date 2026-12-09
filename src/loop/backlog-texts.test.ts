@@ -10,6 +10,7 @@ import {
   docsWithoutPartsText,
   escalationOptions,
   holdText,
+  splitApprovalBody,
   splitApprovalOptions,
 } from './backlog-texts.ts';
 
@@ -83,6 +84,21 @@ describe('approval of a draft proposal (backstube.md §2.5.7)', () => {
     expect(splitApprovalOptions('ab-1').map((o) => o.key)).toEqual(['approve', 'revise', 'cancel']);
     expect(DecisionOptionsSchema.safeParse(escalationOptions('ab-1')).success).toBe(true);
     expect(DecisionOptionsSchema.safeParse(splitApprovalOptions('ab-1')).success).toBe(true);
+  });
+
+  test('the hint of revise goes into the reason of the answer (rueckfragen.md §2.11.4)', () => {
+    const revise = splitApprovalOptions('ab-1').find((o) => o.key === 'revise');
+    expect(revise?.consequence).toBe(
+      'Give your hint as the reason of the answer; ab-1 returns to the phase that wrote the manifest.',
+    );
+    const body = splitApprovalBody({ issue: 'ab-1', source: 'plans', parts: [] });
+    expect(body).not.toContain('decision.chosen');
+    expect(body).toContain(
+      '- revise: send it back; give your hint as the reason of the answer, and ab-1 returns to the phase that wrote the manifest.',
+    );
+    expect(body).toContain(
+      'Answer: backe issue decide with approve, revise or cancel; a hint goes into --reason.',
+    );
   });
 
   test('the preview announces the approval, a declined one says how to ask again', () => {

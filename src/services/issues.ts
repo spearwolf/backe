@@ -8,10 +8,16 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedContext } from '../context/resolve.ts';
-import { decisionAnswerOps, type IssueDecideInput } from '../core/decision.ts';
+import { m as decisionText } from '../core/decision.messages.ts';
+import {
+  decisionAnswerOp,
+  type IssueDecideInput,
+  isLegacyDecision,
+  legacyDecisionAnswerOps,
+} from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
 import { isGitArg, isGitRef, parseRepoRef } from '../core/names.ts';
-import type { Issue, PropValue } from '../core/schemas.ts';
+import type { Decision, Issue, PropValue } from '../core/schemas.ts';
 import { normalizeStateInput } from '../core/state.ts';
 import { normalizeRepoUrl } from '../core/url.ts';
 import { bodyHash, type Operation, type OpOf } from '../ops/operation.ts';
@@ -37,6 +43,8 @@ export type IssueCreateInput = {
   deps?: string[];
   parent?: string;
   props?: string[];
+  type?: 'decision';
+  decision?: Decision;
 };
 
 export type IssueEditInput = {
@@ -53,6 +61,8 @@ export type IssueEditInput = {
   props?: string[];
   unsetProps?: string[];
   body?: string;
+  /** Ersetzt `decision` einer Entscheidung ohne Antwort (rueckfragen.md §2.11.3). */
+  decision?: Decision;
 };
 
 /** `k=v`-/`k:=json`-Ausdrücke zu einem Record; derselbe Key zweimal ist ein Aufruffehler. */
@@ -112,6 +122,8 @@ export async function createIssue(
       const op: OpOf<'issue.create'> = { op: 'issue.create', title: input.title };
       if (input.body !== undefined) op.body = input.body;
       if (input.state !== undefined) op.state = normalizeStateInput(input.state);
+      if (input.type !== undefined) op.type = input.type;
+      if (input.decision !== undefined) op.decision = input.decision;
       if (input.assignee !== undefined) op.assignee = resolveHandle(ctx, input.assignee);
       if (input.deps !== undefined && input.deps.length > 0) {
         op.depends_on = input.deps.map((d) => resolveIssueRef(s, d));
@@ -175,6 +187,14 @@ export async function editIssue(
         const to = input.assignee === null ? null : resolveHandle(ctx, input.assignee);
         const from = issue.assignee ?? null;
         if (to !== from) set.assignee = { from, to };
+      }
+      if (input.decision !== undefined) {
+        if (issue.decision === undefined) {
+          throw new BackeError('validation', m.decisionOnlyOnDecision(id));
+        }
+        if (!isDeepStrictEqual(issue.decision, input.decision)) {
+          set.decision = { from: issue.decision, to: input.decision };
+        }
       }
       if (Object.keys(set).length > 0) op.set = set;
 
@@ -333,20 +353,39 @@ export async function moveIssue(
 }
 
 /**
- * Beantwortet eine Entscheidung als ein Commit (`backe issue decide`, `backe.md §2.25`), mit
- * demselben Batch wie die UI (`decisionAnswerOps`).
+ * Beantwortet eine Entscheidung als ein Commit (`backe issue decide`, rueckfragen.md §2.11.3): mit
+ * `type: decision` als `issue.decide`, dessen `at` der Write aus seiner Uhr setzt; ohne Typ
+ * (`props.kind: decision`, nur Formatversion 1) mit demselben Batch wie die UI
+ * (`legacyDecisionAnswerOps`).
  */
 export async function decideIssue(
   ctx: ResolvedContext,
   ref: string,
   input: IssueDecideInput,
   deps?: WriteDeps,
-): Promise<WriteOpsOutcome> {
+): Promise<WriteOutcome | WriteOpsOutcome> {
   return writeOp(
     ctx,
     (s) => {
       const stored = storedIssue(s, ref);
-      return decisionAnswerOps(stored.data, stored.body, input, s.config.workflow.strict);
+      if (!isLegacyDecision(stored.data, s.config.version)) {
+        return decisionAnswerOp(stored.data, input);
+      }
+      const { choice: choices = [], ...rest } = input;
+      const [choice, ...more] = choices;
+      const repeated = choices.find((key, n) => choices.indexOf(key) !== n);
+      if (repeated !== undefined) {
+        throw new BackeError('validation', decisionText.decisionRepeatedOption(repeated));
+      }
+      if (more.length > 0) {
+        throw new BackeError('validation', decisionText.decisionSingleChoice(stored.data.id));
+      }
+      return legacyDecisionAnswerOps(
+        stored.data,
+        stored.body,
+        choice === undefined ? rest : { ...rest, choice },
+        s.config.workflow.strict,
+      );
     },
     deps,
   );

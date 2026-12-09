@@ -18,8 +18,8 @@ Entscheidungen in `in_progress`, wer entschieden hat nur in der Signatur, Regels
 Entscheidungen bleiben Issues; `depends_on`, `blocked_by` und `next` tragen sie wie bisher. Neu
 sind das eingebaute Feld `type: decision` mit `decision` (Optionen, Vorschlag, Mehrfachauswahl,
 eigene Antwort) und `answer` (Wahl, wer, warum, wann), ein eigener Lebenszyklus (`done` nur über
-`issue.decide`) und Formatversion 2 mit `backe backlog migrate`. Ob eine Antwort als Regel gilt,
-sagt `answer.by`, nicht `kind`.
+`issue.decide`) und Formatversion 2 mit `backe backlog migrate`. Eine Antwort ist keine Regel;
+was im Projekt gilt, steht in Proposals und ADRs.
 
 ## Alternativen
 

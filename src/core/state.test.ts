@@ -407,3 +407,76 @@ test('moveSteps walks the main line step by step only in strict mode', () => {
   // Abseits der Hauptlinie entscheidet `planTransition` über den einen Move.
   expect(moveSteps('blocked', 'done', true)).toEqual([['blocked', 'done']]);
 });
+
+describe('Entscheidung (rueckfragen.md §2.11.2)', () => {
+  const decision = (state: State, extra: Partial<StateFields> = {}): StateFields => ({
+    state,
+    type: 'decision',
+    ...extra,
+  });
+
+  describe.each([false, true])('workflow.strict %s', (strict) => {
+    it.each<[State, State, StateFields]>([
+      ['todo', 'on_hold', { state: 'on_hold', paused_from: 'todo' }],
+      ['todo', 'rejected', { state: 'rejected' }],
+      ['todo', 'cancelled', { state: 'cancelled' }],
+      ['on_hold', 'cancelled', { state: 'cancelled' }],
+      ['on_hold', 'rejected', { state: 'rejected' }],
+    ])('move %s -> %s is allowed', (from, to, want) => {
+      const cur = decision(from, from === 'on_hold' ? { paused_from: 'todo' } : {});
+      expect(planTransition(cur, 'move', { to, strict })).toEqual(want);
+    });
+
+    it('resume goes from on_hold back to todo', () => {
+      const cur = decision('on_hold', { paused_from: 'todo' });
+      expect(planTransition(cur, 'resume', { strict })).toEqual({ state: 'todo' });
+    });
+
+    it.each<State>(['done', 'rejected', 'cancelled'])('reopen from %s lands in todo', (from) => {
+      expect(planTransition(decision(from), 'reopen', { strict })).toEqual({ state: 'todo' });
+    });
+
+    it.each<State>(['todo', 'on_hold'])('move %s -> done points to issue decide', (from) => {
+      const cur = decision(from, { paused_from: 'todo' });
+      const err = catchErr(() => planTransition(cur, 'move', { to: 'done', strict }));
+      expect(err.code).toBe(BAD);
+      expect(err.message).toContain('backe issue decide');
+    });
+
+    it.each<State>(['in_progress', 'review', 'backlog'])('move todo -> %s is refused', (to) => {
+      const err = catchErr(() => planTransition(decision('todo'), 'move', { to, strict }));
+      expect(err.code).toBe(BAD);
+      expect(err.message).toContain('backe issue decide');
+    });
+
+    it('move todo -> blocked is refused', () => {
+      const err = catchErr(() =>
+        planTransition(decision('todo'), 'move', { to: 'blocked', strict, blockedBy: B }),
+      );
+      expect(err.code).toBe(BAD);
+      expect(err.message).toContain('backe issue decide');
+    });
+
+    it('reopen to backlog is refused', () => {
+      const err = catchErr(() =>
+        planTransition(decision('done'), 'reopen', { to: 'backlog', strict }),
+      );
+      expect(err.code).toBe(BAD);
+      expect(err.message).toBe(
+        'eine Entscheidung wird nur nach todo wiedereröffnet, nicht nach backlog',
+      );
+    });
+
+    it('claim is refused', () => {
+      const err = catchErr(() => planTransition(decision('todo'), 'claim', { strict }));
+      expect(err.code).toBe(BAD);
+      expect(err.message).toContain('nicht claimbar');
+    });
+  });
+
+  it('a task still reopens into backlog by default', () => {
+    expect(planTransition({ state: 'done' }, 'reopen', { strict: false })).toEqual({
+      state: 'backlog',
+    });
+  });
+});

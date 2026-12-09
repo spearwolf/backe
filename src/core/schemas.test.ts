@@ -3,8 +3,11 @@ import { z } from 'zod';
 import { SCHEMA_FILES } from '../../scripts/gen-schemas.ts';
 import { catchErr } from '../../test/helpers/catch.ts';
 import { OperationSchema } from '../ops/operation.ts';
+import { parseEntityFile, serializeEntityFile } from '../store/frontmatter.ts';
 import {
+  BACKLOG_FORMAT_VERSION,
   BacklogConfigSchema,
+  DECISION_STATES,
   IssueSchema,
   KEY_ORDER,
   ProjectConfigSchema,
@@ -301,9 +304,12 @@ describe('KEY_ORDER', () => {
       'repos',
       'attachments',
       'created',
+      'type',
+      'decision',
+      'answer',
       'props',
     ]);
-    expect(KEY_ORDER.comment).toEqual(['author', 'created', 'kind', 'from', 'to']);
+    expect(KEY_ORDER.comment).toEqual(['author', 'created', 'kind', 'from', 'to', 'answer']);
     expect(KEY_ORDER.user).toEqual(['name', 'kind', 'operator', 'keys', 'revoked_keys']);
     expect(KEY_ORDER.project).toEqual(['title', 'lead']);
     expect(KEY_ORDER.sprint).toEqual(['title', 'start', 'end', 'closed']);
@@ -588,4 +594,163 @@ test('quarantine entries need sha, decision and reason', () => {
   expect(QuarantineSchema.safeParse({ entries: [{ ...entry, decision: 'ignored' }] }).success).toBe(
     false,
   );
+});
+
+describe('Entscheidungstyp (rueckfragen.md §2.11.1)', () => {
+  const opt = (key: string) => ({ key, title: `Titel ${key}`, consequence: '' });
+  const options = [opt('a'), opt('b'), opt('c')];
+  const answer = { chosen: 'b', by: 'spw', at: '2026-12-08T10:40:00Z' };
+  const open = { ...base, type: 'decision', decision: { options } };
+  const done = { ...open, state: 'done', answer };
+  const withDecision = (decision: object) => ({ ...open, decision: { options, ...decision } });
+  const withAnswer = (decision: object, a: object) => ({
+    ...done,
+    decision: { options, ...decision },
+    answer: { ...answer, ...a },
+  });
+
+  test('gültige offene und beantwortete Entscheidung', () => {
+    expect(() => validateEntity('issue', open, 'f.md')).not.toThrow();
+    expect(() => validateEntity('issue', done, 'f.md')).not.toThrow();
+  });
+  test('decision ohne type wird abgelehnt', () => {
+    expect(err('issue', { ...base, decision: { options } })).toContain('f.md: decision:');
+  });
+  test('answer ohne type wird abgelehnt', () => {
+    expect(err('issue', { ...base, state: 'done', answer })).toContain('f.md: answer:');
+  });
+  test('type ohne decision wird abgelehnt', () => {
+    expect(err('issue', { ...base, type: 'decision' })).toContain('f.md: decision:');
+  });
+  test('type außerhalb von decision wird abgelehnt', () => {
+    expect(err('issue', { ...open, type: 'task' })).toContain('f.md: type:');
+  });
+  test('answer nur bei done', () => {
+    expect(err('issue', { ...open, answer })).toContain('f.md: answer:');
+    expect(err('issue', { ...open, state: 'done' })).toContain('f.md: answer:');
+  });
+  test('state außerhalb DECISION_STATES', () => {
+    expect(DECISION_STATES).toEqual(['todo', 'on_hold', 'done', 'rejected', 'cancelled']);
+    for (const state of ['in_progress', 'review', 'backlog', 'blocked']) {
+      const extra = state === 'blocked' ? { blocked_by: ['bk-aaaaa'], paused_from: 'todo' } : {};
+      expect(err('issue', { ...open, state, ...extra })).toContain('f.md: state:');
+    }
+    for (const state of ['on_hold', 'rejected', 'cancelled']) {
+      const extra = state === 'on_hold' ? { paused_from: 'todo' } : {};
+      expect(() => validateEntity('issue', { ...open, state, ...extra }, 'f.md')).not.toThrow();
+    }
+  });
+  test('recommended muss ein key aus options sein', () => {
+    expect(() => validateEntity('issue', withDecision({ recommended: 'c' }), 'f.md')).not.toThrow();
+    expect(err('issue', withDecision({ recommended: 'x' }))).toContain(
+      'f.md: decision.recommended:',
+    );
+  });
+  test('chosen muss aus options sein', () => {
+    expect(err('issue', withAnswer({}, { chosen: 'x' }))).toContain('f.md: answer.chosen:');
+  });
+  test('chosen als Liste nur bei multi', () => {
+    expect(err('issue', withAnswer({}, { chosen: ['a', 'b'] }))).toContain('f.md: answer.chosen:');
+    expect(err('issue', withAnswer({ multi: true }, { chosen: 'a' }))).toContain(
+      'f.md: answer.chosen:',
+    );
+    expect(() =>
+      validateEntity('issue', withAnswer({ multi: true }, { chosen: ['a', 'c'] }), 'f.md'),
+    ).not.toThrow();
+  });
+  test('Liste ohne Wiederholung, nicht leer, in Options-Reihenfolge', () => {
+    const multi = { multi: true };
+    expect(err('issue', withAnswer(multi, { chosen: ['a', 'a'] }))).toContain(
+      'f.md: answer.chosen:',
+    );
+    expect(err('issue', withAnswer(multi, { chosen: [] }))).toContain('f.md: answer.chosen:');
+    expect(err('issue', withAnswer(multi, { chosen: ['c', 'a'] }))).toContain(
+      'f.md: answer.chosen:',
+    );
+  });
+  test('own nur bei decision.own', () => {
+    const own = { own: 'Eigene Antwort', by: 'spw', at: answer.at };
+    const ownDone = { ...done, answer: own };
+    expect(err('issue', ownDone)).toContain('f.md: answer.own:');
+    expect(() =>
+      validateEntity('issue', { ...ownDone, decision: { options, own: true } }, 'f.md'),
+    ).not.toThrow();
+    expect(
+      err('issue', { ...ownDone, decision: { options, own: true }, answer: { ...own, own: '' } }),
+    ).toContain('f.md: answer.own:');
+  });
+  test('own darf nicht nur aus Leerraum bestehen', () => {
+    const decision = { options, own: true };
+    const own = { by: 'spw', at: answer.at, own: '   ' };
+    expect(err('issue', { ...done, decision, answer: own })).toContain('f.md: answer.own:');
+  });
+  test('Meldung für doppelte Option-keys stammt aus dem Katalog', () => {
+    const dup = { ...open, decision: { options: [opt('a'), opt('a')] } };
+    expect(err('issue', dup)).toBe('f.md: decision.options: doppelter key');
+  });
+  test('mehrere unbekannte keys ergeben eine Meldung auf answer.chosen', () => {
+    const e = err('issue', withAnswer({ multi: true }, { chosen: ['x', 'y'] }));
+    expect(e.split('\n')).toEqual(['f.md: answer.chosen: unbekannte keys: x, y']);
+    const single = err('issue', withAnswer({}, { chosen: ['x', 'y'] }));
+    expect(single.split('\n')).toHaveLength(1);
+  });
+  test('genau eins von chosen und own', () => {
+    const decision = { options, own: true };
+    expect(err('issue', withAnswer(decision, { own: 'x' }))).toContain('f.md: answer.chosen:');
+    expect(err('issue', { ...done, decision, answer: { by: 'spw', at: answer.at } })).toContain(
+      'f.md: answer.chosen:',
+    );
+  });
+  test('options: 1 und 6 Einträge abgelehnt, 2 und 5 angenommen', () => {
+    const n = (count: number) => ({
+      ...open,
+      decision: { options: Array.from({ length: count }, (_, i) => opt(`k${i}`)) },
+    });
+    expect(err('issue', n(1))).toContain('f.md: decision.options:');
+    expect(err('issue', n(6))).toContain('f.md: decision.options:');
+    for (const count of [2, 5])
+      expect(() => validateEntity('issue', n(count), 'f.md')).not.toThrow();
+  });
+  test('multi und own nur als true', () => {
+    expect(err('issue', withDecision({ multi: false }))).toContain('f.md: decision.multi:');
+    expect(err('issue', withDecision({ own: false }))).toContain('f.md: decision.own:');
+  });
+  test('kanonische Reihenfolge im Frontmatter', () => {
+    const data = {
+      ...done,
+      decision: { own: true, multi: true, recommended: 'a', options },
+      answer: { at: answer.at, reason: 'weil', by: 'spw', chosen: ['a', 'b'] },
+      props: { x: 1 },
+    };
+    const text = serializeEntityFile(
+      'issue',
+      validateEntity('issue', data, 'f.md').data as never,
+      '',
+    );
+    const top = text
+      .split('\n')
+      .filter((l) => /^[a-z_]+:/.test(l))
+      .map((l) => l.split(':')[0]);
+    expect(top.slice(-5)).toEqual(['created', 'type', 'decision', 'answer', 'props']);
+    const read = parseEntityFile(text, 'f.md').data as {
+      decision: object;
+      answer: object;
+    };
+    expect(Object.keys(read.decision)).toEqual(['options', 'recommended', 'multi', 'own']);
+    expect(Object.keys(read.answer)).toEqual(['chosen', 'by', 'reason', 'at']);
+    expect(text).toContain(
+      'answer: {chosen: [a, b], by: spw, reason: weil, at: 2026-12-08T10:40:00Z}',
+    );
+    const parsed = parseEntityFile(text, 'f.md');
+    expect(serializeEntityFile('issue', parsed.data as never, parsed.body)).toBe(text);
+  });
+  test('Kommentar: answer nur an transition', () => {
+    const comment = { author: 'spw', created: base.created };
+    const transition = { ...comment, kind: 'transition', from: 'done', to: 'todo' };
+    expect(err('comment', { ...comment, answer })).toContain('f.md: answer:');
+    expect(() => validateEntity('comment', { ...transition, answer }, 'f.md')).not.toThrow();
+  });
+  test('BACKLOG_FORMAT_VERSION === 2', () => {
+    expect(BACKLOG_FORMAT_VERSION).toBe(2);
+  });
 });

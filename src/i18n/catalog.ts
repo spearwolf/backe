@@ -8,7 +8,10 @@ import { locale } from './locale.ts';
 // biome-ignore lint/suspicious/noExplicitAny: Parameterlisten der Texte sind beliebig.
 type Entry = string | ((...args: any[]) => string);
 
-/** Schlüssel, unter dem ein Katalog seine Rohtexte beider Sprachen preisgibt (für Tests). */
+/**
+ * Schlüssel, unter dem ein Katalog seine Rohtexte beider Sprachen preisgibt: für Tests und für Code,
+ * der einen Text in jeder Sprache wiedererkennen muss (etwa die Antwortzeile eines Kommentars).
+ */
 export const CATALOG_TEXTS: unique symbol = Symbol('catalogTexts');
 
 /**

@@ -1,12 +1,13 @@
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { collect, fakeTimers, settle as settleLive } from '../../test/helpers/live.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { OPTIONS } from '../../test/helpers/loop-arbitraries.ts';
 import { type FakeWatcher, fakeWatcher } from '../../test/helpers/watch.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { openStateDb } from '../loop/db/open.ts';
 import { kvSet } from '../loop/db/tables.ts';
 import { journalSkip } from '../loop/journal.ts';
-import { moveIssue } from '../services/issues.ts';
+import { decideIssue, moveIssue } from '../services/issues.ts';
 import { openSnapshot, requireRoot } from '../services/read.ts';
 import { type BacklogSnapshot, loadSnapshot } from '../store/snapshot.ts';
 import type { LoopJournalJson, LoopJson, ServerEvent } from './api.ts';
@@ -367,7 +368,12 @@ describe('inside LiveBacklog', () => {
   });
 
   test('a backlog patch that changes attention is a loop event without a commit', async () => {
-    const decision = await f.issue({ title: 'decision', state: 'todo', props: ['kind=decision'] });
+    const decision = await f.issue({
+      title: 'decision',
+      state: 'todo',
+      type: 'decision',
+      decision: { options: OPTIONS },
+    });
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await moveIssue(owner, id, { to: 'blocked', blockedBy: [decision] });
     const l = await live();
@@ -375,7 +381,7 @@ describe('inside LiveBacklog', () => {
     const first = c.events.find((e) => e.event === 'loop')?.data as LoopJson;
     expect(first.attention).toEqual([expect.objectContaining({ issue: id, kind: 'decision' })]);
 
-    await moveIssue(owner, decision, { to: 'done' });
+    await decideIssue(owner, decision, { choice: ['a'] });
     fw.flush();
     await settleLive(l);
     expect(c.patches()).toHaveLength(1);

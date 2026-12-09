@@ -6,8 +6,9 @@
 
 import { rm } from 'node:fs/promises';
 import type { Command } from 'commander';
-import { assertOpenDecision, decisionView } from '../../core/decision.ts';
-import { BackeError } from '../../core/errors.ts';
+import { requireOpenDecisionView } from '../../core/decision.ts';
+import { BackeError, schemaError } from '../../core/errors.ts';
+import { type Decision, DecisionInputSchema } from '../../core/schemas.ts';
 import { claimIssue } from '../../services/claim.ts';
 import { type IssueListQuery, listIssues, listSort } from '../../services/issue-list.ts';
 import { showIssue } from '../../services/issue-show.ts';
@@ -34,6 +35,7 @@ import {
   SHOW_FIELDS,
 } from '../../services/views.ts';
 import { editorCommand, editText, noEditorError } from '../editor.ts';
+import type { CliIo } from '../io.ts';
 import {
   action,
   bodyArg,
@@ -73,6 +75,29 @@ function reasonOptions(cmd: Command): Command {
     .option(m.reasonFileFlags, m.reasonFileOption);
 }
 
+/** `--type <type>`: der einzige Typ ist `decision` (rueckfragen.md §2.11.1). */
+function typeArg(value: string | undefined): 'decision' | undefined {
+  if (value === undefined || value === 'decision') return value;
+  throw new BackeError('validation', m.unknownType(value));
+}
+
+/**
+ * `--decision <json|@datei>` (rueckfragen.md §2.11.3): der Wert von `decision`, inline oder aus
+ * einer Datei. `multi` und `own` mit `false` fallen weg (`DecisionInputSchema`).
+ */
+export async function parseDecisionArg(value: string, io: CliIo): Promise<Decision> {
+  const text = value.startsWith('@') ? await fileText(value.slice(1), io) : value;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    throw new BackeError('validation', m.decisionNotJson((error as Error).message));
+  }
+  const parsed = DecisionInputSchema.safeParse(raw);
+  if (!parsed.success) throw schemaError('--decision', parsed.error);
+  return parsed.data;
+}
+
 // --- create ------------------------------------------------------------------------------------
 
 type CreateOpts = {
@@ -87,6 +112,8 @@ type CreateOpts = {
   parent?: string;
   prop?: string[];
   state?: string;
+  type?: string;
+  decision?: string;
 };
 
 function defineCreate(parent: Command, name: string, rt: Runtime, description: string): void {
@@ -102,10 +129,15 @@ function defineCreate(parent: Command, name: string, rt: Runtime, description: s
     .option('--parent <id>', m.parentOption)
     .option(m.propFlags, m.propOption, collect)
     .option('--state <state>', m.stateOption)
+    .option('--type <type>', m.typeOption)
+    .option('--decision <json|@file>', m.decisionOption)
     .action(
       action(
         rt,
         async (env, opts: CreateOpts) => {
+          const type = typeArg(opts.type);
+          const decision =
+            opts.decision === undefined ? undefined : await parseDecisionArg(opts.decision, env.io);
           const body = await bodyArg(env, opts);
           const r = await createIssue(await env.context(), {
             title: opts.title,
@@ -118,6 +150,8 @@ function defineCreate(parent: Command, name: string, rt: Runtime, description: s
             ...(opts.dep === undefined ? {} : { deps: opts.dep }),
             ...(opts.parent === undefined ? {} : { parent: opts.parent }),
             ...(opts.prop === undefined ? {} : { props: opts.prop }),
+            ...(type === undefined ? {} : { type }),
+            ...(decision === undefined ? {} : { decision }),
           });
           emitOutcome(env, r, 'create');
         },
@@ -148,6 +182,7 @@ type ListOpts = {
   query?: string;
   all?: boolean;
   limit?: string;
+  type?: string;
 };
 
 function listMode(opts: ListOpts): IssueListQuery['mode'] {
@@ -180,6 +215,8 @@ function listQuery(opts: ListOpts): IssueListQuery {
   if (sort !== undefined) q.sort = sort;
   if (opts.all === true) q.all = true;
   if (limit !== undefined) q.limit = limit;
+  const type = typeArg(opts.type);
+  if (type !== undefined) q.type = type;
   return q;
 }
 
@@ -199,6 +236,7 @@ function defineList(parent: Command, name: string, rt: Runtime, description: str
     .option('--top-level', m.topLevelOption)
     .option(m.propFilterFlags, m.propFilterOption, collect)
     .option('--has-prop <key>', m.hasPropOption, collect)
+    .option('--type <type>', m.typeFilterOption)
     .option('--tree', m.treeOption)
     .option('--sort <rank|created>', m.sortOption)
     .option('-q, --query <text>', m.queryOption)
@@ -311,6 +349,7 @@ type EditOpts = {
   prop?: string[];
   unsetProp?: string[];
   bodyFile?: string;
+  decision?: string;
 };
 
 function defineEdit(parent: Command, rt: Runtime): void {
@@ -332,6 +371,7 @@ function defineEdit(parent: Command, rt: Runtime): void {
     .option(m.propFlags, m.editPropOption, collect)
     .option('--unset-prop <key>', m.unsetPropOption, collect)
     .option(m.bodyFileFlags, m.bodyFileOption)
+    .option('--decision <json|@file>', m.editDecisionOption)
     .addHelpText('after', m.editorHelp)
     .action(
       action(
@@ -353,6 +393,8 @@ function defineEdit(parent: Command, rt: Runtime): void {
               : opts.bodyFile === '-'
                 ? await stdinBody(env.io, env.stdin, m.emptyFileLabel)
                 : await fileText(opts.bodyFile, env.io);
+          const decision =
+            opts.decision === undefined ? undefined : await parseDecisionArg(opts.decision, env.io);
           const r = await editIssue(await env.context(), ref, {
             ...(opts.title === undefined ? {} : { title: opts.title }),
             ...(opts.addProject === undefined ? {} : { addProjects: opts.addProject }),
@@ -367,6 +409,7 @@ function defineEdit(parent: Command, rt: Runtime): void {
             ...(opts.prop === undefined ? {} : { props: opts.prop }),
             ...(opts.unsetProp === undefined ? {} : { unsetProps: opts.unsetProp }),
             ...(body === undefined ? {} : { body }),
+            ...(decision === undefined ? {} : { decision }),
           });
           emitOutcome(env, r, 'other');
         },
@@ -440,22 +483,33 @@ function defineReopen(parent: Command, rt: Runtime): void {
 
 type DecideOpts = ReasonOpts & { own?: string };
 
-/** `issue decide <id> [option]` (backe.md §2.25): ohne Antwort zeigen, mit Antwort schreiben. */
+/**
+ * `issue decide <id> [option...]` (rueckfragen.md §2.11.3, §2.8): ohne Antwort zeigen, mit Antwort
+ * schreiben; mehrere Optionen nur bei `decision.multi`. Ohne Antwort nennt es auch die übrigen
+ * offenen Fragen des Fragebogens (§2.11.5).
+ */
 function defineDecide(parent: Command, rt: Runtime): void {
-  reasonOptions(subcommand(parent, 'decide <id> [option]', m.decideDescription))
+  reasonOptions(subcommand(parent, 'decide <id> [option...]', m.decideDescription))
     .option('--own <text>', m.ownOption)
     .action(
       action(
         rt,
-        async (env, ref: string, choice: string | undefined, opts: DecideOpts) => {
+        async (env, ref: string, choice: string[], opts: DecideOpts) => {
           const reason = await reasonOf(env, opts);
-          if (choice === undefined && opts.own === undefined) {
+          if (choice.length === 0 && opts.own === undefined) {
             if (reason !== undefined) throw new BackeError('usage', m.reasonNeedsAnswer);
             const d = await showIssue(await env.context(), ref);
-            assertOpenDecision(d.issue);
+            const view = requireOpenDecisionView(d.issue, d.body, d.formatVersion);
             if (env.format === 'json') {
-              const view = decisionView(d.issue.props, d.body);
-              env.out(json({ id: d.issue.id, title: d.issue.title, body: d.body, ...view }));
+              env.out(
+                json({
+                  id: d.issue.id,
+                  title: d.issue.title,
+                  body: d.body,
+                  ...view,
+                  questionnaire: d.questionnaire,
+                }),
+              );
             } else {
               env.out(decisionText(d, env.color));
             }
@@ -463,7 +517,7 @@ function defineDecide(parent: Command, rt: Runtime): void {
             return;
           }
           const r = await decideIssue(await env.context(), ref, {
-            ...(choice === undefined ? {} : { choice }),
+            ...(choice.length === 0 ? {} : { choice }),
             ...(opts.own === undefined ? {} : { own: opts.own }),
             ...(reason === undefined ? {} : { reason }),
           });
@@ -471,7 +525,12 @@ function defineDecide(parent: Command, rt: Runtime): void {
             emitOutcome(env, r, 'other');
             return;
           }
-          const chosen = choice ?? opts.own?.trim() ?? '';
+          // Gezeigt wird, was die Operation hält: die Wahl in der Reihenfolge der Optionen.
+          const answer =
+            'op' in r && r.op.op === 'issue.decide'
+              ? r.op.answer
+              : { chosen: choice, own: opts.own?.trim() };
+          const chosen = answer.own ?? [answer.chosen ?? []].flat().join(' ');
           env.out(`issue decide ${safeText(r.id ?? ref)} ${safeText(chosen)}\n`);
           emitNotices(env, r.notices, r.warnings);
           env.committed(r.commit);

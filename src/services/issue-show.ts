@@ -5,8 +5,9 @@
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { ResolvedContext } from '../context/resolve.ts';
+import { questionnaire } from '../core/decision.ts';
 import { BackeError } from '../core/errors.ts';
-import type { Comment, Issue } from '../core/schemas.ts';
+import type { Answer, Comment, Issue } from '../core/schemas.ts';
 import type { State } from '../core/state.ts';
 import { ancestors, childProgress, graphOf } from '../ops/graph.ts';
 import type { Notice } from '../ops/notice.ts';
@@ -28,6 +29,8 @@ export type CommentView = {
   kind?: 'transition';
   from?: State;
   to?: State;
+  /** Die Antwort, die ein `reopen` aus `done` entfernt hat (rueckfragen.md §2.11.2). */
+  answer?: Answer;
   body: string;
 };
 
@@ -48,15 +51,24 @@ export type IssueDetail = {
   comments: CommentView[];
   rawComments: string[];
   notices: Notice[];
+  /** Die übrigen offenen Entscheidungen desselben Fragebogens (rueckfragen.md §2.11.5). */
+  questionnaire?: IssueRefView[];
+  /**
+   * Formatversion des Backlogs: Nur unter 2 ist `props.kind: decision` eine Entscheidung
+   * (backe.md §2.25).
+   */
+  formatVersion: number;
 };
 
 export function commentView(c: StoredEntity<Comment>): CommentView {
-  const { author, created, kind, from, to } = c.data;
+  const { author, created, kind, from, to, answer } = c.data;
   return {
     file: basename(c.path),
     author,
     created,
-    ...(kind === 'transition' ? { kind, from, to } : {}),
+    ...(kind === 'transition'
+      ? { kind, from, to, ...(answer === undefined ? {} : { answer }) }
+      : {}),
     body: c.body,
   };
 }
@@ -106,6 +118,8 @@ export async function showIssue(
   const lastReason = lastTransition === undefined ? undefined : commentView(lastTransition);
   const picked = want === 'all' ? all : want === 0 ? [] : all.slice(-want);
 
+  const others = questionnaire(s, issue).flatMap((o) => view(o.id));
+
   const notices = [settledDependencyNotice(s, issue), unblockableNotice(s, [issue])].filter(
     (n): n is Notice => n !== undefined,
   );
@@ -125,5 +139,7 @@ export async function showIssue(
     comments: picked.map(commentView),
     rawComments: await Promise.all(picked.map((c) => readFile(join(root, c.path), 'utf8'))),
     notices,
+    ...(others.length === 0 ? {} : { questionnaire: others }),
+    formatVersion: s.config.version,
   };
 }

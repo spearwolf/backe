@@ -487,6 +487,14 @@ export function arbOperation(): fc.Arbitrary<Operation> {
       ),
       ...reasonAlternatives,
     ),
+    variant('issue.decide', {
+      id: arbIssueRef,
+      answer: fc.oneof(
+        fc.record({ chosen: fc.constantFrom('a', 'b'), at: arbTimestamp }),
+        fc.record({ chosen: fc.constant(['a', 'b']), reason: arbReason, at: arbTimestamp }),
+        fc.record({ own: fc.constantFrom('Mein Weg', 'x'), at: arbTimestamp }),
+      ),
+    }),
     variant('issue.claim', { id: arbIssueRef }),
     withOneOf(
       variant('issue.rank', { id: arbIssueRef, from: fc.option(fc.integer(), { nil: null }) }),
@@ -574,6 +582,23 @@ export function arbOperation(): fc.Arbitrary<Operation> {
         maxKeys: 3,
         noNullPrototype: true,
       }),
+    }),
+    variant('backlog.migrate', {
+      issues: fc.uniqueArray(
+        fc.record({
+          id: arbIssueId,
+          type: fc.constant('decision'),
+          decision: fc.constant({
+            options: [
+              { key: 'a', title: 'A', consequence: '' },
+              { key: 'b', title: 'B', consequence: 'Folge.' },
+            ],
+            own: true,
+          }),
+          state: fc.constantFrom('todo', 'on_hold', 'rejected'),
+        }),
+        { selector: (entry) => entry.id, maxLength: 3 },
+      ),
     }),
   ];
   // Die Generatoren sind nur strukturell typisiert; der Roundtrip-Test prüft jede Ausgabe

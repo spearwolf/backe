@@ -183,6 +183,15 @@ function checkSettledParent(d: Draft, before: Issue | undefined, after: Issue): 
   });
 }
 
+/** Eine Entscheidung hat keine Kinder (rueckfragen.md §2.11.2); ein Altbestand blockiert nicht. */
+function checkDecisionParent(d: Draft, before: Issue | undefined, after: Issue): void {
+  if (after.parent === undefined || after.parent === before?.parent) return;
+  if (d.issue(after.parent).data.type !== 'decision') return;
+  throw violation('schema', m.decisionParent(after.id, after.parent), {
+    ids: [after.id, after.parent],
+  });
+}
+
 /**
  * Prüft, was `after` gegenüber `before` neu einführt (backe.md §2.16.4): Referenzen müssen
  * existieren, neue Kanten dürfen keinen Zyklus schließen, je Repo-Name höchstens ein Eintrag in
@@ -211,6 +220,7 @@ export function checkIssueInvariants(d: Draft, before: Issue | undefined, after:
 
   checkHierarchyCycles(d, before, after);
   checkSettledParent(d, before, after);
+  checkDecisionParent(d, before, after);
 
   const names = (after.repos ?? []).map((entry) => parseRepoRef(entry).name);
   for (const entry of added(before?.repos, after.repos)) {

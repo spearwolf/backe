@@ -21,6 +21,11 @@ export const m = catalog({
       `reopen only from done/cancelled/rejected, not from ${state}`,
     reopenTargetInvalid: (to: string) =>
       `reopen target must be a main-line state other than done, not ${to}`,
+    decisionUseDecide: 'a decision is answered with `backe issue decide <id>`, not moved',
+    decisionResumeOnlyOnHold: (state: string) =>
+      `a decision resumes only from on_hold, not from ${state}`,
+    decisionNoClaim: 'a decision cannot be claimed; answer it with `backe issue decide <id>`',
+    decisionReopenTarget: (to: string) => `a decision reopens only to todo, not ${to}`,
   },
   de: {
     unknownState: (input: string) => `Unbekannter State: »${input}«`,
@@ -42,5 +47,13 @@ export const m = catalog({
       `reopen nur aus done/cancelled/rejected, nicht aus ${state}`,
     reopenTargetInvalid: (to: string) =>
       `reopen-Ziel muss ein Hauptlinien-Zustand außer done sein, nicht ${to}`,
+    decisionUseDecide:
+      'eine Entscheidung wird mit `backe issue decide <id>` beantwortet, nicht verschoben',
+    decisionResumeOnlyOnHold: (state: string) =>
+      `eine Entscheidung setzt nur aus on_hold fort, nicht aus ${state}`,
+    decisionNoClaim:
+      'eine Entscheidung ist nicht claimbar; sie wird mit `backe issue decide <id>` beantwortet',
+    decisionReopenTarget: (to: string) =>
+      `eine Entscheidung wird nur nach todo wiedereröffnet, nicht nach ${to}`,
   },
 });

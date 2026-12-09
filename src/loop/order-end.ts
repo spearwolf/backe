@@ -4,9 +4,10 @@
  */
 import type { Issue } from '../core/schemas.ts';
 import { heldAtAllowlist } from './allowlist-hold.ts';
-import { attentionOf } from './attention.ts';
+import { attentionOf, waitsForHuman } from './attention.ts';
 import type { LoopConfig } from './config.ts';
 import type { MergeJobRow, OrderRow } from './db/tables.ts';
+import { isDecision } from './decision-read.ts';
 import type { AttentionKind, OrderKind } from './read-model-types.ts';
 import { eligible } from './rules/merge-queues.ts';
 import { hasSession, roles } from './rules/shared.ts';
@@ -72,13 +73,13 @@ export function orderEnd(
   const waiting = new Map<string, Issue[]>();
   for (const issue of open) {
     const id = issue.id as string;
-    const direct = directReason(issue, all, own, allowlist(issue));
+    const direct = directReason(issue, all, cfg, own, allowlist(issue));
     if (direct !== undefined) {
       hanging.set(id, direct);
       continue;
     }
     const targets = [
-      ...waitsOn(issue, all),
+      ...waitsOn(issue, all, cfg),
       ...(s.parts.get(id) ?? []).filter((p) => !settled(p)),
       ...haltedAncestors(issue, all),
     ];
@@ -92,7 +93,7 @@ export function orderEnd(
   const stalls = (target: Issue): boolean => {
     const id = target.id as string;
     if (inScope.has(id)) return hanging.has(id) || waiting.has(id);
-    if (directReason(target, all, own, allowlist(target)) !== undefined) return true;
+    if (directReason(target, all, cfg, own, allowlist(target)) !== undefined) return true;
     return !ordered.has(id) && !own.has(target.assignee ?? '');
   };
   let changed = true;
@@ -139,13 +140,14 @@ function haltedAncestors(issue: Issue, all: Map<string, Issue>): Issue[] {
 function directReason(
   issue: Issue,
   all: Map<string, Issue>,
+  cfg: LoopConfig,
   own: ReadonlySet<string>,
   allowlist: readonly string[] | undefined,
 ): Hanging | undefined {
   const id = issue.id as string;
   const title = issue.title;
   // `stalled` mit Restbudget startet Regel 3.1 neu; ohne Restbudget ist das Issue eskaliert.
-  const attention = attentionOf(issue, all, allowlist);
+  const attention = attentionOf(issue, all, cfg, allowlist);
   const first = attention.find((a) => a.kind !== 'stalled');
   if (first?.kind === 'allowlist') {
     return { issue: id, title, kind: 'allowlist', reason: first.reason, on: first.commands ?? [] };
@@ -167,12 +169,15 @@ function directReason(
   return undefined;
 }
 
-/** Offene Ziele aus `depends_on` und `blocked_by` (ohne Entscheidungen), soweit bekannt. */
-function waitsOn(issue: Issue, all: Map<string, Issue>): Issue[] {
+/**
+ * Offene Ziele aus `depends_on` und `blocked_by`, soweit bekannt; ohne Entscheidungen an den
+ * Menschen, die `directReason` nennt. Eine Frage offen an der Triage ist ein Ziel wie jedes andere.
+ */
+function waitsOn(issue: Issue, all: Map<string, Issue>, cfg: LoopConfig): Issue[] {
   const ids = [...(issue.depends_on ?? []), ...(issue.blocked_by ?? [])];
   return [...new Set(ids)]
     .map((id) => all.get(id))
-    .filter((t): t is Issue => !!t && !settled(t) && t.props?.kind !== 'decision');
+    .filter((t): t is Issue => !!t && !settled(t) && !waitsForHuman(t, cfg));
 }
 
 /** Die zuletzt gesehene hängende Menge (`kv` `stuck_seen:<order>`): die sortierten IDs. */
@@ -219,11 +224,6 @@ export type OrderReport = {
   sprint_closed: boolean;
 };
 
-/** Entscheidung oder Frage an die Triage (`backstube.md §2.10.3`): keine Arbeit, sondern Rückfrage. */
-export function isAsked(issue: Issue): boolean {
-  return issue.props?.kind === 'decision' || issue.props?.kind === 'question';
-}
-
 /**
  * Der Bericht aus dem Umfang: je Repo die erledigten Issues mit dem `new_sha` ihres jüngsten
  * gemergten Jobs, erledigte ohne Commit und abgebrochene gesondert. Entscheidungen und Fragen an
@@ -239,7 +239,7 @@ export function buildOrderReport(i: {
   now: Date;
 }): OrderReport {
   const byId = (a: { issue: string }, b: { issue: string }) => a.issue.localeCompare(b.issue);
-  const work = i.scope.filter((x) => !isAsked(x));
+  const work = i.scope.filter((x) => !isDecision(x));
   const ids = new Set(i.scope.map((x) => x.id as string));
   const asked = i.questions.filter((q) => ids.has(String(q.props?.['backstube.asked_by'])));
   const repos = new Map<string, { issue: string; title: string; commit: string }[]>();

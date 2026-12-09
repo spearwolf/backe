@@ -16,7 +16,6 @@ const TYPES: Record<string, string> = {
   'backstube.predecided': 'integer',
   'backstube.skip': 'boolean',
   'backstube.vetoed': 'boolean',
-  'decision.options': 'json',
 };
 
 const KEYS = [
@@ -40,12 +39,10 @@ const KEYS = [
   'asked_by',
   'route',
   'vetoed',
-]
-  .map((k) => `backstube.${k}`)
-  .concat(['decision.options', 'decision.recommended', 'decision.chosen']);
+].map((k) => `backstube.${k}`);
 
 describe('BACKSTUBE_PROPS', () => {
-  it('declares every property of backstube.md §2.4', () => {
+  it('declares every property of backstube.md §2.4, and no kind or decision.* (rueckfragen.md §2.11.4)', () => {
     expect(Object.keys(BACKSTUBE_PROPS).sort()).toEqual([...KEYS].sort());
     for (const [key, decl] of Object.entries(BACKSTUBE_PROPS)) {
       const values = ENUMS[key];

@@ -186,7 +186,9 @@ const REOPENABLE = ['done', 'cancelled', 'rejected'] as const;
  * `set.*.from` und `props.*.from` von `issue.edit` und `entity.edit`, die Body-Hashes beider,
  * `from` von `issue.move`, `issue.resume`, `issue.reopen` und `issue.rank` sowie der Hash von
  * `comment.edit` (aus `comments`, nur wenn der Kommentar dort geladen ist). Alles andere, auch
- * eine Operation, deren Ziel fehlt, kommt unverändert zurück; die Invarianten prüft erst das Anwenden.
+ * eine Operation, deren Ziel fehlt, kommt unverändert zurück; auch `issue.decide` wird nicht
+ * umgesetzt: eine andere Antwort auf eine entschiedene Entscheidung bleibt ein Konflikt, damit keine
+ * Antwort still überschrieben wird (rueckfragen.md §2.11.3); die Invarianten prüft erst das Anwenden.
  */
 export function rebaseOp(
   s: BacklogSnapshot,
@@ -223,6 +225,8 @@ export function rebaseOp(
       const found = comments?.get(op.id)?.find((c) => c.path === path);
       return found === undefined ? op : { ...op, from_hash: bodyHash(found.body) };
     }
+    case 'issue.decide':
+      return op;
     default:
       return op;
   }

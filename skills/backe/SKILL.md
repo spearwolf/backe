@@ -90,19 +90,28 @@ Moving an issue to the state it already has changes nothing and is not an error.
 
 ## Decisions and questions
 
-An open question that blocks work becomes its own issue with `props.kind: "decision"`,
-assigned to the person who decides, and the affected issues hang on it via `depends_on`. Its
-body states the question, what triggered it, two or three options with their consequences, and
-the option you recommend. Put the options also into `props["decision.options"]` as a JSON list
-of two to five `{"key", "title", "consequence"}` (`key`: letters, digits, `-` or `_`, at most 24
-characters, unique; it is what the answer writes) and the recommended key into
-`props["decision.recommended"]`: the CLI (`backe issue decide`) and the UI offer exactly these
-as answers. If you are already in the middle of the work, move your issue to
-`blocked` with `blocked_by` set to the decision issue instead. Do not claim a decision issue
-that is assigned to a human. The answer arrives as a comment on it, the chosen option in
-`props.decision.chosen`, and the issue goes to `done`; afterwards `issue_resume` your blocked
-issue. Answered decisions stay in the backlog as rules for later work: `issue_list` with
-`prop: ["kind=decision"]` and `state: ["done"]` finds them.
+A decision is an issue of its own type. An open question that blocks work becomes an issue with
+`type: "decision"` (`issue_create`), assigned to the person who decides, and the affected issues
+hang on it via `depends_on`. Its body states the question, what triggered it, two or three options
+with their consequences, and the option you recommend. The same options go into the field `decision`
+as `{"options": [{"key", "title", "consequence"}, ...], "recommended": "<key>"}` (a few options;
+`key`: a short identifier, unique among them; it is what the answer writes). `multi: true` allows
+several keys in one answer, `own: true` lets the decider write a free answer instead of an option;
+leave `own` out for an approval or a fixed choice. The CLI (`backe issue decide`) and the UI offer
+exactly these as answers. If you are already in the middle of the work, move your issue to `blocked`
+with `blocked_by` set to the decision issue instead. Do not claim a decision issue; `issue_next`
+never hands one out.
+
+A decision leaves `todo` or `on_hold` only through `issue_decide` (`id`, `chosen` as a key or a
+list of keys, or `own`, and `reason`), also as the operation `issue.decide` in a `batch`; a
+plain `issue_move` to `done` fails. The answer lands in the field `answer` (`chosen` or `own`,
+`by`, `reason`, `at`), not in a comment or a property; the server sets `by` and `at`. Afterwards
+`issue_resume` your blocked issue. `issue_reopen` takes a decision back to `todo` and keeps the
+old answer in the comment of that transition.
+
+An answer settles its own question and the work that hangs on it; it is no rule for later work,
+whoever gave it. Do not cite earlier decision issues as rules: what holds in the project stands in
+proposals and ADRs.
 
 ## Properties
 

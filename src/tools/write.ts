@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
 import { PROP_KEY_RE } from '../core/names.ts';
+import { DecisionInputSchema } from '../core/schemas.ts';
 import {
   type AttachmentSource,
   addAttachment,
@@ -17,6 +18,7 @@ import { runBatch } from '../services/batch.ts';
 import { addComment } from '../services/comments.ts';
 import {
   createIssue,
+  decideIssue,
   deleteIssue,
   editIssue,
   moveIssue,
@@ -133,6 +135,7 @@ async function attachSource(
 const BATCH_OPS: ReadonlySet<string> = new Set([
   'issue.create',
   'issue.edit',
+  'issue.decide',
   'issue.move',
   'issue.resume',
   'issue.reopen',
@@ -140,6 +143,14 @@ const BATCH_OPS: ReadonlySet<string> = new Set([
   'comment.add',
   'attach.add',
 ]);
+
+/** `answer.at` setzt der Write aus seiner Uhr (rueckfragen.md §2.11.3); eine mitgeschickte Zeit gilt nicht. */
+function withoutAnswerTime(o: Record<string, unknown>): Record<string, unknown> {
+  const { answer } = o;
+  if (o.op !== 'issue.decide' || typeof answer !== 'object' || answer === null) return o;
+  const { at: _client, ...rest } = answer as Record<string, unknown>;
+  return { ...o, answer: rest };
+}
 
 /**
  * Lehnt die erste Operation mit einem `op` außerhalb von {@link BATCH_OPS} ab, bevor der Batch
@@ -177,6 +188,8 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
       depends_on: strings.optional(),
       parent: z.string().optional(),
       props: z.record(z.string(), z.unknown()).optional(),
+      type: z.literal('decision').optional(),
+      decision: DecisionInputSchema.optional(),
     }),
     kind: 'write',
     surfaces: ALL_SURFACES,
@@ -191,6 +204,8 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
       if (a.depends_on !== undefined) input.deps = a.depends_on;
       if (a.parent !== undefined) input.parent = a.parent;
       if (a.props !== undefined) input.props = propsArgs(a.props, false).props;
+      if (a.type !== undefined) input.type = a.type;
+      if (a.decision !== undefined) input.decision = a.decision;
       return outcomeJson(await createIssue(ctx, input, env.deps?.write));
     },
   }),
@@ -211,6 +226,7 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
       parent: z.string().nullable().optional(),
       assignee: z.string().nullable().optional(),
       props: z.record(z.string(), z.unknown()).optional(),
+      decision: DecisionInputSchema.optional(),
     }),
     kind: 'write',
     surfaces: ALL_SURFACES,
@@ -226,12 +242,34 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
       if (a.rm_deps !== undefined) input.rmDeps = a.rm_deps;
       if (a.parent !== undefined) input.parent = a.parent;
       if (a.assignee !== undefined) input.assignee = a.assignee;
+      if (a.decision !== undefined) input.decision = a.decision;
       if (a.props !== undefined) {
         const p = propsArgs(a.props, true);
         input.props = p.props;
         input.unsetProps = p.unset;
       }
       return outcomeJson(await editIssue(ctx, a.id, input, env.deps?.write));
+    },
+  }),
+  tool({
+    name: 'issue_decide',
+    description:
+      'Answer a decision (like backe issue decide); chosen is an option key or a list of keys (several only with decision.multi), own a free-text answer; exactly one of chosen or own',
+    input: z.strictObject({
+      id: z.string(),
+      chosen: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+      own: z.string().optional(),
+      reason: z.string().optional(),
+    }),
+    kind: 'write',
+    surfaces: ALL_SURFACES,
+    run: async (ctx, a, env) => {
+      const input: Parameters<typeof decideIssue>[2] = {};
+      if (a.chosen !== undefined)
+        input.choice = typeof a.chosen === 'string' ? [a.chosen] : a.chosen;
+      if (a.own !== undefined) input.own = a.own;
+      if (a.reason !== undefined) input.reason = a.reason;
+      return outcomeJson(await decideIssue(ctx, a.id, input, env.deps?.write));
     },
   }),
   tool({
@@ -352,7 +390,7 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
   tool({
     name: 'batch',
     description:
-      'Several operations in one commit (like backe batch); ops are objects in the format of backe.md §2.16.6, placeholders such as $a link them; supported: issue.create, issue.edit, issue.move, issue.resume, issue.reopen, issue.rank, comment.add, attach.add with url and, with --allow-delete, issue.delete',
+      'Several operations in one commit (like backe batch); ops are objects in the format of backe.md §2.16.6, placeholders such as $a link them; supported: issue.create, issue.edit, issue.decide, issue.move, issue.resume, issue.reopen, issue.rank, comment.add, attach.add with url and, with --allow-delete, issue.delete',
     input: z.strictObject({ ops: z.array(z.record(z.string(), z.unknown())) }),
     kind: 'write',
     surfaces: ALL_SURFACES,
@@ -361,7 +399,7 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
         throw new BackeError('usage', m.batchEmpty);
       }
       rejectBatchOps(a.ops, env.allowDelete, env.surface);
-      const text = a.ops.map((o) => JSON.stringify(o)).join('\n');
+      const text = a.ops.map((o) => JSON.stringify(withoutAnswerTime(o))).join('\n');
       return batchJson(await runBatch(ctx, text, env.deps?.write));
     },
   }),

@@ -100,15 +100,17 @@ export type LoopState = {
   }[];
   /**
    * »Von der Triage entschieden« (`ui.md §2.18`), aus `triagedQuestions` in `src/core/decision.ts`:
-   * `chosen` ist die Option der Antwort, `chosen_title` ihr Titel, `asked_by` das fragende
-   * Arbeits-Issue.
+   * `chosen` ist die Option der Antwort (bei `decision.multi` die Liste), `chosen_title` ihr Titel
+   * bzw. ihre Titel, `asked_by` das fragende Arbeits-Issue.
    */
   triaged: {
     id: string;
     title: string;
     route: 'answered' | 'invalid';
-    chosen?: string;
-    chosen_title?: string;
+    chosen?: string | string[];
+    chosen_title?: string | string[];
+    /** Die eigene Antwort der Triage statt einer Option. */
+    own?: string;
     asked_by?: string;
     created: string;
   }[];

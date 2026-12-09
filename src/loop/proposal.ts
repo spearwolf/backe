@@ -6,6 +6,7 @@ import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { isSettled } from '../core/state.ts';
 import { git } from '../git/exec.ts';
+import { chosenOf, isDecision } from './decision-read.ts';
 import type { HoldReason } from './workflows.ts';
 import { resolveBase } from './worktree.ts';
 
@@ -77,12 +78,12 @@ export function approvalOf(
   const mine = [...issues].filter(
     (i) =>
       i.creator === 'backstube' &&
-      i.props?.kind === 'decision' &&
-      i.props['backstube.proposal'] === path &&
+      isDecision(i) &&
+      i.props?.['backstube.proposal'] === path &&
       (i.repos ?? []).includes(repo),
   );
   // `done` mit `decline` lehnt ab wie ein Abbruch (`backstube.md §2.5.7`).
-  const done = mine.find((i) => i.state === 'done' && i.props?.['decision.chosen'] !== 'decline');
+  const done = mine.find((i) => i.state === 'done' && chosenOf(i) !== 'decline');
   if (done !== undefined) return { state: 'approved', id: done.id };
   const open = mine.find((i) => !isSettled(i.state));
   if (open !== undefined) return { state: 'open', id: open.id };

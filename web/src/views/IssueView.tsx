@@ -16,7 +16,7 @@ import { Attachments } from '../components/issue/Attachments.tsx';
 import { DependencySection } from '../components/issue/DependencySection.tsx';
 import {
   DecisionAnswer,
-  DecisionFor,
+  DecisionsFor,
   isOpenDecision,
   isYourDecision,
 } from '../components/issue/edit/DecisionAnswer.tsx';
@@ -210,9 +210,7 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
       node: issue !== undefined && (
         <>
           <DecisionAnswer issue={issue} body={body} />
-          {issue.blocked_by?.map((d) => (
-            <DecisionFor key={d} id={d} backlog={backlog} />
-          ))}
+          <DecisionsFor ids={issue.blocked_by ?? []} backlog={backlog} own={issue.id} />
         </>
       ),
     },
@@ -222,7 +220,11 @@ function IssueBody({ model, backlog, id, onClose }: Props & { model: IssueDetail
       node: (
         <DescriptionEditor
           id={id}
-          template={isOpenDecision(issue) ? { yours: isYourDecision(issue, access.me) } : undefined}
+          template={
+            isOpenDecision(issue, config?.version)
+              ? { yours: isYourDecision(issue, access.me, config?.version) }
+              : undefined
+          }
           body={body}
           backlog={backlog}
           issue={markdownIssue}

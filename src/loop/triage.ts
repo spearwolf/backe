@@ -10,6 +10,7 @@ import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { isSettled } from '../core/state.ts';
 import type { Operation } from '../ops/operation.ts';
+import { listIssueComments } from '../services/comments.ts';
 import { bodyEdit } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { Action } from './actions.ts';
@@ -22,6 +23,7 @@ import {
 import { editProps, type Props, writeBackstube } from './backlog-writes.ts';
 import type { LoopConfig } from './config.ts';
 import { insertRun, kvDelete, kvGet, kvSet, listRuns, updateRun } from './db/tables.ts';
+import { vetoedLabel } from './decision-read.ts';
 import { m } from './execute.messages.ts';
 import type { EngineDeps } from './execute.ts';
 import { backstubeView } from './issue-view.ts';
@@ -148,12 +150,12 @@ export async function startTriage(
 }
 
 /**
- * Die Frage geht an den Menschen: `kind: decision`, Assignee `human`, `backstube.route:
- * escalated`, dazu `extra` (`backstube.md §2.10.3`).
+ * Die Frage geht an den Menschen: Assignee `human`, `backstube.route: escalated`, dazu `extra`
+ * (`backstube.md §2.10.3`); der Typ bleibt (rueckfragen.md §2.11.4).
  */
 function toHuman(q: Issue, human: string, extra: Props = {}): Operation[] {
   return [
-    ...editProps(q, { kind: 'decision', 'backstube.route': 'escalated', ...extra }),
+    ...editProps(q, { 'backstube.route': 'escalated', ...extra }),
     ...(q.assignee === human
       ? []
       : [
@@ -202,7 +204,7 @@ export async function orphanQuestion(
   let wrote = false;
   await writeBackstube(deps, (s) => {
     const q = s.issues.get(a.issue)?.data;
-    if (q === undefined || !isWorkerQuestion(q)) return [];
+    if (q === undefined || !isWorkerQuestion(q, deps.cfg.human)) return [];
     const by = askedBy(q) as string;
     const work = s.issues.get(by)?.data;
     if (a.to === 'cancelled') {
@@ -229,9 +231,10 @@ export async function orphanQuestion(
 }
 
 /**
- * Regel 2.10, das Veto in einem Batch (`backstube.md §2.10.3`): `backstube.vetoed: true`, die
- * Frage geht an den Menschen, die verworfene Wahl (`decision.chosen`) fällt weg, der Kommentar der
- * Triage bleibt. Ein noch nicht erledigtes Arbeits-Issue geht zurück auf `blocked` mit der
+ * Regel 2.10, das Veto in einem Batch (`backstube.md §2.10.3`, rueckfragen.md §2.11.4):
+ * `backstube.vetoed: true`, die Frage geht an den Menschen. Die verworfene Antwort hat der `reopen`
+ * schon in den Transition-Kommentar gelegt (rueckfragen.md §2.11.2); ihr Label steht als `vetoed`
+ * im Ergebnis. Ein noch nicht erledigtes Arbeits-Issue geht zurück auf `blocked` mit der
  * Entscheidung in `blocked_by`; läuft dort gerade eine Phase, steht sie danach auf `waiting`, damit
  * Regel 2.2 die Session beendet und das Fortsetzen sie ohne Fehlversuch neu startet. Ein schon
  * erledigtes Arbeits-Issue nennt die Entscheidung im Body als »Nacharbeit nach Veto«. Passen Route
@@ -240,8 +243,8 @@ export async function orphanQuestion(
 export async function bookVeto(
   a: Extract<Action, { kind: 'veto' }>,
   deps: EngineDeps,
-): Promise<undefined | Skipped> {
-  let booked = false;
+): Promise<{ vetoed?: string } | Skipped> {
+  let booked: Issue | undefined;
   await writeBackstube(deps, (s) => {
     const stored = s.issues.get(a.issue);
     const q = stored?.data;
@@ -250,7 +253,7 @@ export async function bookVeto(
     const by = askedBy(q);
     const work = by === undefined ? undefined : s.issues.get(by)?.data;
     const ops: Operation[] = reopened
-      ? toHuman(q, deps.cfg.human, { 'backstube.vetoed': true, 'decision.chosen': null })
+      ? toHuman(q, deps.cfg.human, { 'backstube.vetoed': true })
       : [];
     if (work !== undefined && reopened && isSettled(work.state)) {
       const to = `${stored.body.trimEnd()}\n\n${vetoFollowUpText(by as string)}\n`;
@@ -259,10 +262,13 @@ export async function bookVeto(
     // Wieder gebucht oder aus `on_hold` fortgesetzt: Das fragende Issue wartet auf die Entscheidung.
     const open = reopened || isOpenVeto(q);
     if (work !== undefined && open && mustWaitOn(work, a.issue)) ops.push(...waitOn(work, a.issue));
-    booked = ops.length > 0;
+    booked = ops.length > 0 ? q : undefined;
     return ops;
   });
-  return booked ? undefined : new Skipped('no_veto');
+  if (booked === undefined) return new Skipped('no_veto');
+  const comments = await listIssueComments(await deps.as('backstube'), a.issue);
+  const label = vetoedLabel(booked, comments);
+  return label === undefined ? {} : { vetoed: label };
 }
 
 /** Das fragende Issue wartet auf die Entscheidung `id`; eine laufende Phase steht danach auf `waiting`. */

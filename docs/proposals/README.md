@@ -32,8 +32,9 @@ wie die UI ihn überträgt und darstellt, regelt UI.
 
 RP vor BK, BS und UI in den Abschnitten aus RP §4.1.
 
-RF vor BS, BK und UI in den Abschnitten aus RF §4.1, auch vor ADR-012;
-ADR-008 ist durch ADR-015 abgelöst.
+RF vor BS in den Abschnitten aus RF §4.1, auch vor ADR-012. Für den
+Entscheidungstyp (RF §2.8, §2.11) RF vor BK, BS und UI; ADR-008 ist durch
+ADR-015 abgelöst.
 
 Wird `backe.md` in Domains aufgeteilt (naheliegend: Datenmodell, Signaturen &
 Sync, CLI & MCP), legt dieser Abschnitt die Reihenfolge innerhalb von BK fest.

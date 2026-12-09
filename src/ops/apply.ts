@@ -10,6 +10,7 @@ import type { FileChange } from '../store/files.ts';
 import type { BacklogSnapshot, StoredEntity } from '../store/snapshot.ts';
 import { m } from './apply.messages.ts';
 import { attachAdd, attachRm, commentAdd, commentDelete, commentEdit } from './comment-ops.ts';
+import { issueDecide } from './decide-op.ts';
 import { issueDelete } from './delete-op.ts';
 import { Draft } from './draft.ts';
 import {
@@ -27,6 +28,7 @@ import {
 } from './entity-ops.ts';
 import { violation } from './invariants.ts';
 import { issueCreate, issueEdit, issueLink, issueRank, issueUnlink } from './issue-ops.ts';
+import { backlogMigrate } from './migrate-op.ts';
 import type { Notice } from './notice.ts';
 import { type Operation, PLACEHOLDER_RE, referencedIds } from './operation.ts';
 import { propsDeclare } from './props-declare.ts';
@@ -72,6 +74,8 @@ function dispatch(d: Draft, op: Operation): Operation {
       return issueResume(d, op);
     case 'issue.reopen':
       return issueReopen(d, op);
+    case 'issue.decide':
+      return issueDecide(d, op);
     case 'issue.claim':
       return issueClaim(d, op);
     case 'issue.rank':
@@ -116,6 +120,8 @@ function dispatch(d: Draft, op: Operation): Operation {
       return entityEdit(d, op);
     case 'props.declare':
       return propsDeclare(d, op);
+    case 'backlog.migrate':
+      return backlogMigrate(d, op);
   }
 }
 

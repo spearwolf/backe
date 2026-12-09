@@ -37,6 +37,7 @@ export type IssueListQuery = {
   sort?: 'rank' | 'created';
   all?: boolean;
   limit?: number;
+  type?: 'decision';
 };
 
 export type IssueListItem = SelectedIssue;
@@ -131,6 +132,7 @@ function selectListed(
     ...(needle === undefined ? {} : { text: needle }),
     tree: q.tree === true,
     ...(q.sort === undefined ? {} : { sort: q.sort }),
+    ...(q.type === undefined ? {} : { type: q.type }),
   });
 
   const cut = q.limit === undefined ? ordered : ordered.slice(0, q.limit);

@@ -275,7 +275,10 @@ describe('splitApprovalOf', () => {
       state,
       creator: 'spw',
       created: '2026-06-01T08:00:00.000Z',
-      props: { kind: 'decision', ...(chosen === undefined ? {} : { 'decision.chosen': chosen }) },
+      type: 'decision',
+      ...(chosen === undefined
+        ? {}
+        : { answer: { chosen, by: 'spw', at: '2026-06-01T09:00:00.000Z' } }),
     }) as Issue;
 
   test.each([

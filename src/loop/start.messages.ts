@@ -14,6 +14,9 @@ export const m = catalog({
     unknownWorkflowHint: 'Pass one of the known workflows with `--workflow`',
     orderPlacedHint:
       'The order is placed: the instance that is starting picks it up, otherwise the next `backe loop start` or `backe loop run`; `backe loop status` shows the instance',
+    formatTooOld: (version: number, needed: number) =>
+      `The Backstube needs backlog format ${needed}, this backlog has format ${version}: it asks its questions as decisions`,
+    migrateHint: 'backe backlog migrate',
   },
   de: {
     noConfigNoTerminal: (path: string) =>
@@ -28,5 +31,8 @@ export const m = catalog({
     unknownWorkflowHint: 'Mit `--workflow` einen der bekannten Workflows angeben',
     orderPlacedHint:
       'Der Auftrag ist erteilt: Die startende Instanz greift ihn auf, sonst der nächste `backe loop start` oder `backe loop run`; `backe loop status` zeigt die Instanz',
+    formatTooOld: (version: number, needed: number) =>
+      `Die Backstube braucht Backlog-Format ${needed}, dieses Backlog hat Format ${version}: Sie stellt ihre Fragen als Entscheidungen`,
+    migrateHint: 'backe backlog migrate',
   },
 });

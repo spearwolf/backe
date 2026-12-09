@@ -23,9 +23,9 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
 ## 1. Load the context
 
 - `issue_get` for each question with `comments: "all"`: the body (the decision template of the
-  worker), `props.decision.options`, `props.decision.recommended`, state and assignee. Skip a
-  question that is no longer `kind: question` with you as assignee, or that is settled already:
-  the human answered it in the meantime.
+  worker), `decision` (`options`, `recommended`, `own`), state and assignee. Skip a question that
+  is no longer an open decision (`todo`) with you as assignee, or that is settled already: the
+  human answered it in the meantime.
 - `issue_get` for the asking issue with `comments: "all"`: its goal and scope, the phase, and the
   "Decided in advance" entries of earlier phases.
 - The session runs in the working directory of the asking issue (its branch with spec and plan),
@@ -33,11 +33,10 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
 
 ## 2. Check the sources
 
-Run `backstube-clarify` on every question, independently of the worker: its proposal is a hint,
-not a source. Search the sources in its order. Only a decision a human closed counts as
-precedent; an answer of a triage never does, your own earlier ones included. Its list of what is
-never decided in advance binds the worker, who judges in its own cause; you decide by 4. and 5.
-of this skill. A question the worker had to ask can still be yours to answer.
+Run `backstube-clarify` on every question, independently of the worker: its proposal is a hint, not
+a source. Search the sources in its order. Its list of what is never decided in advance binds the
+worker, who judges in its own cause; you decide by 4. and 5. of this skill. A question the worker
+had to ask can still be yours to answer.
 
 ## 3. Exactly one outcome per question
 
@@ -53,10 +52,9 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
 
 ## 4. Grounded and reversible
 
-- **Grounded:** the proposal follows from a source, and your reasoning names it: a precedent (a
-  done human decision, by ID), a proposal with status `spezifiziert`, `in Umsetzung` or `gebaut`
-  (path and section), an ADR (number), a guardrail of the
-  masterplan, a convention in the code (path), or the goal of the asking issue. Wording and tone
+- **Grounded:** the proposal follows from a source, and your reasoning names it: a proposal with
+  status `spezifiziert`, `in Umsetzung` or `gebaut` (path and section), an ADR (number), a
+  guardrail of the masterplan, a convention in the code (path), or the goal of the asking issue. Wording and tone
   of a text users read are grounded by a text in the project that already sets them (a
   convention in the code). "Sounds reasonable" without a source is not grounded, and your own
   confidence is no source. Unlike the
@@ -73,8 +71,8 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
   question a source says the human decides.
 - Binding sources contradict each other, and the responsibilities and the precedence rule of the
   proposal index do not resolve it.
-- The answer would contradict a human decision, extend it, or change the scope of the asking
-  issue. Only the answer you would give counts: when the grounded answer keeps the scope, answer
+- The answer would contradict an answer the human gave for the asking issue, extend it, or change
+  the scope of the asking issue. Only the answer you would give counts: when the grounded answer keeps the scope, answer
   it, and name what it leaves out as follow-up work in your comment.
 - It is hard to reverse: public APIs, data formats and migrations, deleting data, security,
   licences, costs, dependencies and external services. If a proposal with status `spezifiziert`,
@@ -94,44 +92,45 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
 2. **One `batch`** with every outcome of the bundle. Every `from` is the current value from
    `issue_get`, and `null` when the property is not set. Use full IDs, never short ones.
    - `answered`:
-     - `comment.add` on the question: the answer, the reasoning and the evidence (path and
-       section, ADR number, decision ID). Name the harness and the model you run as.
-     - `issue.edit` with `props`: `decision.chosen` to the key of the chosen option (from
-       `decision.options`; without them, the option as the body names it) and
-       `backstube.route` from `null` to `answered`.
-     - `issue.move` to `done`. In a strict backlog, move along the main line step by step, one
-       `issue.move` per neighbouring state.
+     - `issue.edit` with `props`: `backstube.route` from `null` to `answered`.
+     - `issue.decide` with `id` and `answer`: `chosen` the key of the chosen option (from
+       `decision.options`; a list only when `decision.multi` is set), or `own` when you answer
+       freely and `decision.own` allows it; `reason` the answer's reasoning and its evidence
+       (path and section, ADR number, decision ID), naming the harness and the model you run
+       as. The server sets `by` and `at`. The answer is the comment: add no `comment.add` and no
+       `issue.move`.
    - `invalid`:
      - `comment.add` on the question with the reasoning; the worker reads it when its issue
        resumes.
      - `issue.edit` with `props`: `backstube.route` from `null` to `invalid`.
-     - `issue.move` to `rejected`.
+     - `issue.move` to `rejected`, with `reason`.
    - `escalated`:
      - `comment.add` on the question: why it goes to the human (the rule from 5., or the source
        that is missing) and what you checked.
      - `issue.edit` with `set`: `assignee` from your handle to the handle after `human` in the
-       start prompt; and `props`: `kind` from `question` to `decision`, `backstube.route` from
-       `null` to `escalated`, `decision.recommended` to the key of your proposal. The question
-       needs two or three options in `decision.options`, each with its consequence, as a JSON
-       list of `{"key", "title", "consequence"}`: keep the worker's when they are right,
-       otherwise set the list (`from` is the current list, `null` when there is none).
+       start prompt, and `decision` from the complete current value (`issue_get`) to the same value
+       with your `recommended` set to the key of your proposal and, where needed, sharper
+       consequences. Keep the worker's options when they are right; otherwise set two or three
+       options, each with its consequence. Labels and order of the options stay as they are. And
+       `props`:
+       `backstube.route` from `null` to `escalated`. The type stays `decision`.
 
 For example, one question answered and one escalated:
 
 ```json
 {"ops": [
-  {"op": "comment.add", "id": "<q1>", "body": "<answer, reasoning, evidence> (Claude Code, <model>)"},
   {"op": "issue.edit", "id": "<q1>", "props": {
-    "decision.chosen": {"from": null, "to": "a"},
     "backstube.route": {"from": null, "to": "answered"}}},
-  {"op": "issue.move", "id": "<q1>", "from": "backlog", "to": "done"},
+  {"op": "issue.decide", "id": "<q1>", "answer": {
+    "chosen": "a",
+    "reason": "<answer, reasoning, evidence> (Claude Code, <model>)"}},
   {"op": "comment.add", "id": "<q2>", "body": "<why it goes to the human, what was checked>"},
   {"op": "issue.edit", "id": "<q2>",
-   "set": {"assignee": {"from": "<triage>", "to": "<human>"}},
-   "props": {
-    "kind": {"from": "question", "to": "decision"},
-    "backstube.route": {"from": null, "to": "escalated"},
-    "decision.recommended": {"from": "a", "to": "b"}}}
+   "set": {
+    "assignee": {"from": "<triage>", "to": "<human>"},
+    "decision": {"from": {"options": [...], "recommended": "a", "own": true},
+                 "to": {"options": [...], "recommended": "b", "own": true}}},
+   "props": {"backstube.route": {"from": null, "to": "escalated"}}}
 ]}
 ```
 
@@ -145,4 +144,5 @@ are settled.
   included),
 - answer a question that the prompt does not name,
 - set `backstube.vetoed` or reopen a question: the veto belongs to the human, or
-- treat an answer of a triage as a precedent.
+- cite an answered decision of another issue as a source: answers are no rules, whoever gave them;
+  what holds in the project stands in proposals and ADRs.

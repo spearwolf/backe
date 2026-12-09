@@ -970,9 +970,7 @@ describe('runMergeJob', () => {
 
     expect((await f.read(f.id)).state).toBe('done');
     const { snapshot } = await openSnapshot(await f.as('backstube'));
-    const decisions = [...snapshot.issues.values()].filter(
-      (i) => i.data.props?.kind === 'decision',
-    );
+    const decisions = [...snapshot.issues.values()].filter((i) => i.data.type === 'decision');
     expect(decisions).toEqual([]);
   });
 

@@ -19,11 +19,17 @@ import { useFocusRescue, useFocusReturn } from './use-focus-return.ts';
 
 /**
  * Übernehmen ändert etwas nur, wo das Issue noch nicht bei mir in Arbeit ist; pausierte nicht. Eine
- * Entscheidung wird beantwortet, nicht übernommen (backe.md §2.25, ui.md §2.9.6).
+ * Entscheidung wird beantwortet, nicht übernommen (backe.md §2.25, ui.md §2.9.6). `version` ist die
+ * Formatversion aus der Backlog-Config; ohne geladene Config zählt nur der Typ.
  */
-function claimable(issue: IssueJson, me: string | null): boolean {
-  // Entscheidungen beantwortet der Mensch im Block, Fragen gehören der Triage oder ihm.
-  if (issue.props?.kind === 'decision' || issue.props?.kind === 'question') return false;
+function claimable(issue: IssueJson, me: string | null, version: number | undefined): boolean {
+  // Entscheidungen beantwortet der Mensch im Block, Fragen gehören der Triage oder ihm. Ohne Typ
+  // gilt das nur in Formatversion 1; ab 2 ist ein Issue mit `props.kind` eine Aufgabe.
+  if (issue.type === 'decision') return false;
+  const kind = issue.props?.kind;
+  if (version !== undefined && version < 2 && (kind === 'decision' || kind === 'question')) {
+    return false;
+  }
   if (issue.state === 'backlog' || issue.state === 'todo') return true;
   return issue.state === 'in_progress' && issue.assignee !== me;
 }
@@ -35,6 +41,7 @@ function claimable(issue: IssueJson, me: string | null): boolean {
  */
 export function IssueActions({ issue }: { issue: IssueJson }) {
   const { canWrite, me, writes } = useWrites();
+  const version = useSignal(useStore().config)?.version;
   const claim = useAction();
   const resume = useAction();
   // Während des Übernehmens ist der Knopf gesperrt (`useFocusReturn`); bringt der Patch danach
@@ -66,7 +73,7 @@ export function IssueActions({ issue }: { issue: IssueJson }) {
           aria-label={m.issueActions}
           className="flex flex-wrap items-center gap-2 border-0 p-0"
         >
-          {claimable(issue, me) && (
+          {claimable(issue, me, version) && (
             <>
               <Button type="button" size="sm" disabled={claim.busy} onClick={onClaim}>
                 {claim.busy && (

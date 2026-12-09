@@ -3,6 +3,7 @@ import { isSettled } from '../../core/state.ts';
 import type { Action, Rule } from '../actions.ts';
 import type { LoopConfig } from '../config.ts';
 import type { RunRow } from '../db/tables.ts';
+import { isDecision } from '../decision-read.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import { dispatchPaused } from './shared.ts';
 
@@ -27,16 +28,17 @@ export function isTriageRun(r: RunRow, cfg: LoopConfig): boolean {
 }
 
 /**
- * Offen an der Triage: `kind: question`, Assignee die Triage-Identität, weder `done` noch
- * `cancelled` oder `rejected`. Eine Frage mit Route `answered` oder `invalid` hat die Triage schon
- * entschieden; steht sie wieder offen, ist das ein Veto (Regel 2.10) und keine neue Frage.
+ * Offen an der Triage: eine Entscheidung mit der Triage-Identität als Assignee, weder `done` noch
+ * `cancelled` oder `rejected` (rueckfragen.md §2.11.4). Eine Frage mit Route `answered` oder
+ * `invalid` hat die Triage schon entschieden; steht sie wieder offen, ist das ein Veto (Regel 2.10)
+ * und keine neue Frage.
  */
-export function openAtTriage(issue: Issue, cfg: LoopConfig): boolean {
+export function openAtTriage(issue: Issue, cfg: Pick<LoopConfig, 'triage'>): boolean {
   const props = issue.props ?? {};
   return (
     cfg.triage !== null &&
     issue.assignee === cfg.triage &&
-    props.kind === 'question' &&
+    isDecision(issue) &&
     !isSettled(issue.state) &&
     !DECIDED.includes(String(props['backstube.route']))
   );
@@ -133,11 +135,18 @@ export const triageRuns: Rule = (s, p) => {
   return out;
 };
 
-/** Eine offene Frage eines Workers, über die noch niemand entschieden hat. */
-export function isWorkerQuestion(q: Issue): boolean {
+/**
+ * Eine offene Frage eines Workers an die Triage, über die noch niemand entschieden hat: eine
+ * Entscheidung mit `backstube.asked_by`, nicht von der Backstube angelegt (Freigaben des Plansatzes
+ * tragen `backstube.asked_by` auch) und nicht schon beim Menschen `human` (ohne Triage fragt der
+ * Worker ihn direkt).
+ */
+export function isWorkerQuestion(q: Issue, human: string): boolean {
   const props = q.props ?? {};
   return (
-    props.kind === 'question' &&
+    isDecision(q) &&
+    q.creator !== 'backstube' &&
+    q.assignee !== human &&
     askedBy(q) !== undefined &&
     props['backstube.route'] === undefined &&
     !isSettled(q.state)
@@ -160,7 +169,8 @@ export const orphanQuestions: Rule = (s, p) => {
   const out: Action[] = [];
   for (const [id, q] of s.issues) {
     const by = askedBy(q);
-    if (by === undefined || p.touched.has(id) || busy.has(by) || !isWorkerQuestion(q)) continue;
+    if (by === undefined || p.touched.has(id) || busy.has(by) || !isWorkerQuestion(q, p.cfg.human))
+      continue;
     const work = s.issues.get(by);
     if (work !== undefined && isSettled(work.state)) {
       out.push({ rule: '2.13', kind: 'orphan_question', issue: id, to: 'cancelled' });
@@ -191,7 +201,7 @@ export function mustWaitOn(work: Issue, id: string): boolean {
 
 /** Eine gebuchte Veto-Entscheidung, die der Mensch noch nicht beantwortet hat. */
 export const isOpenVeto = (q: Issue): boolean =>
-  q.props?.['backstube.vetoed'] === true && q.props?.kind === 'decision' && !isSettled(q.state);
+  q.props?.['backstube.vetoed'] === true && isDecision(q) && !isSettled(q.state);
 
 /**
  * Regel 2.10: Eine Frage mit Route `answered` steht nicht mehr auf `done`, eine mit `invalid`

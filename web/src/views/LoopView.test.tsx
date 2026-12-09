@@ -344,12 +344,23 @@ test('with only a stalled phase nothing needs the human', () => {
   expect(within(region(m.attention)).getByText(m.nothingNeeded)).toBeTruthy();
 });
 
+const BREAD = [
+  { key: 'rye', title: 'Rye', consequence: 'Darker.' },
+  { key: 'wheat', title: 'Wheat', consequence: 'Lighter.' },
+];
+
+/** Eine Frage, die die Triage beantwortet hat (rueckfragen.md §2.11.4). */
 const triaged = (n: number, over: Partial<ReturnType<typeof testIssue>>) =>
   testIssue(n, {
     state: 'done',
     created: '2026-11-27T10:00:00Z',
+    type: 'decision',
+    decision: { options: BREAD },
+    ...((over.state ?? 'done') === 'done'
+      ? { answer: { chosen: 'rye', by: 'bs-triage', at: '2026-11-27T10:05:00Z' } }
+      : {}),
     ...over,
-    props: { kind: 'question', 'backstube.asked_by': tid(7), ...over.props },
+    props: { 'backstube.asked_by': tid(7), ...over.props },
   });
 
 test('decided by the triage shows the choice or »invalid«, for whom, and a veto that reopens', async () => {
@@ -359,14 +370,7 @@ test('decided by the triage shows the choice or »invalid«, for whom, and a vet
       testIssue(7, { title: 'Bake' }),
       triaged(20, {
         title: 'Rye or wheat?',
-        props: {
-          'backstube.route': 'answered',
-          'decision.chosen': 'rye',
-          'decision.options': [
-            { key: 'rye', title: 'Rye', consequence: 'Darker.' },
-            { key: 'wheat', title: 'Wheat', consequence: 'Lighter.' },
-          ],
-        },
+        props: { 'backstube.route': 'answered' },
       }),
       triaged(21, {
         title: 'Out of scope?',
@@ -398,13 +402,33 @@ test('decided by the triage shows the choice or »invalid«, for whom, and a vet
   expect(within(screen.getByRole('dialog')).getByText('Rye or wheat?')).toBeTruthy();
 });
 
+test('decided by the triage with an own answer shows that answer', () => {
+  view({
+    issues: [
+      triaged(20, {
+        decision: { options: BREAD, own: true },
+        answer: { own: 'Spelt', by: 'bs-triage', at: '2026-11-27T10:05:00Z' },
+        props: { 'backstube.route': 'answered' },
+      }),
+    ],
+    state: loopState(),
+  });
+  const row = within(region(m.triageDecided)).getByRole('listitem');
+  expect(within(row).getByText(m.triageChose('Spelt'))).toBeTruthy();
+});
+
 test('a veto hands focus to the next veto, the last one to the empty notice', async () => {
   const user = userEvent.setup();
   const answered = (n: number, created: string) =>
     triaged(n, { title: `Q${n}`, created, props: { 'backstube.route': 'answered' } });
   // Wieder geöffnet steht die Frage nicht mehr unter »von der Triage entschieden«.
   const reopened = (n: number) =>
-    testIssue(n, { state: 'backlog', props: { kind: 'question', 'backstube.asked_by': tid(7) } });
+    testIssue(n, {
+      state: 'todo',
+      type: 'decision',
+      decision: { options: BREAD },
+      props: { 'backstube.route': 'answered', 'backstube.asked_by': tid(7) },
+    });
   const { store } = view({
     issues: [
       testIssue(7),

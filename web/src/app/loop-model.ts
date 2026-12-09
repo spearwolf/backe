@@ -4,7 +4,7 @@
  * und Voraussetzungen kommen aus `dep-graph.ts`, damit Graph und Abschnitt Abhängigkeiten
  * (ui.md §2.9.5) dieselben Regeln teilen.
  */
-import { triagedQuestions } from '@backe/core/decision.ts';
+import { isLegacyDecision, triagedQuestions } from '@backe/core/decision.ts';
 import type { Issue } from '@backe/core/schemas.ts';
 import { isSettled } from '@backe/core/state.ts';
 import { backstubeView, type PhaseStatus } from '@backe/loop/issue-view.ts';
@@ -144,7 +144,8 @@ function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | unde
   if (handle === undefined) return [];
   return (issue?.blocked_by ?? []).filter((b) => {
     const q = s.issues.get(b)?.data;
-    return q?.props?.kind === 'question' && q.assignee === handle && !isSettled(q.state);
+    // Eine Frage ist eine Entscheidung (rueckfragen.md §2.11.4).
+    return q?.type === 'decision' && q.assignee === handle && !isSettled(q.state);
   });
 }
 
@@ -166,7 +167,11 @@ export function loopNode(
   };
   if (issue !== undefined) node.title = issue.title;
   // Eine Entscheidung gehört dem Menschen und durchläuft keinen Workflow (backstube.md §2.10.1).
-  const decision = issue?.props?.kind === 'decision';
+  // Eine Frage an die Triage gehört nicht dem Menschen und bleibt hier keine Entscheidung.
+  const decision =
+    issue !== undefined &&
+    (issue.type === 'decision' || isLegacyDecision(issue, s.config.version)) &&
+    (issue.assignee === undefined || issue.assignee !== triageHandle(loop));
 
   // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
   const workflow = loop.issue_workflows[id] ?? view?.workflow;
