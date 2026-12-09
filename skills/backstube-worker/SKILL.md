@@ -31,10 +31,14 @@ skills, and so does this contract.
 - After a question, the answer reaches you in one of two ways: as the tool result of
   `AskUserQuestion` while the session waited (6.), or, when the session was parked and resumed, in a
   follow-up prompt of the resumed session, `Backstube resume. Your questions were answered while the
-  session was parked: …`. Continue from there; do not ask the same questions again. When the human
-  vetoed an answer, the prompt says `The human vetoed the answer to "<q>" ("<old>") and decided
-  "<label>", note: "<n>"` (`("not answered")` when the old answer was `invalid`): revise what you
-  built on the old answer, then continue the phase.
+  session was parked: …`. Continue from there; do not ask the same questions again. An entry
+  `still open (<id>)` means the human let the phase go on without answering: the question is still
+  open in the backlog. Do not ask it again with `AskUserQuestion`; continue with what you can do
+  without it. If the phase cannot go on without that answer, write the batch of 6. "Without
+  `AskUserQuestion`", step 3, without `issue.create` and with `blocked_by: ["<id>"]`, then stop
+  (step 4). When the human vetoed an answer, the prompt says `The human vetoed the answer to
+  "<q>" ("<old>") and decided "<label>", note: "<n>"` (`("not answered")` when the old answer was
+  `invalid`): revise what you built on the old answer, then continue the phase.
 - Only when the phase started fresh after a question (the session could not be resumed, the question
   came through the backlog after the Plan gate or on a harness without `AskUserQuestion`), read the
   answers from the backlog: `issue_list` with `prop: ["backstube.asked_by=<full id of this issue>"]`

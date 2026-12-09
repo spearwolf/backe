@@ -285,6 +285,7 @@ const D = {
   own: true as const,
 };
 const aq = (o: Partial<AskedQuestion>): AskedQuestion => ({
+  id: 'bk-q1',
   field: 'question_0',
   title: 'Q?',
   decision: D,
@@ -331,6 +332,18 @@ describe('acceptContent', () => {
   ])('%s', (_n, q, expected) => {
     expect(acceptContent([q])).toEqual(expected);
   });
+
+  test.each(['todo', 'on_hold'] as const)(
+    'eine noch offene Frage (%s) bekommt kein leeres Label',
+    (state) => {
+      expect(
+        acceptContent([
+          aq({ state }),
+          aq({ field: 'question_1', state, decision: { ...D, multi: true } }),
+        ]),
+      ).toEqual({});
+    },
+  );
 
   test('mehrere Fragen: Felder nach field', () => {
     expect(
@@ -382,6 +395,16 @@ describe('resumePrompt', () => {
       [aq({ state: 'rejected' }), aq({ title: 'C?', state: 'cancelled' })],
       [],
       `${PREFIX}1. "Q?" → not answered: "no reason given"; 2. "C?" → withdrawn: "no reason given".${SUFFIX}`,
+    ],
+    [
+      'noch offene Fragen neben einer Antwort',
+      [
+        aq({ state: 'todo' }),
+        aq({ id: 'bk-q2', title: 'H?', state: 'on_hold' }),
+        aq({ title: 'A?', answer: ans({ chosen: 'a' }) }),
+      ],
+      [],
+      `${PREFIX}1. "Q?" → still open (bk-q1); 2. "H?" → still open (bk-q2); 3. "A?" → "Alpha" (by human).${SUFFIX}`,
     ],
     [
       'Antworten und Veto',

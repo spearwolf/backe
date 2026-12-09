@@ -107,6 +107,7 @@ export async function askedQuestions(
         : undefined;
       const { answer } = issue;
       return {
+        id: issue.id,
         field,
         title: issue.title,
         decision: issue.decision ?? { options: [] },

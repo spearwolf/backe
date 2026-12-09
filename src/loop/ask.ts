@@ -162,6 +162,7 @@ export function questionOps(i: {
 
 /** Eine gestellte Frage mit ihrem Ausgang; `reason` aus dem Transition-Kommentar bei `rejected`/`cancelled`. */
 export type AskedQuestion = {
+  id: string;
   field: string;
   title: string;
   decision: Decision;
@@ -189,8 +190,10 @@ export function acceptContent(qs: AskedQuestion[]): AskAnswer {
     else if (q.state === 'cancelled') content[custom] = `Withdrawn: ${reasonOf(q)}`;
     else if (a?.own !== undefined) content[custom] = a.reason ? `${a.own}\n\n${a.reason}` : a.own;
     else {
+      // Ohne gewählte Option (eine noch offene Frage) bleibt das Feld leer, statt `""` zu wählen.
       const titles = chosenTitles(q);
-      content[q.field] = q.decision.multi === true ? titles : (titles[0] ?? '');
+      const [first] = titles;
+      if (first !== undefined) content[q.field] = q.decision.multi === true ? titles : first;
       if (a?.reason) content[custom] = a.reason;
     }
   }
@@ -203,6 +206,8 @@ function answerLine(q: AskedQuestion, n: number): string {
   const head = `${n}. "${q.title}" →`;
   if (q.state === 'rejected') return `${head} not answered: "${reasonOf(q)}"`;
   if (q.state === 'cancelled') return `${head} withdrawn: "${reasonOf(q)}"`;
+  // Fortgesetzt, obwohl die Frage noch offen ist: Hold oder Blocker von Hand (`rueckfragen.md §2.5`).
+  if (q.state !== 'done') return `${head} still open (${q.id})`;
   const label = q.answer?.own ?? chosenTitles(q).join(', ');
   const note = q.answer?.reason ? `, note: "${q.answer.reason}"` : '';
   return `${head} "${label}" (by ${q.byTriage ? 'triage' : 'human'})${note}`;

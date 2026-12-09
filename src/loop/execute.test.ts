@@ -3367,6 +3367,18 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
       expect(backstubeView(work).session).toBe(latest?.id);
     });
 
+    test('the human lifts the block of an open question: the resume prompt names it still open', async () => {
+      const { id, q, d } = await parked({ answer: async () => {} });
+      await resumeIssue(await human(), id);
+      await syncNow(await human(), noSpawn);
+
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `${PREFIX}1. "${QUESTION}" → still open (${q}).${SUFFIX}`,
+      );
+    });
+
     test('vetoes from kv follow the answers; entries without an answer are skipped; the key goes', async () => {
       const open = await f.issue({
         title: 'Open?',
