@@ -46,7 +46,7 @@ function assertOpen(issue: Pick<Issue, 'id' | 'state'>, decision: boolean): void
 }
 
 /** Wirft, wenn `issue` keine offene Entscheidung mit `type: decision` ist. */
-export function assertOpenDecision(issue: Pick<Issue, 'id' | 'state' | 'type'>): void {
+function assertOpenDecision(issue: Pick<Issue, 'id' | 'state' | 'type'>): void {
   assertOpen(issue, issue.type === 'decision');
 }
 
@@ -142,7 +142,7 @@ const cleanTitle = (text: string): string =>
     .trim();
 
 /** Optionen aus dem Body einer Entscheidung, wie Worker und Backstube sie schreiben. */
-export function optionsFromBody(body: string): DecisionView {
+function optionsFromBody(body: string): DecisionView {
   const options: DecisionOption[] = [];
   let recommended: string | undefined;
   const add = (key: string, title: string, consequence: string) => {
@@ -229,9 +229,7 @@ export function legacyTakesContinue(
 }
 
 /** Wirft, wenn `issue` keine offene Entscheidung ohne Typ ist. */
-export function assertOpenLegacyDecision(
-  issue: Pick<Issue, 'id' | 'state' | 'type' | 'props'>,
-): void {
+function assertOpenLegacyDecision(issue: Pick<Issue, 'id' | 'state' | 'type' | 'props'>): void {
   assertOpen(issue, isLegacyDecision(issue));
 }
 
