@@ -92,14 +92,15 @@ Moving an issue to the state it already has changes nothing and is not an error.
 
 A decision is an issue of its own type. An open question that blocks work becomes an issue with
 `type: "decision"` (`issue_create`), assigned to the person who decides, and the affected issues
-hang on it via `depends_on`. Its body states the question, what triggered it, two or three
-options with their consequences, and the option you recommend. The same options go into the
-field `decision` as `{"options": [{"key", "title", "consequence"}, ...], "recommended": "<key>"}`
-(a few options; `key`: a short identifier, unique among them; it is what the answer writes). `multi: true` allows several keys in one answer, `own: true` lets the
-decider write a free answer instead of an option; leave `own` out for an approval or a fixed
-choice. The CLI (`backe issue decide`) and the UI offer exactly these as answers. If you are
-already in the middle of the work, move your issue to `blocked` with `blocked_by` set to the
-decision issue instead. Do not claim a decision issue; `issue_next` never hands one out.
+hang on it via `depends_on`. Its body states the question, what triggered it, two or three options
+with their consequences, and the option you recommend. The same options go into the field `decision`
+as `{"options": [{"key", "title", "consequence"}, ...], "recommended": "<key>"}` (a few options;
+`key`: a short identifier, unique among them; it is what the answer writes). `multi: true` allows
+several keys in one answer, `own: true` lets the decider write a free answer instead of an option;
+leave `own` out for an approval or a fixed choice. The CLI (`backe issue decide`) and the UI offer
+exactly these as answers. If you are already in the middle of the work, move your issue to `blocked`
+with `blocked_by` set to the decision issue instead. Do not claim a decision issue; `issue_next`
+never hands one out.
 
 A decision leaves `todo` or `on_hold` only through `issue_decide` (`id`, `chosen` as a key or a
 list of keys, or `own`, and `reason`), also as the operation `issue.decide` in a `batch`; a

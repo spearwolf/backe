@@ -77,10 +77,10 @@ the end of this phase.
      `running` to `done`. Every `from` is the current value from `issue_get`, and `null` when
      the property is not set: in the first phase of a workflow `backstube.phase` usually is not.
    - `issue.edit` with `props`: `backstube.predecided` `from` the current value (`null` when
-     unset) `to` the old count (0 when unset) plus the number of entries you decided in advance in this session (see
-     `backstube-clarify`); omit it when there are none. Count only entries decided in this
-     session, not those an earlier comment already records: after a question the phase runs
-     again and clarifies again.
+     unset) `to` the old count (0 when unset) plus the number of entries you decided in advance in
+     this session (see `backstube-clarify`); omit it when there are none. Count only entries
+     decided in this session, not those an earlier comment already records: after a question the
+     phase runs again and clarifies again.
    - `issue.edit` with `props`: `backstube.choices`, when you made process choices in this
      phase (Process choices).
    - `issue.move` from the current state, if the phase ends with a state change and the issue is
@@ -158,15 +158,16 @@ answer and never ask in the session's output.
    - `issue.move` of this issue from its current state to `blocked` with `blocked_by` the
      placeholders (`["$q1", "$q2"]`);
    - `issue.edit` with `props`: `backstube.status` from `running` to `waiting`; when you decided
-     anything in advance in this session, `backstube.predecided` `from` the current value (`null` when
-     unset) `to` the old count (0 when unset) plus the number of entries.
+     anything in advance in this session, `backstube.predecided` `from` the current value (`null`
+     when unset) `to` the old count (0 when unset) plus the number of entries.
    - Not `backstube.phase`: the phase stays the same, because it runs again after the answers.
 5. **Stop.** The Backstube ends the session and frees the slot. Do not finish the phase with the
    batch from 4.: this batch replaces it.
 
 When the issue resumes, section 1 has you read the answers: `answer.chosen` or `answer.own` with
-`answer.reason`, state `done` on each question, or `rejected` with the reason. Continue from the intermediate
-state; do not ask the same question again, and ask a new one only if the answers raise it.
+`answer.reason`, state `done` on each question, or `rejected` with the reason. Continue from the
+intermediate state; do not ask the same question again, and ask a new one only if the answers raise
+it.
 
 **A later decision contradicts an earlier answer.** The human objects to an answer decided in
 advance by creating a decision in the project, possibly after work was built on that answer.
