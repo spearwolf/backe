@@ -352,14 +352,20 @@ test('an open decision needs your answer only when it is assigned to you, others
 
 test('an issue waiting on open questions to the triage says »triage reviewing« with their ids', () => {
   const question = (n: number, over: Partial<ReturnType<typeof testIssue>> = {}) =>
-    testIssue(n, { assignee: 'bs-triage', props: { kind: 'question' }, ...over });
+    testIssue(n, {
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options: [] },
+      ...over,
+    });
   const s = snapshot(
-    testIssue(1, { state: 'blocked', blocked_by: [T(2), T(3), T(4)] }),
+    testIssue(1, { state: 'blocked', blocked_by: [T(2), T(3), T(4), T(7)] }),
     question(2),
     question(3, { state: 'done' }),
     question(4, { assignee: 'spw' }),
     testIssue(5, { state: 'blocked', blocked_by: [T(6)] }),
     question(6, { assignee: 'bs-judge' }),
+    testIssue(7, { assignee: 'bs-triage', props: { kind: 'question' } }),
   );
   // Der Slot mit Rolle `triage` nennt die Identität (backstube.md §2.10.3).
   const triageLoop = loop({

@@ -32,7 +32,7 @@ function allowed(issue: IssueJson, to: State, strict: boolean): boolean {
 /** Dieselbe Prüfung wie der Server: eine Entscheidung öffnet nur nach `todo` (rueckfragen.md §2.11.2). */
 function reopenAllowed(issue: IssueJson, to: State): boolean {
   try {
-    return planTransition(issue, 'reopen', { to }) !== null;
+    return planTransition(issue, 'reopen', { to, strict: false }) !== null;
   } catch {
     return false;
   }

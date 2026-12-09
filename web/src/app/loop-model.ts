@@ -144,9 +144,8 @@ function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | unde
   if (handle === undefined) return [];
   return (issue?.blocked_by ?? []).filter((b) => {
     const q = s.issues.get(b)?.data;
-    // Eine Frage ist mit Typ eine Entscheidung, ohne Typ `props.kind: question`.
-    const isQuestion = q?.type === 'decision' || q?.props?.kind === 'question';
-    return isQuestion && q?.assignee === handle && !isSettled(q.state);
+    // Eine Frage ist eine Entscheidung (rueckfragen.md §2.11.4).
+    return q?.type === 'decision' && q.assignee === handle && !isSettled(q.state);
   });
 }
 
