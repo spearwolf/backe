@@ -583,6 +583,23 @@ export function arbOperation(): fc.Arbitrary<Operation> {
         noNullPrototype: true,
       }),
     }),
+    variant('backlog.migrate', {
+      issues: fc.uniqueArray(
+        fc.record({
+          id: arbIssueId,
+          type: fc.constant('decision'),
+          decision: fc.constant({
+            options: [
+              { key: 'a', title: 'A', consequence: '' },
+              { key: 'b', title: 'B', consequence: 'Folge.' },
+            ],
+            own: true,
+          }),
+          state: fc.constantFrom('todo', 'on_hold', 'rejected'),
+        }),
+        { selector: (entry) => entry.id, maxLength: 3 },
+      ),
+    }),
   ];
   // Die Generatoren sind nur strukturell typisiert; der Roundtrip-Test prüft jede Ausgabe
   // gegen OperationSchema.

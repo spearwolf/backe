@@ -28,6 +28,7 @@ import {
 } from './entity-ops.ts';
 import { violation } from './invariants.ts';
 import { issueCreate, issueEdit, issueLink, issueRank, issueUnlink } from './issue-ops.ts';
+import { backlogMigrate } from './migrate-op.ts';
 import type { Notice } from './notice.ts';
 import { type Operation, PLACEHOLDER_RE, referencedIds } from './operation.ts';
 import { propsDeclare } from './props-declare.ts';
@@ -119,6 +120,8 @@ function dispatch(d: Draft, op: Operation): Operation {
       return entityEdit(d, op);
     case 'props.declare':
       return propsDeclare(d, op);
+    case 'backlog.migrate':
+      return backlogMigrate(d, op);
   }
 }
 

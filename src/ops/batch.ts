@@ -83,6 +83,8 @@ export function applyBatch(
   const recorded: Operation[] = [];
   ops.forEach((raw, i) => {
     try {
+      // Die Umstellung ist ein eigener Write mit Sync davor (rueckfragen.md §2.11.6).
+      if (raw.op === 'backlog.migrate') throw violation('schema', m.migrateNotInBatch);
       if (raw.op === 'issue.create' && raw.ref !== undefined && refs.has(raw.ref)) {
         throw violation('schema', m.placeholderTaken(raw.ref));
       }

@@ -328,6 +328,30 @@ export async function listCommits(
   });
 }
 
+/**
+ * Commits ab `rev`, die `path` ändern, neueste zuerst: erster Parent (beim Wurzel-Commit
+ * `undefined`) und Commit-Zeit in Sekunden. Ein `git log` für die ganze Kette.
+ */
+export async function pathCommits(
+  wc: string,
+  rev: string,
+  path: string,
+): Promise<{ sha: string; parent: string | undefined; time: number }[]> {
+  const { stdout } = await git(
+    [...LOG, '--format=%H%x00%P%x00%ct%x1e', '--end-of-options', rev, '--', path],
+    { cwd: wc, env: { ...ENV, GIT_LITERAL_PATHSPECS: '1' } },
+  );
+  return stdout
+    .split('\x1e')
+    .map((record) => record.replace(/^\n/, ''))
+    .filter((record) => record !== '')
+    .map((record) => {
+      const [sha = '', parents = '', time = '0'] = record.split('\0');
+      const [parent] = parents.split(' ');
+      return { sha, parent: parent === '' ? undefined : parent, time: Number(time) };
+    });
+}
+
 /** Signaturstatus je Commit, geprüft gegen die `allowed_signers`-Datei `allowedSigners`. */
 export async function signatures(
   wc: string,

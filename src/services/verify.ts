@@ -32,11 +32,12 @@ import {
 import { readLocalState, writeLocalState } from '../git/local-state.ts';
 import { parseCommitMessage, TRAILER_ACTOR, TRAILER_OP } from '../git/message.ts';
 import { isAdmin } from '../ops/admin.ts';
-import { parseOpTrailer } from '../ops/operation.ts';
+import { type OpOf, parseOpTrailer } from '../ops/operation.ts';
 import { propViolations } from '../ops/props.ts';
 import { checkCommitPolicy, type TreeChange } from '../ops/verify-policy.ts';
 import { BACKLOG_CONFIG, classifyPath, QUARANTINE } from '../store/layout.ts';
 import { loadSnapshot, readableComments, type StoredEntity } from '../store/snapshot.ts';
+import { checkMigration } from './decision-history.ts';
 import { requireRoot } from './read.ts';
 import { m } from './verify.messages.ts';
 import {
@@ -124,6 +125,17 @@ function opNotice(sha: string, ops: readonly string[]): string[] {
     return [];
   } catch {
     return [m.opUndecodable(shortSha(sha))];
+  }
+}
+
+/** Die Operation `backlog.migrate`, wenn sie der einzige lesbare `Backe-Op` des Commits ist. */
+function migrateOp(ops: readonly string[]): OpOf<'backlog.migrate'> | undefined {
+  if (ops.length !== 1) return undefined;
+  try {
+    const trailer = parseOpTrailer(ops[0] as string);
+    return trailer.kind === 'op' && trailer.op.op === 'backlog.migrate' ? trailer.op : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -216,10 +228,15 @@ async function contentReasons(
   commit: CommitInfo,
   actor: string,
   { before, after }: { before: State; after: State },
+  migrate: OpOf<'backlog.migrate'> | undefined,
 ): Promise<{ reasons: string[]; quarantine?: Quarantine }> {
   const parent = commit.parents[0] as string;
   const changes = await changesOf(wc, parent, commit.sha);
   const reasons: string[] = [];
+  // Nur der Commit mit `backlog.migrate` bekommt die Ausnahme, und nur für nachgerechnete IDs.
+  const check =
+    migrate === undefined ? undefined : await checkMigration(wc, parent, migrate, changes, actor);
+  reasons.push(...(check?.reasons ?? []));
   if (typeof before.config === 'string' || typeof after.config === 'string') {
     const message = typeof after.config === 'string' ? after.config : before.config;
     reasons.push(m.notVerifiable(BACKLOG_CONFIG, message as string));
@@ -232,6 +249,7 @@ async function contentReasons(
         after: { config: after.config, users: after.users },
         changes,
         removedHandles: addsUser ? await removedHandles(wc, parent) : new Set(),
+        ...(check === undefined ? {} : { migration: check.migration }),
       }),
     );
   }
@@ -272,7 +290,7 @@ async function checkCommit(
   }
   const notices = opNotice(commit.sha, ops);
   if (actor === undefined) return { ...base, reasons, notices };
-  const content = await contentReasons(wc, commit, actor, states);
+  const content = await contentReasons(wc, commit, actor, states, migrateOp(ops));
   return {
     ...base,
     reasons: [...reasons, ...content.reasons],

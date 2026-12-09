@@ -21,6 +21,21 @@ export const m = catalog({
     workingCopyLine: (path: string, state: string) => `working copy: ${path} (${state})`,
     missing: 'missing',
     anchor: (value: string) => `anchor ${value}`,
+    migrateDescription:
+      'Turn decisions with props.kind into the decision type and raise the format to version 2 (admins only)',
+    dryRunOption: 'Only report what would be migrated, write nothing',
+    migrated: (n: number) => `migrated: ${n} decisions`,
+    wouldMigrate: (n: number) => `would migrate: ${n} decisions`,
+    skipped: (id: string, reason: string) => `not migrated: ${id} (${reason})`,
+    skipReason: (reason: string) =>
+      ({
+        no_options: 'no valid options',
+        done_without_answer: 'done without decision.chosen',
+        has_children: 'has sub-issues',
+        invalid_answer: 'decision.chosen fits neither the options nor an own answer',
+        no_done_commit: 'no validly signed commit brought it to done',
+      })[reason] ?? reason,
+    commitLine: (sha: string) => `commit: ${sha}`,
   },
   de: {
     description: 'registrierte Backlogs verwalten',
@@ -42,5 +57,20 @@ export const m = catalog({
     workingCopyLine: (path: string, state: string) => `arbeitskopie: ${path} (${state})`,
     missing: 'fehlt',
     anchor: (value: string) => `Anker ${value}`,
+    migrateDescription:
+      'Entscheidungen mit props.kind auf den Entscheidungstyp umstellen, Format auf Version 2 heben (nur Admins)',
+    dryRunOption: 'nur berichten, was umgestellt würde, nichts schreiben',
+    migrated: (n: number) => `umgestellt: ${n} Entscheidungen`,
+    wouldMigrate: (n: number) => `würde umstellen: ${n} Entscheidungen`,
+    skipped: (id: string, reason: string) => `nicht umgestellt: ${id} (${reason})`,
+    skipReason: (reason: string) =>
+      ({
+        no_options: 'keine gültigen Optionen',
+        done_without_answer: 'done ohne decision.chosen',
+        has_children: 'hat Sub-Issues',
+        invalid_answer: 'decision.chosen passt weder zu den Optionen noch als eigene Antwort',
+        no_done_commit: 'kein gültig signierter Commit brachte sie nach done',
+      })[reason] ?? reason,
+    commitLine: (sha: string) => `commit: ${sha}`,
   },
 });

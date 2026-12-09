@@ -74,6 +74,7 @@ import {
   loadSnapshotFrom,
   type StoredEntity,
 } from '../store/snapshot.ts';
+import { checkMigration } from './decision-history.ts';
 import { authorOf, isoNow } from './env.ts';
 import {
   commentsAfterManual,
@@ -740,6 +741,13 @@ async function chainReasons(
     });
     const next = policyStateAfter(state, changes);
     const judge = open?.state ?? state;
+    // Die Umstellung ist immer ein eigener Write, ihr Parent also HEAD (rueckfragen.md §2.11.6).
+    const [only] = step.recorded;
+    const check =
+      step.kind === 'op' && only?.op === 'backlog.migrate'
+        ? await checkMigration(wc, head, only, changes, actor)
+        : undefined;
+    found.push(...(check?.reasons ?? []));
     if (typeof judge.config === 'string') {
       found.push(m.notCheckable(BACKLOG_CONFIG, judge.config));
     } else {
@@ -754,6 +762,7 @@ async function chainReasons(
           after: next,
           changes,
           removedHandles: removed ?? new Set(),
+          ...(check === undefined ? {} : { migration: check.migration }),
         }),
       );
     }
