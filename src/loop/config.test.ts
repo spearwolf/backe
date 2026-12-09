@@ -87,7 +87,6 @@ test('repos, harnesses and workflows are parsed with their defaults', async () =
     verify: ['pnpm test'],
     keep: [],
     add_dirs: [],
-    sources: {},
   });
   expect(config?.workflows.w?.phases[0]).toEqual({
     name: 'run',
@@ -154,6 +153,12 @@ test('gates.paths is an unknown key: no path gates before the merge (backstube.m
   expect(error.code).toBe('validation');
   expect(error.message).toContain('gates');
   expect(error.message).toContain('paths');
+});
+
+test('repos.<name>.sources is an unknown key: where the docs lie, the context files of the repo say (backstube.md §2.10.4)', async () => {
+  const error = await failure('{ "human": "spw", "repos": { "webapp": { "sources": {} } } }');
+  expect(error.code).toBe('validation');
+  expect(error.message).toContain('sources');
 });
 
 test('a missing human is a validation error', async () => {
@@ -256,7 +261,6 @@ test('the repo entry from the spec example parses verbatim', async () => {
       "verify": ["pnpm lint", "pnpm test"],  // Pflicht für Auto-Merge
       "keep": ["node_modules", ".cache"],    // bleibt liegen
       "add_dirs": [],
-      "sources": {},                         // Ablage des Projekt-Harness
       "worktrees": null                      // eigener Ort
     }
   }

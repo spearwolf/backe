@@ -30,10 +30,9 @@ Answered decisions of other issues are no source, whoever answered them: an answ
 own question, not later ones. What holds in the project stands in proposals and ADRs.
 
 The layout follows the project harness: `docs/proposals/` with an index, `docs/adr/`,
-`docs/masterplan/`, `ROADMAP.md`. A repo with another layout names it under
-`repos.<name>.sources` in the host config, which a session does not see yet. When the layout is
-unknown, look in the repo's context files and README for where proposals, ADRs and the
-masterplan live; if they name nothing, only sources 4 and 5 remain.
+`docs/masterplan/`, `ROADMAP.md`. A repo with another layout says so in its context files
+(`CLAUDE.md`, `AGENTS.md`) or README: look there for where proposals, ADRs and the masterplan
+live; if they name nothing, only sources 4 and 5 remain.
 
 The order is a search order, not a precedence rule. When two binding sources (1 to 3) contradict
 each other, do not pick one: escalate.

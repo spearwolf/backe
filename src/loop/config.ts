@@ -87,7 +87,6 @@ const RepoSchema = z.strictObject({
   verify: z.array(z.string()).default([]),
   keep: z.array(z.string()).default([]),
   add_dirs: z.array(z.string()).default([]),
-  sources: z.record(z.string(), z.string()).default({}),
   worktrees: z.string().nullable().optional(),
 });
 

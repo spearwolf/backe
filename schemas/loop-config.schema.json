@@ -329,16 +329,6 @@
               "type": "string"
             }
           },
-          "sources": {
-            "default": {},
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {
-              "type": "string"
-            }
-          },
           "worktrees": {
             "type": [
               "string",
