@@ -14,10 +14,7 @@ Offene Entscheidungen in BS §4.1.
 
 ### Rückfragen (RF)
 
-Umbau nach RF §2; dass Parken und Fortsetzen über ACP tragen, ist geprüft (RF §3.8). Gebaut:
-Entscheidung als Issue-Typ mit Lebenszyklus, `issue.decide`, Abfragen, Fragebogen und Umstellung
-auf Formatversion 2 (RF §2.11), samt Mehrfachauswahl (RF §2.8) und den Entscheidungen in den
-Skills. Offen:
+Umbau nach RF §2; dass Parken und Fortsetzen über ACP tragen, ist geprüft (RF §3.8). Offen:
 Fragen über ACP-Elicitation und als Issue (RF §2.2, §2.3), Live-Fenster, Parken und Fortsetzen
 derselben Session (RF §2.4, §2.5), aufbereitete Entscheidungen und Triage beim Eingang der Frage
 (RF §2.6, §2.7), Rest des Worker-Vertrags (RF §2.9), Datenmodell
