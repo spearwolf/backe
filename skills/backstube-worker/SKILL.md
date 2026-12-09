@@ -154,10 +154,9 @@ already decided, the triage finds; the rest goes to the human.
    field (a free answer or a note), `Not answered: <reason>` when the question was invalid (no
    answer is needed; go on without it), `Withdrawn: <reason>` when it became moot, or
    `Still open: <id>` when the human let the phase go on without answering it (handle it like
-   `still open (<id>)` in 1.). The
-   session may wait for a long time; if no answer comes, the Backstube parks it and resumes it
-   with the answers in a follow-up prompt (1.). Continue from the intermediate state, and ask a new
-   question only if the answers raise it.
+   `still open (<id>)` in 1.). The session may wait for a long time; if no answer comes, the
+   Backstube parks it and resumes it with the answers in a follow-up prompt (1.). Continue from
+   the intermediate state, and ask a new question only if the answers raise it.
 6. **Approvals never go through `AskUserQuestion`.** The plan gate and a change to ADRs, the
    masterplan or the proposal index (Proposal) go through the question batch below, which
    replaces the finish batch (Plan gate), not through a question of the session.
