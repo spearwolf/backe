@@ -121,8 +121,9 @@ async function makeHome(dir: string): Promise<UiHome> {
     BACKE_LANG: 'en',
     NO_COLOR: '1',
   };
-  const acme = join(dir, 'acme');
-  const beta = join(dir, 'beta');
+  // Die Arbeitskopie eines Backlogs liegt immer unter `<BACKE_HOME>/backlogs/<name>/clone` (repos.md §2.2).
+  const acme = join(env.BACKE_HOME as string, 'backlogs', 'acme', 'clone');
+  const beta = join(env.BACKE_HOME as string, 'backlogs', 'beta', 'clone');
   const cli = (args: string[], cwd = acme) => run(process.execPath, [CLI, ...args], { cwd, env });
 
   await run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'key')], {
@@ -136,7 +137,7 @@ async function makeHome(dir: string): Promise<UiHome> {
     const remote = join(dir, `${name}.git`);
     await run('git', ['init', '--bare', '-q', '-b', 'main', remote], { cwd: dir, env });
     const key = join(dir, 'key.pub');
-    const init = ['init', wc, '--name', name, '--prefix', prefix, '--remote', remote];
+    const init = ['init', '--name', name, '--prefix', prefix, '--remote', remote];
     await cli([...init, '--key', key, '--user-name', 'Spw'], dir);
     await cli(['config', 'set', `backlogs.${name}.sync.mode`, 'manual'], wc);
   }
