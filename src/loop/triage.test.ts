@@ -15,7 +15,7 @@ import {
   vetoFollowUpText,
 } from './backlog-texts.ts';
 import { LoopConfigSchema } from './config.ts';
-import { insertRun, kvGet, kvSet, listRuns } from './db/tables.ts';
+import { getRun, insertRun, kvGet, kvSet, listRuns, type RunStatus } from './db/tables.ts';
 import { type EngineDeps, executeAction } from './execute.ts';
 import { readJournal } from './journal.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
@@ -377,6 +377,37 @@ describe('veto', () => {
     await pushed(reopenIssue(await f.b.context(), q1, { reason: 'Not for this service.' }));
   }
 
+  /**
+   * Ein Run des fragenden Issues in `phase` mit `status`, ohne lebende Session; `backstube.session`
+   * nennt ihn, `backstube.phase` steht auf `current`.
+   */
+  async function sessionOf(
+    asker: string,
+    phase: string,
+    status: RunStatus,
+    current = phase,
+  ): Promise<string> {
+    const run = insertRun(f.db, {
+      issue_id: asker,
+      phase,
+      slot: 'bs-w1',
+      harness: 'fake',
+      cwd: f.paths.dir,
+      handle: status === 'running' ? 'h-gone' : null,
+      status,
+      started_at: T1,
+      heartbeat_at: T1,
+    });
+    await pushed(
+      editIssue(await f.b.context(), asker, {
+        props: [`backstube.phase=${current}`, `backstube.session=${run.id}`],
+      }),
+    );
+    return run.id;
+  }
+
+  const vetoes = (asker: string) => JSON.parse(kvGet(f.db, `resume_vetoes:${asker}`) ?? 'null');
+
   test('a working issue in a running phase goes back to blocked on the decision and waits', async () => {
     const [asker, q1] = await bundle();
     await pushed(editIssue(await f.b.context(), asker, { props: ['backstube.status=running'] }));
@@ -444,14 +475,79 @@ describe('veto', () => {
     expect(await seen(q1)).toMatchObject({ props: { 'backstube.route': 'escalated' } });
   });
 
+  test('a working issue on hold with a parked session gets the veto for its resume', async () => {
+    const [asker, q1] = await bundle();
+    await sessionOf(asker, 'run', 'parked');
+    await pushed(moveIssue(await f.b.context(), asker, { to: 'on_hold' }));
+    await vetoed(q1);
+
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(vetoes(asker)).toEqual([{ id: q1, old: 'SQLite' }]);
+    expect((await seen(asker)).state).toBe('on_hold');
+  });
+
   test('a working issue already done is named in the body as follow-up after veto', async () => {
     const [asker, q1] = await bundle('done');
+    await sessionOf(asker, 'run', 'parked');
     await vetoed(q1);
 
     await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
 
     expect(await bodyOf(q1)).toBe(`Which storage?\n\n${vetoFollowUpText(asker)}\n`);
     expect((await seen(asker)).state).toBe('done');
+    // Die Antwort löst dort nichts mehr aus: keine Fortsetzung mit Veto-Prompt (rueckfragen.md §2.7).
+    expect(vetoes(asker)).toBeNull();
+  });
+
+  test.each([
+    [[], [{ id: 'Q1', old: 'SQLite' }]],
+    [
+      [{ id: 'bk-other', old: 'x' }],
+      [
+        { id: 'bk-other', old: 'x' },
+        { id: 'Q1', old: 'SQLite' },
+      ],
+    ],
+    [[{ id: 'Q1', old: 'SQLite' }], [{ id: 'Q1', old: 'SQLite' }]],
+  ])(
+    'a parked session of the phase gets the veto for its resume (%j → %j)',
+    async (before, after) => {
+      const [asker, q1] = await bundle();
+      const run = await sessionOf(asker, 'run', 'parked');
+      const ids = (l: { id: string; old: string }[]) =>
+        JSON.stringify(l.map((e) => ({ ...e, id: e.id === 'Q1' ? q1 : e.id })));
+      if (before.length > 0) kvSet(f.db, `resume_vetoes:${asker}`, ids(before));
+      await vetoed(q1);
+
+      await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+      expect(kvGet(f.db, `resume_vetoes:${asker}`)).toBe(ids(after));
+      expect(f.runtime.parked).toEqual([]);
+      expect(getRun(f.db, run)?.status).toBe('parked');
+      expect(await seen(asker)).toMatchObject({ state: 'blocked', blocked_by: [q1] });
+    },
+  );
+
+  test.each([
+    ['the phase moved on', 'spec', 'done' as const, 'run'],
+    ['the run of the phase ended', 'run', 'done' as const, 'run'],
+    ['the session is gone', 'run', 'running' as const, 'run'],
+  ])('%s: nothing is parked or noted for a resume', async (_name, phase, status, current) => {
+    const [asker, q1] = await bundle();
+    const run = await sessionOf(asker, phase, status, current);
+    await pushed(editIssue(await f.b.context(), asker, { props: ['backstube.status=running'] }));
+    await vetoed(q1);
+
+    await executeAction({ rule: '2.10', kind: 'veto', issue: q1, askedBy: asker }, deps());
+
+    expect(f.runtime.parked).toEqual([]);
+    expect(getRun(f.db, run)?.status).toBe(status);
+    expect(vetoes(asker)).toBeNull();
+    expect(await seen(asker)).toMatchObject({
+      state: 'blocked',
+      props: { 'backstube.status': 'waiting' },
+    });
   });
 
   test('a question whose route fits its state again books nothing', async () => {

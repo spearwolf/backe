@@ -3554,6 +3554,89 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
       },
     );
   });
+
+  describe('veto with resume (rueckfragen.md §2.7)', () => {
+    const VETO =
+      `The human vetoed the answer to "${QUESTION}" ("SQLite") and decided "Postgres", ` +
+      'note: "Scale.". Revise what you built on the old answer, then continue the phase.';
+
+    /** Die Triage beantwortet die Rückfrage (Route `answered`), live geantwortet läuft die Session weiter. */
+    async function answeredByTriage() {
+      const a = await asked({ triage: true });
+      await editIssue(await f.as('bs-triage'), a.q, { props: ['backstube.route=answered'] });
+      await decide(a.q, { choice: ['a'] }, 'bs-triage');
+      const d = at(T_ANSWER, cfgOf({ triage: true }));
+      await runAll(forIssue(await plan(d), a.id), d);
+      expect(f.runtime.answered).toHaveLength(1);
+      expect(runOf(a.run)).toMatchObject({ status: 'running', asking_since: null });
+      return { ...a, d };
+    }
+
+    /** Der Mensch öffnet die Frage wieder, der nächste Tick bucht das Veto (Regel 2.10). */
+    async function veto(q: string, d: EngineDeps): Promise<void> {
+      await reopenIssue(await human(), q, { reason: 'Not for this service.' });
+      await syncNow(await human(), noSpawn);
+      const actions = forIssue(await plan(d), q);
+      expect(actions).toMatchObject([{ rule: '2.10', kind: 'veto' }]);
+      await runAll(actions, d);
+    }
+
+    test('a running session is parked and resumed with the veto prompt', async () => {
+      const { id, run, handle, q, d } = await answeredByTriage();
+
+      await veto(q, d);
+
+      expect(f.runtime.parked).toEqual([handle]);
+      expect(runOf(run)).toMatchObject({ status: 'parked', ended_at: T_ANSWER });
+      expect(JSON.parse(kvGet(f.db, `resume_vetoes:${id}`) ?? 'null')).toEqual([
+        { id: q, old: 'SQLite' },
+      ]);
+      const work = await seen('backstube', id);
+      expect(work).toMatchObject({ state: 'blocked', blocked_by: [q] });
+      expect(backstubeView(work).status).toBe('waiting');
+
+      await decide(q, { choice: ['b'], reason: 'Scale.' });
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume).toEqual({
+        session: 's-1',
+        prompt: `Backstube resume. ${VETO}`,
+      });
+      expect(listRuns(f.db, { issues: [id] }).at(-1)).toMatchObject({ resumed_from: run });
+      expect(backstubeView(await seen('backstube', id)).attempts).toBe(1);
+      expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+    });
+
+    test.each([
+      ['an asking session is parked', false],
+      ['a parked session', true],
+    ])('%s: the veto follows the answers in the resume prompt', async (_name, parkFirst) => {
+      const { id, run, handle, q, d } = await answeredByTriage();
+      const [c2] = await ask(d, handle, [cache('question_1')]);
+      if (parkFirst) {
+        const end = at('2026-06-01T12:05:00.000Z', cfgOf({ triage: true }));
+        await runAll(forIssue(await plan(end), id), end);
+        expect(runOf(run)?.status).toBe('parked');
+      }
+
+      await veto(q, d);
+
+      expect(f.runtime.parked).toEqual([handle]);
+      expect(runOf(run)?.status).toBe('parked');
+      expect(backstubeView(await seen('backstube', id)).status).toBe('waiting');
+      expect(JSON.parse(kvGet(f.db, `resume_vetoes:${id}`) ?? 'null')).toEqual([
+        { id: q, old: 'SQLite' },
+      ]);
+
+      await decide(q, { choice: ['b'], reason: 'Scale.' });
+      await decide(c2 as string, { choice: ['a'] }, 'bs-triage');
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `${PREFIX}1. "Which cache?" → "Redis" (by triage).${SUFFIX} ${VETO}`,
+      );
+    });
+  });
 });
 
 describe('run bookkeeping', () => {

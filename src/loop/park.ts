@@ -3,6 +3,7 @@
  * Parkens (Run `parked`, Arbeits-Issue auf `backstube.status: waiting`, Slot frei), das Ende einer
  * live beantworteten Rückfrage und was der Start einer Phase zum Wiederaufnehmen braucht.
  */
+import type { DatabaseSync } from 'node:sqlite';
 import type { Issue } from '../core/schemas.ts';
 import { listIssueComments } from '../services/comments.ts';
 import { openSnapshot } from '../services/read.ts';
@@ -126,19 +127,24 @@ export type ResumeFallback =
   | 'cwd_changed';
 
 /**
- * Nimmt der Start der Phase `phase` eine geparkte Session wieder auf (`rueckfragen.md §2.5`)?
+ * Nimmt der Start der Phase `phase` eine geparkte Session wieder auf (`rueckfragen.md §2.5`, §2.7)?
  * `backstube.session` nennt den vorigen Run: steht er auf `parked` in derselben Phase, mit
- * `acp_session`, bestehendem `cwd` und offenem Aufruf, dann ja (`from` mit dessen Antworten). Ohne
- * offenen Aufruf gäbe es keine Antwort für den Prompt: Rückfall `call_missing`, die Antworten liest
- * der Worker dann aus dem Backlog. Fehlt die Zeile des Runs, hängen an ihm aber Fragen, ging die
- * `state.db` verloren: Rückfall `run_missing`. Vor `prepare` zu rufen, denn das legt ein fehlendes
- * `cwd` neu an; ob `prepare` dasselbe liefert, prüft der Start danach (`cwd_changed`).
+ * `acp_session`, bestehendem `cwd` und offenem Aufruf oder einem Veto in `resume_vetoes:<issue>`,
+ * dann ja (`from` mit den Antworten des Aufrufs und den Vetos). Ohne beides gäbe es nichts für den
+ * Prompt: Rückfall `call_missing`, die Antworten liest der Worker dann aus dem Backlog. Fehlt die
+ * Zeile des Runs, hängen an ihm aber Fragen, ging die `state.db` verloren: Rückfall `run_missing`.
+ * Vor `prepare` zu rufen, denn das legt ein fehlendes `cwd` neu an; ob `prepare` dasselbe liefert,
+ * prüft der Start danach (`cwd_changed`).
  */
 export async function resumeOf(
   deps: Pick<EngineDeps, 'db' | 'cfg'> & WriteDeps,
   issue: Issue,
   phase: string,
-): Promise<{ from: RunRow; answers: AskedQuestion[] } | { fallback: ResumeFallback } | undefined> {
+): Promise<
+  | { from: RunRow; answers: AskedQuestion[]; vetoes: VetoNote[] }
+  | { fallback: ResumeFallback }
+  | undefined
+> {
   const previous = backstubeView(issue).session;
   if (previous === undefined) return undefined;
   const from = getRun(deps.db, previous);
@@ -150,11 +156,37 @@ export async function resumeOf(
   if (from.acp_session === null) return { fallback: 'no_session' };
   if (!(await isDirectory(from.cwd))) return { fallback: 'cwd_missing' };
   const answers = await askedQuestions(deps, from.id);
-  return answers.length === 0 ? { fallback: 'call_missing' } : { from, answers };
+  const vetoes = await vetoNotes(deps, issue.id);
+  if (answers.length === 0 && vetoes.length === 0) return { fallback: 'call_missing' };
+  return { from, answers, vetoes };
 }
 
 /** `kv`-Schlüssel der vetierten Entscheidungen bis zur Fortsetzung des Issues (`rueckfragen.md §2.7`). */
 export const resumeVetoesKey = (issue: string): string => `resume_vetoes:${issue}`;
+
+/** Ein Eintrag aus `resume_vetoes:<issue>`, wie er gespeichert steht, ungeprüft. */
+type StoredVeto = { id?: unknown; old?: unknown } | null;
+
+/** Die Einträge aus `resume_vetoes:<issue>`; ein fehlender oder unlesbarer Wert zählt als keiner. */
+function storedVetoes(db: DatabaseSync, issue: string): StoredVeto[] {
+  try {
+    const entries: unknown = JSON.parse(kvGet(db, resumeVetoesKey(issue)) ?? '[]');
+    return Array.isArray(entries) ? entries : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Hängt das Veto der Entscheidung `id` an `resume_vetoes:<issue>` an, jede Entscheidung nur einmal. */
+export function addResumeVeto(
+  db: DatabaseSync,
+  issue: string,
+  veto: { id: string; old: string },
+): void {
+  const entries = storedVetoes(db, issue);
+  if (entries.some((e) => e?.id === veto.id)) return;
+  kvSet(db, resumeVetoesKey(issue), JSON.stringify([...entries, veto]));
+}
 
 /**
  * Die Vetos aus `resume_vetoes:<issue>` (`[{id, old}]`) für den Fortsetzungs-Prompt: Titel der
@@ -165,17 +197,10 @@ export async function vetoNotes(
   deps: Pick<EngineDeps, 'db'> & WriteDeps,
   issue: string,
 ): Promise<VetoNote[]> {
-  const raw = kvGet(deps.db, resumeVetoesKey(issue));
-  if (raw === undefined) return [];
-  let entries: unknown;
-  try {
-    entries = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(entries)) return [];
+  const entries = storedVetoes(deps.db, issue);
+  if (entries.length === 0) return [];
   const { snapshot } = await openSnapshot(await deps.as('backstube'));
-  return entries.flatMap((e: { id?: unknown; old?: unknown } | null) => {
+  return entries.flatMap((e) => {
     if (typeof e?.id !== 'string' || typeof e.old !== 'string') return [];
     const decision = snapshot.issues.get(e.id)?.data;
     const answer = decision?.answer;

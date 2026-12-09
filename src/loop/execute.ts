@@ -102,7 +102,6 @@ import {
   type ResumeFallback,
   resumeOf,
   resumeVetoesKey,
-  vetoNotes,
 } from './park.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
@@ -335,7 +334,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       setTriageAttempts(deps.db, a.issue, 0);
       return undefined;
     case 'veto':
-      return bookVeto(a, deps);
+      return bookVeto(a, deps, (run) => runtimeFor(deps, run.harness));
     case 'orphan_question':
       return orphanQuestion(a, deps);
     default: {
@@ -1201,10 +1200,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       ? undefined
       : {
           session: resumed.from.acp_session as string,
-          prompt: resumePrompt({
-            answers: resumed.answers,
-            vetoes: await vetoNotes(deps, s.issue),
-          }),
+          prompt: resumePrompt({ answers: resumed.answers, vetoes: resumed.vetoes }),
         };
   const runtime = runtimeFor(deps, s.plan.harness);
   const stamp = deps.now().toISOString();
