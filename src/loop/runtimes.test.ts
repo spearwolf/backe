@@ -110,4 +110,7 @@ test('ask rejects with conflict until the engine takes questions, so the runtime
     acpDeps(i).ask(spec('x'), { toolCallId: 't-1', questions: [], context: '' }),
   );
   expect((refused as BackeError).code).toBe('conflict');
+  expect((refused as BackeError).message).toBe(
+    'the loop does not take questions from sessions yet',
+  );
 });

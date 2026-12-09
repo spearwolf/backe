@@ -77,6 +77,7 @@ export class FakeRuntime implements HarnessRuntime {
 
   private exit(handle: string): void {
     if (!this.live.delete(handle)) return;
+    this.asked.delete(handle);
     for (const listener of [...this.listeners]) listener(handle);
   }
 

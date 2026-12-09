@@ -30,8 +30,9 @@ export type FakeTurn = {
    * `ask-<turn>-<i>`), `_meta.claudeCode.toolName` (Default `AskUserQuestion`) und leerem
    * `rawInput`, dann mit `form` ein `elicitation/create` mit `{sessionId, mode: 'form', toolCallId,
    * …form}`. `toolCallId: null` spielt die Elicitation eines MCP-Servers: kein `tool_call`, keine
-   * ID. Der Turn wartet alle Antworten ab; jede steht als `elicitation/create` mit `result` im
-   * Record.
+   * ID. Alle Nachrichten gehen in einem Schreibvorgang hinaus (`cork`), so liegen sie in der
+   * Leitung, auch wenn der Client die Session nach der ersten beendet. Der Turn wartet alle
+   * Antworten ab; jede steht als `elicitation/create` mit `result` im Record.
    */
   ask?: { toolCallId?: string | null; toolName?: string; text?: string; form?: object }[];
   /** Tool-Aufrufe gegen Server aus `session/new.mcpServers`. */

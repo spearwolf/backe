@@ -585,7 +585,7 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
       name: 'a session without the capability',
       ask: { toolCallId: 't-1', form: colour },
       over: {},
-      event: declined('t-1', 'intake_failed', expect.stringMatching(/elicitation/i)),
+      event: declined('t-1', 'intake_failed', 'session was started without elicitation'),
     },
   ])('$name gets decline and an elicitation event', async ({ ask, over, event }) => {
     const intake = vi.fn(async () => undefined);
@@ -727,6 +727,47 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
         { id: 't-1', result: { action: 'accept', content: { question_0: 'red' } } },
       ]),
     );
+  });
+
+  test('an elicitation arriving while the session is being killed is declined before deps.ask', async () => {
+    const intake = vi.fn(async () => undefined);
+    const second = gate<void>();
+    let rt: AcpRuntime | undefined;
+    let handle = '';
+    const s = await setup(
+      {
+        turns: [
+          {
+            ask: [
+              { toolCallId: 'confirm_1', form: colour },
+              { toolCallId: 't-2', form: colour },
+            ],
+          },
+        ],
+      },
+      {
+        deps: {
+          ask: intake,
+          report: (e) => {
+            s.events.push(e);
+            if (e.kind !== 'elicitation') return;
+            // Die erste Ablehnung startet `kill`; die zweite Elicitation liegt schon in der Leitung.
+            if ((e.payload as { declined: string }).declined === 'confirm') void rt?.kill(handle);
+            else second.resolve();
+          },
+        },
+      },
+    );
+    rt = s.rt;
+    handle = await s.spawn({ elicitation: true });
+    await second.promise;
+    await s.exits.exited(handle);
+
+    expect(intake).not.toHaveBeenCalled();
+    expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([
+      declined('confirm_1', 'confirm'),
+      declined('t-2', 'intake_failed', 'session is ending'),
+    ]);
   });
 
   test('a session that ends with an open elicitation is no longer asking', async () => {

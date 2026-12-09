@@ -293,6 +293,9 @@ async function runPrompt(raw: unknown): Promise<unknown> {
     });
   }
   const answers: Promise<void>[] = [];
+  // Alle Nachrichten der Rückfragen gehen in einem Schreibvorgang hinaus: Beendet der Client die
+  // Session nach der ersten, liegen die übrigen trotzdem schon in der Leitung.
+  process.stdout.cork();
   for (const [i, a] of (t.ask ?? []).entries()) {
     if (a.text !== undefined) {
       peer.notify('session/update', {
@@ -328,6 +331,7 @@ async function runPrompt(raw: unknown): Promise<unknown> {
         .then((result) => record('elicitation/create', request, result)),
     );
   }
+  process.stdout.uncork();
   await Promise.all(answers);
   if (t.child === 'sleep-stubborn') {
     // Ein ignoriertes Signal bleibt über `exec` ignoriert: `sleep` übersteht das `SIGTERM`. Mit

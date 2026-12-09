@@ -480,7 +480,7 @@ export class AcpRuntime implements HarnessRuntime {
       if (content.type === 'text' && typeof content.text === 'string') {
         s.text = (s.text + content.text).slice(-(CONTEXT_LIMIT + 1));
       }
-    } else if (update.sessionUpdate === 'tool_call') {
+    } else if (update.sessionUpdate === 'tool_call' && s.spec.elicitation) {
       const meta = isRecord(update._meta) ? update._meta.claudeCode : undefined;
       const name = isRecord(meta) ? meta.toolName : undefined;
       if (name === ASK_TOOL && typeof update.toolCallId === 'string') {
@@ -492,8 +492,9 @@ export class AcpRuntime implements HarnessRuntime {
 
   /**
    * Eine Elicitation des Agents (`rueckfragen.md §2.2`): Nur eine gültige `AskUserQuestion` einer
-   * Session mit `spec.elicitation` wird zur Rückfrage, und nur eine zugleich. Ihre Antwort kommt
-   * erst mit `answer`; alles andere bekommt sofort `decline` und ein Ereignis `elicitation`.
+   * Session mit `spec.elicitation`, die nicht gerade endet, wird zur Rückfrage, und nur eine
+   * zugleich. Ihre Antwort kommt erst mit `answer`; alles andere bekommt sofort `decline` und ein
+   * Ereignis `elicitation`, dessen `message` wie jedes Journal fest englisch ist.
    */
   private async elicit(s: Session, params: unknown): Promise<unknown> {
     const id = isRecord(params) && typeof params.toolCallId === 'string' ? params.toolCallId : null;
@@ -508,9 +509,13 @@ export class AcpRuntime implements HarnessRuntime {
       });
       return { action: 'decline' };
     };
+    // Ohne Capability merkt sich `update` keinen Tool-Call; jede Elicitation ist dann unerwartet.
+    if (!s.spec.elicitation) {
+      return decline('intake_failed', 'session was started without elicitation');
+    }
     const form = readAskForm(params, context === undefined ? undefined : ASK_TOOL);
     if ('decline' in form) return decline(form.decline);
-    if (!s.spec.elicitation) return decline('intake_failed', m.askNotOffered);
+    if (s.stopping || s.exited) return decline('intake_failed', 'session is ending');
     if (s.ask !== undefined) return decline('busy');
     const ask: NonNullable<Session['ask']> = { open: false, resolve: () => undefined };
     const answered = new Promise<unknown>((resolve) => {

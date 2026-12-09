@@ -42,7 +42,7 @@ export function acpDeps(input: LoopRuntimesInput): AcpDeps {
     // Noch nimmt keine Engine Rückfragen an; Sessions starten ohne `elicitation`, die Runtime
     // lehnt eine trotzdem eingehende ab.
     ask: async () => {
-      throw new BackeError('conflict', m.noQuestions);
+      throw new BackeError('conflict', 'the loop does not take questions from sessions yet');
     },
     logs: loopPaths(input.homes, input.backlog).logs,
   };
