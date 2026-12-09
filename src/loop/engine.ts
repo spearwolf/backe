@@ -15,6 +15,7 @@ import { openSnapshot } from '../services/read.ts';
 import { syncNow } from '../services/sync.ts';
 import { ensureWorkingCopy } from '../services/working-copy.ts';
 import type { Action } from './actions.ts';
+import { intakeQuestions } from './ask-intake.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { openMemoryCopy, openMemoryStateDb, openStateDb, openStateDbReadOnly } from './db/open.ts';
 import {
@@ -41,7 +42,13 @@ import { type LoopPaths, loopPaths } from './paths.ts';
 import { planTick } from './plan.ts';
 import { reap, reaperMemory } from './reaper.ts';
 import { identityOf, isHeld } from './rules/shared.ts';
-import type { HarnessRuntime, RuntimeEvent, Runtimes } from './runtime/types.ts';
+import type {
+  AskForm,
+  HarnessRuntime,
+  RuntimeEvent,
+  Runtimes,
+  SpawnSpec,
+} from './runtime/types.ts';
 import { defaultBackeCommand } from './session.ts';
 import { buildSnapshot, type LoopSnapshot } from './snapshot.ts';
 import { loopWorkdirs } from './workdirs.ts';
@@ -95,6 +102,11 @@ export type Engine = {
    * steht seine ID im Payload. Nach `stop` verworfen, ohne Fehler.
    */
   runtimeEvent(e: RuntimeEvent): void;
+  /**
+   * Nimmt die Rückfrage einer Session an und schreibt ihre Fragen (`rueckfragen.md §2.3`). Lehnt
+   * ab, wenn das nicht geht, auch ab Beginn von `stop`; die Runtime antwortet dann `decline`.
+   */
+  askQuestions(spec: SpawnSpec, form: AskForm): Promise<void>;
 };
 
 /** Baut die Runtimes aus der Config, mit der die Engine startet. */
@@ -308,9 +320,16 @@ function heartbeat(deps: EngineDeps, live: Set<string>): void {
   }
 }
 
-/** Ein Ereignis einer Runtime als ein Journal-Eintrag (§2.9.2). */
+/**
+ * Ein Ereignis einer Runtime als ein Journal-Eintrag (§2.9.2). Die Session-ID aus `session` hält
+ * der Run fest, damit eine geparkte Session wieder aufgenommen werden kann (`rueckfragen.md §2.5`).
+ */
 function journalRuntimeEvent(deps: EngineDeps, e: RuntimeEvent): void {
   const run = getRun(deps.db, e.run);
+  const sessionId = (e.payload as { session_id?: unknown } | null)?.session_id;
+  if (run !== undefined && e.kind === 'session' && typeof sessionId === 'string') {
+    updateRun(deps.db, run.id, { acp_session: sessionId });
+  }
   journalEvent(
     deps.db,
     {
@@ -433,7 +452,8 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
   }
 
   const listeners = new Set<() => void>();
-  const inflight = new Set<Promise<TickResult>>();
+  // Laufende Ticks und Eingänge von Rückfragen: `stop` wartet sie ab, bevor die Datenbank schließt.
+  const inflight = new Set<Promise<unknown>>();
   let stopped = false;
   let closed = false;
   const engine: Engine = {
@@ -457,7 +477,8 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
       for (const off of [...listeners]) off();
       let failure: unknown;
       try {
-        // Ein laufender Tick endet noch auf offener Datenbank; seinen Fehler hat sein Aufrufer.
+        // Ein laufender Tick oder Eingang einer Rückfrage endet noch auf offener Datenbank; seinen
+        // Fehler hat sein Aufrufer.
         await Promise.allSettled([...inflight]);
         // Ebenso die Merge-Jobs: abgebrochen enden sie vor dem Veröffentlichen.
         for (const job of deps.jobs.running.values()) job.abort.abort();
@@ -499,6 +520,16 @@ export async function startEngine(input: EngineInput): Promise<Engine> {
     runtimeEvent(e) {
       // Bis die Datenbank zu ist, auch während `stop`: Ein `kill` kann noch Ereignisse melden.
       if (!closed) journalRuntimeEvent(deps, e);
+    },
+    askQuestions(spec, form) {
+      if (stopped) return Promise.reject(new BackeError('conflict', 'the loop is stopping'));
+      const intake = intakeQuestions(deps, spec, form);
+      inflight.add(intake);
+      intake.then(
+        () => inflight.delete(intake),
+        () => inflight.delete(intake),
+      );
+      return intake.then(() => undefined);
     },
   };
   input.onEngine?.(engine);

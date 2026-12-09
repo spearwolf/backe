@@ -125,6 +125,8 @@ describe('start_triage', () => {
       prompt: `Backstube triage. Questions \`${q1}\`, \`${q2}\` asked by \`${asker}\`, human \`${f.cfg.human}\`. Load the skill \`backstube-triage\`.`,
     });
     expect(spec?.env).toMatchObject({ BACKE_USER: 'bs-triage', BACKE_LOOP_PHASE: 'triage' });
+    // Die Triage fragt nie per Elicitation (`rueckfragen.md §2.2`).
+    expect(spec).not.toHaveProperty('elicitation');
     expect(spec?.env).not.toHaveProperty('BACKE_LOOP_PORT_BASE');
     expect(spec?.allow).toEqual(expect.arrayContaining(['read', 'search', 'mcp:backe']));
     for (const write of ['edit', 'delete', 'move', 'execute:git *']) {

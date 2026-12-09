@@ -1207,6 +1207,8 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       cwd: prepared.cwd,
       mode,
       addDirs: prepared.addDirs,
+      // Jede Phase mit Run darf Rückfragen stellen, nur die Triage nicht (`rueckfragen.md §2.2`).
+      elicitation: true,
       ...parts,
     });
   } catch (error) {

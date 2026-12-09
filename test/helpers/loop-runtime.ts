@@ -1,5 +1,10 @@
 import type { ResolvedContext } from '../../src/context/resolve.ts';
-import type { AskAnswer, HarnessRuntime, SpawnSpec } from '../../src/loop/runtime/types.ts';
+import type {
+  AskAnswer,
+  AskForm,
+  HarnessRuntime,
+  SpawnSpec,
+} from '../../src/loop/runtime/types.ts';
 
 /** Rückfragen einer Runtime, die keine kennt: zum Einmischen in Test-Literale vom Typ `HarnessRuntime`. */
 export const askless: Pick<HarnessRuntime, 'asking' | 'answer' | 'park'> = {
@@ -8,11 +13,16 @@ export const askless: Pick<HarnessRuntime, 'asking' | 'answer' | 'park'> = {
   park: async () => {},
 };
 
-/** Was eine Fake-Session tut: als Slot schreiben und enden, ohne Write sterben oder bis `kill` leben. */
+/**
+ * Was eine Fake-Session tut: als Slot schreiben und enden, ohne Write sterben, bis `kill` leben
+ * oder fragen. `ask` reicht das Formular an `onAsk` und lebt danach bis `kill` oder `park`; die
+ * Rückfrage ist offen, bis `answer` sie annimmt.
+ */
 export type FakeStep =
   | { kind: 'finish'; write(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> }
   | { kind: 'crash' }
-  | { kind: 'hang' };
+  | { kind: 'hang' }
+  | { kind: 'ask'; form: Omit<AskForm, 'toolCallId'> };
 
 /**
  * Fake-Runtime für Engine-Tests: kein Prozess, keine Zeit. `finish` schreibt über den Kontext des
@@ -31,6 +41,10 @@ export class FakeRuntime implements HarnessRuntime {
   readonly asked = new Set<string>();
   /** Was `answer` angenommen hat, in Reihenfolge. */
   readonly answered: { handle: string; content: AskAnswer }[] = [];
+  /** Was `onAsk` abgelehnt hat, in Reihenfolge; die Rückfrage ist dann zu wie nach `decline`. */
+  readonly declined: unknown[] = [];
+  /** Senke der Rückfragen wie `AcpDeps.ask`, etwa `engine.askQuestions`; ohne sie bleibt die Frage zu. */
+  onAsk?: (spec: SpawnSpec, form: AskForm) => Promise<void>;
   private readonly live = new Set<string>();
   private readonly listeners = new Set<(handle: string) => void>();
   private readonly crashed: string[] = [];
@@ -61,6 +75,9 @@ export class FakeRuntime implements HarnessRuntime {
     } else if (step.kind === 'finish') {
       const job = this.finish(handle, spec, step).finally(() => this.pending.delete(job));
       this.pending.add(job);
+    } else if (step.kind === 'ask') {
+      const job = this.ask(handle, spec, step.form).finally(() => this.pending.delete(job));
+      this.pending.add(job);
     }
     return handle;
   }
@@ -76,6 +93,21 @@ export class FakeRuntime implements HarnessRuntime {
       this.errors.push(error);
     }
     this.exit(handle);
+  }
+
+  private async ask(
+    handle: string,
+    spec: SpawnSpec,
+    form: Omit<AskForm, 'toolCallId'>,
+  ): Promise<void> {
+    if (this.onAsk === undefined) return;
+    try {
+      await this.onAsk(spec, { toolCallId: `ask-${handle}`, ...form });
+    } catch (error) {
+      this.declined.push(error);
+      return;
+    }
+    if (this.live.has(handle)) this.asked.add(handle);
   }
 
   private exit(handle: string): void {

@@ -317,7 +317,14 @@ describe('start_phase', () => {
     const spec = f.runtime.spawned[0];
     expect(spec?.cwd.startsWith(f.paths.scratch)).toBe(true);
     expect(spec?.env.BACKE_USER).toBe('bs-w1');
-    expect(spec).toMatchObject({ run: run?.id, issue: id, phase: 'run', harness: 'fake' });
+    // Eine Phase darf Rückfragen stellen (`rueckfragen.md §2.2`).
+    expect(spec).toMatchObject({
+      run: run?.id,
+      issue: id,
+      phase: 'run',
+      harness: 'fake',
+      elicitation: true,
+    });
     expect(spec?.prompt).toContain(`Issue \`${id}\``);
     // Die Übergänge kommen aus dem Workflow (`backstube.md §2.8`).
     // Ohne Repo läuft `task` im Scratch-Verzeichnis, und der Prompt sagt das.

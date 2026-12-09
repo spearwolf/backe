@@ -3,8 +3,10 @@ import { loopFixture } from '../../test/helpers/loop.ts';
 import { BackeError } from '../core/errors.ts';
 import { editIssue } from '../services/issues.ts';
 import { syncNow } from '../services/sync.ts';
+import type { Engine } from './engine.ts';
+import type { AcpDeps, AcpRuntime } from './runtime/acp.ts';
 import type { SpawnSpec } from './runtime/types.ts';
-import { acpDeps, loopRuntimes } from './runtimes.ts';
+import { acpDeps, engineRuntimes, loopRuntimes } from './runtimes.ts';
 
 const spec = (issue: string, slot = 'bs-w1'): SpawnSpec => ({
   run: 'r1',
@@ -32,6 +34,7 @@ async function input(over: { harnesses?: object } = {}) {
       backlog: (await f.as('backstube')).backlog.value,
       cfg: cfg as typeof f.cfg,
       report: () => {},
+      ask: async () => {},
     },
   };
 }
@@ -104,13 +107,29 @@ test('the agent env is the env of the engine', async () => {
   expect(acpDeps(i).env).toBe(i.env);
 });
 
-test('ask rejects with conflict until the engine takes questions, so the runtime declines', async () => {
+test('ask hands the question to the engine sink', async () => {
   const { input: i } = await input();
-  const refused = await catchErrAsync(() =>
-    acpDeps(i).ask(spec('x'), { toolCallId: 't-1', questions: [], context: '' }),
-  );
-  expect((refused as BackeError).code).toBe('conflict');
-  expect((refused as BackeError).message).toBe(
-    'the loop does not take questions from sessions yet',
-  );
+  const asked: unknown[] = [];
+  const form = { toolCallId: 't-1', questions: [], context: '' };
+  await acpDeps({ ...i, ask: async (s, q) => void asked.push([s.run, q]) }).ask(spec('x'), form);
+  expect(asked).toEqual([['r1', form]]);
+});
+
+test('engineRuntimes rejects questions until onEngine, then hands them to engine.askQuestions', async () => {
+  const { f } = await input();
+  const bound = engineRuntimes({ homes: f.b.homes, env: f.b.env, backlog: 'acme' });
+  const runtime = bound.runtimes;
+  const acp = (typeof runtime === 'function' ? runtime(f.cfg) : runtime).acp as AcpRuntime;
+  const ask = (acp as unknown as { deps: AcpDeps }).deps.ask;
+  const form = { toolCallId: 't-1', questions: [], context: '' };
+
+  const early = await catchErrAsync(() => ask(spec('x'), form));
+  expect(early.code).toBe('conflict');
+
+  const asked: unknown[] = [];
+  bound.onEngine?.({
+    askQuestions: async (s: SpawnSpec, q: unknown) => void asked.push([s.run, q]),
+  } as unknown as Engine);
+  await ask(spec('x'), form);
+  expect(asked).toEqual([['r1', form]]);
 });
