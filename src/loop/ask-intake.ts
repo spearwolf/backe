@@ -7,10 +7,11 @@ import { BackeError } from '../core/errors.ts';
 import { executeWrite } from '../services/write.ts';
 import { questionOps, questionRef } from './ask.ts';
 import { issueIn } from './backlog-writes.ts';
-import { updateRun } from './db/tables.ts';
+import { kvSet, updateRun } from './db/tables.ts';
 import type { EngineDeps } from './execute.ts';
 import { journalEvent, journalFailed } from './journal.ts';
 import type { AskForm, SpawnSpec } from './runtime/types.ts';
+import { ASK_CALL_PREFIX } from './snapshot.ts';
 import { backstubeView } from './workflows.ts';
 
 const ASKING_STATES: readonly string[] = ['in_progress', 'review'];
@@ -60,7 +61,11 @@ export async function intakeQuestions(
   });
   // Ab hier steht die Frage im Backlog, und der ist die Wahrheit: Der Eingang gelingt, sonst lehnte
   // die Runtime eine Frage ab, auf die das Issue schon wartet. `asking_since` zuerst, an ihm hängen
-  // die Regeln des Live-Fensters.
+  // die Regeln des Live-Fensters; mit ihm in einer Transaktion der offene Aufruf.
+  const call = form.questions
+    .map((q, n) => ({ n: Number(q.field.slice('question_'.length)), id: questions[n] }))
+    .sort((a, b) => a.n - b.n)
+    .map((q) => q.id);
   const entry = {
     tick: deps.tick,
     action: 'elicitation',
@@ -69,7 +74,15 @@ export async function intakeQuestions(
     issue_id: spec.issue,
   } as const;
   try {
-    updateRun(deps.db, spec.run, { asking_since: deps.now().toISOString() });
+    deps.db.exec('BEGIN IMMEDIATE');
+    try {
+      updateRun(deps.db, spec.run, { asking_since: deps.now().toISOString() });
+      kvSet(deps.db, `${ASK_CALL_PREFIX}${spec.run}`, JSON.stringify(call));
+      deps.db.exec('COMMIT');
+    } catch (error) {
+      deps.db.exec('ROLLBACK');
+      throw error;
+    }
   } catch (error) {
     bestEffort(() => journalFailed(deps.db, entry, error, deps.now));
     return { questions };

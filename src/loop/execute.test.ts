@@ -3131,6 +3131,15 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
       line: 'not answered: "Not mine to decide."',
     },
     {
+      name: 'cancelled',
+      answer: async (q) => {
+        await moveIssue(await human(), q, { to: 'cancelled', reason: 'Moot now.' });
+        await syncNow(await human(), noSpawn);
+      },
+      content: { question_1_custom: 'Withdrawn: Moot now.' },
+      line: 'withdrawn: "Moot now."',
+    },
+    {
       name: 'option by triage',
       triage: true,
       answer: (q) => decide(q, { choice: ['b'] }, 'bs-triage'),
@@ -3157,21 +3166,33 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
     const run = listRuns(f.db, { issues: [id] })[0] as RunRow;
     const handle = run.handle as string;
     if (o.session !== false) updateRun(f.db, run.id, { acp_session: 's-1' });
-    const form = {
-      toolCallId: 't-1',
-      context: '',
-      questions: [
-        {
-          field: 'question_1',
-          question: QUESTION,
-          multi: o.multi === true,
-          options: [{ label: 'SQLite', description: 'embedded' }, { label: 'Postgres' }],
-        },
-      ],
-    };
-    const { questions } = await intakeQuestions(d, f.runtime.spawned[0] as SpawnSpec, form);
-    f.runtime.asked.add(handle);
+    const questions = await ask(d, handle, [storage(o.multi === true)]);
     return { id, run: run.id, handle, q: questions[0] as string };
+  }
+
+  const storage = (multi = false, field = 'question_1') => ({
+    field,
+    question: QUESTION,
+    multi,
+    options: [{ label: 'SQLite', description: 'embedded' }, { label: 'Postgres' }],
+  });
+  const cache = (field: string) => ({
+    field,
+    question: 'Which cache?',
+    multi: false,
+    options: [{ label: 'Redis' }, { label: 'None' }],
+  });
+
+  /** Die Session `handle` (der erste Spawn) fragt `questions` in einem Aufruf; die Rückfrage ist offen. */
+  async function ask(
+    d: EngineDeps,
+    handle: string,
+    questions: ReturnType<typeof storage>[],
+  ): Promise<string[]> {
+    const form = { toolCallId: `t-${handle}`, context: '', questions };
+    const intake = await intakeQuestions(d, f.runtime.spawned[0] as SpawnSpec, form);
+    f.runtime.asked.add(handle);
+    return intake.questions;
   }
 
   /** Plant und führt die Aktionen des Issues aus, bis keine mehr kommt. */
@@ -3214,15 +3235,45 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
       expect(kvGet(f.db, `asked_ms:${run}`)).toBe('300000');
     });
 
-    test('a second wait adds to asked_ms', async () => {
-      const { id, run, q } = await asked();
-      kvSet(f.db, `asked_ms:${run}`, '60000');
-      await decide(q, { choice: ['a'] });
+    test('a second ask in the same run: the answer covers only that call, asked_ms adds up', async () => {
+      const { id, run, handle, q } = await asked();
+      await decide(q, { choice: ['b'], reason: 'Scale.' });
       const d = at(T_ANSWER);
-
       await runAll(forIssue(await plan(d), id), d);
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBe('300000');
+      const [second] = await ask(d, handle, [cache('question_1')]);
+      await decide(second as string, { choice: ['a'] });
+      const later = at('2026-06-01T10:10:00.000Z');
 
-      expect(kvGet(f.db, `asked_ms:${run}`)).toBe('360000');
+      await runAll(forIssue(await plan(later), id), later);
+
+      expect(f.runtime.answered).toEqual([
+        { handle, content: { question_1: 'Postgres', question_1_custom: 'Scale.' } },
+        { handle, content: { question_1: 'Redis' } },
+      ]);
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBe('600000');
+      expect(kvGet(f.db, `ask_call:${run}`)).toBeUndefined();
+    });
+
+    test('two questions in one call, the second created first: fields in order', async () => {
+      const { id, handle, q } = await asked();
+      await decide(q, { choice: ['b'] });
+      const d = at(T_ANSWER);
+      await runAll(forIssue(await plan(d), id), d);
+      const [c2, s1] = await ask(d, handle, [cache('question_2'), storage(false, 'question_1')]);
+      await decide(c2 as string, { choice: ['b'] });
+      await decide(s1 as string, { choice: ['a'], reason: 'Small.' });
+      const later = at('2026-06-01T10:10:00.000Z');
+
+      await runAll(forIssue(await plan(later), id), later);
+
+      const content = f.runtime.answered.at(-1)?.content ?? {};
+      expect(content).toEqual({
+        question_1: 'SQLite',
+        question_1_custom: 'Small.',
+        question_2: 'None',
+      });
+      expect(Object.keys(content)).toEqual(['question_1', 'question_1_custom', 'question_2']);
     });
 
     test('without an open elicitation nothing is written: not_asking', async () => {
@@ -3327,6 +3378,71 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
           'Revise what you built on the old answer, then continue the phase.',
       );
       expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+    });
+
+    test('a second ask answered after park: the resume prompt lists only that call, in field order', async () => {
+      const { id, run, handle, q } = await asked();
+      await decide(q, { choice: ['b'] });
+      const d = at(T_ANSWER);
+      await runAll(forIssue(await plan(d), id), d);
+      const [c2, s1] = await ask(d, handle, [cache('question_2'), storage(false, 'question_1')]);
+      const end = at('2026-06-01T12:05:00.000Z');
+      await runAll(forIssue(await plan(end), id), end);
+      expect(f.runtime.parked).toEqual([handle]);
+      await decide(c2 as string, { choice: ['a'] });
+      await decide(s1 as string, { choice: ['a'] });
+
+      await settleIssue(id, end);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `${PREFIX}1. "${QUESTION}" → "SQLite" (by human); 2. "Which cache?" → "Redis" (by human).${SUFFIX}`,
+      );
+      expect(kvGet(f.db, `ask_call:${run}`)).toBeUndefined();
+    });
+
+    test('a crash before the start is committed keeps the vetoes for the next start', async () => {
+      const { id, q, d } = await parked();
+      kvSet(f.db, `resume_vetoes:${id}`, JSON.stringify([{ id: q, old: 'Postgres' }]));
+      const crashing = at(WINDOW_END, {
+        hooks: {
+          crashPoint: (a, point) => {
+            if (a.kind === 'start_phase' && point === 'run_inserted') throw new Error('crash');
+          },
+        },
+      });
+      await expect(settleIssue(id, crashing)).rejects.toThrow('crash');
+      expect(f.runtime.spawned).toHaveLength(1);
+
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toContain(
+        `The human vetoed the answer to "${QUESTION}" ("Postgres") and decided "SQLite".`,
+      );
+      expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+    });
+
+    test('a failing spawn of the resume keeps the parked session for the next start', async () => {
+      const { id, run, q } = await parked();
+      kvSet(f.db, `resume_vetoes:${id}`, JSON.stringify([{ id: q, old: 'Postgres' }]));
+      vi.spyOn(f.runtime, 'spawn').mockRejectedValueOnce(new Error('boom'));
+      // Drei Versuche: Der gescheiterte Spawn ist der zweite, der dritte setzt fort.
+      const limits = { ...f.cfg.limits, attempts: 3 };
+
+      await settleIssue(id, at(WINDOW_END, { cfg: { ...f.cfg, limits } }));
+
+      expect(statuses('start_phase')).toEqual([
+        'started',
+        'succeeded',
+        'started',
+        'failed',
+        'started',
+        'succeeded',
+      ]);
+      const second = f.runtime.spawned[1] as SpawnSpec;
+      expect(second.resume?.session).toBe('s-1');
+      expect(second.resume?.prompt).toContain('The human vetoed the answer');
+      expect(listRuns(f.db, { issues: [id] }).at(-1)).toMatchObject({ resumed_from: run });
+      expect(backstubeView(await seen('backstube', id)).attempts).toBe(2);
     });
 
     test.each([

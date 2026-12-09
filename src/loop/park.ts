@@ -10,10 +10,10 @@ import type { BacklogSnapshot } from '../store/snapshot.ts';
 import type { Expect } from './actions.ts';
 import { type AskedQuestion, askOf, type VetoNote } from './ask.ts';
 import { editProps, type WriteDeps, writeIssue } from './backlog-writes.ts';
-import { getRun, kvGet, kvSet, type RunRow, updateRun } from './db/tables.ts';
+import { getRun, kvDelete, kvGet, kvSet, type RunRow, updateRun } from './db/tables.ts';
 import { answerLabel, isDecision } from './decision-read.ts';
 import type { EngineDeps } from './execute.ts';
-import { ASKED_MS_PREFIX } from './snapshot.ts';
+import { ASK_CALL_PREFIX, ASKED_MS_PREFIX } from './snapshot.ts';
 import { isDirectory } from './workdirs.ts';
 import { backstubeView } from './workflows.ts';
 
@@ -43,8 +43,8 @@ export async function parkRun(
 
 /**
  * Ende einer live beantworteten Rückfrage: Die Wartezeit kommt zu `asked_ms:<run>` (sie zählt nicht
- * zu `phase_timeout_min`), `asking_since` fällt weg. Beides in einer Transaktion, sonst ginge bei
- * einem Abbruch dazwischen die Zeit verloren oder zählte doppelt.
+ * zu `phase_timeout_min`), `asking_since` und der offene Aufruf fallen weg. Alles in einer
+ * Transaktion, sonst ginge bei einem Abbruch dazwischen die Zeit verloren oder zählte doppelt.
  */
 export function endAsking(deps: Pick<EngineDeps, 'db' | 'now'>, run: string): void {
   const key = `${ASKED_MS_PREFIX}${run}`;
@@ -57,6 +57,7 @@ export function endAsking(deps: Pick<EngineDeps, 'db' | 'now'>, run: string): vo
       kvSet(deps.db, key, String((Number.isFinite(before) && before > 0 ? before : 0) + waited));
     }
     updateRun(deps.db, run, { asking_since: null });
+    kvDelete(deps.db, `${ASK_CALL_PREFIX}${run}`);
     deps.db.exec('COMMIT');
   } catch (error) {
     deps.db.exec('ROLLBACK');
@@ -64,30 +65,40 @@ export function endAsking(deps: Pick<EngineDeps, 'db' | 'now'>, run: string): vo
   }
 }
 
-/** Die Fragen des Runs `run` (`backstube.ask.run`) mit ihrem Feld, nach Feld sortiert. */
-function questionsOf(s: BacklogSnapshot, run: string): { issue: Issue; field: string }[] {
-  return [...s.issues.values()]
-    .flatMap(({ data }) => {
-      const ask = isDecision(data) ? askOf(data) : undefined;
-      return ask?.run === run ? [{ issue: data, field: ask.field }] : [];
-    })
-    .sort((a, b) => a.field.localeCompare(b.field, 'en', { numeric: true }));
+/** Hängen am Run `run` Fragen (`backstube.ask.run`)? */
+const hasQuestions = (s: BacklogSnapshot, run: string): boolean =>
+  [...s.issues.values()].some(({ data }) => isDecision(data) && askOf(data)?.run === run);
+
+/** Die Fragen des offenen Aufrufs von `run` aus `ask_call:<run>`, in Feldreihenfolge. */
+function openCall(deps: Pick<EngineDeps, 'db'>, s: BacklogSnapshot, run: string) {
+  let ids: unknown;
+  try {
+    ids = JSON.parse(kvGet(deps.db, `${ASK_CALL_PREFIX}${run}`) ?? '[]');
+  } catch {
+    return [];
+  }
+  return (Array.isArray(ids) ? ids : []).flatMap((id) => {
+    const issue = typeof id === 'string' ? s.issues.get(id)?.data : undefined;
+    const ask = issue !== undefined && isDecision(issue) ? askOf(issue) : undefined;
+    return issue === undefined || ask === undefined ? [] : [{ issue, field: ask.field }];
+  });
 }
 
 const UNANSWERED: readonly string[] = ['rejected', 'cancelled'];
 
 /**
- * Die Fragen des Runs `run` mit ihrem Ausgang für Antwort und Fortsetzungs-Prompt; `reason` einer
- * Frage auf `rejected` oder `cancelled` ist der Text ihres jüngsten Übergangs dorthin.
+ * Die Fragen des offenen Aufrufs von `run` mit ihrem Ausgang für Antwort und Fortsetzungs-Prompt;
+ * frühere Aufrufe desselben Runs sind schon beantwortet. `reason` einer Frage auf `rejected` oder
+ * `cancelled` ist der Text ihres jüngsten Übergangs dorthin.
  */
 export async function askedQuestions(
-  deps: Pick<EngineDeps, 'cfg'> & WriteDeps,
+  deps: Pick<EngineDeps, 'cfg' | 'db'> & WriteDeps,
   run: string,
 ): Promise<AskedQuestion[]> {
   const ctx = await deps.as('backstube');
   const { snapshot } = await openSnapshot(ctx);
   return Promise.all(
-    questionsOf(snapshot, run).map(async ({ issue, field }) => {
+    openCall(deps, snapshot, run).map(async ({ issue, field }) => {
       const reason = UNANSWERED.includes(issue.state)
         ? (await listIssueComments(ctx, issue.id))
             .findLast((c) => c.kind === 'transition' && c.to === issue.state)
@@ -126,7 +137,7 @@ export async function resumeOf(
   const from = getRun(deps.db, previous);
   if (from === undefined) {
     const { snapshot } = await openSnapshot(await deps.as('backstube'));
-    return questionsOf(snapshot, previous).length > 0 ? { fallback: 'run_missing' } : undefined;
+    return hasQuestions(snapshot, previous) ? { fallback: 'run_missing' } : undefined;
   }
   if (from.status !== 'parked' || from.phase !== phase) return undefined;
   if (from.acp_session === null) return { fallback: 'no_session' };

@@ -15,7 +15,7 @@ import { kvDelete, kvKeys, listRuns, type RunRow } from './db/tables.ts';
 import { clearPrepareFailures, type EngineDeps } from './execute.ts';
 import { isNotFound } from './fs-errors.ts';
 import { type JournalEntry, journaled, journalFailed, pruneJournal } from './journal.ts';
-import { ASKED_MS_PREFIX } from './snapshot.ts';
+import { ASK_CALL_PREFIX, ASKED_MS_PREFIX } from './snapshot.ts';
 import { errnoText } from './workdirs.ts';
 
 /** States, in denen ein Issue kein Arbeitsverzeichnis mehr braucht. */
@@ -62,6 +62,7 @@ export async function reap(deps: EngineDeps): Promise<void> {
   await pruneLogs(deps);
   pruneJournal(deps.db, deps.now());
   forgetAskedMs(deps);
+  forgetAskCalls(deps);
 }
 
 /**
@@ -72,6 +73,17 @@ function forgetAskedMs(deps: EngineDeps): void {
   const running = new Set(listRuns(deps.db, { status: ['running'] }).map((r) => r.id));
   for (const key of kvKeys(deps.db, ASKED_MS_PREFIX)) {
     if (!running.has(key.slice(ASKED_MS_PREFIX.length))) kvDelete(deps.db, key);
+  }
+}
+
+/**
+ * `ask_call:<run>` braucht nur ein laufender Run (Antwort im Live-Fenster) oder ein geparkter (seine
+ * Fortsetzung, `rueckfragen.md §2.5`); für jeden anderen fällt der Schlüssel weg.
+ */
+function forgetAskCalls(deps: EngineDeps): void {
+  const kept = new Set(listRuns(deps.db, { status: ['running', 'parked'] }).map((r) => r.id));
+  for (const key of kvKeys(deps.db, ASK_CALL_PREFIX)) {
+    if (!kept.has(key.slice(ASK_CALL_PREFIX.length))) kvDelete(deps.db, key);
   }
 }
 

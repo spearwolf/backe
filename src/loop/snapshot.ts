@@ -330,6 +330,13 @@ function triageAttempts(db: DatabaseSync): Map<string, number> {
 /** `kv`-Präfix der Dauer offener Rückfragen je Run (`rueckfragen.md §2.4`). */
 export const ASKED_MS_PREFIX = 'asked_ms:';
 
+/**
+ * `kv`-Präfix des offenen Aufrufs je Run: die IDs seiner Fragen in Feldreihenfolge, JSON. Jeder
+ * Eingang einer Rückfrage des Runs überschreibt ihn; Antwort und Fortsetzung lesen nur diese
+ * Fragen (`rueckfragen.md §2.4`, §2.5).
+ */
+export const ASK_CALL_PREFIX = 'ask_call:';
+
 /** Ein Wert, der keine nicht-negative Zahl ist, zählt als 0. */
 function askedMs(db: DatabaseSync): Map<string, number> {
   return new Map(

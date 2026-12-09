@@ -182,6 +182,23 @@ test('drops asked_ms of runs that no longer run (rueckfragen.md §2.4)', async (
   expect(kvGet(f.db, 'asked_ms:bs-gone-run-1')).toBeUndefined();
 });
 
+test('drops ask_call of runs that neither run nor are parked (rueckfragen.md §2.5)', async () => {
+  const running = run('bk-a', 'h-a');
+  const parked = run('bk-b', 'h-b');
+  const done = run('bk-c', 'h-c');
+  updateRun(f.db, parked.id, { status: 'parked' });
+  updateRun(f.db, done.id, { status: 'done' });
+  for (const id of [running.id, parked.id, done.id, 'bs-gone-run-1'])
+    kvSet(f.db, `ask_call:${id}`, '["bk-q"]');
+
+  await reap(deps());
+
+  expect(kvGet(f.db, `ask_call:${running.id}`)).toBe('["bk-q"]');
+  expect(kvGet(f.db, `ask_call:${parked.id}`)).toBe('["bk-q"]');
+  expect(kvGet(f.db, `ask_call:${done.id}`)).toBeUndefined();
+  expect(kvGet(f.db, 'ask_call:bs-gone-run-1')).toBeUndefined();
+});
+
 /** Die Fake-Runtime, wie eine neue Instanz sie sieht: `list()` kennt keinen früheren Handle. */
 function restarted(): HarnessRuntime {
   return {

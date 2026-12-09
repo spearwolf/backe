@@ -8,7 +8,7 @@ import { openSnapshot } from '../services/read.ts';
 import { askOf } from './ask.ts';
 import { intakeQuestions } from './ask-intake.ts';
 import { LoopConfigSchema } from './config.ts';
-import { getRun, insertRun } from './db/tables.ts';
+import { getRun, insertRun, kvGet } from './db/tables.ts';
 import type { EngineDeps } from './execute.ts';
 import { readJournal } from './journal.ts';
 import type { AskForm, AskQuestion, SpawnSpec } from './runtime/types.ts';
@@ -139,6 +139,8 @@ describe('intakeQuestions', () => {
       const questions = await asked(id);
       expect(questions).toHaveLength(count);
       expect(result).toEqual({ questions: questions.map((q) => q.id) });
+      // Der offene Aufruf: genau diese Fragen, in Feldreihenfolge (`rueckfragen.md §2.4`).
+      expect(JSON.parse(kvGet(f.db, `ask_call:${RUN}`) ?? 'null')).toEqual(result.questions);
       for (const [n, q] of questions.entries()) {
         expect(q).toMatchObject({
           type: 'decision',

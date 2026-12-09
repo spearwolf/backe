@@ -112,6 +112,7 @@ import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { type BackeLaunch, sessionParts } from './session.ts';
 import {
+  ASK_CALL_PREFIX,
   ASK_SEEN_PREFIX,
   buildSnapshot,
   FAILURE_ESCALATED_PREFIX,
@@ -1195,8 +1196,6 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
             vetoes: await vetoNotes(deps, s.issue),
           }),
         };
-  // Vetos gehen nur in die nächste Fortsetzung; jeder Start einer Phase verbraucht sie.
-  kvDelete(deps.db, resumeVetoesKey(s.issue));
   const runtime = runtimeFor(deps, s.plan.harness);
   const stamp = deps.now().toISOString();
   const run = insertRun(deps.db, {
@@ -1279,17 +1278,24 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
     });
   } catch (error) {
     closeRun(deps, run.id, 'failed');
-    // Ohne `expect`: Der Stand ist der, den dieser Start eben geschrieben hat.
+    // Ohne `expect`: Der Stand ist der, den dieser Start eben geschrieben hat. Eine Fortsetzung
+    // nennt wieder den geparkten Run, damit der nächste Start ihn erneut aufnimmt.
     await writeIssue(deps, { issue: s.issue }, (current) =>
       editProps(current, {
         'backstube.attempts': backstubeView(current).attempts + 1,
         'backstube.status': 'failed',
+        ...(from === undefined ? {} : { 'backstube.session': from.id }),
       }),
     );
     const reason = error instanceof Error ? error.message : String(error);
     throw new BackeError('unexpected', m.spawnFailed(run.id, reason));
   }
   updateRun(deps.db, run.id, { handle });
+  // Erst die gestartete Session verbraucht Vetos und offene Aufrufe: Kein geparkter Run des Issues
+  // wird danach noch fortgesetzt (`rueckfragen.md §2.5`).
+  kvDelete(deps.db, resumeVetoesKey(s.issue));
+  for (const r of listRuns(deps.db, { issues: [s.issue], status: ['parked'] }))
+    kvDelete(deps.db, `${ASK_CALL_PREFIX}${r.id}`);
   return {
     run: run.id,
     handle,
