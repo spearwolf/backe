@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   addCodeRepo,
@@ -24,6 +24,7 @@ import { syncNow } from '../services/sync.ts';
 import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
 import type { Action } from './actions.ts';
+import { intakeQuestions } from './ask-intake.ts';
 import {
   approvalOptions,
   closeComment,
@@ -61,7 +62,7 @@ import type { OrderReport } from './order-end.ts';
 import { withdrawOrder } from './orders.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
-import type { HarnessRuntime } from './runtime/types.ts';
+import type { HarnessRuntime, SpawnSpec } from './runtime/types.ts';
 import { buildSnapshot } from './snapshot.ts';
 import { BUILTIN_WORKFLOWS, backstubeView, resolveStart } from './workflows.ts';
 
@@ -3067,30 +3068,352 @@ describe('park (rueckfragen.md §2.5)', () => {
     expect(work.state).toBe('on_hold');
     expect(backstubeView(work).status).toBe('asking');
   });
+});
 
-  test('a resume that carries an answer writes nothing until the live answer exists', async () => {
-    const id = await askingIssue();
-    await syncNow(await f.as('backstube'), noSpawn);
-    const handle = await spawn(id);
-    const r = runRow(id, { handle, asking_since: T1 });
+describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
+  /** Fünf Minuten nach `T1`, dem Eingang der Rückfrage. */
+  const T_ANSWER = '2026-06-01T10:05:00.000Z';
+  /** Zwei Stunden nach `T1`: das Ende des Live-Fensters bei `live_wait_min` 120. */
+  const WINDOW_END = '2026-06-01T12:00:00.000Z';
+  const QUESTION = 'Which storage?';
+  const PREFIX = 'Backstube resume. Your questions were answered while the session was parked: ';
+  const SUFFIX = ' Continue the phase where you stopped. Do not ask these questions again.';
 
-    await executeAction(
-      {
-        rule: '2.5',
-        kind: 'resume',
-        issue: id,
-        resetAttempts: false,
-        resetRound: false,
-        clearWaiting: false,
-        answer: { run: r.id, handle },
+  type Case = {
+    name: string;
+    multi?: boolean;
+    triage?: boolean;
+    answer(q: string): Promise<unknown>;
+    content: Record<string, string | string[]>;
+    line: string;
+  };
+  const human = () => f.b.context();
+  const decide = (q: string, input: Parameters<typeof decideIssue>[2], role?: string) =>
+    (async () => {
+      const ctx = role === undefined ? await human() : await f.as(role);
+      await decideIssue(ctx, q, input);
+      await syncNow(ctx, noSpawn);
+    })();
+  // Dieselbe Tabelle wie `acceptContent` und `resumePrompt` in `ask.test.ts`, hier durch den Executor.
+  const cases: Case[] = [
+    {
+      name: 'option',
+      answer: (q) => decide(q, { choice: ['b'] }),
+      content: { question_1: 'Postgres' },
+      line: '"Postgres" (by human)',
+    },
+    {
+      name: 'option with a note',
+      answer: (q) => decide(q, { choice: ['a'], reason: 'Fits the CLI.' }),
+      content: { question_1: 'SQLite', question_1_custom: 'Fits the CLI.' },
+      line: '"SQLite" (by human), note: "Fits the CLI."',
+    },
+    {
+      name: 'own answer',
+      answer: (q) => decide(q, { own: 'Both, behind an interface' }),
+      content: { question_1_custom: 'Both, behind an interface' },
+      line: '"Both, behind an interface" (by human)',
+    },
+    {
+      name: 'multiple choice',
+      multi: true,
+      answer: (q) => decide(q, { choice: ['b', 'a'] }),
+      content: { question_1: ['SQLite', 'Postgres'] },
+      line: '"SQLite, Postgres" (by human)',
+    },
+    {
+      name: 'rejected',
+      answer: async (q) => {
+        await moveIssue(await human(), q, { to: 'rejected', reason: 'Not mine to decide.' });
+        await syncNow(await human(), noSpawn);
       },
-      deps(),
+      content: { question_1_custom: 'Not answered: Not mine to decide.' },
+      line: 'not answered: "Not mine to decide."',
+    },
+    {
+      name: 'option by triage',
+      triage: true,
+      answer: (q) => decide(q, { choice: ['b'] }, 'bs-triage'),
+      content: { question_1: 'Postgres' },
+      line: '"Postgres" (by triage)',
+    },
+  ];
+
+  const cfgOf = (c: { triage?: boolean }) =>
+    c.triage === true ? { cfg: { ...f.cfg, triage: 'bs-triage' } } : {};
+  const at = (iso: string, over: Partial<EngineDeps> = {}) =>
+    deps({ now: () => new Date(iso), ...over });
+
+  /**
+   * Startet die Phase eines Issues in `bs-w1` (Workflow `task`, `attempts` 1); die Session fragt
+   * einmal, die Frage steht im Backlog, die Rückfrage ist offen.
+   */
+  async function asked(o: { multi?: boolean; triage?: boolean; session?: boolean } = {}) {
+    const d = deps(cfgOf(o));
+    const id = await heldIssue();
+    await runAll(forIssue(await plan(d), id), d);
+    await editIssue(await human(), id, { props: ['backstube.attempts:=1'] });
+    await syncNow(await human(), noSpawn);
+    const run = listRuns(f.db, { issues: [id] })[0] as RunRow;
+    const handle = run.handle as string;
+    if (o.session !== false) updateRun(f.db, run.id, { acp_session: 's-1' });
+    const form = {
+      toolCallId: 't-1',
+      context: '',
+      questions: [
+        {
+          field: 'question_1',
+          question: QUESTION,
+          multi: o.multi === true,
+          options: [{ label: 'SQLite', description: 'embedded' }, { label: 'Postgres' }],
+        },
+      ],
+    };
+    const { questions } = await intakeQuestions(d, f.runtime.spawned[0] as SpawnSpec, form);
+    f.runtime.asked.add(handle);
+    return { id, run: run.id, handle, q: questions[0] as string };
+  }
+
+  /** Plant und führt die Aktionen des Issues aus, bis keine mehr kommt. */
+  async function settleIssue(id: string, d: EngineDeps): Promise<void> {
+    for (let n = 0; n < 5; n++) {
+      const actions = forIssue(await plan(d), id);
+      if (actions.length === 0) return;
+      await runAll(actions, d);
+    }
+    throw new Error(`issue ${id} did not settle`);
+  }
+
+  const startResult = () =>
+    JSON.parse(
+      journal()
+        .filter((e) => e.action === 'start_phase' && e.status === 'succeeded')
+        .at(-1)?.payload_json ?? 'null',
     );
 
-    expect(statuses('resume')).toEqual(['started', 'skipped']);
-    const work = await seen('backstube', id);
-    expect(work.state).toBe('blocked');
-    expect(backstubeView(work).status).toBe('asking');
+  describe('live answer', () => {
+    test.each(cases)('$name: the session gets the answer and keeps running', async (c) => {
+      const { id, run, handle, q } = await asked(c);
+      await c.answer(q);
+      const d = at(T_ANSWER, cfgOf(c));
+
+      const actions = forIssue(await plan(d), id);
+      expect(actions).toMatchObject([{ rule: '2.5', kind: 'resume', answer: { run, handle } }]);
+      await runAll(actions, d);
+
+      expect(statuses('resume')).toEqual(['started', 'succeeded']);
+      expect(f.runtime.answered).toEqual([{ handle, content: c.content }]);
+      expect(f.runtime.killed).toEqual([]);
+      expect(f.runtime.parked).toEqual([]);
+      expect(await f.runtime.alive(handle)).toBe(true);
+      const work = await seen('backstube', id);
+      expect(work.state).toBe('in_progress');
+      expect(backstubeView(work).status).toBe('running');
+      expect(backstubeView(work).attempts).toBe(1);
+      expect(runOf(run)).toMatchObject({ status: 'running', asking_since: null });
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBe('300000');
+    });
+
+    test('a second wait adds to asked_ms', async () => {
+      const { id, run, q } = await asked();
+      kvSet(f.db, `asked_ms:${run}`, '60000');
+      await decide(q, { choice: ['a'] });
+      const d = at(T_ANSWER);
+
+      await runAll(forIssue(await plan(d), id), d);
+
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBe('360000');
+    });
+
+    test('without an open elicitation nothing is written: not_asking', async () => {
+      const { id, run, handle, q } = await asked();
+      f.runtime.asked.delete(handle);
+      await decide(q, { choice: ['a'] });
+      const d = at(T_ANSWER);
+
+      await runAll(forIssue(await plan(d), id), d);
+
+      expect(statuses('resume')).toEqual(['started', 'skipped']);
+      const skipped = journal().find((e) => e.action === 'resume' && e.status === 'skipped');
+      expect(JSON.parse(skipped?.payload_json ?? '')).toEqual({ reason: 'not_asking' });
+      expect(f.runtime.answered).toEqual([]);
+      const work = await seen('backstube', id);
+      expect(work.state).toBe('blocked');
+      expect(backstubeView(work).status).toBe('asking');
+      expect(runOf(run)).toMatchObject({ asking_since: T1 });
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBeUndefined();
+    });
+
+    test('the session ends between batch and answer: asking stays, the next tick parks without attempt', async () => {
+      const { id, run, handle, q } = await asked();
+      await decide(q, { choice: ['a'] });
+      vi.spyOn(f.runtime, 'answer').mockImplementation(() => {
+        void f.runtime.kill(handle);
+        return false;
+      });
+      const d = at(T_ANSWER);
+
+      await runAll(forIssue(await plan(d), id), d);
+
+      const done = journal().find((e) => e.action === 'resume' && e.status === 'succeeded');
+      expect(JSON.parse(done?.payload_json ?? '')).toEqual({ answered: false });
+      expect(runOf(run)).toMatchObject({ status: 'running', asking_since: T1 });
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBeUndefined();
+      expect(forIssue(await plan(d), id)).toMatchObject([
+        { rule: '2.8', kind: 'park', run, reason: 'lost' },
+      ]);
+    });
+  });
+
+  describe('start after park', () => {
+    /** Wie `asked`, dann parkt das Fenster die Session, und die Antwort kommt danach. */
+    async function parked(c: Partial<Case> & { session?: boolean } = {}) {
+      const a = await asked(c);
+      const d = at(WINDOW_END, cfgOf(c));
+      await runAll(forIssue(await plan(d), a.id), d);
+      expect(f.runtime.parked).toEqual([a.handle]);
+      await (c.answer ?? ((q: string) => decide(q, { choice: ['a'] })))(a.q);
+      return { ...a, d };
+    }
+
+    test.each(cases)('$name: the parked session is resumed with the answers', async (c) => {
+      const { id, run, d } = await parked(c);
+
+      await settleIssue(id, d);
+
+      const [first, second] = f.runtime.spawned as [SpawnSpec, SpawnSpec];
+      expect(second.resume).toEqual({
+        session: 's-1',
+        prompt: `${PREFIX}1. "${QUESTION}" → ${c.line}.${SUFFIX}`,
+      });
+      expect(second.prompt).toBe(first.prompt);
+      expect(second.cwd).toBe(first.cwd);
+      const latest = listRuns(f.db, { issues: [id] }).at(-1);
+      expect(latest).toMatchObject({ status: 'running', resumed_from: run });
+      expect(startResult()).toMatchObject({ run: latest?.id, resumed_from: run });
+      const work = await seen('backstube', id);
+      expect(backstubeView(work)).toMatchObject({ status: 'running', attempts: 1 });
+      expect(backstubeView(work).session).toBe(latest?.id);
+    });
+
+    test('vetoes from kv follow the answers; entries without an answer are skipped; the key goes', async () => {
+      const open = await f.issue({
+        title: 'Open?',
+        type: 'decision',
+        decision: {
+          options: [
+            { key: 'a', title: 'Yes', consequence: '' },
+            { key: 'b', title: 'No', consequence: '' },
+          ],
+        },
+      });
+      const { id, q, d } = await parked({
+        answer: (x) => decide(x, { choice: ['b'], reason: 'Scale.' }),
+      });
+      kvSet(
+        f.db,
+        `resume_vetoes:${id}`,
+        JSON.stringify([
+          { id: q, old: 'SQLite' },
+          { id: open, old: 'Yes' },
+        ]),
+      );
+
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `${PREFIX}1. "${QUESTION}" → "Postgres" (by human), note: "Scale.".${SUFFIX} ` +
+          `The human vetoed the answer to "${QUESTION}" ("SQLite") and decided "Postgres", note: "Scale.". ` +
+          'Revise what you built on the old answer, then continue the phase.',
+      );
+      expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+    });
+
+    test.each([
+      ['no_session', { session: false }, async () => {}],
+      [
+        'cwd_missing',
+        {},
+        async () => rm(f.runtime.spawned[0]?.cwd as string, { recursive: true, force: true }),
+      ],
+    ] as const)(
+      '%s: the phase starts fresh without attempt and the reason is journaled',
+      async (reason, o, between) => {
+        const { id, d } = await parked(o);
+        await between();
+        kvSet(f.db, `resume_vetoes:${id}`, JSON.stringify([{ id: 'bk-x', old: 'x' }]));
+
+        await settleIssue(id, d);
+
+        const [first, second] = f.runtime.spawned as [SpawnSpec, SpawnSpec];
+        expect(second.resume).toBeUndefined();
+        expect(second.prompt).toBe(first.prompt);
+        expect(startResult()).toMatchObject({ resume_fallback: reason });
+        expect(listRuns(f.db, { issues: [id] }).at(-1)).toMatchObject({ resumed_from: null });
+        expect(backstubeView(await seen('backstube', id)).attempts).toBe(1);
+        expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+      },
+    );
+
+    test('cwd_changed: prepare yields another path, the phase starts fresh there', async () => {
+      const { id } = await parked();
+      const other = join(f.paths.dir, 'elsewhere');
+      await mkdir(other, { recursive: true });
+      const base = deps({ now: () => new Date(WINDOW_END) });
+      const real = base.workdirs;
+      const workdirs = {
+        ...real,
+        prepare: async (i: Parameters<typeof real.prepare>[0]) => {
+          const p = await real.prepare(i);
+          return 'cwd' in p ? { ...p, cwd: other } : p;
+        },
+      };
+
+      await settleIssue(id, { ...base, workdirs });
+
+      const second = f.runtime.spawned[1] as SpawnSpec;
+      expect(second.resume).toBeUndefined();
+      expect(second.cwd).toBe(other);
+      expect(startResult()).toMatchObject({ resume_fallback: 'cwd_changed' });
+    });
+
+    test.each([
+      ['with questions of the lost run: run_missing', true, 'run_missing'],
+      ['without questions: a plain start', false, undefined],
+    ] as const)(
+      'backstube.session names a run without a row, %s',
+      async (_n, withQuestion, reason) => {
+        const id = await heldIssue(['backstube.phase=run', 'backstube.session=bs-lost-1']);
+        if (withQuestion) {
+          const q = await f.issue({
+            title: QUESTION,
+            type: 'decision',
+            decision: {
+              options: [
+                { key: 'a', title: 'SQLite', consequence: '' },
+                { key: 'b', title: 'Postgres', consequence: '' },
+              ],
+              own: true,
+            },
+            props: [
+              `backstube.asked_by=${id}`,
+              'backstube.ask:={"run":"bs-lost-1","field":"question_1"}',
+            ],
+          });
+          await decide(q, { choice: ['a'] });
+        }
+        const d = deps();
+
+        await settleIssue(id, d);
+
+        expect(f.runtime.spawned).toHaveLength(1);
+        expect(f.runtime.spawned[0]?.resume).toBeUndefined();
+        expect(f.runtime.spawned[0]?.prompt.startsWith('Backstube worker.')).toBe(true);
+        const result = startResult();
+        if (reason === undefined) expect(result).not.toHaveProperty('resume_fallback');
+        else expect(result).toMatchObject({ resume_fallback: reason });
+      },
+    );
   });
 });
 

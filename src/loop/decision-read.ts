@@ -30,7 +30,11 @@ export function vetoedLabel(
 ): string | undefined {
   // Ein Reopen aus `rejected` trägt keine Antwort; eine ältere ist dann nicht die vetierte.
   const answer = comments.findLast((c) => c.kind === 'transition')?.answer;
-  if (answer === undefined) return undefined;
+  return answer === undefined ? undefined : answerLabel(issue, answer);
+}
+
+/** Eine Antwort als Label: die eigene, sonst die Titel der gewählten Optionen. */
+export function answerLabel(issue: Pick<Issue, 'decision'>, answer: Answer): string {
   if (answer.own !== undefined) return answer.own;
   const options = issue.decision?.options ?? [];
   const title = (key: string) => options.find((o) => o.key === key)?.title ?? key;

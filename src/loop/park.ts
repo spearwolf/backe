@@ -1,12 +1,21 @@
 /**
- * Buchführung des Parkens einer Session mit offener Rückfrage (`rueckfragen.md §2.5`): Der Run geht
- * auf `parked`, das Arbeits-Issue auf `backstube.status: waiting`, der Slot ist frei. Die Session
- * beendet der Aufrufer vorher per `runtime.park`.
+ * Parken und Fortsetzen einer Session mit Rückfrage (`rueckfragen.md §2.4`, §2.5): Buchführung des
+ * Parkens (Run `parked`, Arbeits-Issue auf `backstube.status: waiting`, Slot frei), das Ende einer
+ * live beantworteten Rückfrage und was der Start einer Phase zum Wiederaufnehmen braucht.
  */
+import type { Issue } from '../core/schemas.ts';
+import { listIssueComments } from '../services/comments.ts';
+import { openSnapshot } from '../services/read.ts';
+import type { BacklogSnapshot } from '../store/snapshot.ts';
 import type { Expect } from './actions.ts';
+import { type AskedQuestion, askOf, type VetoNote } from './ask.ts';
 import { editProps, type WriteDeps, writeIssue } from './backlog-writes.ts';
-import { updateRun } from './db/tables.ts';
+import { getRun, kvGet, kvSet, type RunRow, updateRun } from './db/tables.ts';
+import { answerLabel, isDecision } from './decision-read.ts';
 import type { EngineDeps } from './execute.ts';
+import { ASKED_MS_PREFIX } from './snapshot.ts';
+import { isDirectory } from './workdirs.ts';
+import { backstubeView } from './workflows.ts';
 
 /** Phasen-Status, die das Parken auf `waiting` setzt; jeder andere bleibt, wie er ist. */
 const PARKED_FROM: readonly unknown[] = ['asking', 'running'];
@@ -30,4 +39,135 @@ export async function parkRun(
       ? editProps(issue, { 'backstube.status': 'waiting' })
       : [],
   );
+}
+
+/**
+ * Ende einer live beantworteten Rückfrage: Die Wartezeit kommt zu `asked_ms:<run>` (sie zählt nicht
+ * zu `phase_timeout_min`), `asking_since` fällt weg. Beides in einer Transaktion, sonst ginge bei
+ * einem Abbruch dazwischen die Zeit verloren oder zählte doppelt.
+ */
+export function endAsking(deps: Pick<EngineDeps, 'db' | 'now'>, run: string): void {
+  const key = `${ASKED_MS_PREFIX}${run}`;
+  deps.db.exec('BEGIN IMMEDIATE');
+  try {
+    const since = getRun(deps.db, run)?.asking_since ?? null;
+    if (since !== null) {
+      const before = Number(kvGet(deps.db, key) ?? 0);
+      const waited = Math.max(0, deps.now().getTime() - Date.parse(since));
+      kvSet(deps.db, key, String((Number.isFinite(before) && before > 0 ? before : 0) + waited));
+    }
+    updateRun(deps.db, run, { asking_since: null });
+    deps.db.exec('COMMIT');
+  } catch (error) {
+    deps.db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+/** Die Fragen des Runs `run` (`backstube.ask.run`) mit ihrem Feld, nach Feld sortiert. */
+function questionsOf(s: BacklogSnapshot, run: string): { issue: Issue; field: string }[] {
+  return [...s.issues.values()]
+    .flatMap(({ data }) => {
+      const ask = isDecision(data) ? askOf(data) : undefined;
+      return ask?.run === run ? [{ issue: data, field: ask.field }] : [];
+    })
+    .sort((a, b) => a.field.localeCompare(b.field, 'en', { numeric: true }));
+}
+
+const UNANSWERED: readonly string[] = ['rejected', 'cancelled'];
+
+/**
+ * Die Fragen des Runs `run` mit ihrem Ausgang für Antwort und Fortsetzungs-Prompt; `reason` einer
+ * Frage auf `rejected` oder `cancelled` ist der Text ihres jüngsten Übergangs dorthin.
+ */
+export async function askedQuestions(
+  deps: Pick<EngineDeps, 'cfg'> & WriteDeps,
+  run: string,
+): Promise<AskedQuestion[]> {
+  const ctx = await deps.as('backstube');
+  const { snapshot } = await openSnapshot(ctx);
+  return Promise.all(
+    questionsOf(snapshot, run).map(async ({ issue, field }) => {
+      const reason = UNANSWERED.includes(issue.state)
+        ? (await listIssueComments(ctx, issue.id))
+            .findLast((c) => c.kind === 'transition' && c.to === issue.state)
+            ?.body.trim()
+        : undefined;
+      const { answer } = issue;
+      return {
+        field,
+        title: issue.title,
+        decision: issue.decision ?? { options: [] },
+        state: issue.state,
+        ...(answer === undefined ? {} : { answer }),
+        ...(reason ? { reason } : {}),
+        byTriage: deps.cfg.triage !== null && answer?.by === deps.cfg.triage,
+      };
+    }),
+  );
+}
+
+export type ResumeFallback = 'run_missing' | 'no_session' | 'cwd_missing' | 'cwd_changed';
+
+/**
+ * Nimmt der Start der Phase `phase` eine geparkte Session wieder auf (`rueckfragen.md §2.5`)?
+ * `backstube.session` nennt den vorigen Run: steht er auf `parked` in derselben Phase, mit
+ * `acp_session` und bestehendem `cwd`, dann ja (`from`). Fehlt seine Zeile, hängen an ihm aber
+ * Fragen, ging die `state.db` verloren: Rückfall `run_missing`. Vor `prepare` zu rufen, denn das legt
+ * ein fehlendes `cwd` neu an; ob `prepare` dasselbe liefert, prüft der Start danach (`cwd_changed`).
+ */
+export async function resumeOf(
+  deps: Pick<EngineDeps, 'db'> & WriteDeps,
+  issue: Issue,
+  phase: string,
+): Promise<{ from: RunRow } | { fallback: ResumeFallback } | undefined> {
+  const previous = backstubeView(issue).session;
+  if (previous === undefined) return undefined;
+  const from = getRun(deps.db, previous);
+  if (from === undefined) {
+    const { snapshot } = await openSnapshot(await deps.as('backstube'));
+    return questionsOf(snapshot, previous).length > 0 ? { fallback: 'run_missing' } : undefined;
+  }
+  if (from.status !== 'parked' || from.phase !== phase) return undefined;
+  if (from.acp_session === null) return { fallback: 'no_session' };
+  if (!(await isDirectory(from.cwd))) return { fallback: 'cwd_missing' };
+  return { from };
+}
+
+/** `kv`-Schlüssel der vetierten Entscheidungen bis zur Fortsetzung des Issues (`rueckfragen.md §2.7`). */
+export const resumeVetoesKey = (issue: string): string => `resume_vetoes:${issue}`;
+
+/**
+ * Die Vetos aus `resume_vetoes:<issue>` (`[{id, old}]`) für den Fortsetzungs-Prompt: Titel der
+ * Entscheidung, altes Label, neues aus ihrer Antwort, deren Begründung als Notiz. Einträge ohne
+ * Antwort fallen weg, ein unlesbarer Wert zählt als keiner.
+ */
+export async function vetoNotes(
+  deps: Pick<EngineDeps, 'db'> & WriteDeps,
+  issue: string,
+): Promise<VetoNote[]> {
+  const raw = kvGet(deps.db, resumeVetoesKey(issue));
+  if (raw === undefined) return [];
+  let entries: unknown;
+  try {
+    entries = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(entries)) return [];
+  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  return entries.flatMap((e: { id?: unknown; old?: unknown } | null) => {
+    if (typeof e?.id !== 'string' || typeof e.old !== 'string') return [];
+    const decision = snapshot.issues.get(e.id)?.data;
+    const answer = decision?.answer;
+    if (decision === undefined || answer === undefined) return [];
+    return [
+      {
+        question: decision.title,
+        old: e.old,
+        label: answerLabel(decision, answer),
+        ...(answer.reason ? { note: answer.reason } : {}),
+      },
+    ];
+  });
 }
