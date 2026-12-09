@@ -29,20 +29,20 @@ skills, and so does this contract.
 - In phase `integrate`, the newest `integrate-<round>.json` attachment (`attachment_get`): what
   failed, in which files, and which issues landed on the target branch in the meantime.
 - After a question, the answer reaches you in one of two ways: as the tool result of
-  `AskUserQuestion` while the session waited (6.), or, when the session was parked and resumed, in
-  a follow-up prompt of the resumed session, `Backstube resume. Your questions were answered while the session was parked:
-  …`. Continue from there; do not ask the same questions again. When the human vetoed an answer,
-  the prompt says `The human vetoed the answer to "<q>" ("<old>") and decided "<label>", note:
-  "<n>"` (`("not answered")` when the old answer was `invalid`): revise what you built on the old
-  answer, then continue the phase.
-- Only when the phase started fresh after a question (the session could not be resumed, the
-  question came through the backlog after the Plan gate or on a harness without
-  `AskUserQuestion`), read the answers from the backlog: `issue_list` with `prop: ["backstube.asked_by=<full id of this
-  issue>"]` and `state: ["all"]` finds the questions you asked (`blocked_by` is gone after the
-  resume). Read each with `issue_get`: `answer` (`chosen`, `own`, `reason`), state. A question on
-  `rejected` was invalid: its comment says why, and you continue without it. When the human
-  vetoed a triage answer, the question is open again or answered anew; the old answer is the field
-  `answer` of the transition comment.
+  `AskUserQuestion` while the session waited (6.), or, when the session was parked and resumed, in a
+  follow-up prompt of the resumed session, `Backstube resume. Your questions were answered while the
+  session was parked: …`. Continue from there; do not ask the same questions again. When the human
+  vetoed an answer, the prompt says `The human vetoed the answer to "<q>" ("<old>") and decided
+  "<label>", note: "<n>"` (`("not answered")` when the old answer was `invalid`): revise what you
+  built on the old answer, then continue the phase.
+- Only when the phase started fresh after a question (the session could not be resumed, the question
+  came through the backlog after the Plan gate or on a harness without `AskUserQuestion`), read the
+  answers from the backlog: `issue_list` with `prop: ["backstube.asked_by=<full id of this issue>"]`
+  and `state: ["all"]` finds the questions you asked (`blocked_by` is gone after the resume). Read
+  each with `issue_get`: `answer` (`chosen`, `own`, `reason`), state. A question on `rejected` was
+  invalid: its comment says why, and you continue without it. When the human vetoed a triage answer,
+  the question is open again or answered anew; the old answer is the field `answer` of the
+  transition comment.
 
 ## 2. Exactly one phase
 
@@ -149,7 +149,7 @@ already decided, the triage finds; the rest goes to the human.
    field (a free answer or a note), `Not answered: <reason>` when the question was invalid (no
    answer is needed; go on without it), or `Withdrawn: <reason>` when it became moot. The
    session may wait for a long time; if no answer comes, the Backstube parks it and resumes it
-   with the answers in the start prompt (1.). Continue from the intermediate state, and ask a new
+   with the answers in a follow-up prompt (1.). Continue from the intermediate state, and ask a new
    question only if the answers raise it.
 6. **Approvals never go through `AskUserQuestion`.** The plan gate and a change to ADRs, the
    masterplan or the proposal index (Proposal) go through the question batch below, which
@@ -170,8 +170,8 @@ the session's output.
      has letters, digits, `-` and `_`, at most 24 characters.
    - `decision.recommended`: the key of your proposal.
    - `decision.own: true`: a question accepts a free answer of the decider besides the options.
-2. **Save the intermediate state** as described under "Save the intermediate state" above; the summary of the state goes into the comment
-   of the batch below.
+2. **Save the intermediate state** as described under "Save the intermediate state" above; the
+   summary of the state goes into the comment of the batch below.
 3. **One batch** with:
    - `comment.add` on this issue: a short summary of the state of the work;
    - per question an `issue.create`: `ref` (`$q1`, `$q2`, …), `title`, `body` (the decision
@@ -302,12 +302,11 @@ A single plan needs no manifest: a manifest with one part is no split.
 ## Plan gate
 
 When the start prompt of phase `plan` carries `, gate plan`, the plan gate is active. At the end
-of a single plan, ask "Approve the plan?" as a decision through the question batch of 6. (the part without `AskUserQuestion`; never
-through `AskUserQuestion`) with the options `approve`, `revise` (the human adds a hint what to
-change) and `cancel`, the plan committed. It
-is an approval of the human, also with a triage: `assignee` the handle after `human`, and
-`decision` with these three options, `recommended: "approve"` and without `own`; nothing decides
-it in advance.
+of a single plan, ask "Approve the plan?" as a decision through the question batch of 6. (the part
+without `AskUserQuestion`; never through `AskUserQuestion`) with the options `approve`, `revise`
+(the human adds a hint what to change) and `cancel`, the plan committed. It is an approval of the
+human, also with a triage: `assignee` the handle after `human`, and `decision` with these three
+options, `recommended: "approve"` and without `own`; nothing decides it in advance.
 
 When the phase runs again after the answer, read `answer.chosen` (1.):
 
@@ -337,8 +336,8 @@ The status values in the head of a proposal are the German ones of the project h
 - **Limits.** No session changes ADRs, the masterplan, the responsibilities or the precedence
   rule of the proposal index, and only the human sets the status `spezifiziert`. If a change is
   needed there, commit your draft in the branch and ask through the question batch of 6. (as for the Plan
-  gate, never through `AskUserQuestion`), with the draft's path in the body. Consolidating proposals is
-  a job of its own.
+  gate, never through `AskUserQuestion`), with the draft's path in the body. Consolidating
+  proposals is a job of its own.
 
 ## Phase close
 
