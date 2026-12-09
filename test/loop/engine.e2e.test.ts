@@ -1397,6 +1397,14 @@ describe('questions through the backlog', () => {
     const workerSpawns = () => f.runtime.spawned.filter((x) => x.phase === 'run');
     const askingRun = (engine: Engine) =>
       listRuns(engine.deps.db).find((r) => r.asking_since !== null) as RunRow;
+    /** Ein Tick genau zur Zeit `ms`, statt eine Sekunde nach dem letzten wie `tick`. */
+    async function tickAt(engine: Engine, ms: number): Promise<TickResult> {
+      clock = ms;
+      const t = await engine.tick();
+      await f.runtime.settle();
+      return t;
+    }
+
     const loopState = async () =>
       readLoopState({ homes: f.b.homes, backlog: 'acme', ctx: await f.b.context(), lock });
 
@@ -1458,12 +1466,14 @@ describe('questions through the backlog', () => {
         expect.objectContaining({ id: asked.id, status: 'running', asking_until: until }),
       );
 
-      // Im Fenster hält die Session ihren Slot: Das zweite Issue wartet.
-      await tick(engine);
+      // Bis 1 ms vor dem Ende des Fensters hält die Session ihren Slot: Das zweite Issue wartet.
+      const end = Date.parse(until);
+      const inWindow = await tickAt(engine, end - 1);
+      expect(inWindow.actions.filter((x) => x.kind === 'park')).toEqual([]);
+      expect(f.runtime.parked).toEqual([]);
       expect(workerSpawns()).toHaveLength(1);
 
-      clock += f.cfg.questions.live_wait_min * 60_000;
-      const parked = await tick(engine);
+      const parked = await tickAt(engine, end);
       expect(parked.actions).toContainEqual(
         expect.objectContaining({ rule: '2.7', kind: 'park', issue: asker, run: asked.id }),
       );
@@ -1524,6 +1534,12 @@ describe('questions through the backlog', () => {
         issue: id,
         cwd: asked.cwd,
         resume: { session: `acp-${asked.id}` },
+      });
+      // Das Journal-Ereignis `session` mit `resumed` meldet erst die ACP-Runtime selbst
+      // (`runtime/acp.ts`), die Fake-Runtime nicht; hier bleibt die Kette der Runs.
+      expect(listRuns(second.deps.db).at(-1)).toMatchObject({
+        issue_id: id,
+        resumed_from: asked.id,
       });
       await runThrough(second, id);
       expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });

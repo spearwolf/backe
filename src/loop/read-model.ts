@@ -35,7 +35,7 @@ import { readJournal } from './journal.ts';
 import { loopPaths } from './paths.ts';
 import { readPausedReason } from './pause.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
-import { roles } from './rules/shared.ts';
+import { isAsking, roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
 import { backstubeView, pickWorkflow, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
@@ -87,10 +87,10 @@ function slotEntries(cfg: LoopConfig, runs: RunRow[]): LoopState['slots'] {
 const MINUTE_MS = 60_000;
 
 function runEntry(r: RunRow, cfg: LoopConfig): LoopState['runs'][number] {
-  const until =
-    r.asking_since === null
-      ? undefined
-      : new Date(Date.parse(r.asking_since) + cfg.questions.live_wait_min * MINUTE_MS);
+  // Wie die Engine: Nur ein laufender Run mit `asking_since` fragt.
+  const until = isAsking(r)
+    ? new Date(Date.parse(r.asking_since as string) + cfg.questions.live_wait_min * MINUTE_MS)
+    : undefined;
   return {
     id: r.id,
     issue: r.issue_id,

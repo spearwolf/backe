@@ -572,6 +572,16 @@ describe('readLoopState', () => {
     expect(first).toMatchObject({ status: 'parked' });
     expect(first).not.toHaveProperty('asking_until');
     expect(first).not.toHaveProperty('resumed_from');
+
+    // Nur ein laufender Run fragt (`isAsking`): Eine beendete Zeile mit stehengebliebenem
+    // `asking_since` hat kein Live-Fenster.
+    const ended = insertRun(f.db, {
+      ...base,
+      handle: 'h3',
+      status: 'killed',
+      asking_since: '2026-06-01T13:30:00.000Z',
+    });
+    expect((await read())?.runs.find((r) => r.id === ended.id)).not.toHaveProperty('asking_until');
   });
 
   test('queues group merge jobs by repo and target', async () => {
