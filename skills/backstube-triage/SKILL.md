@@ -35,8 +35,8 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
 
 Run `backstube-clarify` on every question, independently of the worker: its proposal is a hint,
 not a source. Search the sources in its order. Only a decision a human answered counts as
-precedent (`issue_list` with `decided_by: "human"`); an answer of a triage never does, your own earlier ones included. Its list of what is
-never decided in advance binds the worker, who judges in its own cause; you decide by 4. and 5.
+precedent (`issue_list` with `decided_by: "human"`); an answer of a triage never does, your own
+earlier ones included. Its list of what is never decided in advance binds the worker, who judges in its own cause; you decide by 4. and 5.
 of this skill. A question the worker had to ask can still be yours to answer.
 
 ## 3. Exactly one outcome per question
@@ -99,8 +99,8 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
        `decision.options`; a list only when `decision.multi` is set), or `own` when you answer
        freely and `decision.own` allows it; `reason` the answer's reasoning and its evidence
        (path and section, ADR number, decision ID), naming the harness and the model you run
-       as; `at` the current UTC time as `YYYY-MM-DDTHH:MM:SSZ`, without milliseconds. The
-       answer is the comment: add no `comment.add` and no `issue.move`.
+       as. The server sets `by` and `at`. The answer is the comment: add no `comment.add` and no
+       `issue.move`.
    - `invalid`:
      - `comment.add` on the question with the reasoning; the worker reads it when its issue
        resumes.
@@ -110,7 +110,7 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
      - `comment.add` on the question: why it goes to the human (the rule from 5., or the source
        that is missing) and what you checked.
      - `issue.edit` with `set`: `assignee` from your handle to the handle after `human` in the
-       start prompt, and `decision` from the current value to the same value with your
+       start prompt, and `decision` from the complete current value (`issue_get`) to the same value with your
        `recommended` set to the key of your proposal and, where needed, sharper consequences.
        Keep the worker's options when they are right; otherwise set two or three options, each
        with its consequence. Labels and order of the options stay as they are. And `props`:
@@ -124,14 +124,13 @@ For example, one question answered and one escalated:
     "backstube.route": {"from": null, "to": "answered"}}},
   {"op": "issue.decide", "id": "<q1>", "answer": {
     "chosen": "a",
-    "reason": "<answer, reasoning, evidence> (Claude Code, <model>)",
-    "at": "<YYYY-MM-DDTHH:MM:SSZ>"}},
+    "reason": "<answer, reasoning, evidence> (Claude Code, <model>)"}},
   {"op": "comment.add", "id": "<q2>", "body": "<why it goes to the human, what was checked>"},
   {"op": "issue.edit", "id": "<q2>",
    "set": {
     "assignee": {"from": "<triage>", "to": "<human>"},
-    "decision": {"from": {"options": [...], "recommended": "a"},
-                 "to": {"options": [...], "recommended": "b"}}},
+    "decision": {"from": {"options": [...], "recommended": "a", "own": true},
+                 "to": {"options": [...], "recommended": "b", "own": true}}},
    "props": {"backstube.route": {"from": null, "to": "escalated"}}}
 ]}
 ```

@@ -95,8 +95,7 @@ A decision is an issue of its own type. An open question that blocks work become
 hang on it via `depends_on`. Its body states the question, what triggered it, two or three
 options with their consequences, and the option you recommend. The same options go into the
 field `decision` as `{"options": [{"key", "title", "consequence"}, ...], "recommended": "<key>"}`
-(two to five options; `key`: letters, digits, `-` or `_`, at most 24 characters, unique; it is
-what the answer writes). `multi: true` allows several keys in one answer, `own: true` lets the
+(a few options; `key`: a short identifier, unique among them; it is what the answer writes). `multi: true` allows several keys in one answer, `own: true` lets the
 decider write a free answer instead of an option; leave `own` out for an approval or a fixed
 choice. The CLI (`backe issue decide`) and the UI offer exactly these as answers. If you are
 already in the middle of the work, move your issue to `blocked` with `blocked_by` set to the

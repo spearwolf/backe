@@ -212,7 +212,7 @@ props:
 
 | Feld | Pflicht | Regel |
 | --- | --- | --- |
-| `type` | nein | einziger Wert `decision`; ohne `type` ist das Issue eine Aufgabe wie bisher. Wird beim Anlegen gesetzt und ist danach unveränderlich |
+| `type` | nein | einziger Wert `decision`; ohne `type` ist das Issue eine Aufgabe. Wird beim Anlegen gesetzt und ist danach unveränderlich |
 | `decision.options` | bei `type: decision` | zwei bis fünf `{key, title, consequence}`, Regeln wie BK §2.25 (`key` aus Buchstaben, Ziffern, `-`, `_`, höchstens 24 Zeichen, eindeutig; `title` eine Zeile; `consequence` ein bis drei Sätze, darf leer sein) |
 | `decision.recommended` | nein | ein `key` aus `options` |
 | `decision.multi` | nein | `true` erlaubt mehrere `key`s in der Antwort (§2.8); Default `false` |
@@ -258,10 +258,10 @@ Neue Operation, im Batch und als eigener Write:
 - **Vorbedingung:** `type: decision`, State `todo` oder `on_hold`, keine Antwort. `by` setzt `backe` aus dem Akteur des Writes, `at` ist ein erzeugter Wert und steht in der Operation (BK §2.16.4); `backe` setzt ihn aus der Uhr des schreibenden Prozesses. Das Batch-Tool von MCP und UI verwirft ein vom Client mitgegebenes `at`; in `backe batch` auf der CLI gilt der Wert des Signierers, wie die Commit-Zeit, die er selbst setzt.
 - **Prüfung:** `chosen` aus `options`; eine Liste nur bei `multi`; `own` nur bei `decision.own`; genau eins von `chosen` und `own`.
 - **Replay:** Ist das Issue schon `done` mit derselben Wahl bzw. derselben eigenen Antwort, ist die Operation ein No-op; sonst eine Verletzung (Konfliktablage, BK §2.16.4). Zwei Menschen, die parallel verschieden entscheiden, sehen also einen Konflikt statt einer still überschriebenen Antwort.
-- **CLI:** `backe issue decide <id> [<key>...] [--own <text>] [--reason <md>]`; ohne Antwort zeigt es wie bisher Frage, Optionen und Vorschlag, dazu die übrigen offenen Fragen desselben Aufrufs (§2.11.5). Eine Antwort schreibt keinen Kommentar mehr, denn `answer.reason` trägt die Begründung.
+- **CLI:** `backe issue decide <id> [<key>...] [--own <text>] [--reason <md>]`; ohne Antwort zeigt es Frage, Optionen und Vorschlag, dazu die übrigen offenen Fragen desselben Aufrufs (§2.11.5). Eine Antwort schreibt keinen Kommentar mehr, denn `answer.reason` trägt die Begründung.
 - **MCP:** Tool `issue_decide` (`id`, `chosen`, `own`, `reason`); Operation `issue.decide` in `batch`.
 - **Anlegen:** `backe issue create --type decision --decision <json>` (der Wert von `decision`, inline oder `@datei`); `issue_create` bekommt `type` und `decision`. `issue edit --decision <json>` ersetzt ihn, solange keine Antwort steht.
-- **Wer antworten darf:** jeder mit Schreibrecht, wie bisher (UI §2.9.6); `answer.by` hält fest, wer es war.
+- **Wer antworten darf:** jeder mit Schreibrecht (UI §2.9.6); `answer.by` hält fest, wer es war.
 
 #### 2.11.4 Wer entscheidet, und was als Regel gilt
 
@@ -272,7 +272,7 @@ Mit `answer.by` steht an jeder Antwort, wer sie gegeben hat; `kind` als Property
 - **Präzedenzfall** ist eine Entscheidung im State `done`, deren `answer.by` ein Mensch ist (`kind: human`, BK §2.12). Eine Antwort eines Agents ist nie einer, auch nicht die der Triage (BS §3.7 bleibt in der Sache). Ein entfernter User zählt als keins von beiden; seine Antworten sind keine Präzedenzfälle.
 - **Abfragen:** `backe issue list --type decision` und `--decided-by <handle>|human|agent` (impliziert `--type decision --state done`); `human` und `agent` lesen die Art der Identität (`kind`) und sind keine reservierten Handles: Ein User mit einem solchen Handle wird trotzdem nach seiner Art gefunden; Präzedenzfälle eines Projekts liefert `backe issue list --decided-by human -p <app>`. JSON trägt `type`, `decision` und `answer` als eigene Felder. Der Skill `backe` (BK §2.19) und `backstube-clarify` nennen diese Abfrage als die für Präzedenzfälle.
 - **Freigaben und Eskalationen** tragen ihre festen Werte als `decision.options` und `decision.own: false`: die Entscheidungen der Backstube (`creator: backstube`: Plansatz, Proposal-Freigabe, Eskalation, BS §2.10.1; eine Eskalation bekommt `continue` und `hold`, BS §2.7.4) ebenso wie das Plan-Gate, das der Worker im Abschluss stellt (BS §2.5.2, §2.9); »Hinweis« bei `revise` steht in `answer.reason`.
-- **Veto** (BS §2.10.3) ist ein `reopen` einer Entscheidung, die die Triage beantwortet (`answered`) oder verworfen (`invalid`) hat; die Backstube erkennt es wie bisher an `backstube.route`, die nicht mehr zum State passt, und setzt den Assignee auf den Menschen.
+- **Veto** (BS §2.10.3) ist ein `reopen` einer Entscheidung, die die Triage beantwortet (`answered`) oder verworfen (`invalid`) hat; die Backstube erkennt es an `backstube.route`, die nicht mehr zum State passt, und setzt den Assignee auf den Menschen.
 
 #### 2.11.5 Fragebogen in der Ansicht
 
@@ -280,7 +280,7 @@ Ein `AskUserQuestion`-Aufruf ergibt bis zu vier Entscheidungen, eine je Frage (�
 
 #### 2.11.6 Formatversion und Umstellung
 
-Der Typ hebt die Formatversion des Backlogs auf `2` (BK §2.15.3). Ältere `backe`-Versionen lesen ein Backlog der Version `2` nur noch (BK §2.15.3). `backe` dieser Version arbeitet in einem Backlog der Version `1` weiter wie bisher, mit einem Schreibmodus: Alle Regeln aus §2.11 hängen an `type: decision`, und das gibt es dort nicht. Abgelehnt mit Hinweis auf `backe backlog migrate` wird nur, was den Typ einführte, also `type`, `decision`, `answer` und `issue.decide`; `issue decide` schreibt dort wie bisher (BK §2.25). Der Sync läuft unverändert. `backe loop run` und `start` verlangen Version `2`, denn die Backstube legt Fragen als Typ an. Ungepushte lokale Commits einer Entscheidung aus Version `1` spielt der Replay nach den Regeln von Version `2` ab: Ein einzelnes lokales `issue.edit` von `decision.chosen` auf eine umgestellte Entscheidung gilt als gewöhnliche Property und lässt `answer` unberührt; ein lokaler Entscheidungs-Batch der Version `1` (Kommentar, Property, Move nach `done`) scheitert als Ganzes und landet in der Konfliktablage.
+Der Typ hebt die Formatversion des Backlogs auf `2` (BK §2.15.3). Ältere `backe`-Versionen lesen ein Backlog der Version `2` nur noch (BK §2.15.3). `backe` dieser Version arbeitet in einem Backlog der Version `1` weiter, mit einem Schreibmodus: Alle Regeln aus §2.11 hängen an `type: decision`, und das gibt es dort nicht. Abgelehnt mit Hinweis auf `backe backlog migrate` wird nur, was den Typ einführte, also `type`, `decision`, `answer` und `issue.decide`; `issue decide` schreibt dort Kommentar, Property und `done` (BK §2.25). Der Sync läuft unverändert. `backe loop run` und `start` verlangen Version `2`, denn die Backstube legt Fragen als Typ an. Ungepushte lokale Commits einer Entscheidung aus Version `1` spielt der Replay nach den Regeln von Version `2` ab: Ein einzelnes lokales `issue.edit` von `decision.chosen` auf eine umgestellte Entscheidung gilt als gewöhnliche Property und lässt `answer` unberührt; ein lokaler Entscheidungs-Batch der Version `1` (Kommentar, Property, Move nach `done`) scheitert als Ganzes und landet in der Konfliktablage.
 
 `backe backlog migrate [--dry-run]` stellt um, nur für Admins, synchron mit dem Remote wie ein Claim (BK §2.16.5): Erst läuft eine Sync-Runde, die ungepushte lokale Commits noch nach den Regeln von Version `1` einspielt, dann folgt die Umstellung als ein signierter Commit mit der Operation `backlog.migrate` (je umgestelltem Issue `type`, `decision`, State und `answer` samt `from_commit`, dem Commit, der es zuletzt nach `done` brachte; nie im Batch):
 
