@@ -42,12 +42,17 @@ const runInput = (issue: string, phase = 'build') => ({
 });
 
 describe('runs', () => {
-  test('Wiederaufnahme: resumed_from, parked und acp_session werden geschrieben und gelesen', async () => {
+  test('insertRun speichert resumed_from; ohne Angabe sind die Wiederaufnahme-Spalten null', async () => {
     const db = await open();
     const first = insertRun(db, runInput('bk-7f3k2'));
     expect(first).toMatchObject({ acp_session: null, resumed_from: null, asking_since: null });
     const next = insertRun(db, { ...runInput('bk-7f3k2'), resumed_from: first.id });
     expect(getRun(db, next.id)?.resumed_from).toBe(first.id);
+  });
+
+  test('updateRun schreibt parked, acp_session und asking_since', async () => {
+    const db = await open();
+    const first = insertRun(db, runInput('bk-7f3k2'));
     updateRun(db, first.id, { status: 'parked', asking_since: null, acp_session: 's-1' });
     expect(getRun(db, first.id)).toMatchObject({
       status: 'parked',

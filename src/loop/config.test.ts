@@ -320,4 +320,5 @@ test('questions.live_wait_min: Default 120, 0 gültig, negativ und gebrochen sin
   expect((await readLoopConfig(await write(wait('0'))))?.questions.live_wait_min).toBe(0);
   expect((await failure(wait('-1'))).code).toBe('validation');
   expect((await failure(wait('1.5'))).code).toBe('validation');
+  expect((await failure(wait('"120"'))).code).toBe('validation');
 });

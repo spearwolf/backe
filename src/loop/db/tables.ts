@@ -140,11 +140,9 @@ function update(
 // --- runs ---------------------------------------------------------------
 
 /** `id` gibt nur die Wiederaufnahme vor (`backstube.session` eines verlorenen Runs). */
-export type RunInsert = Omit<
-  RunRow,
-  'id' | 'ended_at' | 'acp_session' | 'resumed_from' | 'asking_since'
-> &
-  Partial<Pick<RunRow, 'acp_session' | 'resumed_from' | 'asking_since'>> & { id?: string };
+type ResumeColumns = 'acp_session' | 'resumed_from' | 'asking_since';
+export type RunInsert = Omit<RunRow, 'id' | 'ended_at' | ResumeColumns> &
+  Partial<Pick<RunRow, ResumeColumns>> & { id?: string };
 export type RunPatch = Partial<
   Pick<RunRow, 'status' | 'handle' | 'heartbeat_at' | 'ended_at' | 'acp_session' | 'asking_since'>
 >;
