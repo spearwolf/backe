@@ -7,6 +7,7 @@ export const m = catalog({
       `Agent of harness »${harness}« could not be started (»${command}«): ${reason}`,
     modelNotOffered: (model: string, offered: string[]) =>
       `Model »${model}« of the phase is not offered by the harness (offered: ${offered.length === 0 ? 'none' : offered.join(', ')})`,
+    askNotOffered: 'The session was started without elicitation and cannot ask questions',
   },
   de: {
     noCommand: (harness: string) => `Harness »${harness}« hat kein Kommando`,
@@ -14,5 +15,6 @@ export const m = catalog({
       `Agent des Harness »${harness}« ließ sich nicht starten (»${command}«): ${reason}`,
     modelNotOffered: (model: string, offered: string[]) =>
       `Modell »${model}« der Phase bietet der Harness nicht an (angeboten: ${offered.length === 0 ? 'keins' : offered.join(', ')})`,
+    askNotOffered: 'Die Session wurde ohne Elicitation gestartet und kann keine Rückfragen stellen',
   },
 });

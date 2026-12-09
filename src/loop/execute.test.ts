@@ -8,6 +8,7 @@ import {
   type MergeFixture,
   mergeFixture,
 } from '../../test/helpers/loop.ts';
+import { askless } from '../../test/helpers/loop-runtime.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
@@ -344,6 +345,7 @@ describe('start_phase', () => {
     const d = deps();
     let atSpawn: Issue | undefined;
     const runtime: HarnessRuntime = {
+      ...askless,
       spawn: async (spec) => {
         // Ohne eigenen Sync: `backe mcp` der Session holt unter `sync.mode: manual` nichts.
         atSpawn = await seen(spec.slot, spec.issue);
@@ -641,6 +643,7 @@ describe('start_phase', () => {
   test('a failing spawn closes the run as failed and books the crash', async () => {
     const id = await heldIssue();
     const broken: HarnessRuntime = {
+      ...askless,
       spawn: async () => {
         throw new Error('no such binary');
       },

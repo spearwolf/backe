@@ -1,6 +1,7 @@
 /**
  * Runtime `acp` der Worker (`backstube.md §2.11.2`): je Run ein Agent-Prozess in eigener
- * Prozessgruppe, ACP über stdio, Permission-Antworten nach der Allowlist und genau ein Folge-Prompt.
+ * Prozessgruppe, ACP über stdio, Permission-Antworten nach der Allowlist, Rückfragen als Elicitation
+ * (`rueckfragen.md §2.2`) und genau ein Folge-Prompt.
  * Beendet wird immer die ganze Gruppe, damit Test-Runner und Dev-Server des Agents mit verschwinden:
  * `SIGTERM`, nach der Frist `SIGKILL` (§2.9.4).
  */
@@ -13,11 +14,19 @@ import type { Readable, Writable } from 'node:stream';
 import { promisify } from 'node:util';
 import pkg from '../../../package.json' with { type: 'json' };
 import { lockHolderLive } from '../../context/lock.ts';
+import { ASK_TOOL, CONTEXT_LIMIT, readAskForm, workerContext } from '../ask.ts';
 import type { PhaseStatus } from '../issue-view.ts';
 import { m } from './acp.messages.ts';
 import { answer, decide, isRecord, viewOf } from './allow.ts';
 import { RpcPeer } from './jsonrpc.ts';
-import type { HarnessRuntime, RuntimeEvent, SpawnSpec } from './types.ts';
+import type {
+  AskAnswer,
+  AskDecline,
+  AskForm,
+  HarnessRuntime,
+  RuntimeEvent,
+  SpawnSpec,
+} from './types.ts';
 
 /** Der Folge-Prompt aus §2.11.2, wie der Start-Prompt fest englisch. */
 export const FOLLOW_UP_PROMPT =
@@ -82,6 +91,11 @@ export type AcpDeps = {
   /** Env der Engine, die der Agent-Prozess ohne `BACKE_*` erbt (`agentEnv`). */
   env: Readonly<Record<string, string | undefined>>;
   report(e: RuntimeEvent): void;
+  /**
+   * Schreibt die Fragen einer angenommenen Rückfrage (`rueckfragen.md §2.3`). Lehnt ab, wenn es
+   * nicht schreiben kann; die Runtime antwortet dann `decline` und meldet `intake_failed`.
+   */
+  ask(spec: SpawnSpec, form: AskForm): Promise<void>;
   /** Verzeichnis für `<run>.log` mit dem stderr des Agents. */
   logs: string;
   graceMs?: number;
@@ -104,6 +118,15 @@ type Session = {
   gone: boolean;
   /** `drive` ist durch, samt `end`. */
   finished: boolean;
+  /** Text der `agent_message_chunk`-Updates seit dem letzten Tool-Call, höchstens ein Zeichen über `CONTEXT_LIMIT`. */
+  text: string;
+  /** Kontext des Workers je gemeldetem `AskUserQuestion`-Tool-Call, bis dessen Elicitation kommt. */
+  asks: Map<string, string>;
+  /**
+   * Die offene Elicitation; ihr Request-Handler wartet auf `resolve`, das nur `answer` ruft. `open`,
+   * sobald `deps.ask` die Fragen geschrieben hat.
+   */
+  ask?: { open: boolean; resolve(result: unknown): void };
 };
 
 /**
@@ -285,10 +308,13 @@ export class AcpRuntime implements HarnessRuntime {
       stopping: false,
       gone: false,
       finished: false,
+      text: '',
+      asks: new Map(),
     };
     this.sessions.set(handle, session);
     child.once('exit', () => {
       session.exited = true;
+      session.ask = undefined;
       // Der Agent ist von selbst gestorben: Seine Gruppe geht mit. Sonst hielte ein Nachfahre, der
       // stdout geerbt hat, die Leitung offen, und `drive` sähe nie ihr Ende. stdout wird hier nicht
       // zerstört: `exit` kann vor den letzten Zeilen des Agents kommen, die gingen dann verloren.
@@ -304,11 +330,14 @@ export class AcpRuntime implements HarnessRuntime {
       }
       this.prune(session);
     });
-    // `session/update` wertet die Runtime nicht aus: Lebenszeichen ist allein `alive` (§2.11.2).
+    // `session/update` liest die Runtime nur für den Kontext von Rückfragen: Lebenszeichen ist
+    // allein `alive` (§2.11.2).
     const peer = new RpcPeer(child.stdout, child.stdin);
     peer.onRequest('session/request_permission', async (params) =>
       this.permission(session, params),
     );
+    peer.onNotification('session/update', (params) => this.update(session, params));
+    peer.onRequest('elicitation/create', (params) => this.elicit(session, params));
     void this.drive(session, peer, harness);
     return handle;
   }
@@ -344,6 +373,19 @@ export class AcpRuntime implements HarnessRuntime {
 
   link(_handle: string): string | undefined {
     return undefined;
+  }
+
+  asking(handle: string): boolean {
+    return this.sessions.get(handle)?.ask?.open === true;
+  }
+
+  answer(handle: string, content: AskAnswer): boolean {
+    const s = this.sessions.get(handle);
+    const ask = s?.ask;
+    if (s === undefined || ask === undefined || !ask.open) return false;
+    s.ask = undefined;
+    ask.resolve({ action: 'accept', content });
+    return true;
   }
 
   async list(): Promise<string[]> {
@@ -427,6 +469,64 @@ export class AcpRuntime implements HarnessRuntime {
     return answer(options.filter(isOption), decision.allow);
   }
 
+  /**
+   * Kontext für Rückfragen (`rueckfragen.md §2.3`): Text sammelt sich bis zum nächsten Tool-Call;
+   * ist der ein `AskUserQuestion`, bleibt der Text bis zu dessen Elicitation an seiner ID.
+   */
+  private update(s: Session, params: unknown): void {
+    const update = isRecord(params) && isRecord(params.update) ? params.update : {};
+    if (update.sessionUpdate === 'agent_message_chunk') {
+      const content = isRecord(update.content) ? update.content : {};
+      if (content.type === 'text' && typeof content.text === 'string') {
+        s.text = (s.text + content.text).slice(-(CONTEXT_LIMIT + 1));
+      }
+    } else if (update.sessionUpdate === 'tool_call') {
+      const meta = isRecord(update._meta) ? update._meta.claudeCode : undefined;
+      const name = isRecord(meta) ? meta.toolName : undefined;
+      if (name === ASK_TOOL && typeof update.toolCallId === 'string') {
+        s.asks.set(update.toolCallId, workerContext(s.text));
+      }
+      s.text = '';
+    }
+  }
+
+  /**
+   * Eine Elicitation des Agents (`rueckfragen.md §2.2`): Nur eine gültige `AskUserQuestion` einer
+   * Session mit `spec.elicitation` wird zur Rückfrage, und nur eine zugleich. Ihre Antwort kommt
+   * erst mit `answer`; alles andere bekommt sofort `decline` und ein Ereignis `elicitation`.
+   */
+  private async elicit(s: Session, params: unknown): Promise<unknown> {
+    const id = isRecord(params) && typeof params.toolCallId === 'string' ? params.toolCallId : null;
+    const context = id === null ? undefined : s.asks.get(id);
+    if (id !== null) s.asks.delete(id);
+    const decline = (declined: AskDecline | 'busy' | 'intake_failed', message?: string) => {
+      this.report({
+        run: s.spec.run,
+        kind: 'elicitation',
+        status: 'skipped',
+        payload: { tool_call_id: id, declined, ...(message === undefined ? {} : { message }) },
+      });
+      return { action: 'decline' };
+    };
+    const form = readAskForm(params, context === undefined ? undefined : ASK_TOOL);
+    if ('decline' in form) return decline(form.decline);
+    if (!s.spec.elicitation) return decline('intake_failed', m.askNotOffered);
+    if (s.ask !== undefined) return decline('busy');
+    const ask: NonNullable<Session['ask']> = { open: false, resolve: () => undefined };
+    const answered = new Promise<unknown>((resolve) => {
+      ask.resolve = resolve;
+    });
+    s.ask = ask;
+    try {
+      await this.deps.ask(s.spec, { ...form, context: context ?? '' });
+    } catch (error) {
+      if (s.ask === ask) s.ask = undefined;
+      return decline('intake_failed', errorText(error));
+    }
+    ask.open = true;
+    return answered;
+  }
+
   /** Der ganze Ablauf einer Session; lehnt nie ab und endet immer mit beendeter Gruppe. */
   private async drive(s: Session, peer: RpcPeer, harness: AcpHarness): Promise<void> {
     try {
@@ -480,7 +580,11 @@ export class AcpRuntime implements HarnessRuntime {
       agentCapabilities?: { sessionCapabilities?: { additionalDirectories?: unknown } };
     }>('initialize', {
       protocolVersion: 1,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        ...(spec.elicitation ? { elicitation: { form: {} } } : {}),
+      },
       clientInfo: { name: 'backe', version: pkg.version },
     });
     const dirs = init.agentCapabilities?.sessionCapabilities?.additionalDirectories !== undefined;

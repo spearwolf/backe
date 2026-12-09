@@ -23,6 +23,17 @@ export type FakeTurn = {
    * der Spitze davor (`head`) und dem Commit.
    */
   git?: { files: Record<string, string>; message: string; abortMerge?: boolean };
+  /**
+   * Tool-Aufrufe mit Rückfrage, nach `updates`, in dieser Reihenfolge und ohne auf Antworten zu
+   * warten (so kommt eine zweite Elicitation, während die erste offen ist): je Eintrag ein
+   * `agent_message_chunk` mit `text`, ein `session/update` `tool_call` mit `toolCallId` (Default
+   * `ask-<turn>-<i>`), `_meta.claudeCode.toolName` (Default `AskUserQuestion`) und leerem
+   * `rawInput`, dann mit `form` ein `elicitation/create` mit `{sessionId, mode: 'form', toolCallId,
+   * …form}`. `toolCallId: null` spielt die Elicitation eines MCP-Servers: kein `tool_call`, keine
+   * ID. Der Turn wartet alle Antworten ab; jede steht als `elicitation/create` mit `result` im
+   * Record.
+   */
+  ask?: { toolCallId?: string | null; toolName?: string; text?: string; form?: object }[];
   /** Tool-Aufrufe gegen Server aus `session/new.mcpServers`. */
   mcp?: { server: string; tool: string; args: object }[];
   /**

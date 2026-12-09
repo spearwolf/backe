@@ -3,6 +3,7 @@ import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { addCodeRepo, type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import { OPTIONS } from '../../test/helpers/loop-arbitraries.ts';
+import { askless } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
@@ -100,6 +101,7 @@ test('kills handles without a running run and keeps those of running runs', asyn
 
 test('a failing kill is journalled and the reaper goes on', async () => {
   const broken: HarnessRuntime = {
+    ...askless,
     spawn: async () => 'x',
     alive: async () => true,
     kill: async () => {
@@ -170,6 +172,7 @@ test('prunes journal entries older than 90 days', async () => {
 /** Die Fake-Runtime, wie eine neue Instanz sie sieht: `list()` kennt keinen früheren Handle. */
 function restarted(): HarnessRuntime {
   return {
+    ...askless,
     spawn: (s) => f.runtime.spawn(s),
     alive: (h) => f.runtime.alive(h),
     kill: (h) => f.runtime.kill(h),

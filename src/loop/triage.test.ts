@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
+import { askless } from '../../test/helpers/loop-runtime.ts';
 import type { Issue } from '../core/schemas.ts';
 import { listIssueComments } from '../services/comments.ts';
 import { decideIssue, editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issues.ts';
@@ -232,6 +233,7 @@ describe('start_triage', () => {
     const [asker, q1] = await bundle();
     kvSet(f.db, `triage_attempts:${q1}`, '1');
     const broken: HarnessRuntime = {
+      ...askless,
       spawn: async () => {
         throw new Error('no agent');
       },

@@ -9,7 +9,7 @@ import {
   type MergeFixture,
   mergeFixture,
 } from '../../test/helpers/loop.ts';
-import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
+import { askless, type FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { setLocale } from '../i18n/locale.ts';
@@ -231,6 +231,7 @@ describe('restart of the Backstube', () => {
     await heldIssue();
     const boom = new Error('kill failed');
     const runtime: HarnessRuntime = {
+      ...askless,
       spawn: (spec) => f.runtime.spawn(spec),
       alive: (handle) => f.runtime.alive(handle),
       kill: async () => {
@@ -254,6 +255,7 @@ describe('restart of the Backstube', () => {
     await heldIssue();
     const killed: string[] = [];
     const runtime: HarnessRuntime = {
+      ...askless,
       spawn: (spec) => f.runtime.spawn(spec),
       alive: async () => false,
       kill: async (handle) => {
@@ -594,6 +596,7 @@ describe('tickOnce (backe loop tick)', () => {
     // Ohne die Sperre tickte `tickOnce` zur selben Frist immer wieder.
     let kills = 0;
     const runtime: HarnessRuntime = {
+      ...askless,
       spawn: (spec) => f.runtime.spawn(spec),
       alive: (handle) => f.runtime.alive(handle),
       kill: async (handle) => {

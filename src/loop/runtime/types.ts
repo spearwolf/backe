@@ -33,12 +33,17 @@ export type SpawnSpec = {
    * `auto` (`backstube.md §2.10.3`).
    */
   permissionMode?: string;
+  /**
+   * Die Session darf Rückfragen stellen: `initialize` meldet `elicitation.form`, und
+   * `AskUserQuestion` kommt als Elicitation (`rueckfragen.md §2.2`). Nie für die Triage.
+   */
+  elicitation?: true;
 };
 
 /** Ereignis einer Runtime für das Journal; `payload` trägt englische Keys. */
 export type RuntimeEvent = {
   run: string;
-  kind: 'session' | 'permission' | 'follow_up' | 'turn_end';
+  kind: 'session' | 'permission' | 'follow_up' | 'turn_end' | 'elicitation';
   status: 'succeeded' | 'skipped' | 'failed';
   payload: unknown;
 };
@@ -53,6 +58,10 @@ export interface HarnessRuntime {
   list(): Promise<string[]>;
   /** Meldet das Ende einer Session; der Rückgabewert meldet den Listener wieder ab. */
   onExit(listener: (handle: string) => void): () => void;
+  /** Hat die Session eine offene, angenommene Rückfrage (`rueckfragen.md §2.4`)? */
+  asking(handle: string): boolean;
+  /** Beantwortet die offene Rückfrage mit `accept`; `false`, wenn keine offen ist. */
+  answer(handle: string, content: AskAnswer): boolean;
   /**
    * Wartet ab, bis jede beendete Session ihre Gruppe ganz verloren hat, längstens die Frist bis
    * zum `SIGKILL`; `stop` der Engine ruft es nach dem Beenden der Sessions.

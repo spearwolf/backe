@@ -292,6 +292,43 @@ async function runPrompt(raw: unknown): Promise<unknown> {
       },
     });
   }
+  const answers: Promise<void>[] = [];
+  for (const [i, a] of (t.ask ?? []).entries()) {
+    if (a.text !== undefined) {
+      peer.notify('session/update', {
+        sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: a.text } },
+      });
+    }
+    const toolCallId = a.toolCallId === undefined ? `ask-${callNo}-${i}` : a.toolCallId;
+    if (toolCallId !== null) {
+      const toolName = a.toolName ?? 'AskUserQuestion';
+      peer.notify('session/update', {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          title: toolName,
+          status: 'pending',
+          rawInput: {},
+          _meta: { claudeCode: { toolName } },
+        },
+      });
+    }
+    if (a.form === undefined) continue;
+    const request = {
+      sessionId,
+      mode: 'form',
+      ...(toolCallId === null ? {} : { toolCallId }),
+      ...a.form,
+    };
+    answers.push(
+      peer
+        .request('elicitation/create', request)
+        .then((result) => record('elicitation/create', request, result)),
+    );
+  }
+  await Promise.all(answers);
   if (t.child === 'sleep-stubborn') {
     // Ein ignoriertes Signal bleibt über `exec` ignoriert: `sleep` übersteht das `SIGTERM`. Mit
     // `childLifeline` schreibt die Shell ihre PID erst nach dem `trap` hinein und schließt sie.

@@ -1,5 +1,11 @@
 import type { ResolvedContext } from '../../src/context/resolve.ts';
-import type { HarnessRuntime, SpawnSpec } from '../../src/loop/runtime/types.ts';
+import type { AskAnswer, HarnessRuntime, SpawnSpec } from '../../src/loop/runtime/types.ts';
+
+/** Rückfragen einer Runtime, die keine kennt: zum Einmischen in Test-Literale vom Typ `HarnessRuntime`. */
+export const askless: Pick<HarnessRuntime, 'asking' | 'answer'> = {
+  asking: () => false,
+  answer: () => false,
+};
 
 /** Was eine Fake-Session tut: als Slot schreiben und enden, ohne Write sterben oder bis `kill` leben. */
 export type FakeStep =
@@ -18,6 +24,10 @@ export class FakeRuntime implements HarnessRuntime {
   readonly errors: unknown[] = [];
   /** Was `kill` und `drain` sahen, in Reihenfolge: `kill:<handle>` bzw. `drain`. */
   readonly calls: string[] = [];
+  /** Handles mit offener Rückfrage; der Test füllt die Menge, `answer` leert sie. */
+  readonly asked = new Set<string>();
+  /** Was `answer` angenommen hat, in Reihenfolge. */
+  readonly answered: { handle: string; content: AskAnswer }[] = [];
   private readonly live = new Set<string>();
   private readonly listeners = new Set<(handle: string) => void>();
   private readonly crashed: string[] = [];
@@ -95,6 +105,16 @@ export class FakeRuntime implements HarnessRuntime {
 
   link(_handle: string): string | undefined {
     return undefined;
+  }
+
+  asking(handle: string): boolean {
+    return this.asked.has(handle);
+  }
+
+  answer(handle: string, content: AskAnswer): boolean {
+    if (!this.asked.delete(handle)) return false;
+    this.answered.push({ handle, content });
+    return true;
   }
 
   async list(): Promise<string[]> {

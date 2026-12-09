@@ -103,3 +103,11 @@ test('the agent env is the env of the engine', async () => {
   const { input: i } = await input();
   expect(acpDeps(i).env).toBe(i.env);
 });
+
+test('ask rejects with conflict until the engine takes questions, so the runtime declines', async () => {
+  const { input: i } = await input();
+  const refused = await catchErrAsync(() =>
+    acpDeps(i).ask(spec('x'), { toolCallId: 't-1', questions: [], context: '' }),
+  );
+  expect((refused as BackeError).code).toBe('conflict');
+});

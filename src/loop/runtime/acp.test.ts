@@ -15,7 +15,7 @@ import {
   FOLLOW_UP_PROMPT,
   parseEtime,
 } from './acp.ts';
-import type { RuntimeEvent, SpawnSpec } from './types.ts';
+import type { AskForm, RuntimeEvent, SpawnSpec } from './types.ts';
 
 const groups: number[] = [];
 /** Einzelne Prozesse außerhalb jeder Testgruppe (`sleep-escape`). */
@@ -98,6 +98,7 @@ async function setup(
     phaseStatus: opts.phaseStatus ?? (async () => 'done'),
     env: process.env,
     report: (e) => events.push(e),
+    ask: async () => undefined,
     logs,
     ...opts.deps,
   };
@@ -411,7 +412,7 @@ test('a worker that finishes after the follow-up prompt gets no turn_end', async
   expect(s.events.map((e) => e.kind)).toEqual(['session', 'follow_up']);
 });
 
-test.each<PhaseStatus | undefined>(['waiting', 'failed', 'stalled', undefined])(
+test.each<PhaseStatus | undefined>(['asking', 'waiting', 'failed', 'stalled', undefined])(
   'phaseStatus %s ends the session without a follow-up prompt',
   async (status) => {
     const s = await setup({ turns: [{}, {}] }, { phaseStatus: async () => status });
@@ -482,6 +483,276 @@ test('the allowlist decides permission requests, a rejection is reported', async
       },
     },
   ]);
+});
+
+describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
+  /** Ein `AskUserQuestion`-Formular mit einer Frage, wie der Adapter 0.113.0 es baut. */
+  const colour = {
+    message: 'Which colour?',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        question_0: {
+          type: 'string',
+          title: 'Colour',
+          oneOf: [
+            { const: 'blue', title: 'blue', description: 'calm' },
+            { const: 'red', title: 'red' },
+          ],
+        },
+        question_0_custom: { type: 'string', title: 'Other' },
+      },
+    },
+  };
+  const colourQuestions = [
+    {
+      field: 'question_0',
+      header: 'Colour',
+      question: 'Which colour?',
+      multi: false,
+      options: [{ label: 'blue', description: 'calm' }, { label: 'red' }],
+    },
+  ];
+  const elicitations = async (record: string) =>
+    (await readRecord(record))
+      .filter((r) => r.method === 'elicitation/create')
+      .map((r) => ({ id: (r.params as { toolCallId?: string }).toolCallId, result: r.result }));
+  const declined = (tool_call_id: string | null, reason: string, message?: unknown) => ({
+    run: 'run-1',
+    kind: 'elicitation',
+    status: 'skipped',
+    payload: { tool_call_id, declined: reason, ...(message === undefined ? {} : { message }) },
+  });
+
+  test.each([true, undefined] as const)(
+    'initialize names elicitation.form exactly for spec.elicitation = %s',
+    async (elicitation) => {
+      const s = await setup({ turns: [{}] });
+      const handle = await s.spawn(elicitation ? { elicitation } : {});
+      await s.exits.exited(handle);
+      const init = (await readRecord(s.record)).find((r) => r.method === 'initialize')?.params as {
+        clientCapabilities: Record<string, unknown>;
+      };
+      expect(init.clientCapabilities).toEqual({
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        ...(elicitation ? { elicitation: { form: {} } } : {}),
+      });
+    },
+  );
+
+  test.each([
+    {
+      name: 'a question of Claude Code itself (confirm_)',
+      ask: { toolCallId: 'confirm_1', form: colour },
+      over: { elicitation: true as const },
+      event: declined('confirm_1', 'confirm'),
+    },
+    {
+      name: 'another tool',
+      ask: { toolCallId: 't-1', toolName: 'ExitPlanMode', form: colour },
+      over: { elicitation: true as const },
+      event: declined('t-1', 'not_ask_user_question'),
+    },
+    {
+      name: 'an MCP form',
+      ask: {
+        toolCallId: null,
+        form: {
+          message: 'Your token?',
+          requestedSchema: { type: 'object', properties: { token: { type: 'string' } } },
+        },
+      },
+      over: { elicitation: true as const },
+      event: declined(null, 'not_ask_user_question'),
+    },
+    {
+      name: 'a form with a single option',
+      ask: {
+        toolCallId: 't-1',
+        form: {
+          message: 'Which colour?',
+          requestedSchema: {
+            type: 'object',
+            properties: { question_0: { type: 'string', oneOf: [{ const: 'blue' }] } },
+          },
+        },
+      },
+      over: { elicitation: true as const },
+      event: declined('t-1', 'invalid_form'),
+    },
+    {
+      name: 'a session without the capability',
+      ask: { toolCallId: 't-1', form: colour },
+      over: {},
+      event: declined('t-1', 'intake_failed', expect.stringMatching(/elicitation/i)),
+    },
+  ])('$name gets decline and an elicitation event', async ({ ask, over, event }) => {
+    const intake = vi.fn(async () => undefined);
+    const s = await setup({ turns: [{ ask: [ask] }] }, { deps: { ask: intake } });
+    const handle = await s.spawn(over);
+    await s.exits.exited(handle);
+    expect((await elicitations(s.record)).map((e) => e.result)).toEqual([{ action: 'decline' }]);
+    expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([event]);
+    expect(intake).not.toHaveBeenCalled();
+  });
+
+  test('an AskUserQuestion goes to deps.ask with the text since the last tool call; answer accepts it once', async () => {
+    const asked = gate<{ spec: SpawnSpec; form: AskForm }>();
+    const intake = gate<void>();
+    const s = await setup(
+      {
+        turns: [
+          {
+            updates: 1,
+            ask: [
+              { toolCallId: 't-1', toolName: 'Read', text: 'Reading the spec. ' },
+              { toolCallId: 't-2', text: 'The spec leaves the colour open.', form: colour },
+            ],
+          },
+        ],
+      },
+      {
+        deps: {
+          ask: (spec, form) => {
+            asked.resolve({ spec, form });
+            return intake.promise;
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+
+    const { spec, form } = await asked.promise;
+    expect(spec.run).toBe('run-1');
+    expect(form).toEqual({
+      toolCallId: 't-2',
+      questions: colourQuestions,
+      context: 'The spec leaves the colour open.',
+    });
+    // Angenommen ist die Frage erst, wenn `deps.ask` sie geschrieben hat.
+    expect(s.rt.asking(handle)).toBe(false);
+    expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(false);
+    intake.resolve();
+    // Die Runtime wartet direkt auf dieses Versprechen; ihre Fortsetzung läuft vor dieser.
+    await intake.promise;
+    expect(s.rt.asking(handle)).toBe(true);
+
+    expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(true);
+    expect(s.rt.asking(handle)).toBe(false);
+    expect(s.rt.answer(handle, { question_0: 'red' })).toBe(false);
+    await s.exits.exited(handle);
+
+    expect(await elicitations(s.record)).toEqual([
+      { id: 't-2', result: { action: 'accept', content: { question_0: 'blue' } } },
+    ]);
+    expect(s.events.map((e) => e.kind)).toEqual(['session']);
+  });
+
+  test('the worker context keeps the last 4000 characters', async () => {
+    const asked = gate<AskForm>();
+    const text = `${'x'.repeat(5000)}end`;
+    const s = await setup(
+      { turns: [{ ask: [{ text, form: colour }] }] },
+      {
+        deps: {
+          ask: async (_spec, form) => {
+            asked.resolve(form);
+            throw new Error('enough');
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+    const { context } = await asked.promise;
+    await s.exits.exited(handle);
+    expect(context).toBe(`…${text.slice(-3999)}`);
+  });
+
+  test('deps.ask failing declines with intake_failed and its message', async () => {
+    const s = await setup(
+      { turns: [{ ask: [{ toolCallId: 't-1', form: colour }] }] },
+      {
+        deps: {
+          ask: async () => {
+            throw new Error('issue is not running');
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+    await s.exits.exited(handle);
+    expect((await elicitations(s.record)).map((e) => e.result)).toEqual([{ action: 'decline' }]);
+    expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([
+      declined('t-1', 'intake_failed', 'issue is not running'),
+    ]);
+    expect(s.rt.asking(handle)).toBe(false);
+  });
+
+  test('a second elicitation while one is open is declined as busy', async () => {
+    const intake = vi.fn(async () => undefined);
+    const busy = gate<void>();
+    const s = await setup(
+      {
+        turns: [
+          {
+            ask: [
+              { toolCallId: 't-1', form: colour },
+              { toolCallId: 't-2', form: colour },
+            ],
+          },
+        ],
+      },
+      {
+        deps: {
+          ask: intake,
+          report: (e) => {
+            s.events.push(e);
+            if (e.kind === 'elicitation') busy.resolve();
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+    await busy.promise;
+    expect(s.rt.asking(handle)).toBe(true);
+    expect(s.rt.answer(handle, { question_0: 'red' })).toBe(true);
+    await s.exits.exited(handle);
+
+    expect(intake).toHaveBeenCalledTimes(1);
+    expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([declined('t-2', 'busy')]);
+    expect(await elicitations(s.record)).toEqual(
+      expect.arrayContaining([
+        { id: 't-2', result: { action: 'decline' } },
+        { id: 't-1', result: { action: 'accept', content: { question_0: 'red' } } },
+      ]),
+    );
+  });
+
+  test('a session that ends with an open elicitation is no longer asking', async () => {
+    const asked = gate<void>();
+    const intake = gate<void>();
+    const s = await setup(
+      { turns: [{ ask: [{ form: colour }] }] },
+      {
+        deps: {
+          ask: () => {
+            asked.resolve();
+            return intake.promise;
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+    await asked.promise;
+    intake.resolve();
+    await intake.promise;
+    expect(s.rt.asking(handle)).toBe(true);
+    await s.rt.kill(handle);
+    await s.exits.exited(handle);
+    expect(s.rt.asking(handle)).toBe(false);
+    expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(false);
+  });
 });
 
 test('a throwing report does not stop the session', async () => {
