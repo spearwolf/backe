@@ -22,11 +22,11 @@ import { ActionError } from '../../write/ActionError.tsx';
 import { useAction } from '../../write/use-action.ts';
 import { Author } from '../parts.tsx';
 import {
+  AnsweredQuestion,
   DecisionResult,
   type Question,
   QuestionCards,
   questionOf,
-  TriagedQuestion,
 } from './DecisionQuestion.tsx';
 
 /**
@@ -169,7 +169,8 @@ export function DecisionAnswer(props: {
 
   const questions = entries.map((i) => {
     const q = openQuestions.find((x) => x.issue === i);
-    if (q === undefined) return <TriagedQuestion key={i.id} issue={i} />;
+    if (q === undefined)
+      return <AnsweredQuestion key={i.id} issue={i} veto={isTriageAnswered(i)} />;
     return (
       <QuestionCards
         key={i.id}

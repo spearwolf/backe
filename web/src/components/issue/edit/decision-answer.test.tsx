@@ -482,6 +482,33 @@ test('a triaged question opened on its own shows its result with veto and the op
   expect(within(block()).getByRole('button', { name: loopText.vetoOf(ID) })).toBeTruthy();
 });
 
+test('a settled opened question that the triage did not answer gets no veto next to open siblings', async () => {
+  const ask = { 'backstube.ask': { run: 'r1' } };
+  view([
+    typed(
+      1,
+      {},
+      {
+        state: 'done',
+        props: ask,
+        answer: { chosen: 'rye', by: 'alice', at: '2026-11-18T10:00:05Z' },
+      },
+    ),
+    typed(2, {}, { title: 'Still open', props: ask }),
+  ]);
+  await flush();
+  expect(within(block()).getByText('alice')).toBeTruthy();
+  expect(within(block()).queryByRole('button', { name: loopText.vetoOf(ID) })).toBeNull();
+  cleanup();
+  view([
+    typed(1, {}, { state: 'cancelled', props: ask }),
+    typed(2, {}, { title: 'Still open', props: ask }),
+  ]);
+  await flush();
+  expect(within(block()).queryByRole('button', { name: loopText.vetoOf(ID) })).toBeNull();
+  expect(within(block()).queryByRole('group', { name: 'Issue 1' })).toBeNull();
+});
+
 test('a triaged question without open siblings shows its result with veto', async () => {
   view([
     typed(

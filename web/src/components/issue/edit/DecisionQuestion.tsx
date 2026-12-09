@@ -242,8 +242,12 @@ export function DecisionResult({ issue, veto }: { issue: IssueJson; veto: boolea
   );
 }
 
-/** Eine Frage des Fragebogens, die die Triage schon beantwortet hat: Antwort und Veto (§2.11.5). */
-export function TriagedQuestion({ issue }: { issue: IssueJson }) {
+/**
+ * Eine schon erledigte Frage des Fragebogens mit ihrer Antwort (§2.11.5); `veto` nur, wenn die
+ * Triage sie gab. Ohne Antwort steht nichts da.
+ */
+export function AnsweredQuestion({ issue, veto }: { issue: IssueJson; veto: boolean }) {
+  if (issue.answer === undefined) return null;
   return (
     <fieldset className="min-w-0 space-y-1 rounded-md border p-2">
       <legend className="px-1 text-sm font-medium break-words">{issue.title}</legend>
@@ -251,7 +255,7 @@ export function TriagedQuestion({ issue }: { issue: IssueJson }) {
         <div className="min-w-0 flex-1 space-y-1">
           <ResultBody issue={issue} />
         </div>
-        <VetoButton id={issue.id} />
+        {veto && <VetoButton id={issue.id} />}
       </div>
     </fieldset>
   );
