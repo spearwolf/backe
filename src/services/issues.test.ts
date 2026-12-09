@@ -838,5 +838,10 @@ describe('typed decisions: create, edit, decide (rueckfragen.md §2.11.3)', () =
       code: 'validation',
       message: decisionText.decisionSingleChoice(id),
     });
+    const repeated = await catchErrAsync(() => decideIssue(ctx, id, { choice: ['A', 'A'] }));
+    expect(repeated).toMatchObject({
+      code: 'validation',
+      message: decisionText.decisionRepeatedOption('A'),
+    });
   });
 });

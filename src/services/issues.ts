@@ -370,6 +370,10 @@ export async function decideIssue(
       if (!isLegacyDecision(stored.data)) return decisionAnswerOp(stored.data, input);
       const { choice: choices = [], ...rest } = input;
       const [choice, ...more] = choices;
+      const repeated = choices.find((key, n) => choices.indexOf(key) !== n);
+      if (repeated !== undefined) {
+        throw new BackeError('validation', decisionText.decisionRepeatedOption(repeated));
+      }
       if (more.length > 0) {
         throw new BackeError('validation', decisionText.decisionSingleChoice(stored.data.id));
       }
