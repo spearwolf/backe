@@ -2960,6 +2960,118 @@ describe('resume after waiting', () => {
   });
 });
 
+describe('park (rueckfragen.md §2.5)', () => {
+  /** Zwei Stunden nach `T1`: das Ende des Live-Fensters bei `live_wait_min` 120. */
+  const WINDOW_END = '2026-06-01T12:00:00.000Z';
+
+  /** Ein Arbeits-Issue auf `blocked` mit `backstube.status: asking`, im Sprint `s1` beauftragt. */
+  async function askingIssue(): Promise<string> {
+    const owner = await f.b.context();
+    await createSprint(owner, { slug: 's1' });
+    const question = await f.issue({ title: 'question' });
+    const id = await f.issue({
+      title: 'asking',
+      state: 'in_progress',
+      assignee: 'bs-w1',
+      sprints: ['s1'],
+      props: [TASK, 'backstube.phase=run', 'backstube.status=running'],
+    });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [question] });
+    await editIssue(owner, id, { props: ['backstube.status=asking'] });
+    await syncNow(owner, noSpawn);
+    return id;
+  }
+
+  const spawn = (issue: string) =>
+    f.runtime.spawn({
+      run: 'x',
+      issue,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'scratch',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+
+  test('the window ends: the live session is parked, the issue waits, the slot is free', async () => {
+    const id = await askingIssue();
+    const next = await f.issue({ title: 'next', state: 'todo', sprints: ['s1'], props: [TASK] });
+    f.order('sprint', 's1');
+    const handle = await spawn(id);
+    const r = runRow(id, { handle, asking_since: T1 });
+    const d = deps({ now: () => new Date(WINDOW_END) });
+
+    const actions = await plan(d);
+    expect(forIssue(actions, id)).toMatchObject([
+      { rule: '2.7', kind: 'park', run: r.id, handle, reason: 'window' },
+    ]);
+    await runAll(actions, d);
+
+    expect(statuses('park')).toEqual(['started', 'succeeded']);
+    expect(f.runtime.parked).toEqual([handle]);
+    expect(f.runtime.killed).toEqual([]);
+    expect(runOf(r.id)).toMatchObject({
+      status: 'parked',
+      ended_at: WINDOW_END,
+      asking_since: null,
+    });
+    expect(kvGet(f.db, `asked_ms:${r.id}`)).toBe(String(120 * 60_000));
+    const work = await seen('backstube', id);
+    expect(work.state).toBe('blocked');
+    expect(backstubeView(work).status).toBe('waiting');
+
+    const after = await plan(d);
+    expect(after).toContainEqual(expect.objectContaining({ kind: 'claim', slot: 'bs-w1' }));
+    await runAll(after, d);
+    expect((await seen('bs-w1', next)).assignee).toBe('bs-w1');
+  });
+
+  test('without a handle nothing is signalled; the asked time adds to the earlier one', async () => {
+    const id = await askingIssue();
+    await syncNow(await f.as('backstube'), noSpawn);
+    const r = runRow(id, { handle: 'gone', asking_since: T1 });
+    kvSet(f.db, `asked_ms:${r.id}`, '60000');
+    const d = deps({ now: () => new Date('2026-06-01T10:10:00.000Z') });
+
+    await executeAction({ rule: '2.8', kind: 'park', issue: id, run: r.id, reason: 'lost' }, d);
+
+    expect(f.runtime.parked).toEqual([]);
+    expect(runOf(r.id)).toMatchObject({ status: 'parked', asking_since: null });
+    expect(kvGet(f.db, `asked_ms:${r.id}`)).toBe(String(60_000 + 10 * 60_000));
+    expect(backstubeView(await seen('backstube', id)).status).toBe('waiting');
+  });
+
+  test('a resume that carries an answer writes nothing until the live answer exists', async () => {
+    const id = await askingIssue();
+    await syncNow(await f.as('backstube'), noSpawn);
+    const handle = await spawn(id);
+    const r = runRow(id, { handle, asking_since: T1 });
+
+    await executeAction(
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: id,
+        resetAttempts: false,
+        resetRound: false,
+        clearWaiting: false,
+        answer: { run: r.id, handle },
+      },
+      deps(),
+    );
+
+    expect(statuses('resume')).toEqual(['started', 'skipped']);
+    const work = await seen('backstube', id);
+    expect(work.state).toBe('blocked');
+    expect(backstubeView(work).status).toBe('asking');
+  });
+});
+
 describe('run bookkeeping', () => {
   test('kill ends the session and books attempts; close_run closes a dead run', async () => {
     const id = await heldIssue(['backstube.status=failed']);

@@ -3,6 +3,7 @@ import type { Action, Rule } from '../actions.ts';
 import type { LoopConfig } from '../config.ts';
 import type { RunRow } from '../db/tables.ts';
 import { backstubeView } from '../workflows.ts';
+import { isAsking } from './shared.ts';
 import { isTriageRun } from './triage.ts';
 
 const STOPPED = ['on_hold', 'cancelled', 'rejected'];
@@ -41,7 +42,9 @@ function overruled(issue: Issue, run: RunRow, cfg: LoopConfig): boolean {
  * angehalten, abgebrochen, abgelehnt oder per `backstube.skip` ausgenommen ist, keinem Slot mehr
  * gehört, auf eine andere Phase gesetzt wurde oder nicht mehr im Snapshot steht, endet als
  * `killed`: eine lebende Session per `kill`, ein toter Run per `close_run`. Einen toten Run, dessen
- * Phase schon abgeschlossen ist, schließt Regel 2.2 mit dem gemeldeten Status.
+ * Phase schon abgeschlossen ist, schließt Regel 2.2 mit dem gemeldeten Status. Ein Run mit offener
+ * Rückfrage eines Issues, das noch im Snapshot steht, parkt stattdessen (`park`, `human`); ein
+ * `resume` des Menschen setzt ihn fort (`rueckfragen.md §2.4`).
  *
  * Ein laufender Merge-Job eines solchen Issues (angehalten, abgebrochen, abgelehnt, `skip` oder
  * weg) wird vor dem Veröffentlichen abgebrochen (`abort_job`); der Runner stellt ihn selbst
@@ -64,9 +67,23 @@ export const humanFirst: Rule = (s, p) => {
     if (r.status !== 'running' || p.touched.has(r.issue_id) || isTriageRun(r, p.cfg)) continue;
     const issue = s.issues.get(r.issue_id);
     if (issue !== undefined && !overruled(issue, r, p.cfg)) continue;
+    const live = r.handle !== null && s.live.has(r.id) ? r.handle : undefined;
+    // Eine offene Rückfrage parkt, statt verworfen zu werden (`rueckfragen.md §2.4`).
+    if (issue !== undefined && isAsking(r)) {
+      const handle = live === undefined ? {} : { handle: live };
+      out.push({
+        rule: '2.1',
+        kind: 'park',
+        issue: r.issue_id,
+        run: r.id,
+        ...handle,
+        reason: 'human',
+      });
+      continue;
+    }
     const base = { rule: '2.1', issue: r.issue_id, run: r.id, runStatus: 'killed' } as const;
-    if (r.handle !== null && s.live.has(r.id)) {
-      out.push({ ...base, kind: 'kill', handle: r.handle });
+    if (live !== undefined) {
+      out.push({ ...base, kind: 'kill', handle: live });
       continue;
     }
     const status = issue === undefined ? undefined : backstubeView(issue).status;

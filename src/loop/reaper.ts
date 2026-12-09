@@ -11,10 +11,11 @@ import type { Issue } from '../core/schemas.ts';
 import type { State } from '../core/state.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
-import { kvKeys, listRuns, type RunRow } from './db/tables.ts';
+import { kvDelete, kvKeys, listRuns, type RunRow } from './db/tables.ts';
 import { clearPrepareFailures, type EngineDeps } from './execute.ts';
 import { isNotFound } from './fs-errors.ts';
 import { type JournalEntry, journaled, journalFailed, pruneJournal } from './journal.ts';
+import { ASKED_MS_PREFIX } from './snapshot.ts';
 import { errnoText } from './workdirs.ts';
 
 /** States, in denen ein Issue kein Arbeitsverzeichnis mehr braucht. */
@@ -60,6 +61,18 @@ export async function reap(deps: EngineDeps): Promise<void> {
   await cleanWorkdirs(deps);
   await pruneLogs(deps);
   pruneJournal(deps.db, deps.now());
+  forgetAskedMs(deps);
+}
+
+/**
+ * `asked_ms:<run>` zählt nur für die Frist eines laufenden Runs (`rueckfragen.md §2.4`); für jeden
+ * anderen, auch einen, den es nicht mehr gibt, fällt der Schlüssel weg.
+ */
+function forgetAskedMs(deps: EngineDeps): void {
+  const running = new Set(listRuns(deps.db, { status: ['running'] }).map((r) => r.id));
+  for (const key of kvKeys(deps.db, ASKED_MS_PREFIX)) {
+    if (!running.has(key.slice(ASKED_MS_PREFIX.length))) kvDelete(deps.db, key);
+  }
 }
 
 /**

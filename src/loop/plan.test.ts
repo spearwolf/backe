@@ -2,6 +2,7 @@ import {
   decision,
   failure,
   held,
+  INSTANCE,
   issue,
   mergeJob,
   order,
@@ -17,7 +18,7 @@ import type { Issue } from '../core/schemas.ts';
 import type { Action } from './actions.ts';
 import { closePartStoppedText, docsChangesText, holdText } from './backlog-texts.ts';
 import type { LoopConfig } from './config.ts';
-import type { MergeJobRow } from './db/tables.ts';
+import type { MergeJobRow, RunRow } from './db/tables.ts';
 import { hangingIds } from './order-end.ts';
 import { planTick } from './plan.ts';
 import type { LoopSnapshot } from './snapshot.ts';
@@ -2260,5 +2261,201 @@ describe('expect', () => {
     );
     expect(kinds(actions)).toEqual(expect.arrayContaining(['kill', 'requeue_job', 'claim']));
     expect(actions.map((a) => a.expect)).toEqual(actions.map(() => undefined));
+  });
+});
+
+describe('asking and parked (rueckfragen.md §2.4, §2.5)', () => {
+  const Q = 'bck-0000q';
+  /** Die offene Frage des Workers an die Triage. */
+  const question = (state: Issue['state'] = 'todo') =>
+    typedDecision(Q, {
+      state,
+      ...(state === 'done' ? { chosen: 'a' } : {}),
+      assignee: 'bs-triage',
+      creator: 'bs-w1',
+      props: { 'backstube.asked_by': A },
+    });
+  /** Das Arbeits-Issue, das auf die Frage wartet. */
+  const work = (over: Partial<Issue> = {}, status = 'asking') =>
+    issue(A, {
+      state: 'blocked',
+      assignee: 'bs-w1',
+      blocked_by: [Q],
+      bs: { status, phase: 'build', attempts: 1 },
+      ...over,
+    });
+  const cfg = (liveWait: number, extra: Record<string, unknown> = {}) =>
+    planConfig({ questions: { live_wait_min: liveWait }, ...extra });
+  /** Eine Session, die seit `since` fragt; ohne `live` lebt sie. */
+  const asking = (since: string, over: Partial<RunRow> = {}) =>
+    run(A, { asking_since: since, ...over });
+  const at = (iso: string) => new Date(iso).toISOString();
+  const s = (o: { issues?: Issue[]; runs?: RunRow[]; live?: string[]; unblockable?: string[] }) =>
+    snapshot({
+      issues: o.issues ?? [work(), question()],
+      orderIssues: { 1: [A] },
+      runs: o.runs ?? [],
+      ...(o.live === undefined ? {} : { live: o.live }),
+      unblockable: o.unblockable ?? [],
+    });
+
+  test('inside the live window nothing happens to the issue; the triage starts', () => {
+    // live_wait_min − 1 Minuten nach dem Eingang.
+    const actions = plan(s({ runs: [asking(at('2026-06-01T11:31:00Z'))] }), cfg(30));
+    expect(forIssue(actions, A)).toEqual([]);
+    expect(actions).toContainEqual(
+      expect.objectContaining({ rule: '3.5', kind: 'start_triage', issue: Q }),
+    );
+  });
+
+  test('at the end of the window the session is parked with its handle', () => {
+    const r = asking(at('2026-06-01T11:30:00Z'));
+    expect(forIssue(plan(s({ runs: [r] }), cfg(30)), A)).toEqual([
+      { rule: '2.7', kind: 'park', issue: A, run: r.id, handle: 'h-bck-0000a', reason: 'window' },
+    ]);
+  });
+
+  test('live_wait_min 0 parks in the first tick, and the triage starts in the same plan', () => {
+    const r = asking(at('2026-06-01T12:00:00Z'));
+    const actions = plan(s({ runs: [r] }), cfg(0));
+    expect(forIssue(actions, A)).toMatchObject([{ kind: 'park', reason: 'window' }]);
+    expect(actions).toContainEqual(
+      expect.objectContaining({ rule: '3.5', kind: 'start_triage', issue: Q }),
+    );
+  });
+
+  test('an asking session longer than phase_timeout_min does not stall', () => {
+    const r = asking(at('2026-06-01T11:45:00Z'), { started_at: INSTANCE });
+    const actions = plan(s({ runs: [r] }), cfg(120, { limits: { phase_timeout_min: 30 } }));
+    expect(forIssue(actions, A)).toEqual([]);
+  });
+
+  test('the asked time does not count towards phase_timeout_min', () => {
+    const i = held(A, { status: 'running', phase: 'build' });
+    const r = run(A, { started_at: INSTANCE });
+    const timed = (askedMs: number) =>
+      plan(
+        snapshot({ issues: [i], runs: [r], askedMs: { [r.id]: askedMs * 60_000 } }),
+        cfg(120, { limits: { phase_timeout_min: 60 } }),
+      );
+    // 10:00 + 60 + 100 Minuten liegt nach 12:00, 10:00 + 60 + 50 davor.
+    expect(forIssue(timed(100), A)).toEqual([]);
+    expect(kinds(forIssue(timed(50), A))).toEqual(['stall']);
+  });
+
+  test('an asking run of an earlier instance is parked without handle and without a crash', () => {
+    const r = asking(STALE, { started_at: STALE });
+    const actions = planTick(s({ runs: [r], live: [] }), planCtx(cfg(120)));
+    expect(forIssue(actions, A)).toEqual([
+      {
+        rule: '2.8',
+        kind: 'park',
+        issue: A,
+        run: r.id,
+        reason: 'restart',
+        expect: { state: 'blocked', status: 'asking', attempts: 1, round: 0 },
+      },
+    ]);
+  });
+
+  test('an asking run of this instance whose session died is parked as lost', () => {
+    const r = asking(at('2026-06-01T11:45:00Z'));
+    expect(forIssue(plan(s({ runs: [r], live: [] }), cfg(120)), A)).toEqual([
+      { rule: '2.8', kind: 'park', issue: A, run: r.id, reason: 'lost' },
+    ]);
+  });
+
+  test.each(['on_hold', 'cancelled', 'rejected'] as const)(
+    'a work issue on %s with an asking session is parked, not killed',
+    (state) => {
+      const r = asking(at('2026-06-01T11:45:00Z'));
+      const i = work({ state, blocked_by: undefined });
+      expect(forIssue(plan(s({ issues: [i, question()], runs: [r] }), cfg(120)), A)).toEqual([
+        { rule: '2.1', kind: 'park', issue: A, run: r.id, handle: 'h-bck-0000a', reason: 'human' },
+      ]);
+    },
+  );
+
+  test('a status changed by hand does not kill an asking session (2.2)', () => {
+    const r = asking(at('2026-06-01T11:45:00Z'));
+    const i = work({}, 'done');
+    expect(forIssue(plan(s({ issues: [i, question()], runs: [r] }), cfg(120)), A)).toEqual([]);
+  });
+
+  test('all questions settled, the session lives → resume with the answer, no kill', () => {
+    const r = asking(at('2026-06-01T11:45:00Z'));
+    const actions = plan(
+      s({ issues: [work(), question('done')], runs: [r], unblockable: [A] }),
+      cfg(120),
+    );
+    expect(forIssue(actions, A)).toEqual([
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: A,
+        resetAttempts: false,
+        resetRound: false,
+        clearWaiting: false,
+        answer: { run: r.id, handle: 'h-bck-0000a' },
+      },
+    ]);
+  });
+
+  test('answered at the end of the window: the answer wins over parking', () => {
+    const r = asking(at('2026-06-01T11:30:00Z'));
+    const actions = plan(
+      s({ issues: [work(), question('done')], runs: [r], unblockable: [A] }),
+      cfg(30),
+    );
+    expect(forIssue(actions, A)).toMatchObject([{ kind: 'resume', answer: { run: r.id } }]);
+  });
+
+  test('asking without a run row → resume that clears the status', () => {
+    const actions = plan(s({ issues: [work(), question('done')], unblockable: [A] }), cfg(120));
+    expect(forIssue(actions, A)).toEqual([
+      {
+        rule: '2.5',
+        kind: 'resume',
+        issue: A,
+        resetAttempts: false,
+        resetRound: false,
+        clearWaiting: true,
+      },
+    ]);
+  });
+
+  test('parked and answered → resume clears waiting; next tick the same phase starts before any claim', () => {
+    const parked = asking(at('2026-06-01T11:30:00Z'), {
+      status: 'parked',
+      asking_since: null,
+      ended_at: at('2026-06-01T11:50:00Z'),
+    });
+    const two = cfg(120, { slots: ['bs-w1', 'bs-w2'] });
+    const first = plan(
+      s({ issues: [work({}, 'waiting'), question('done')], runs: [parked], unblockable: [A] }),
+      two,
+    );
+    expect(forIssue(first, A)).toMatchObject([{ rule: '2.5', kind: 'resume', clearWaiting: true }]);
+    expect(forIssue(first, A)[0]).not.toHaveProperty('answer');
+
+    const resumed = issue(A, {
+      state: 'in_progress',
+      assignee: 'bs-w1',
+      bs: { phase: 'build', attempts: 1 },
+    });
+    const next = plan(
+      snapshot({ issues: [resumed], orderIssues: { 1: [A] }, runs: [parked] }),
+      two,
+    );
+    const start = next.findIndex((a) => a.kind === 'start_phase');
+    expect(next[start]).toMatchObject({
+      rule: '3.1',
+      issue: A,
+      slot: 'bs-w1',
+      plan: { phase: { name: 'build' } },
+      resetAttempts: false,
+    });
+    const claim = next.findIndex((a) => a.kind === 'claim');
+    expect(claim).toBeGreaterThan(start);
   });
 });

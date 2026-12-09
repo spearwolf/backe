@@ -242,6 +242,22 @@ describe('planTick properties', () => {
     );
   });
 
+  test('a run with an open question never stalls and is never killed (rueckfragen.md §2.4)', () => {
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
+        const asking = new Set(
+          snapshot.runs
+            .filter((r) => r.status === 'running' && r.asking_since !== null)
+            .map((r) => r.id),
+        );
+        for (const a of planTick(snapshot, planCtx(cfg))) {
+          if (a.kind === 'stall' || a.kind === 'kill') expect(asking.has(a.run)).toBe(false);
+        }
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
   test('every action carries a rule, and planning is deterministic', () => {
     fc.assert(
       fc.property(arbPlanCase(), ({ snapshot, cfg }) => {

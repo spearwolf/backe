@@ -157,6 +157,7 @@ const AGAIN: readonly Action['kind'][] = [
   'close_run',
   'book_crash',
   'stall',
+  'park',
   'resume',
   'end_triage',
   'escalate_triage',

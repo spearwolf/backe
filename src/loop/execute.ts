@@ -94,6 +94,7 @@ import { errorLine, type JobPoint, runMergeJob } from './merge/runner.ts';
 import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
 import { buildOrderReport, type OrderReport } from './order-end.ts';
+import { parkRun } from './park.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import { checkProposal } from './proposal.ts';
@@ -272,7 +273,12 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'start_integrate':
       return startIntegrate(a, deps);
     case 'resume':
+      // Die Antwort an die lebende Session folgt erst mit ihr; ein schlichtes `resume` hieße hier,
+      // die wartende Rückfrage zu übergehen (`rueckfragen.md §2.4`).
+      if (a.answer !== undefined) return new Skipped('answer_pending');
       return resume(a, deps);
+    case 'park':
+      return parkRun(deps, a);
     case 'requeue_job':
       updateMergeJob(deps.db, a.job, { status: 'pending', step: null }, deps.now());
       return undefined;
@@ -819,11 +825,11 @@ function launchJob(deps: EngineDeps, job: MergeJobRow): void {
 
 // --- Runs -------------------------------------------------------------------------------------
 
-function harnessOf(deps: EngineDeps, run: string): string | null {
+export function harnessOf(deps: EngineDeps, run: string): string | null {
   return getRun(deps.db, run)?.harness ?? null;
 }
 
-function runtimeFor(deps: EngineDeps, harness: string | null): HarnessRuntime {
+export function runtimeFor(deps: EngineDeps, harness: string | null): HarnessRuntime {
   const kind = harness === null ? undefined : deps.cfg.harnesses[harness]?.runtime;
   const runtime = kind === undefined ? undefined : deps.runtimes[kind];
   if (runtime === undefined) throw new BackeError('validation', m.noRuntime(harness ?? ''));

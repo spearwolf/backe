@@ -35,6 +35,11 @@ export function sessions(s: LoopSnapshot): Session[] {
   );
 }
 
+/** Ein Run, dessen Session auf die Antwort einer Rückfrage wartet (`rueckfragen.md §2.4`). */
+export function isAsking(r: RunRow): boolean {
+  return r.status === 'running' && r.asking_since !== null;
+}
+
 export function hasSession(s: LoopSnapshot, issueId: string): boolean {
   return sessions(s).some((r) => r.issue_id === issueId);
 }

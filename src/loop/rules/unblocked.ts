@@ -4,7 +4,7 @@ import { chosenOf } from '../decision-read.ts';
 import type { LoopSnapshot } from '../snapshot.ts';
 import { backstubeView } from '../workflows.ts';
 import { escalationReasons } from './budget.ts';
-import { escalatedFailurePending } from './shared.ts';
+import { escalatedFailurePending, isAsking, sessions } from './shared.ts';
 
 /** Die erledigten Blocker, die Entscheidungen der Backstube sind. */
 function answeredByBackstube(issue: Issue, s: LoopSnapshot): Issue[] {
@@ -21,7 +21,9 @@ function answeredByBackstube(issue: Issue, s: LoopSnapshot): Issue[] {
  * Eskalation, setzt dieselbe Aktion `attempts` zurück und `round`, wenn eine Rundenbedingung
  * zutrifft oder eine eskalierte Zeile in `failures` ansteht (§2.7.4 »Fortsetzen nach der
  * Antwort«). Wählte der Mensch dort `hold`, trägt die Aktion die Entscheidung, und das Issue geht
- * auf `on_hold` statt weiterzulaufen.
+ * auf `on_hold` statt weiterzulaufen. Wartet eine lebende Session des Issues auf ihre Rückfrage,
+ * trägt die Aktion sie als `answer` (`rueckfragen.md §2.4`); steht es auf `asking` ohne eine
+ * solche Session, entfernt `resume` den Status wie bei `waiting`.
  */
 export const unblocked: Rule = (s, p) => {
   const out: Action[] = [];
@@ -38,14 +40,18 @@ export const unblocked: Rule = (s, p) => {
       escalation &&
       (escalatedFailurePending(s, id) ||
         escalationReasons(issue, s, p.cfg, p.workflows).some((r) => r !== 'attempts'));
+    // Wartet die Session noch live, bekommt sie die Antwort; ohne sie gilt `asking` wie `waiting`.
+    const live = sessions(s).find((r) => r.issue_id === id && isAsking(r));
+    const status = backstubeView(issue).status;
     out.push({
       rule: '2.5',
       kind: 'resume',
       issue: id,
       resetAttempts: escalation,
       resetRound,
-      clearWaiting: backstubeView(issue).status === 'waiting',
+      clearWaiting: status === 'waiting' || (status === 'asking' && live === undefined),
       ...(hold === undefined ? {} : { hold }),
+      ...(live === undefined ? {} : { answer: { run: live.id, handle: live.handle } }),
     });
   }
   return out;

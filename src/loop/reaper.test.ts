@@ -169,6 +169,19 @@ test('prunes journal entries older than 90 days', async () => {
   expect(journal().map((e) => e.created_at)).toEqual(['2026-05-01T00:00:00.000Z']);
 });
 
+test('drops asked_ms of runs that no longer run (rueckfragen.md §2.4)', async () => {
+  const running = run('bk-a', 'h-a');
+  const parked = run('bk-b', 'h-b');
+  updateRun(f.db, parked.id, { status: 'parked' });
+  for (const id of [running.id, parked.id, 'bs-gone-run-1']) kvSet(f.db, `asked_ms:${id}`, '60000');
+
+  await reap(deps());
+
+  expect(kvGet(f.db, `asked_ms:${running.id}`)).toBe('60000');
+  expect(kvGet(f.db, `asked_ms:${parked.id}`)).toBeUndefined();
+  expect(kvGet(f.db, 'asked_ms:bs-gone-run-1')).toBeUndefined();
+});
+
 /** Die Fake-Runtime, wie eine neue Instanz sie sieht: `list()` kennt keinen früheren Handle. */
 function restarted(): HarnessRuntime {
   return {

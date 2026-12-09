@@ -1,4 +1,5 @@
 import type { Action, Expect, PlanContext, Rule } from './actions.ts';
+import { asking } from './rules/asking.ts';
 import { budget } from './rules/budget.ts';
 import { claim } from './rules/claim.ts';
 import { close } from './rules/close.ts';
@@ -18,13 +19,15 @@ import type { LoopSnapshot } from './snapshot.ts';
 import { backstubeView } from './workflows.ts';
 
 /**
- * Reconcile und Dispatch aus `backstube.md §2.9.3` in fester Reihenfolge: 2.1, die Triage-Runs
+ * Reconcile und Dispatch aus `backstube.md §2.9.3` in fester Reihenfolge: 2.1, offene Rückfragen
+ * (2.7, 2.8 nach `rueckfragen.md §2.4`, §2.5), die Triage-Runs
  * (2.1, 2.7, 2.8, 2.13), 2.2, 2.8 (geht 2.3 vor), 2.3, 2.4, 2.5, 2.6, 2.7, 2.9, 2.10, Fragen ohne
  * Triage (2.13), 2.11, 2.12,
  * dann 3.1, 3.2, 3.3 und 3.5.
  */
 export const RULES: readonly Rule[] = [
   humanFirst,
+  asking,
   triageRuns,
   phaseEnded,
   restart,
@@ -54,6 +57,8 @@ function afterBooking(e: Expect, a: Action): Expect {
       return { ...e, status: 'failed', attempts: a.attempts };
     case 'stall':
       return { ...e, status: 'stalled', attempts: a.attempts };
+    case 'park':
+      return e.status === 'asking' || e.status === 'running' ? { ...e, status: 'waiting' } : e;
     case 'kill':
     case 'close_run':
       return {
