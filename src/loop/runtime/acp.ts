@@ -563,6 +563,8 @@ export class AcpRuntime implements HarnessRuntime {
     try {
       await this.deps.ask(s.spec, { ...form, context: context ?? '' });
     } catch (error) {
+      // Geparkt: Die Elicitation ist zurückgezogen und bekommt keine Antwort mehr, auch kein `decline`.
+      if (s.parking) return answered;
       if (s.ask === ask) s.ask = undefined;
       return decline('intake_failed', errorText(error));
     }
@@ -730,7 +732,8 @@ export class AcpRuntime implements HarnessRuntime {
     // Eine geparkte Session bekommt keinen Prompt mehr; ihr Turn endet ohne Bewertung.
     if (s.parking) return;
     await prompt(first);
-    if (s.parking || (await this.status(spec)) !== 'running') return;
+    // Erst den Status lesen, dann `parking` prüfen: `park` kann landen, während er gelesen wird.
+    if ((await this.status(spec)) !== 'running' || s.parking) return;
     this.report({
       run: spec.run,
       kind: 'follow_up',
@@ -738,7 +741,7 @@ export class AcpRuntime implements HarnessRuntime {
       payload: { status: 'running' },
     });
     await prompt(FOLLOW_UP_PROMPT);
-    if (!s.parking && (await this.status(spec)) === 'running') {
+    if ((await this.status(spec)) === 'running' && !s.parking) {
       this.report({
         run: spec.run,
         kind: 'turn_end',

@@ -843,7 +843,8 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
           .filter((r) => r.method === 'session/prompt' && r.result !== undefined)
           .map((r) => r.result),
       ).toEqual([{ stopReason: 'cancelled' }]);
-      expect(phaseStatus).not.toHaveBeenCalled();
+      // Der Status wird nach dem Turn noch gelesen, der Folge-Prompt bleibt trotzdem aus.
+      expect(phaseStatus).toHaveBeenCalledTimes(1);
       expect(s.events.map((e) => e.kind)).toEqual(['session']);
     });
 
@@ -871,6 +872,126 @@ describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
       await s.exits.exited(handle);
       expect(await elicitations(s.record)).toEqual([]);
       expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    });
+
+    test.each([
+      {
+        when: 'after the start prompt',
+        before: [] as PhaseStatus[],
+        kinds: ['session'],
+        prompts: 1,
+      },
+      {
+        when: 'after the follow-up prompt',
+        before: ['running'] as PhaseStatus[],
+        kinds: ['session', 'follow_up'],
+        prompts: 2,
+      },
+    ])(
+      'park while the phase status $when is pending: no further prompt, no turn_end',
+      async ({ before, kinds, prompts }) => {
+        const answers = [...before];
+        const asked = gate<void>();
+        const status = gate<PhaseStatus>();
+        const s = await setup(
+          { turns: [{}, {}, {}] },
+          {
+            phaseStatus: async () => {
+              const next = answers.shift();
+              if (next !== undefined) return next;
+              asked.resolve();
+              return status.promise;
+            },
+          },
+        );
+        const handle = await s.spawn();
+        await asked.promise;
+        const parked = s.rt.park(handle);
+        status.resolve('running');
+        await parked;
+        await s.exits.exited(handle);
+        expect(await requests(s.record, 'session/prompt')).toHaveLength(prompts);
+        expect(s.events.map((e) => e.kind)).toEqual(kinds);
+      },
+    );
+
+    test('park while deps.ask is writing: its failure answers nothing', async () => {
+      const asked = gate<void>();
+      let fail: (error: Error) => void = () => undefined;
+      const written = new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      });
+      const s = await setup(
+        { turns: [{ ask: [{ form: colour }] }] },
+        {
+          deps: {
+            ask: () => {
+              asked.resolve();
+              return written;
+            },
+          },
+        },
+      );
+      const handle = await s.spawn({ elicitation: true });
+      await asked.promise;
+      const parked = s.rt.park(handle);
+      fail(new Error('issue is not running'));
+      await parked;
+      await s.exits.exited(handle);
+      expect(s.events.map((e) => e.kind)).toEqual(['session']);
+      expect(await elicitations(s.record)).toEqual([]);
+    });
+
+    test('park before the session exists sends no session/cancel and no prompt', async () => {
+      const s = await setup({ turns: [{}] });
+      const handle = await s.spawn();
+      // Noch vor jeder Antwort des Agents: Die kommt erst mit dem nächsten I/O-Schritt.
+      await s.rt.park(handle);
+      await s.exits.exited(handle);
+      const rec = await readRecord(s.record);
+      expect(rec.filter((r) => r.method === 'session/cancel')).toEqual([]);
+      expect(await requests(s.record, 'session/prompt')).toEqual([]);
+      expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    });
+
+    test('an elicitation arriving while the session is parking is declined before deps.ask', async () => {
+      const intake = vi.fn(async () => undefined);
+      const second = gate<void>();
+      let rt: AcpRuntime | undefined;
+      let handle = '';
+      const s = await setup(
+        {
+          turns: [
+            {
+              ask: [
+                { toolCallId: 'confirm_1', form: colour },
+                { toolCallId: 't-2', form: colour },
+              ],
+            },
+          ],
+        },
+        {
+          deps: {
+            ask: intake,
+            report: (e) => {
+              s.events.push(e);
+              if (e.kind !== 'elicitation') return;
+              // Die erste Ablehnung startet `park`; die zweite Elicitation liegt schon in der Leitung.
+              if ((e.payload as { declined: string }).declined === 'confirm') void rt?.park(handle);
+              else second.resolve();
+            },
+          },
+        },
+      );
+      rt = s.rt;
+      handle = await s.spawn({ elicitation: true });
+      await second.promise;
+      await s.exits.exited(handle);
+      expect(intake).not.toHaveBeenCalled();
+      expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([
+        declined('confirm_1', 'confirm'),
+        declined('t-2', 'intake_failed', 'session is ending'),
+      ]);
     });
 
     test('park of a foreign handle ends its group like kill', async () => {

@@ -219,8 +219,15 @@ peer.onNotification('session/cancel', (params) => {
   cancelTurn?.();
 });
 
-/** Die ID, die `peer.request` als nächste vergibt: `$/cancel_request` nennt sie. */
-const nextRequestId = (): number => (peer as unknown as { nextId: number }).nextId;
+/**
+ * Die ID, die `peer.request` als nächste vergibt: `$/cancel_request` nennt sie. Liest ein privates
+ * Feld von `RpcPeer`; heißt es anders, scheitert der Fake laut statt still mit falscher ID.
+ */
+const nextRequestId = (): number => {
+  const id = (peer as unknown as { nextId?: unknown }).nextId;
+  if (typeof id !== 'number') throw new Error('RpcPeer.nextId is gone: fix nextRequestId');
+  return id;
+};
 
 // Mithören für alles, was kein Handler protokolliert: unbekannte Notifications und Requests,
 // die der Peer mit -32601 beantwortet.
