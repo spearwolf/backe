@@ -30,13 +30,14 @@ skills, and so does this contract.
   failed, in which files, and which issues landed on the target branch in the meantime.
 - After a question, the answer reaches you in one of two ways: as the tool result of
   `AskUserQuestion` while the session waited (6.), or, when the session was parked and resumed, in
-  the start prompt `Backstube resume. Your questions were answered while the session was parked:
+  a follow-up prompt of the resumed session, `Backstube resume. Your questions were answered while the session was parked:
   …`. Continue from there; do not ask the same questions again. When the human vetoed an answer,
   the prompt says `The human vetoed the answer to "<q>" ("<old>") and decided "<label>", note:
   "<n>"` (`("not answered")` when the old answer was `invalid`): revise what you built on the old
   answer, then continue the phase.
-- Only when the phase started fresh after a question (the session could not be resumed), read the
-  answers from the backlog: `issue_list` with `prop: ["backstube.asked_by=<full id of this
+- Only when the phase started fresh after a question (the session could not be resumed, the
+  question came through the backlog after the Plan gate or on a harness without
+  `AskUserQuestion`), read the answers from the backlog: `issue_list` with `prop: ["backstube.asked_by=<full id of this
   issue>"]` and `state: ["all"]` finds the questions you asked (`blocked_by` is gone after the
   resume). Read each with `issue_get`: `answer` (`chosen`, `own`, `reason`), state. A question on
   `rejected` was invalid: its comment says why, and you continue without it. When the human
@@ -128,17 +129,18 @@ This section overrides every place where a skill would ask the human in a dialog
 already decided, the triage finds; the rest goes to the human.
 
 1. **Ask with `AskUserQuestion`** wherever a skill would ask the human. Collect what blocks the
-   phase right now into one call with up to four questions; do not ask one at a time. Give each
+   phase right now into one call with up to four questions; do not ask one at a time. With more
+   than four, ask the four that block most; the rest follows after the answers. Give each
    question two to four options with a one-line description, so that someone without your context
    can choose. Never ask in the session's output.
-2. **Context first.** Immediately before the call, write two to five sentences in your reply:
-   where you are, what the question blocks, what you already checked. This text goes into the
-   issue as the worker context of each question; the triage and the human read it without your
-   history.
-3. **Save the intermediate state.** In mode `worktree`, commit the draft you have (spec, plan,
-   partial work) before the call, so a fresh start finds it. In modes `repo` and `scratch` there
-   is nothing to commit; leave the files. In phase `integrate` never commit an unfinished merge
-   (conflict markers): leave the working directory as it is.
+2. **Save the intermediate state** first. In mode `worktree`, commit the draft you have (spec,
+   plan, partial work), so a fresh start finds it. In modes `repo` and `scratch` there is nothing
+   to commit; leave the files. In phase `integrate` never commit an unfinished merge (conflict
+   markers): leave the working directory as it is.
+3. **Context last.** Immediately before the call, write two to five sentences in your reply:
+   where you are, what the question blocks, what you already checked. The Backstube keeps only
+   the text written since your last tool call and puts it into the issue as the worker context
+   of each question, so no other tool call may come between these sentences and `AskUserQuestion`.
 4. **No pre-clarification.** Do not run `backstube-clarify` to answer open questions and write no
    "Decided in advance" block; `backstube.predecided` is not yours to write. Process choices stay
    yours (Process choices), and in phase `spec` you still collect the binding constraints
@@ -149,8 +151,9 @@ already decided, the triage finds; the rest goes to the human.
    session may wait for a long time; if no answer comes, the Backstube parks it and resumes it
    with the answers in the start prompt (1.). Continue from the intermediate state, and ask a new
    question only if the answers raise it.
-6. **Approvals never go through `AskUserQuestion`.** The plan gate and the other approvals of
-   the human are decisions in the finish batch (Plan gate), not a question of the session.
+6. **Approvals never go through `AskUserQuestion`.** The plan gate and a change to ADRs, the
+   masterplan or the proposal index (Proposal) go through the question batch below, which
+   replaces the finish batch (Plan gate), not through a question of the session.
 
 **Without `AskUserQuestion`** (a harness without elicitation) the session cannot wait; the
 question goes through the backlog and the Backstube restarts the phase afterwards. Never ask in
@@ -167,7 +170,7 @@ the session's output.
      has letters, digits, `-` and `_`, at most 24 characters.
    - `decision.recommended`: the key of your proposal.
    - `decision.own: true`: a question accepts a free answer of the decider besides the options.
-2. **Save the intermediate state** as in item 3 above; the summary of the state goes into the comment
+2. **Save the intermediate state** as described under "Save the intermediate state" above; the summary of the state goes into the comment
    of the batch below.
 3. **One batch** with:
    - `comment.add` on this issue: a short summary of the state of the work;
@@ -299,8 +302,9 @@ A single plan needs no manifest: a manifest with one part is no split.
 ## Plan gate
 
 When the start prompt of phase `plan` carries `, gate plan`, the plan gate is active. At the end
-of a single plan, ask "Approve the plan?" as a decision through the backlog (6., the part without `AskUserQuestion`;
-never through `AskUserQuestion`) with the options `approve`, `revise` (the human adds a hint what to change) and `cancel`, the plan committed. It
+of a single plan, ask "Approve the plan?" as a decision through the question batch of 6. (the part without `AskUserQuestion`; never
+through `AskUserQuestion`) with the options `approve`, `revise` (the human adds a hint what to
+change) and `cancel`, the plan committed. It
 is an approval of the human, also with a triage: `assignee` the handle after `human`, and
 `decision` with these three options, `recommended: "approve"` and without `own`; nothing decides
 it in advance.
@@ -332,7 +336,8 @@ The status values in the head of a proposal are the German ones of the project h
   phase `close` of the parent does it; a part of a split issue leaves it to the parent.
 - **Limits.** No session changes ADRs, the masterplan, the responsibilities or the precedence
   rule of the proposal index, and only the human sets the status `spezifiziert`. If a change is
-  needed there, ask a question (6.) with your draft as the template. Consolidating proposals is
+  needed there, commit your draft in the branch and ask through the question batch of 6. (as for the Plan
+  gate, never through `AskUserQuestion`), with the draft's path in the body. Consolidating proposals is
   a job of its own.
 
 ## Phase close

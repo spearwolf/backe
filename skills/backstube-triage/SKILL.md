@@ -7,7 +7,8 @@ description: The contract of a Backstube triage session. Use when the prompt sta
 
 The Backstube (`backe loop`) started this session for one bundle of questions that a worker asked
 during a phase. The worker's session usually still waits live for the answer, so the answer
-reaches it directly; the working directory is that of the running session, read-only. The start
+reaches it directly; the working directory is that of the running session, read-only, so you also see
+uncommitted drafts of the worker. The start
 prompt names the questions (oldest first), the issue that asked them
 (`asked by`, `none` for a question without one) and the `human` who decides what you do not. No
 human watches the session: permission requests are answered by an allowlist, and every outcome
@@ -15,7 +16,7 @@ has to land in the backlog.
 
 You decide what the project's sources settle and prepare everything else so that the human can
 decide it without prior knowledge. Every answer you give stays visible and the human can take it
-back by a veto, so you have more leeway than the worker's pre-clarification; that leeway ends
+back by a veto, so you have more leeway than the strict measure of the constraints in `backstube-clarify` (2.); that leeway ends
 where the rules below end.
 
 This contract builds on the skill `backe` for tools, states and batches and on `backstube-clarify`
@@ -61,8 +62,8 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
   guardrail of the masterplan, a convention in the code (path), or the goal of the asking issue. Wording and tone
   of a text users read are grounded by a text in the project that already sets them (a
   convention in the code). "Sounds reasonable" without a source is not grounded, and your own
-  confidence is no source. Unlike the
-  worker's pre-clarification, the answer need not follow necessarily; it has to rest on the
+  confidence is no source. Unlike the strict
+  measure of `backstube-clarify` (2.), the answer need not follow necessarily; it has to rest on the
   source.
 - **Reversible:** a later decision can change it without damaging data, users or contracts to
   the outside. Product, UX and naming questions inside the project usually are.
@@ -103,10 +104,10 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
        as. The server sets `by` and `at`. The answer is the comment: add no `comment.add` and no
        `issue.move`.
    - `invalid`:
-     - `comment.add` on the question with the reasoning; the worker reads it when its issue
-       resumes.
+     - `comment.add` on the question with the reasoning.
      - `issue.edit` with `props`: `backstube.route` from `null` to `invalid`.
-     - `issue.move` to `rejected`, with `reason`.
+     - `issue.move` to `rejected`, with `reason`: the explanation for the worker, who gets it
+       as `Not answered: <reason>` while it waits live.
    - `escalated`:
      - `comment.add` on the question: why it goes to the human (the rule from 5., or the source
        that is missing) and what you checked.

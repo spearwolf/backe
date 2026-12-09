@@ -67,7 +67,8 @@ These are never decided in advance; each one becomes a question:
 ## 4. Record it and object to it
 
 A constraint of phase `spec` is recorded in the spec; an entry from an earlier phase of the issue
-still reads as follows in the comments:
+from before this change still reads as follows in the comments; review and triage still read
+such entries, nobody writes new ones:
 
 ```
 Decided in advance
@@ -104,6 +105,7 @@ in English, in this order:
 5. **Recommendation** with its reasoning (`decision.recommended`) and the tipping point: what
    would overturn it.
 
-Sharpen options, never rename or reorder them: the worker gets the label of the chosen option back
+Keep the sections "Worker context" and "Asked in" of the body below the template. Sharpen
+options, never rename or reorder them: the worker gets the label of the chosen option back
 as the answer. An option the sources suggest and the worker lacks goes under "Recommendation" as an
 answer of its own, not into the options.
