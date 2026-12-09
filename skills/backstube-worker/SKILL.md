@@ -34,11 +34,12 @@ skills, and so does this contract.
   session was parked: …`. Continue from there; do not ask the same questions again. An entry
   `still open (<id>)` means the human let the phase go on without answering: the question is still
   open in the backlog. Do not ask it again with `AskUserQuestion`; continue with what you can do
-  without it. If the phase cannot go on without that answer, write the batch of 6. "Without
-  `AskUserQuestion`", step 3, without `issue.create` and with `blocked_by: ["<id>"]`, then stop
-  (step 4). When the human vetoed an answer, the prompt says `The human vetoed the answer to
-  "<q>" ("<old>") and decided "<label>", note: "<n>"` (`("not answered")` when the old answer was
-  `invalid`): revise what you built on the old answer, then continue the phase.
+  without it. If the phase cannot go on without that answer, follow steps 2 to 4 of 6. "Without
+  `AskUserQuestion`": save the intermediate state, write the batch without `issue.create` and
+  with `blocked_by: ["<id>"]`, then stop; the phase starts fresh after the answer. When the human
+  vetoed an answer, the prompt says `The human vetoed the answer to "<q>" ("<old>") and decided
+  "<label>", note: "<n>"` (`("not answered")` when the old answer was `invalid`): revise what you
+  built on the old answer, then continue the phase.
 - Only when the phase started fresh after a question (the session could not be resumed, the question
   came through the backlog after the Plan gate or on a harness without `AskUserQuestion`), read the
   answers from the backlog: `issue_list` with `prop: ["backstube.asked_by=<full id of this issue>"]`
@@ -151,7 +152,9 @@ already decided, the triage finds; the rest goes to the human.
    (Workflow superpowers).
 5. **The answer** is the tool result: the label of the chosen option, the text of the custom
    field (a free answer or a note), `Not answered: <reason>` when the question was invalid (no
-   answer is needed; go on without it), or `Withdrawn: <reason>` when it became moot. The
+   answer is needed; go on without it), `Withdrawn: <reason>` when it became moot, or
+   `Still open: <id>` when the human let the phase go on without answering it (handle it like
+   `still open (<id>)` in 1.). The
    session may wait for a long time; if no answer comes, the Backstube parks it and resumes it
    with the answers in a follow-up prompt (1.). Continue from the intermediate state, and ask a new
    question only if the answers raise it.

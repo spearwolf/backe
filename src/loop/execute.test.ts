@@ -3255,6 +3255,27 @@ describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
       expect(kvGet(f.db, `ask_call:${run}`)).toBeUndefined();
     });
 
+    test('a blocker removed by hand: the still open question gets »Still open: <id>«, no pick', async () => {
+      const d = deps();
+      const id = await heldIssue();
+      await runAll(forIssue(await plan(d), id), d);
+      const handle = (listRuns(f.db, { issues: [id] })[0] as RunRow).handle as string;
+      const [s1, c2] = await ask(d, handle, [storage(), cache('question_2')]);
+      await decide(s1 as string, { choice: ['b'] });
+      await executeWrite(await human(), {
+        kind: 'batch',
+        ops: [{ op: 'issue.edit', id, remove: { blocked_by: [c2 as string] } }],
+      });
+      await syncNow(await human(), noSpawn);
+      const later = at(T_ANSWER);
+
+      await runAll(forIssue(await plan(later), id), later);
+
+      expect(f.runtime.answered).toEqual([
+        { handle, content: { question_1: 'Postgres', question_2_custom: `Still open: ${c2}` } },
+      ]);
+    });
+
     test('two questions in one call, the second created first: fields in order', async () => {
       const { id, handle, q } = await asked();
       await decide(q, { choice: ['b'] });

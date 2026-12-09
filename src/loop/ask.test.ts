@@ -334,14 +334,17 @@ describe('acceptContent', () => {
   });
 
   test.each(['todo', 'on_hold'] as const)(
-    'eine noch offene Frage (%s) bekommt kein leeres Label',
+    'eine noch offene Frage (%s) bekommt keine Wahl, nur »Still open: <id>«',
     (state) => {
       expect(
         acceptContent([
           aq({ state }),
-          aq({ field: 'question_1', state, decision: { ...D, multi: true } }),
+          aq({ id: 'bk-q2', field: 'question_1', state, decision: { ...D, multi: true } }),
         ]),
-      ).toEqual({});
+      ).toEqual({
+        question_0_custom: 'Still open: bk-q1',
+        question_1_custom: 'Still open: bk-q2',
+      });
     },
   );
 

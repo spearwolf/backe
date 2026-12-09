@@ -188,9 +188,11 @@ export function acceptContent(qs: AskedQuestion[]): AskAnswer {
     const a = q.answer;
     if (q.state === 'rejected') content[custom] = `Not answered: ${reasonOf(q)}`;
     else if (q.state === 'cancelled') content[custom] = `Withdrawn: ${reasonOf(q)}`;
+    // Noch offen, weil der Mensch sie von Hand aus `blocked_by` nahm: keine Wahl, nur der Hinweis.
+    else if (q.state !== 'done') content[custom] = `Still open: ${q.id}`;
     else if (a?.own !== undefined) content[custom] = a.reason ? `${a.own}\n\n${a.reason}` : a.own;
     else {
-      // Ohne gewählte Option (eine noch offene Frage) bleibt das Feld leer, statt `""` zu wählen.
+      // Ohne gewählte Option bleibt das Feld leer, statt `""` zu wählen.
       const titles = chosenTitles(q);
       const [first] = titles;
       if (first !== undefined) content[q.field] = q.decision.multi === true ? titles : first;
@@ -206,7 +208,8 @@ function answerLine(q: AskedQuestion, n: number): string {
   const head = `${n}. "${q.title}" →`;
   if (q.state === 'rejected') return `${head} not answered: "${reasonOf(q)}"`;
   if (q.state === 'cancelled') return `${head} withdrawn: "${reasonOf(q)}"`;
-  // Fortgesetzt, obwohl die Frage noch offen ist: Hold oder Blocker von Hand (`rueckfragen.md §2.5`).
+  // Fortgesetzt, obwohl die Frage noch offen ist: `backe issue resume` am blockierten Arbeits-Issue
+  // oder Blocker von Hand entfernt (`rueckfragen.md §2.5`).
   if (q.state !== 'done') return `${head} still open (${q.id})`;
   const label = q.answer?.own ?? chosenTitles(q).join(', ');
   const note = q.answer?.reason ? `, note: "${q.answer.reason}"` : '';
