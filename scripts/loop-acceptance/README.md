@@ -48,7 +48,8 @@ node scripts/loop-acceptance/skill-contract.ts <leeres-verzeichnis> --triage ope
 
 Baut dieselbe Sandbox mit einem einzigen Issue »Abholzettel für Vorbestellungen« im Workflow
 `direct`. Es fragt dreierlei: das Format der Abholzeit (beantwortet `orders.md` §1.4, also
-»Decided in advance«), die Stornierungsfrist (offene Entscheidung in `ROADMAP.md`) und die
+beantwortet die Triage es mit Beleg, Route `answered`, und der Mensch sieht die Frage nie), die
+Stornierungsfrist (offene Entscheidung in `ROADMAP.md`) und die
 Treuepunkte (nur `loyalty.md` im Entwurf). Ohne Terminal richtet `start` nicht ein; das Skript legt
 Identitäten per CLI und `config.jsonc` mit dem Harness der Einrichtung direkt an, startet
 `backe loop start abnahme` im Hintergrund (Ausgabe in `start.log`) und beantwortet jede Entscheidung

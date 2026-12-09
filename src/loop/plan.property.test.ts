@@ -242,6 +242,37 @@ describe('planTick properties', () => {
     );
   });
 
+  /** Was eine offene Rückfrage nie trifft: Sie endet nur mit Antwort oder Parken. */
+  const NEVER_ASKING: readonly Action['kind'][] = [
+    'stall',
+    'kill',
+    'close_run',
+    'book_crash',
+    'restart',
+  ];
+
+  test('a run with an open question is never stalled, killed, closed, crashed or restarted (rueckfragen.md §2.4)', () => {
+    fc.assert(
+      fc.property(arbPlanCase(), ({ snapshot, cfg }) => {
+        const asking = new Set(
+          snapshot.runs
+            .filter(
+              (r) =>
+                r.status === 'running' &&
+                r.asking_since !== null &&
+                snapshot.issues.has(r.issue_id),
+            )
+            .map((r) => r.id),
+        );
+        for (const a of planTick(snapshot, planCtx(cfg))) {
+          if (!NEVER_ASKING.includes(a.kind) || !('run' in a) || a.run === undefined) continue;
+          expect(asking.has(a.run)).toBe(false);
+        }
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
   test('every action carries a rule, and planning is deterministic', () => {
     fc.assert(
       fc.property(arbPlanCase(), ({ snapshot, cfg }) => {

@@ -1,6 +1,6 @@
 import { chmodSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import pkg from '../../../package.json' with { type: 'json' };
 import { tempDir } from '../../../test/helpers/backlog.ts';
 import { BackeError } from '../../core/errors.ts';
@@ -20,14 +20,14 @@ const kvValue = (db: DatabaseSync, key: string) =>
   (db.prepare('SELECT value FROM kv WHERE key = ?').get(key) as { value: string } | undefined)
     ?.value;
 
-test('neue Datenbank: WAL, synchronous FULL, foreign_keys, alle Tabellen, Version 1', async () => {
+test('neue Datenbank: WAL, synchronous FULL, foreign_keys, alle Tabellen, Version 2', async () => {
   const { db, fresh } = openStateDb(join(await tempDir(), 'loop/state.db'));
   expect(fresh).toBe(true);
   expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
   expect(db.prepare('PRAGMA synchronous').get()).toEqual({ synchronous: 2 });
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
   expect(tableNames(db)).toEqual(['failures', 'kv', 'merge_jobs', 'orders', 'runs', 'step_events']);
-  expect(kvValue(db, 'schema_version')).toBe('1');
+  expect(kvValue(db, 'schema_version')).toBe('2');
   expect(kvValue(db, 'created_at')).toMatch(/^\d{4}-\d\d-\d\dT.*Z$/);
   db.close();
 });
@@ -50,14 +50,14 @@ test('zweites Öffnen migriert nicht erneut und ist nicht fresh', async () => {
   const second = openStateDb(path);
   expect(second.fresh).toBe(false);
   expect(kvValue(second.db, 'created_at')).toBe(created);
-  expect(kvValue(second.db, 'schema_version')).toBe('1');
+  expect(kvValue(second.db, 'schema_version')).toBe('2');
   second.db.close();
 });
 
 test('neuere Schema-Version bricht mit unexpected ab und lässt die Datei unverändert', async () => {
   const path = join(await tempDir(), 'state.db');
   const { db } = openStateDb(path);
-  db.prepare("UPDATE kv SET value = '2' WHERE key = 'schema_version'").run();
+  db.prepare("UPDATE kv SET value = '3' WHERE key = 'schema_version'").run();
   db.close();
   const before = readFileSync(path);
   let caught: unknown;
@@ -94,7 +94,7 @@ test('kaputte Datei wird nach state.db.corrupt-<zeit> verschoben und neu angeleg
   writeFileSync(path, 'das ist kein SQLite, nur Müll-Bytes'.repeat(50));
   const { db, fresh } = openStateDb(path);
   expect(fresh).toBe(true);
-  expect(kvValue(db, 'schema_version')).toBe('1');
+  expect(kvValue(db, 'schema_version')).toBe('2');
   db.close();
   const names = readdirSync(dir);
   const corrupt = names.filter((n) => n.startsWith('state.db.corrupt-') && !n.endsWith('-wal'));
@@ -152,7 +152,7 @@ test('vorhandene leere Datei wird aufgebaut und ist fresh', async () => {
   writeFileSync(path, '');
   const { db, fresh } = openStateDb(path);
   expect(fresh).toBe(true);
-  expect(kvValue(db, 'schema_version')).toBe('1');
+  expect(kvValue(db, 'schema_version')).toBe('2');
   db.close();
   expect(readdirSync(dir).filter((n) => n.includes('corrupt'))).toEqual([]);
 });
@@ -173,4 +173,25 @@ test('Migration 0 ist das DDL aus backstube.md §2.9.1, wörtlich; fremde Abschn
   expect(ddl.trim()).toBe(block.trim());
   // Ein Verweis in ein anderes Proposal nennt dessen Datei (`backe.md §2.23`), kein Kürzel.
   expect(ddl).not.toMatch(/\b[A-Z]{2} §/);
+});
+
+test('eine Datenbank in Version 1 öffnet als Version 2; vorhandene Runs tragen die neuen Spalten als null', async () => {
+  const path = join(await tempDir(), 'state.db');
+  const old = new DatabaseSync(path);
+  old.exec(MIGRATIONS[0] as string);
+  old.exec("INSERT INTO kv (key, value) VALUES ('schema_version', '1')");
+  old.exec(
+    `INSERT INTO runs (id, issue_id, phase, slot, cwd, status, started_at, heartbeat_at)
+     VALUES ('bs-x-build-1', 'x', 'build', 'bs-w1', '/tmp', 'running', 't', 't')`,
+  );
+  old.close();
+  const { db } = openStateDb(path);
+  expect(kvValue(db, 'schema_version')).toBe('2');
+  expect(db.prepare('SELECT * FROM runs').get()).toMatchObject({
+    id: 'bs-x-build-1',
+    acp_session: null,
+    resumed_from: null,
+    asking_since: null,
+  });
+  db.close();
 });

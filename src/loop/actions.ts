@@ -101,6 +101,11 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       clearWaiting: boolean;
       /** Die Eskalation mit dieser ID wurde mit `hold` beantwortet: `on_hold` statt fortsetzen (`backstube.md §2.7.4`). */
       hold?: string;
+      /**
+       * Die Session `handle` des Runs `run` wartet noch live auf die Antwort: Sie bekommt sie, statt
+       * neu zu starten (`rueckfragen.md §2.4`).
+       */
+      answer?: { run: string; handle: string };
     }
   | {
       kind: 'stall';
@@ -112,6 +117,19 @@ export type Action = { rule: RuleId; expect?: Expect } & (
       order?: number;
     }
   | { kind: 'restart'; issue: string; run: string; slot: string; plan: StartPlan }
+  /**
+   * Regeln 2.1 (`human`: der Mensch hält oder bricht ab), 2.7 (`window`: Live-Fenster abgelaufen)
+   * und 2.8 (`restart`: Run einer früheren Instanz, `lost`: Session dieser Instanz tot): Run einer
+   * offenen Rückfrage parken (`rueckfragen.md §2.5`), eine lebende Session (`handle`) vorher
+   * beenden; `backstube.status` geht auf `waiting`. Kein Fehlversuch.
+   */
+  | {
+      kind: 'park';
+      issue: string;
+      run: string;
+      handle?: string;
+      reason: 'human' | 'window' | 'restart' | 'lost';
+    }
   | { kind: 'requeue_job'; job: number }
   /** Regel 3.3: Merge-Job im Hintergrund starten (`backstube.md §2.6.3`). */
   | { kind: 'start_job'; job: number; issue: string }

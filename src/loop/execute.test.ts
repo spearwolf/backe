@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   addCodeRepo,
@@ -8,6 +8,7 @@ import {
   type MergeFixture,
   mergeFixture,
 } from '../../test/helpers/loop.ts';
+import { askless } from '../../test/helpers/loop-runtime.ts';
 import { updateUserConfig } from '../context/user-config.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
@@ -23,6 +24,7 @@ import { syncNow } from '../services/sync.ts';
 import { executeWrite } from '../services/write.ts';
 import { BACKLOG_CONFIG } from '../store/layout.ts';
 import type { Action } from './actions.ts';
+import { intakeQuestions } from './ask-intake.ts';
 import {
   approvalOptions,
   closeComment,
@@ -60,7 +62,7 @@ import type { OrderReport } from './order-end.ts';
 import { withdrawOrder } from './orders.ts';
 import { planTick } from './plan.ts';
 import { defaultAllow } from './runtime/allow.ts';
-import type { HarnessRuntime } from './runtime/types.ts';
+import type { HarnessRuntime, SpawnSpec } from './runtime/types.ts';
 import { buildSnapshot } from './snapshot.ts';
 import { BUILTIN_WORKFLOWS, backstubeView, resolveStart } from './workflows.ts';
 
@@ -316,7 +318,14 @@ describe('start_phase', () => {
     const spec = f.runtime.spawned[0];
     expect(spec?.cwd.startsWith(f.paths.scratch)).toBe(true);
     expect(spec?.env.BACKE_USER).toBe('bs-w1');
-    expect(spec).toMatchObject({ run: run?.id, issue: id, phase: 'run', harness: 'fake' });
+    // Eine Phase darf Rückfragen stellen (`rueckfragen.md §2.2`).
+    expect(spec).toMatchObject({
+      run: run?.id,
+      issue: id,
+      phase: 'run',
+      harness: 'fake',
+      elicitation: true,
+    });
     expect(spec?.prompt).toContain(`Issue \`${id}\``);
     // Die Übergänge kommen aus dem Workflow (`backstube.md §2.8`).
     // Ohne Repo läuft `task` im Scratch-Verzeichnis, und der Prompt sagt das.
@@ -344,6 +353,7 @@ describe('start_phase', () => {
     const d = deps();
     let atSpawn: Issue | undefined;
     const runtime: HarnessRuntime = {
+      ...askless,
       spawn: async (spec) => {
         // Ohne eigenen Sync: `backe mcp` der Session holt unter `sync.mode: manual` nichts.
         atSpawn = await seen(spec.slot, spec.issue);
@@ -641,6 +651,7 @@ describe('start_phase', () => {
   test('a failing spawn closes the run as failed and books the crash', async () => {
     const id = await heldIssue();
     const broken: HarnessRuntime = {
+      ...askless,
       spawn: async () => {
         throw new Error('no such binary');
       },
@@ -2947,6 +2958,740 @@ describe('resume after waiting', () => {
     const view = backstubeView(await seen('backstube', id));
     expect(view.status).toBe('failed');
     expect(view.attempts).toBe(1);
+  });
+});
+
+describe('park (rueckfragen.md §2.5)', () => {
+  /** Zwei Stunden nach `T1`: das Ende des Live-Fensters bei `live_wait_min` 120. */
+  const WINDOW_END = '2026-06-01T12:00:00.000Z';
+
+  /** Ein Arbeits-Issue auf `blocked` mit `backstube.status: asking`, im Sprint `s1` beauftragt. */
+  async function askingIssue(): Promise<string> {
+    const owner = await f.b.context();
+    await createSprint(owner, { slug: 's1' });
+    const question = await f.issue({ title: 'question' });
+    const id = await f.issue({
+      title: 'asking',
+      state: 'in_progress',
+      assignee: 'bs-w1',
+      sprints: ['s1'],
+      props: [TASK, 'backstube.phase=run', 'backstube.status=running'],
+    });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [question] });
+    await editIssue(owner, id, { props: ['backstube.status=asking'] });
+    await syncNow(owner, noSpawn);
+    return id;
+  }
+
+  const spawn = (issue: string) =>
+    f.runtime.spawn({
+      run: 'x',
+      issue,
+      phase: 'run',
+      slot: 'bs-w1',
+      harness: 'fake',
+      prompt: '',
+      cwd: '/x',
+      mode: 'scratch',
+      addDirs: [],
+      env: {},
+      mcpServers: [],
+      allow: [],
+    });
+
+  test('the window ends: the live session is parked, the issue waits, the slot is free', async () => {
+    const id = await askingIssue();
+    const next = await f.issue({ title: 'next', state: 'todo', sprints: ['s1'], props: [TASK] });
+    f.order('sprint', 's1');
+    const handle = await spawn(id);
+    const r = runRow(id, { handle, asking_since: T1 });
+    const d = deps({ now: () => new Date(WINDOW_END) });
+
+    const actions = await plan(d);
+    expect(forIssue(actions, id)).toMatchObject([
+      { rule: '2.7', kind: 'park', run: r.id, handle, reason: 'window' },
+    ]);
+    await runAll(actions, d);
+
+    expect(statuses('park')).toEqual(['started', 'succeeded']);
+    expect(f.runtime.parked).toEqual([handle]);
+    expect(f.runtime.killed).toEqual([]);
+    expect(runOf(r.id)).toMatchObject({
+      status: 'parked',
+      ended_at: WINDOW_END,
+      asking_since: null,
+    });
+    // Ein geparkter Run läuft nie wieder; die Fortsetzung ist ein neuer Run mit eigener Frist.
+    expect(kvGet(f.db, `asked_ms:${r.id}`)).toBeUndefined();
+    const work = await seen('backstube', id);
+    expect(work.state).toBe('blocked');
+    expect(backstubeView(work).status).toBe('waiting');
+
+    const after = await plan(d);
+    expect(after).toContainEqual(expect.objectContaining({ kind: 'claim', slot: 'bs-w1' }));
+    await runAll(after, d);
+    expect((await seen('bs-w1', next)).assignee).toBe('bs-w1');
+  });
+
+  test('without a handle nothing is signalled and the run is parked', async () => {
+    const id = await askingIssue();
+    await syncNow(await f.as('backstube'), noSpawn);
+    const r = runRow(id, { handle: 'gone', asking_since: T1 });
+    const d = deps({ now: () => new Date('2026-06-01T10:10:00.000Z') });
+
+    await executeAction({ rule: '2.8', kind: 'park', issue: id, run: r.id, reason: 'lost' }, d);
+
+    expect(f.runtime.parked).toEqual([]);
+    expect(runOf(r.id)).toMatchObject({ status: 'parked', asking_since: null });
+    expect(kvGet(f.db, `asked_ms:${r.id}`)).toBeUndefined();
+    expect(backstubeView(await seen('backstube', id)).status).toBe('waiting');
+  });
+
+  test('the issue changed between plan and execute: the run is parked, the issue keeps asking', async () => {
+    const id = await askingIssue();
+    const handle = await spawn(id);
+    const r = runRow(id, { handle, asking_since: T1 });
+    const d = deps({ now: () => new Date(WINDOW_END) });
+    const [park] = forIssue(await plan(d), id);
+    expect(park).toMatchObject({ kind: 'park', expect: { state: 'blocked', status: 'asking' } });
+    await moveIssue(await f.b.context(), id, { to: 'on_hold' });
+    await syncNow(await f.b.context(), noSpawn);
+    await syncNow(await f.as('backstube'), noSpawn);
+
+    await executeAction(park as Action, d);
+
+    const failed = journal().find((e) => e.action === 'park' && e.status === 'failed');
+    expect(JSON.parse(failed?.payload_json ?? '')).toMatchObject({ error: { code: 'conflict' } });
+    expect(f.runtime.parked).toEqual([handle]);
+    expect(runOf(r.id)).toMatchObject({ status: 'parked', asking_since: null });
+    const work = await seen('backstube', id);
+    expect(work.state).toBe('on_hold');
+    expect(backstubeView(work).status).toBe('asking');
+  });
+});
+
+describe('answer and resume (rueckfragen.md §2.4, §2.5)', () => {
+  /** Fünf Minuten nach `T1`, dem Eingang der Rückfrage. */
+  const T_ANSWER = '2026-06-01T10:05:00.000Z';
+  /** Zwei Stunden nach `T1`: das Ende des Live-Fensters bei `live_wait_min` 120. */
+  const WINDOW_END = '2026-06-01T12:00:00.000Z';
+  const QUESTION = 'Which storage?';
+  const PREFIX = 'Backstube resume. Your questions were answered while the session was parked: ';
+  const SUFFIX = ' Continue the phase where you stopped. Do not ask these questions again.';
+
+  type Case = {
+    name: string;
+    multi?: boolean;
+    triage?: boolean;
+    answer(q: string): Promise<unknown>;
+    content: Record<string, string | string[]>;
+    line: string;
+  };
+  const human = () => f.b.context();
+  const decide = (q: string, input: Parameters<typeof decideIssue>[2], role?: string) =>
+    (async () => {
+      const ctx = role === undefined ? await human() : await f.as(role);
+      await decideIssue(ctx, q, input);
+      await syncNow(ctx, noSpawn);
+    })();
+  // Dieselbe Tabelle wie `acceptContent` und `resumePrompt` in `ask.test.ts`, hier durch den Executor.
+  const cases: Case[] = [
+    {
+      name: 'option',
+      answer: (q) => decide(q, { choice: ['b'] }),
+      content: { question_1: 'Postgres' },
+      line: '"Postgres" (by human)',
+    },
+    {
+      name: 'option with a note',
+      answer: (q) => decide(q, { choice: ['a'], reason: 'Fits the CLI.' }),
+      content: { question_1: 'SQLite', question_1_custom: 'Fits the CLI.' },
+      line: '"SQLite" (by human), note: "Fits the CLI."',
+    },
+    {
+      name: 'own answer',
+      answer: (q) => decide(q, { own: 'Both, behind an interface' }),
+      content: { question_1_custom: 'Both, behind an interface' },
+      line: '"Both, behind an interface" (by human)',
+    },
+    {
+      name: 'multiple choice',
+      multi: true,
+      answer: (q) => decide(q, { choice: ['b', 'a'] }),
+      content: { question_1: ['SQLite', 'Postgres'] },
+      line: '"SQLite, Postgres" (by human)',
+    },
+    {
+      name: 'rejected',
+      answer: async (q) => {
+        await moveIssue(await human(), q, { to: 'rejected', reason: 'Not mine to decide.' });
+        await syncNow(await human(), noSpawn);
+      },
+      content: { question_1_custom: 'Not answered: Not mine to decide.' },
+      line: 'not answered: "Not mine to decide."',
+    },
+    {
+      name: 'cancelled',
+      answer: async (q) => {
+        await moveIssue(await human(), q, { to: 'cancelled', reason: 'Moot now.' });
+        await syncNow(await human(), noSpawn);
+      },
+      content: { question_1_custom: 'Withdrawn: Moot now.' },
+      line: 'withdrawn: "Moot now."',
+    },
+    {
+      name: 'option by triage',
+      triage: true,
+      answer: (q) => decide(q, { choice: ['b'] }, 'bs-triage'),
+      content: { question_1: 'Postgres' },
+      line: '"Postgres" (by triage)',
+    },
+  ];
+
+  const cfgOf = (c: { triage?: boolean }) =>
+    c.triage === true ? { cfg: { ...f.cfg, triage: 'bs-triage' } } : {};
+  const at = (iso: string, over: Partial<EngineDeps> = {}) =>
+    deps({ now: () => new Date(iso), ...over });
+
+  /**
+   * Startet die Phase eines Issues in `bs-w1` (Workflow `task`, `attempts` 1); die Session fragt
+   * einmal, die Frage steht im Backlog, die Rückfrage ist offen.
+   */
+  async function asked(o: { multi?: boolean; triage?: boolean; session?: boolean } = {}) {
+    const d = deps(cfgOf(o));
+    const id = await heldIssue();
+    await runAll(forIssue(await plan(d), id), d);
+    await editIssue(await human(), id, { props: ['backstube.attempts:=1'] });
+    await syncNow(await human(), noSpawn);
+    const run = listRuns(f.db, { issues: [id] })[0] as RunRow;
+    const handle = run.handle as string;
+    if (o.session !== false) updateRun(f.db, run.id, { acp_session: 's-1' });
+    const questions = await ask(d, handle, [storage(o.multi === true)]);
+    return { id, run: run.id, handle, q: questions[0] as string };
+  }
+
+  const storage = (multi = false, field = 'question_1') => ({
+    field,
+    question: QUESTION,
+    multi,
+    options: [{ label: 'SQLite', description: 'embedded' }, { label: 'Postgres' }],
+  });
+  const cache = (field: string) => ({
+    field,
+    question: 'Which cache?',
+    multi: false,
+    options: [{ label: 'Redis' }, { label: 'None' }],
+  });
+
+  /** Die Session `handle` (der erste Spawn) fragt `questions` in einem Aufruf; die Rückfrage ist offen. */
+  async function ask(
+    d: EngineDeps,
+    handle: string,
+    questions: ReturnType<typeof storage>[],
+  ): Promise<string[]> {
+    const form = { toolCallId: `t-${handle}`, context: '', questions };
+    const intake = await intakeQuestions(d, f.runtime.spawned[0] as SpawnSpec, form);
+    f.runtime.asked.add(handle);
+    return intake.questions;
+  }
+
+  /** Plant und führt die Aktionen des Issues aus, bis keine mehr kommt. */
+  async function settleIssue(id: string, d: EngineDeps): Promise<void> {
+    for (let n = 0; n < 5; n++) {
+      const actions = forIssue(await plan(d), id);
+      if (actions.length === 0) return;
+      await runAll(actions, d);
+    }
+    throw new Error(`issue ${id} did not settle`);
+  }
+
+  const startResult = () =>
+    JSON.parse(
+      journal()
+        .filter((e) => e.action === 'start_phase' && e.status === 'succeeded')
+        .at(-1)?.payload_json ?? 'null',
+    );
+
+  describe('live answer', () => {
+    test.each(cases)('$name: the session gets the answer and keeps running', async (c) => {
+      const { id, run, handle, q } = await asked(c);
+      await c.answer(q);
+      const d = at(T_ANSWER, cfgOf(c));
+
+      const actions = forIssue(await plan(d), id);
+      expect(actions).toMatchObject([{ rule: '2.5', kind: 'resume', answer: { run, handle } }]);
+      await runAll(actions, d);
+
+      expect(statuses('resume')).toEqual(['started', 'succeeded']);
+      expect(f.runtime.answered).toEqual([{ handle, content: c.content }]);
+      expect(f.runtime.killed).toEqual([]);
+      expect(f.runtime.parked).toEqual([]);
+      expect(await f.runtime.alive(handle)).toBe(true);
+      const work = await seen('backstube', id);
+      expect(work.state).toBe('in_progress');
+      expect(backstubeView(work).status).toBe('running');
+      expect(backstubeView(work).attempts).toBe(1);
+      expect(runOf(run)).toMatchObject({ status: 'running', asking_since: null });
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBe('300000');
+    });
+
+    test('a second ask in the same run: the answer covers only that call, asked_ms adds up', async () => {
+      const { id, run, handle, q } = await asked();
+      await decide(q, { choice: ['b'], reason: 'Scale.' });
+      const d = at(T_ANSWER);
+      await runAll(forIssue(await plan(d), id), d);
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBe('300000');
+      const [second] = await ask(d, handle, [cache('question_1')]);
+      await decide(second as string, { choice: ['a'] });
+      const later = at('2026-06-01T10:10:00.000Z');
+
+      await runAll(forIssue(await plan(later), id), later);
+
+      expect(f.runtime.answered).toEqual([
+        { handle, content: { question_1: 'Postgres', question_1_custom: 'Scale.' } },
+        { handle, content: { question_1: 'Redis' } },
+      ]);
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBe('600000');
+      expect(kvGet(f.db, `ask_call:${run}`)).toBeUndefined();
+    });
+
+    test('a blocker removed by hand: the still open question gets »Still open: <id>«, no pick', async () => {
+      const d = deps();
+      const id = await heldIssue();
+      await runAll(forIssue(await plan(d), id), d);
+      const handle = (listRuns(f.db, { issues: [id] })[0] as RunRow).handle as string;
+      const [s1, c2] = await ask(d, handle, [storage(), cache('question_2')]);
+      await decide(s1 as string, { choice: ['b'] });
+      await executeWrite(await human(), {
+        kind: 'batch',
+        ops: [{ op: 'issue.edit', id, remove: { blocked_by: [c2 as string] } }],
+      });
+      await syncNow(await human(), noSpawn);
+      const later = at(T_ANSWER);
+
+      await runAll(forIssue(await plan(later), id), later);
+
+      expect(f.runtime.answered).toEqual([
+        { handle, content: { question_1: 'Postgres', question_2_custom: `Still open: ${c2}` } },
+      ]);
+    });
+
+    test('two questions in one call, the second created first: fields in order', async () => {
+      const { id, handle, q } = await asked();
+      await decide(q, { choice: ['b'] });
+      const d = at(T_ANSWER);
+      await runAll(forIssue(await plan(d), id), d);
+      const [c2, s1] = await ask(d, handle, [cache('question_2'), storage(false, 'question_1')]);
+      await decide(c2 as string, { choice: ['b'] });
+      await decide(s1 as string, { choice: ['a'], reason: 'Small.' });
+      const later = at('2026-06-01T10:10:00.000Z');
+
+      await runAll(forIssue(await plan(later), id), later);
+
+      const content = f.runtime.answered.at(-1)?.content ?? {};
+      expect(content).toEqual({
+        question_1: 'SQLite',
+        question_1_custom: 'Small.',
+        question_2: 'None',
+      });
+      expect(Object.keys(content)).toEqual(['question_1', 'question_1_custom', 'question_2']);
+    });
+
+    test.each([
+      ['not_asking', (_run: string, handle: string) => f.runtime.asked.delete(handle)],
+      ['no_open_call', (run: string) => kvDelete(f.db, `ask_call:${run}`)],
+    ] as const)(
+      'without a live answer to give (%s) the session is parked at once; the start takes over',
+      async (reason, lose) => {
+        const { id, run, handle, q } = await asked();
+        lose(run, handle);
+        await decide(q, { choice: ['a'] });
+        const d = at(T_ANSWER);
+
+        await runAll(forIssue(await plan(d), id), d);
+
+        expect(statuses('resume')).toEqual(['started', 'succeeded']);
+        const done = journal().find((e) => e.action === 'resume' && e.status === 'succeeded');
+        expect(JSON.parse(done?.payload_json ?? '')).toEqual({ parked: reason });
+        expect(f.runtime.answered).toEqual([]);
+        expect(f.runtime.parked).toEqual([handle]);
+        expect(runOf(run)).toMatchObject({
+          status: 'parked',
+          ended_at: T_ANSWER,
+          asking_since: null,
+        });
+        expect(kvGet(f.db, `asked_ms:${run}`)).toBeUndefined();
+        const work = await seen('backstube', id);
+        expect(work.state).toBe('blocked');
+        expect(backstubeView(work).status).toBe('waiting');
+
+        await settleIssue(id, d);
+
+        const resume = f.runtime.spawned[1]?.resume;
+        if (reason === 'not_asking') expect(resume?.session).toBe('s-1');
+        else {
+          expect(resume).toBeUndefined();
+          expect(startResult()).toMatchObject({ resume_fallback: 'call_missing' });
+        }
+      },
+    );
+
+    test('the session ends between batch and answer: asking stays, the next tick parks without attempt', async () => {
+      const { id, run, handle, q } = await asked();
+      await decide(q, { choice: ['a'] });
+      vi.spyOn(f.runtime, 'answer').mockImplementation(() => {
+        void f.runtime.kill(handle);
+        return false;
+      });
+      const d = at(T_ANSWER);
+
+      await runAll(forIssue(await plan(d), id), d);
+
+      const done = journal().find((e) => e.action === 'resume' && e.status === 'succeeded');
+      expect(JSON.parse(done?.payload_json ?? '')).toEqual({ answered: false });
+      expect(runOf(run)).toMatchObject({ status: 'running', asking_since: T1 });
+      expect(kvGet(f.db, `asked_ms:${run}`)).toBeUndefined();
+      expect(forIssue(await plan(d), id)).toMatchObject([
+        { rule: '2.8', kind: 'park', run, reason: 'lost' },
+      ]);
+    });
+  });
+
+  describe('start after park', () => {
+    /** Wie `asked`, dann parkt das Fenster die Session, und die Antwort kommt danach. */
+    async function parked(c: Partial<Case> & { session?: boolean } = {}) {
+      const a = await asked(c);
+      const d = at(WINDOW_END, cfgOf(c));
+      await runAll(forIssue(await plan(d), a.id), d);
+      expect(f.runtime.parked).toEqual([a.handle]);
+      await (c.answer ?? ((q: string) => decide(q, { choice: ['a'] })))(a.q);
+      return { ...a, d };
+    }
+
+    test.each(cases)('$name: the parked session is resumed with the answers', async (c) => {
+      const { id, run, d } = await parked(c);
+
+      await settleIssue(id, d);
+
+      const [first, second] = f.runtime.spawned as [SpawnSpec, SpawnSpec];
+      expect(second.resume).toEqual({
+        session: 's-1',
+        prompt: `${PREFIX}1. "${QUESTION}" → ${c.line}.${SUFFIX}`,
+      });
+      expect(second.prompt).toBe(first.prompt);
+      expect(second.cwd).toBe(first.cwd);
+      const latest = listRuns(f.db, { issues: [id] }).at(-1);
+      expect(latest).toMatchObject({ status: 'running', resumed_from: run });
+      expect(startResult()).toMatchObject({ run: latest?.id, resumed_from: run });
+      const work = await seen('backstube', id);
+      expect(backstubeView(work)).toMatchObject({ status: 'running', attempts: 1 });
+      expect(backstubeView(work).session).toBe(latest?.id);
+    });
+
+    test('the human lifts the block of an open question: the resume prompt names it still open', async () => {
+      const { id, q, d } = await parked({ answer: async () => {} });
+      await resumeIssue(await human(), id);
+      await syncNow(await human(), noSpawn);
+
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `${PREFIX}1. "${QUESTION}" → still open (${q}).${SUFFIX}`,
+      );
+    });
+
+    test('vetoes from kv follow the answers; entries without an answer are skipped; the key goes', async () => {
+      const open = await f.issue({
+        title: 'Open?',
+        type: 'decision',
+        decision: {
+          options: [
+            { key: 'a', title: 'Yes', consequence: '' },
+            { key: 'b', title: 'No', consequence: '' },
+          ],
+        },
+      });
+      const { id, q, d } = await parked({
+        answer: (x) => decide(x, { choice: ['b'], reason: 'Scale.' }),
+      });
+      kvSet(
+        f.db,
+        `resume_vetoes:${id}`,
+        JSON.stringify([
+          { id: q, old: 'SQLite' },
+          { id: open, old: 'Yes' },
+        ]),
+      );
+
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `${PREFIX}1. "${QUESTION}" → "Postgres" (by human), note: "Scale.".${SUFFIX} ` +
+          `The human vetoed the answer to "${QUESTION}" ("SQLite") and decided "Postgres", note: "Scale.". ` +
+          'Revise what you built on the old answer, then continue the phase.',
+      );
+      expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+    });
+
+    test('a second ask answered after park: the resume prompt lists only that call, in field order', async () => {
+      const { id, run, handle, q } = await asked();
+      await decide(q, { choice: ['b'] });
+      const d = at(T_ANSWER);
+      await runAll(forIssue(await plan(d), id), d);
+      const [c2, s1] = await ask(d, handle, [cache('question_2'), storage(false, 'question_1')]);
+      const end = at('2026-06-01T12:05:00.000Z');
+      await runAll(forIssue(await plan(end), id), end);
+      expect(f.runtime.parked).toEqual([handle]);
+      await decide(c2 as string, { choice: ['a'] });
+      await decide(s1 as string, { choice: ['a'] });
+
+      await settleIssue(id, end);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `${PREFIX}1. "${QUESTION}" → "SQLite" (by human); 2. "Which cache?" → "Redis" (by human).${SUFFIX}`,
+      );
+      expect(kvGet(f.db, `ask_call:${run}`)).toBeUndefined();
+    });
+
+    test('a crash before the start is committed keeps the vetoes for the next start', async () => {
+      const { id, q, d } = await parked();
+      kvSet(f.db, `resume_vetoes:${id}`, JSON.stringify([{ id: q, old: 'Postgres' }]));
+      const crashing = at(WINDOW_END, {
+        hooks: {
+          crashPoint: (a, point) => {
+            if (a.kind === 'start_phase' && point === 'run_inserted') throw new Error('crash');
+          },
+        },
+      });
+      await expect(settleIssue(id, crashing)).rejects.toThrow('crash');
+      expect(f.runtime.spawned).toHaveLength(1);
+
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toContain(
+        `The human vetoed the answer to "${QUESTION}" ("Postgres") and decided "SQLite".`,
+      );
+      expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+    });
+
+    test('a failing spawn of the resume keeps the parked session for the next start', async () => {
+      const { id, run, q } = await parked();
+      kvSet(f.db, `resume_vetoes:${id}`, JSON.stringify([{ id: q, old: 'Postgres' }]));
+      vi.spyOn(f.runtime, 'spawn').mockRejectedValueOnce(new Error('boom'));
+      // Drei Versuche: Der gescheiterte Spawn ist der zweite, der dritte setzt fort.
+      const limits = { ...f.cfg.limits, attempts: 3 };
+
+      await settleIssue(id, at(WINDOW_END, { cfg: { ...f.cfg, limits } }));
+
+      expect(statuses('start_phase')).toEqual([
+        'started',
+        'succeeded',
+        'started',
+        'failed',
+        'started',
+        'succeeded',
+      ]);
+      const second = f.runtime.spawned[1] as SpawnSpec;
+      expect(second.resume?.session).toBe('s-1');
+      expect(second.resume?.prompt).toContain('The human vetoed the answer');
+      expect(listRuns(f.db, { issues: [id] }).at(-1)).toMatchObject({ resumed_from: run });
+      expect(backstubeView(await seen('backstube', id)).attempts).toBe(2);
+    });
+
+    test.each([
+      ['no_session', { session: false }, async () => {}],
+      [
+        'cwd_missing',
+        {},
+        async () => rm(f.runtime.spawned[0]?.cwd as string, { recursive: true, force: true }),
+      ],
+      ['call_missing', {}, async (run: string) => kvDelete(f.db, `ask_call:${run}`)],
+    ] as const)(
+      '%s: the phase starts fresh without attempt and the reason is journaled',
+      async (reason, o, between) => {
+        const { id, run, d } = await parked(o);
+        await between(run);
+        kvSet(f.db, `resume_vetoes:${id}`, JSON.stringify([{ id: 'bk-x', old: 'x' }]));
+
+        await settleIssue(id, d);
+
+        const [first, second] = f.runtime.spawned as [SpawnSpec, SpawnSpec];
+        expect(second.resume).toBeUndefined();
+        expect(second.prompt).toBe(first.prompt);
+        expect(startResult()).toMatchObject({ resume_fallback: reason });
+        expect(listRuns(f.db, { issues: [id] }).at(-1)).toMatchObject({ resumed_from: null });
+        expect(backstubeView(await seen('backstube', id)).attempts).toBe(1);
+        expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+        // Den offenen Aufruf eines nicht fortgesetzten Runs räumt der Reaper ab, nicht der Start.
+        expect(kvGet(f.db, `ask_call:${run}`) !== undefined).toBe(reason !== 'call_missing');
+      },
+    );
+
+    test('cwd_changed: prepare yields another path, the phase starts fresh there', async () => {
+      const { id } = await parked();
+      const other = join(f.paths.dir, 'elsewhere');
+      await mkdir(other, { recursive: true });
+      const base = deps({ now: () => new Date(WINDOW_END) });
+      const real = base.workdirs;
+      const workdirs = {
+        ...real,
+        prepare: async (i: Parameters<typeof real.prepare>[0]) => {
+          const p = await real.prepare(i);
+          return 'cwd' in p ? { ...p, cwd: other } : p;
+        },
+      };
+
+      await settleIssue(id, { ...base, workdirs });
+
+      const second = f.runtime.spawned[1] as SpawnSpec;
+      expect(second.resume).toBeUndefined();
+      expect(second.cwd).toBe(other);
+      expect(startResult()).toMatchObject({ resume_fallback: 'cwd_changed' });
+    });
+
+    test.each([
+      ['with questions of the lost run: run_missing', true, 'run_missing'],
+      ['without questions: a plain start', false, undefined],
+    ] as const)(
+      'backstube.session names a run without a row, %s',
+      async (_n, withQuestion, reason) => {
+        const id = await heldIssue(['backstube.phase=run', 'backstube.session=bs-lost-1']);
+        if (withQuestion) {
+          const q = await f.issue({
+            title: QUESTION,
+            type: 'decision',
+            decision: {
+              options: [
+                { key: 'a', title: 'SQLite', consequence: '' },
+                { key: 'b', title: 'Postgres', consequence: '' },
+              ],
+              own: true,
+            },
+            props: [
+              `backstube.asked_by=${id}`,
+              'backstube.ask:={"run":"bs-lost-1","field":"question_1"}',
+            ],
+          });
+          await decide(q, { choice: ['a'] });
+        }
+        const d = deps();
+
+        await settleIssue(id, d);
+
+        expect(f.runtime.spawned).toHaveLength(1);
+        expect(f.runtime.spawned[0]?.resume).toBeUndefined();
+        expect(f.runtime.spawned[0]?.prompt.startsWith('Backstube worker.')).toBe(true);
+        const result = startResult();
+        if (reason === undefined) expect(result).not.toHaveProperty('resume_fallback');
+        else expect(result).toMatchObject({ resume_fallback: reason });
+      },
+    );
+  });
+
+  describe('veto with resume (rueckfragen.md §2.7)', () => {
+    const VETO =
+      `The human vetoed the answer to "${QUESTION}" ("SQLite") and decided "Postgres", ` +
+      'note: "Scale.". Revise what you built on the old answer, then continue the phase.';
+
+    /** Die Triage beantwortet die Rückfrage (Route `answered`), live geantwortet läuft die Session weiter. */
+    async function answeredByTriage() {
+      const a = await asked({ triage: true });
+      await editIssue(await f.as('bs-triage'), a.q, { props: ['backstube.route=answered'] });
+      await decide(a.q, { choice: ['a'] }, 'bs-triage');
+      const d = at(T_ANSWER, cfgOf({ triage: true }));
+      await runAll(forIssue(await plan(d), a.id), d);
+      expect(f.runtime.answered).toHaveLength(1);
+      expect(runOf(a.run)).toMatchObject({ status: 'running', asking_since: null });
+      return { ...a, d };
+    }
+
+    /** Der Mensch öffnet die Frage wieder, der nächste Tick bucht das Veto (Regel 2.10). */
+    async function veto(q: string, d: EngineDeps): Promise<void> {
+      await reopenIssue(await human(), q, { reason: 'Not for this service.' });
+      await syncNow(await human(), noSpawn);
+      const actions = forIssue(await plan(d), q);
+      expect(actions).toMatchObject([{ rule: '2.10', kind: 'veto' }]);
+      await runAll(actions, d);
+    }
+
+    test('a running session is parked and resumed with the veto prompt', async () => {
+      const { id, run, handle, q, d } = await answeredByTriage();
+
+      await veto(q, d);
+
+      expect(f.runtime.parked).toEqual([handle]);
+      expect(runOf(run)).toMatchObject({ status: 'parked', ended_at: T_ANSWER });
+      expect(JSON.parse(kvGet(f.db, `resume_vetoes:${id}`) ?? 'null')).toEqual([
+        { id: q, old: 'SQLite' },
+      ]);
+      const work = await seen('backstube', id);
+      expect(work).toMatchObject({ state: 'blocked', blocked_by: [q] });
+      expect(backstubeView(work).status).toBe('waiting');
+
+      await decide(q, { choice: ['b'], reason: 'Scale.' });
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume).toEqual({
+        session: 's-1',
+        prompt: `Backstube resume. ${VETO}`,
+      });
+      expect(listRuns(f.db, { issues: [id] }).at(-1)).toMatchObject({ resumed_from: run });
+      expect(backstubeView(await seen('backstube', id)).attempts).toBe(1);
+      expect(kvGet(f.db, `resume_vetoes:${id}`)).toBeUndefined();
+    });
+
+    test('a veto against invalid resumes with "not answered" as the old label', async () => {
+      const a = await asked({ triage: true });
+      const triage = await f.as('bs-triage');
+      await editIssue(triage, a.q, { props: ['backstube.route=invalid'] });
+      await moveIssue(triage, a.q, { to: 'rejected', reason: 'Not a question.' });
+      await syncNow(triage, noSpawn);
+      const d = at(T_ANSWER, cfgOf({ triage: true }));
+      await runAll(forIssue(await plan(d), a.id), d);
+      expect(f.runtime.answered).toEqual([
+        { handle: a.handle, content: { question_1_custom: 'Not answered: Not a question.' } },
+      ]);
+
+      await veto(a.q, d);
+
+      expect(f.runtime.parked).toEqual([a.handle]);
+      await decide(a.q, { choice: ['b'], reason: 'Scale.' });
+      await settleIssue(a.id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `Backstube resume. ${VETO.replace('("SQLite")', '("not answered")')}`,
+      );
+    });
+
+    test.each([
+      ['an asking session is parked', false],
+      ['a parked session', true],
+    ])('%s: the veto follows the answers in the resume prompt', async (_name, parkFirst) => {
+      const { id, run, handle, q, d } = await answeredByTriage();
+      const [c2] = await ask(d, handle, [cache('question_1')]);
+      if (parkFirst) {
+        const end = at('2026-06-01T12:05:00.000Z', cfgOf({ triage: true }));
+        await runAll(forIssue(await plan(end), id), end);
+        expect(runOf(run)?.status).toBe('parked');
+      }
+
+      await veto(q, d);
+
+      expect(f.runtime.parked).toEqual([handle]);
+      expect(runOf(run)?.status).toBe('parked');
+      expect(backstubeView(await seen('backstube', id)).status).toBe('waiting');
+      expect(JSON.parse(kvGet(f.db, `resume_vetoes:${id}`) ?? 'null')).toEqual([
+        { id: q, old: 'SQLite' },
+      ]);
+
+      await decide(q, { choice: ['b'], reason: 'Scale.' });
+      await decide(c2 as string, { choice: ['a'] }, 'bs-triage');
+      await settleIssue(id, d);
+
+      expect(f.runtime.spawned[1]?.resume?.prompt).toBe(
+        `${PREFIX}1. "Which cache?" → "Redis" (by triage).${SUFFIX} ${VETO}`,
+      );
+    });
   });
 });
 

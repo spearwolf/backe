@@ -51,6 +51,7 @@ export const BACKSTUBE_PROPS = frozen({
   ),
   'backstube.status': oneOf('State of the current phase', [
     'running',
+    'asking',
     'waiting',
     'done',
     'failed',
@@ -74,6 +75,11 @@ export const BACKSTUBE_PROPS = frozen({
     'Number of questions that workers of this issue answered themselves by pre-clarification',
   ),
   'backstube.asked_by': str('Issue whose work raised the question'),
+  'backstube.ask': {
+    type: 'json',
+    description:
+      'Question of a worker session: the run that asked it and the form field, {"run": "<run>", "field": "question_<n>"}',
+  },
   'backstube.route': oneOf('Outcome of the triage', ['answered', 'escalated', 'invalid']),
   'backstube.vetoed': bool(
     'A human rejected the answer of the triage; stays set whatever happens to the question afterwards',

@@ -1,8 +1,8 @@
 import type { Issue } from '../core/schemas.ts';
 
-export type PhaseStatus = 'running' | 'waiting' | 'done' | 'failed' | 'stalled';
+export type PhaseStatus = 'running' | 'asking' | 'waiting' | 'done' | 'failed' | 'stalled';
 
-const STATUSES: readonly string[] = ['running', 'waiting', 'done', 'failed', 'stalled'];
+const STATUSES: readonly string[] = ['running', 'asking', 'waiting', 'done', 'failed', 'stalled'];
 
 /** Die `backstube.*`-Properties eines Issues, typisiert (`backstube.md §2.4`). */
 export type BackstubeView = {

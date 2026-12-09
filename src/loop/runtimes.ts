@@ -6,7 +6,7 @@ import type { Env, Homes } from '../context/paths.ts';
 import { BackeError } from '../core/errors.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { LoopConfig } from './config.ts';
-import { type EngineInput, roleContexts } from './engine.ts';
+import { type Engine, type EngineInput, roleContexts } from './engine.ts';
 import { backstubeView, type PhaseStatus } from './issue-view.ts';
 import { loopPaths } from './paths.ts';
 import { type AcpDeps, AcpRuntime } from './runtime/acp.ts';
@@ -19,6 +19,8 @@ export type LoopRuntimesInput = {
   backlog: string;
   cfg: LoopConfig;
   report: (e: RuntimeEvent) => void;
+  /** Senke der Rückfragen (`rueckfragen.md §2.3`); lehnt sie ab, antwortet die Runtime `decline`. */
+  ask: AcpDeps['ask'];
 };
 
 /** Die Abhängigkeiten der `acp`-Runtime aus Host-Config und den Kontexten der Rollen. */
@@ -39,6 +41,7 @@ export function acpDeps(input: LoopRuntimesInput): AcpDeps {
     },
     env: input.env,
     report: input.report,
+    ask: input.ask,
     logs: loopPaths(input.homes, input.backlog).logs,
   };
 }
@@ -54,18 +57,29 @@ export function loopRuntimes(input: LoopRuntimesInput): Runtimes {
 /**
  * Runtimes samt `onEngine` für `startEngine`/`startOrder`/`runService`: Die Runtimes kommen als
  * Fabrik, die `startEngine` mit der Config ruft, mit der die Engine startet; so trägt auch der
- * erste `start` nach der Einrichtung seinen Harness. `onEngine` bindet den `report` der Runtimes
- * nach dem Start an `engine.runtimeEvent`. Ereignisse davor werden verworfen; eine Runtime meldet
- * erst nach einem `spawn`, und der kommt nach dem Start.
+ * erste `start` nach der Einrichtung seinen Harness. `onEngine` bindet `report` und `ask` der
+ * Runtimes nach dem Start an `engine.runtimeEvent` bzw. `engine.askQuestions`. Ereignisse davor
+ * werden verworfen, Rückfragen abgelehnt; eine Runtime meldet erst nach einem `spawn`, und der
+ * kommt nach dem Start. `build` baut die Runtimes (Default `loopRuntimes`; Tests sehen so die Senken).
  */
 export function engineRuntimes(
-  input: Omit<LoopRuntimesInput, 'cfg' | 'report'>,
+  input: Omit<LoopRuntimesInput, 'cfg' | 'report' | 'ask'>,
+  build: (input: LoopRuntimesInput) => Runtimes = loopRuntimes,
 ): Pick<EngineInput, 'runtimes' | 'onEngine'> {
-  let sink: (e: RuntimeEvent) => void = () => {};
+  let sink: Engine | undefined;
   return {
-    runtimes: (cfg) => loopRuntimes({ ...input, cfg, report: (e) => sink(e) }),
+    runtimes: (cfg) =>
+      build({
+        ...input,
+        cfg,
+        report: (e) => sink?.runtimeEvent(e),
+        ask: async (spec, form) => {
+          if (sink === undefined) throw new BackeError('conflict', 'the loop is not started yet');
+          await sink.askQuestions(spec, form);
+        },
+      }),
     onEngine(engine) {
-      sink = (e) => engine.runtimeEvent(e);
+      sink = engine;
     },
   };
 }

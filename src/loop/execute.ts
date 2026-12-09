@@ -21,6 +21,7 @@ import { openSnapshot } from '../services/read.ts';
 import { locateRepo, noLocalPath } from '../services/repo-local.ts';
 import type { Action, Expect } from './actions.ts';
 import { approvalGate, specifyInBranch } from './approval.ts';
+import { acceptContent, resumePrompt } from './ask.ts';
 import { backlogLineOf } from './backlog-line.ts';
 import {
   approvalCommitErrorText,
@@ -94,6 +95,14 @@ import { errorLine, type JobPoint, runMergeJob } from './merge/runner.ts';
 import { m as notifyText } from './notify.messages.ts';
 import type { Notice, Notifier } from './notify.ts';
 import { buildOrderReport, type OrderReport } from './order-end.ts';
+import {
+  askedQuestions,
+  endAsking,
+  parkRun,
+  type ResumeFallback,
+  resumeOf,
+  resumeVetoesKey,
+} from './park.ts';
 import type { LoopPaths } from './paths.ts';
 import { phaseTransitions, startPrompt } from './prompt.ts';
 import { checkProposal } from './proposal.ts';
@@ -102,6 +111,7 @@ import { cloneRepoOf, repoModeBusy, startFlags } from './rules/shared.ts';
 import type { HarnessRuntime } from './runtime/types.ts';
 import { type BackeLaunch, sessionParts } from './session.ts';
 import {
+  ASK_CALL_PREFIX,
   ASK_SEEN_PREFIX,
   buildSnapshot,
   FAILURE_ESCALATED_PREFIX,
@@ -272,7 +282,10 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
     case 'start_integrate':
       return startIntegrate(a, deps);
     case 'resume':
-      return resume(a, deps);
+      return a.answer === undefined ? resume(a, deps) : answerLive(a, a.answer, deps);
+    case 'park':
+      if (a.handle !== undefined) await runtimeFor(deps, harnessOf(deps, a.run)).park(a.handle);
+      return parkRun(deps, a);
     case 'requeue_job':
       updateMergeJob(deps.db, a.job, { status: 'pending', step: null }, deps.now());
       return undefined;
@@ -321,7 +334,7 @@ async function effect(a: Exclude<Action, { kind: 'claim' }>, deps: EngineDeps): 
       setTriageAttempts(deps.db, a.issue, 0);
       return undefined;
     case 'veto':
-      return bookVeto(a, deps);
+      return bookVeto(a, deps, (run) => runtimeFor(deps, run.harness));
     case 'orphan_question':
       return orphanQuestion(a, deps);
     default: {
@@ -647,7 +660,8 @@ async function startIntegrate(
 
 /**
  * Fortsetzen (Regel 2.5); nach einer beantworteten Eskalation mit den Zählern im selben Batch, bei
- * `waiting` mit dem Entfernen von `backstube.status`.
+ * `waiting` mit dem Entfernen von `backstube.status`, nach einer live beantworteten Rückfrage mit
+ * `backstube.status: running`.
  */
 async function resume(
   a: Extract<Action, { kind: 'resume' }>,
@@ -661,6 +675,7 @@ async function resume(
         ...(a.resetAttempts ? { 'backstube.attempts': 0 } : {}),
         ...(a.resetRound ? { 'backstube.round': 0 } : {}),
         ...(a.clearWaiting ? { 'backstube.status': null } : {}),
+        ...(a.answer === undefined ? {} : { 'backstube.status': 'running' }),
       }),
     ];
     if (a.hold === undefined) return ops;
@@ -677,6 +692,37 @@ async function resume(
     ];
   });
   return undefined;
+}
+
+/**
+ * Antwort im Live-Fenster (`rueckfragen.md §2.4`). Ist live nichts zu beantworten, weil die Session
+ * keine offene Rückfrage mehr hat (`not_asking`) oder `ask_call:<run>` keine Fragen nennt
+ * (`no_open_call`), parkt sie die Session sofort wie Regel `asking` (§2.5): Das Issue geht auf
+ * `waiting`, und der nächste Start setzt fort oder fällt auf den frischen Start zurück. Sonst erst
+ * der Batch mit `running`, dann die Antwort: Ein Write, den der Worker gleich danach schickt,
+ * findet das Issue schon fortgesetzt. Nimmt die Runtime die Antwort nicht mehr an, ist die Session
+ * eben geendet: `asking_since` bleibt, und Regel `asking` parkt den Run ohne Fehlversuch.
+ */
+async function answerLive(
+  a: Extract<Action, { kind: 'resume' }>,
+  live: { run: string; handle: string },
+  deps: EngineDeps,
+): Promise<{ answered: boolean } | { parked: 'not_asking' | 'no_open_call' }> {
+  const runtime = runtimeFor(deps, harnessOf(deps, live.run));
+  const questions = runtime.asking(live.handle) ? await askedQuestions(deps, live.run) : undefined;
+  if (questions === undefined || questions.length === 0) {
+    await runtime.park(live.handle);
+    await parkRun(deps, {
+      issue: a.issue,
+      run: live.run,
+      ...(a.expect ? { expect: a.expect } : {}),
+    });
+    return { parked: questions === undefined ? 'not_asking' : 'no_open_call' };
+  }
+  await resume(a, deps);
+  if (!runtime.answer(live.handle, acceptContent(questions))) return { answered: false };
+  endAsking(deps, live.run);
+  return { answered: true };
 }
 
 /**
@@ -882,8 +928,17 @@ async function closeAndBook(
  */
 type FreshStart = { fresh_base: 'merged' | 'skipped'; fetch_failed?: string };
 
-/** Eine gestartete Session, mit dem frischen Stand, falls einer vor ihr lag. */
-type Started = { run: string; handle: string } & Partial<FreshStart>;
+/**
+ * Eine gestartete Session, mit dem frischen Stand, falls einer vor ihr lag; `resumed_from` nennt den
+ * geparkten Run, den sie fortsetzt, `resume_fallback` den Grund, aus dem sie trotz geparkter Session
+ * frisch startet (`rueckfragen.md §2.5`).
+ */
+type Started = {
+  run: string;
+  handle: string;
+  resumed_from?: string;
+  resume_fallback?: ResumeFallback;
+} & Partial<FreshStart>;
 
 /**
  * Was ein Start ergibt: eine Session, ein angehaltenes Issue oder, nach einem Konflikt beim
@@ -1102,13 +1157,19 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       return gate;
     }
   }
+  const phase = s.plan.phase.name;
+  // Vor `prepare`: Das legte ein gelöschtes `cwd` neu an (`rueckfragen.md §2.5`).
+  const resuming = await resumeOf(deps, issue, phase);
   const prepared = s.prepared ?? (await prepareCounted(deps, s, issue, workflow));
   if ('hold' in prepared) {
     const held = await hold(deps, s, holdText(prepared.hold));
     if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
     return held;
   }
-  const phase = s.plan.phase.name;
+  const resumed: typeof resuming =
+    resuming !== undefined && 'from' in resuming && resuming.from.cwd !== prepared.cwd
+      ? { fallback: 'cwd_changed' }
+      : resuming;
   const fresh = await freshBase(deps, s, issue, workflow, prepared);
   if (fresh !== undefined && !('fresh_base' in fresh)) {
     if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
@@ -1133,6 +1194,14 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
   }
   // Jede andere Phase als `integrate` beendet eine Rückkehr aus ihr (`backstube.md §2.6.1`).
   if (phase !== INTEGRATE_PHASE.name) kvDelete(deps.db, integrateReturnKey(s.issue));
+  const from = resumed !== undefined && 'from' in resumed ? resumed.from : undefined;
+  const resume =
+    resumed === undefined || !('from' in resumed)
+      ? undefined
+      : {
+          session: resumed.from.acp_session as string,
+          prompt: resumePrompt({ answers: resumed.answers, vetoes: resumed.vetoes }),
+        };
   const runtime = runtimeFor(deps, s.plan.harness);
   const stamp = deps.now().toISOString();
   const run = insertRun(deps.db, {
@@ -1145,6 +1214,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
     status: 'running',
     started_at: stamp,
     heartbeat_at: stamp,
+    ...(from === undefined ? {} : { resumed_from: from.id }),
   });
   if (s.replaces !== undefined) closeReplaced(deps, s.replaces);
   deps.hooks?.crashPoint?.(a, 'run_inserted');
@@ -1207,22 +1277,39 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       cwd: prepared.cwd,
       mode,
       addDirs: prepared.addDirs,
+      // Jede Phase mit Run darf Rückfragen stellen, nur die Triage nicht (`rueckfragen.md §2.2`).
+      elicitation: true,
+      ...(resume === undefined ? {} : { resume }),
       ...parts,
     });
   } catch (error) {
     closeRun(deps, run.id, 'failed');
-    // Ohne `expect`: Der Stand ist der, den dieser Start eben geschrieben hat.
+    // Ohne `expect`: Der Stand ist der, den dieser Start eben geschrieben hat. Eine Fortsetzung
+    // nennt wieder den geparkten Run, damit der nächste Start ihn erneut aufnimmt.
     await writeIssue(deps, { issue: s.issue }, (current) =>
       editProps(current, {
         'backstube.attempts': backstubeView(current).attempts + 1,
         'backstube.status': 'failed',
+        ...(from === undefined ? {} : { 'backstube.session': from.id }),
       }),
     );
     const reason = error instanceof Error ? error.message : String(error);
     throw new BackeError('unexpected', m.spawnFailed(run.id, reason));
   }
   updateRun(deps.db, run.id, { handle });
-  return { run: run.id, handle, ...fresh };
+  // Erst die gestartete Session verbraucht Vetos und den fortgesetzten Aufruf; offene Aufrufe
+  // anderer geparkter Runs räumt der Reaper ab (`rueckfragen.md §2.5`).
+  kvDelete(deps.db, resumeVetoesKey(s.issue));
+  if (from !== undefined) kvDelete(deps.db, `${ASK_CALL_PREFIX}${from.id}`);
+  return {
+    run: run.id,
+    handle,
+    ...fresh,
+    ...(from === undefined ? {} : { resumed_from: from.id }),
+    ...(resumed !== undefined && 'fallback' in resumed
+      ? { resume_fallback: resumed.fallback }
+      : {}),
+  };
 }
 
 /**

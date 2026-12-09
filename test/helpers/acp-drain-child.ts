@@ -37,6 +37,7 @@ const deps: AcpDeps = {
   },
   env: process.env,
   report: () => {},
+  ask: async () => undefined,
   logs: join(dir, 'logs'),
   graceMs: 500,
 };

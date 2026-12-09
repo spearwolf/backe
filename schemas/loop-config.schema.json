@@ -395,7 +395,8 @@
     "questions": {
       "default": {
         "via": "backlog",
-        "as": "bs-ask"
+        "as": "bs-ask",
+        "live_wait_min": 120
       },
       "type": "object",
       "properties": {
@@ -410,6 +411,12 @@
         "as": {
           "default": "bs-ask",
           "type": "string"
+        },
+        "live_wait_min": {
+          "default": 120,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "additionalProperties": false

@@ -342,6 +342,19 @@ describe('buildSnapshot and the triage (backstube.md §2.10.3)', () => {
     ]);
   });
 
+  test('askedMs reads asked_ms keys; a broken value counts as none (rueckfragen.md §2.4)', async () => {
+    kvSet(f.db, 'asked_ms:bs-bck-0000a-build-1', '6000000');
+    kvSet(f.db, 'asked_ms:bs-bck-0000b-build-1', 'lang');
+    await syncAll('backstube');
+
+    const snap = await buildSnapshot(deps(), 1);
+
+    expect([...snap.askedMs]).toEqual([
+      ['bs-bck-0000a-build-1', 6_000_000],
+      ['bs-bck-0000b-build-1', 0],
+    ]);
+  });
+
   test('the question of a running triage run stays observed after it went to the human', async () => {
     const escalated = await f.issue({ title: 'escalated', assignee: 'spw' });
     const answered = await f.issue({ title: 'answered', assignee: 'spw' });

@@ -1,11 +1,29 @@
 import type { ResolvedContext } from '../../src/context/resolve.ts';
-import type { HarnessRuntime, SpawnSpec } from '../../src/loop/runtime/types.ts';
+import type {
+  AskAnswer,
+  AskForm,
+  HarnessRuntime,
+  SpawnSpec,
+} from '../../src/loop/runtime/types.ts';
 
-/** Was eine Fake-Session tut: als Slot schreiben und enden, ohne Write sterben oder bis `kill` leben. */
+/** Rückfragen einer Runtime, die keine kennt: zum Einmischen in Test-Literale vom Typ `HarnessRuntime`. */
+export const askless: Pick<HarnessRuntime, 'asking' | 'answer' | 'park'> = {
+  asking: () => false,
+  answer: () => false,
+  park: async () => {},
+};
+
+/**
+ * Was eine Fake-Session tut: als Slot schreiben und enden, ohne Write sterben, bis `kill` leben
+ * oder fragen. `ask` reicht das Formular an `onAsk` und lebt danach bis `kill` oder `park`; die
+ * Rückfrage ist offen, bis `answer` sie annimmt. Danach macht die Session mit `then` weiter, etwa
+ * `finish` für eine Phase, die nach der Antwort endet; ohne `then` lebt sie weiter wie `hang`.
+ */
 export type FakeStep =
   | { kind: 'finish'; write(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> }
   | { kind: 'crash' }
-  | { kind: 'hang' };
+  | { kind: 'hang' }
+  | { kind: 'ask'; form: Omit<AskForm, 'toolCallId'>; then?: FakeStep };
 
 /**
  * Fake-Runtime für Engine-Tests: kein Prozess, keine Zeit. `finish` schreibt über den Kontext des
@@ -14,14 +32,26 @@ export type FakeStep =
 export class FakeRuntime implements HarnessRuntime {
   readonly spawned: SpawnSpec[] = [];
   readonly killed: string[] = [];
+  /** Was `park` beendet hat, in Reihenfolge. */
+  readonly parked: string[] = [];
   /** Fehler aus `finish`-Writes; der Handle ist dann trotzdem tot. */
   readonly errors: unknown[] = [];
   /** Was `kill` und `drain` sahen, in Reihenfolge: `kill:<handle>` bzw. `drain`. */
   readonly calls: string[] = [];
+  /** Handles mit offener Rückfrage; der Test füllt die Menge, `answer` leert sie. */
+  readonly asked = new Set<string>();
+  /** Was `answer` angenommen hat, in Reihenfolge. */
+  readonly answered: { handle: string; content: AskAnswer }[] = [];
+  /** Was `onAsk` abgelehnt hat, in Reihenfolge; die Rückfrage ist dann zu wie nach `decline`. */
+  readonly declined: unknown[] = [];
+  /** Senke der Rückfragen wie `AcpDeps.ask`, etwa `engine.askQuestions`; ohne sie bleibt die Frage zu. */
+  onAsk?: (spec: SpawnSpec, form: AskForm) => Promise<void>;
   private readonly live = new Set<string>();
   private readonly listeners = new Set<(handle: string) => void>();
   private readonly crashed: string[] = [];
   private readonly pending = new Set<Promise<void>>();
+  /** Was eine fragende Session nach der Antwort tut (`ask.then`), je Handle. */
+  private readonly continuations = new Map<string, { spec: SpawnSpec; step: FakeStep }>();
   private counter = 0;
 
   private readonly script: (spec: SpawnSpec) => FakeStep;
@@ -40,7 +70,11 @@ export class FakeRuntime implements HarnessRuntime {
     const handle = `fake-${this.counter}`;
     this.spawned.push(spec);
     this.live.add(handle);
-    const step = this.script(spec);
+    this.run(handle, spec, this.script(spec));
+    return handle;
+  }
+
+  private run(handle: string, spec: SpawnSpec, step: FakeStep): void {
     if (step.kind === 'crash') {
       // Ein Prozessende kann nie vor dem Rückgabewert von `spawn` ankommen: der Handle lebt, bis
       // `settle()` das Ende zustellt. Kein Timer, damit Fake Timers nichts blockieren.
@@ -48,8 +82,11 @@ export class FakeRuntime implements HarnessRuntime {
     } else if (step.kind === 'finish') {
       const job = this.finish(handle, spec, step).finally(() => this.pending.delete(job));
       this.pending.add(job);
+    } else if (step.kind === 'ask') {
+      if (step.then !== undefined) this.continuations.set(handle, { spec, step: step.then });
+      const job = this.ask(handle, spec, step.form).finally(() => this.pending.delete(job));
+      this.pending.add(job);
     }
-    return handle;
   }
 
   private async finish(
@@ -65,8 +102,25 @@ export class FakeRuntime implements HarnessRuntime {
     this.exit(handle);
   }
 
+  private async ask(
+    handle: string,
+    spec: SpawnSpec,
+    form: Omit<AskForm, 'toolCallId'>,
+  ): Promise<void> {
+    if (this.onAsk === undefined) return;
+    try {
+      await this.onAsk(spec, { toolCallId: `ask-${handle}`, ...form });
+    } catch (error) {
+      this.declined.push(error);
+      return;
+    }
+    if (this.live.has(handle)) this.asked.add(handle);
+  }
+
   private exit(handle: string): void {
     if (!this.live.delete(handle)) return;
+    this.asked.delete(handle);
+    this.continuations.delete(handle);
     for (const listener of [...this.listeners]) listener(handle);
   }
 
@@ -89,12 +143,32 @@ export class FakeRuntime implements HarnessRuntime {
     this.exit(handle);
   }
 
+  /** Beendet den Handle wie `kill`, merkt ihn aber unter `parked`. */
+  async park(handle: string): Promise<void> {
+    if (!this.live.has(handle)) return;
+    this.parked.push(handle);
+    this.exit(handle);
+  }
+
   async drain(): Promise<void> {
     this.calls.push('drain');
   }
 
   link(_handle: string): string | undefined {
     return undefined;
+  }
+
+  asking(handle: string): boolean {
+    return this.asked.has(handle);
+  }
+
+  answer(handle: string, content: AskAnswer): boolean {
+    if (!this.asked.delete(handle)) return false;
+    this.answered.push({ handle, content });
+    const next = this.continuations.get(handle);
+    this.continuations.delete(handle);
+    if (next !== undefined) this.run(handle, next.spec, next.step);
+    return true;
   }
 
   async list(): Promise<string[]> {

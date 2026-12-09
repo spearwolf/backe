@@ -108,21 +108,24 @@ const handle = (method: string, fn: (params: never) => unknown): void => {
 handle('initialize', () => ({
   protocolVersion: 1,
   agentCapabilities: {
-    loadSession: false,
+    loadSession: script.capabilities?.loadSession === true,
     promptCapabilities: {},
     mcpCapabilities: {},
-    sessionCapabilities: script.capabilities?.additionalDirectories
-      ? { additionalDirectories: {} }
-      : {},
+    sessionCapabilities: {
+      ...(script.capabilities?.additionalDirectories ? { additionalDirectories: {} } : {}),
+      ...(script.capabilities?.resume ? { resume: {} } : {}),
+    },
   },
 }));
 
-handle('session/new', (params: { cwd?: string; mcpServers?: McpServerSpec[] }) => {
+type SessionParams = { sessionId?: string; cwd?: string; mcpServers?: McpServerSpec[] };
+
+/** Übernimmt `cwd` und MCP-Server einer Session und liefert ihr Angebot an Modi und Optionen. */
+function open(params: SessionParams) {
   mcpServers = params.mcpServers ?? [];
   if (params.cwd !== undefined) cwd = params.cwd;
   const asOption = script.modesAs === 'config_option';
   return {
-    sessionId: 'fake-session-1',
     ...(asOption
       ? {}
       : {
@@ -165,18 +168,74 @@ handle('session/new', (params: { cwd?: string; mcpServers?: McpServerSpec[] }) =
       },
     ],
   };
-});
+}
+
+handle('session/new', (params: SessionParams) => ({
+  sessionId: 'fake-session-1',
+  ...open(params),
+}));
+
+/** `session/resume` bzw. `session/load` (mit Replay des Verlaufs): wie `session/new`, ohne neue ID. */
+const reopen = (method: string, replay: boolean): void => {
+  peer.onRequest(method, async (raw) => {
+    const params = raw as SessionParams;
+    if (script.resumeError) {
+      record(method, params, { error: { code: -32603 } });
+      throw new Error('session not found');
+    }
+    if (replay) {
+      const { sessionId } = params;
+      peer.notify('session/update', {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'replay-1',
+          title: 'AskUserQuestion',
+          status: 'completed',
+          rawInput: {},
+          _meta: { claudeCode: { toolName: 'AskUserQuestion' } },
+        },
+      });
+      peer.notify('session/update', {
+        sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'replay' } },
+      });
+    }
+    const result = open(params);
+    record(method, params, result);
+    return result;
+  });
+};
+reopen('session/resume', false);
+reopen('session/load', true);
 
 handle('session/set_mode', () => ({}));
 handle('session/set_config_option', () => ({ configOptions: [] }));
 
-peer.onNotification('session/cancel', (params) => record('session/cancel', params));
+/** Zieht die offenen Elicitations des laufenden Turns zurück und beendet ihn; gesetzt, solange er auf sie wartet. */
+let cancelTurn: (() => void) | undefined;
+peer.onNotification('session/cancel', (params) => {
+  record('session/cancel', params);
+  cancelTurn?.();
+});
+
+/**
+ * Die ID, die `peer.request` als nächste vergibt: `$/cancel_request` nennt sie. Liest ein privates
+ * Feld von `RpcPeer`; heißt es anders, scheitert der Fake laut statt still mit falscher ID.
+ */
+const nextRequestId = (): number => {
+  const id = (peer as unknown as { nextId?: unknown }).nextId;
+  if (typeof id !== 'number') throw new Error('RpcPeer.nextId is gone: fix nextRequestId');
+  return id;
+};
 
 // Mithören für alles, was kein Handler protokolliert: unbekannte Notifications und Requests,
 // die der Peer mit -32601 beantwortet.
 const handledRequests = new Set([
   'initialize',
   'session/new',
+  'session/resume',
+  'session/load',
   'session/set_mode',
   'session/set_config_option',
   'session/prompt',
@@ -291,6 +350,68 @@ async function runPrompt(raw: unknown): Promise<unknown> {
         content: { type: 'text', text: `chunk ${callNo}.${i}` },
       },
     });
+  }
+  const answers: Promise<void>[] = [];
+  /** IDs der noch unbeantworteten `elicitation/create`. */
+  const pending = new Set<number>();
+  // Alle Nachrichten der Rückfragen gehen in einem Schreibvorgang hinaus: Beendet der Client die
+  // Session nach der ersten, liegen die übrigen trotzdem schon in der Leitung.
+  process.stdout.cork();
+  for (const [i, a] of (t.ask ?? []).entries()) {
+    if (a.text !== undefined) {
+      peer.notify('session/update', {
+        sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: a.text } },
+      });
+    }
+    const toolCallId = a.toolCallId === undefined ? `ask-${callNo}-${i}` : a.toolCallId;
+    if (toolCallId !== null) {
+      const toolName = a.toolName ?? 'AskUserQuestion';
+      peer.notify('session/update', {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          title: toolName,
+          status: 'pending',
+          rawInput: {},
+          _meta: { claudeCode: { toolName } },
+        },
+      });
+    }
+    if (a.form === undefined) continue;
+    const request = {
+      sessionId,
+      mode: 'form',
+      ...(toolCallId === null ? {} : { toolCallId }),
+      ...a.form,
+    };
+    const requestId = nextRequestId();
+    pending.add(requestId);
+    answers.push(
+      peer.request('elicitation/create', request).then((result) => {
+        pending.delete(requestId);
+        record('elicitation/create', request, result);
+      }),
+    );
+  }
+  process.stdout.uncork();
+  const cancelled = await new Promise<boolean>((resolve, reject) => {
+    Promise.all(answers).then(() => resolve(false), reject);
+    if (t.ignoreCancel) return;
+    cancelTurn = () => {
+      for (const requestId of pending) {
+        peer.notify('$/cancel_request', { requestId });
+        record('$/cancel_request', { requestId });
+      }
+      resolve(true);
+    };
+  });
+  cancelTurn = undefined;
+  if (cancelled) {
+    const result = { stopReason: 'cancelled' };
+    record('session/prompt', params, result);
+    return result;
   }
   if (t.child === 'sleep-stubborn') {
     // Ein ignoriertes Signal bleibt über `exec` ignoriert: `sleep` übersteht das `SIGTERM`. Mit

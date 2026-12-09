@@ -68,6 +68,11 @@ export type LoopSnapshot = {
   paused: { all: boolean; repos: string[] };
   /** Erste Frage → Fehlversuche ihres Bündels, aus `kv` `triage_attempts:<id>` (`backstube.md §2.10.3`). */
   triageAttempts: Map<string, number>;
+  /**
+   * Run-ID → wie lange Rückfragen des Runs schon offen standen, in ms, aus `kv` `asked_ms:<run>`;
+   * die Zeit zählt nicht zu `phase_timeout_min` (`rueckfragen.md §2.4`).
+   */
+  askedMs: Map<string, number>;
 };
 
 export type SnapshotDeps = {
@@ -305,6 +310,7 @@ export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<L
     paused: readPaused(db),
     denials: listedDenials(db),
     triageAttempts: triageAttempts(db),
+    askedMs: askedMs(db),
   };
 }
 
@@ -317,6 +323,26 @@ function triageAttempts(db: DatabaseSync): Map<string, number> {
     kvKeys(db, TRIAGE_ATTEMPTS_PREFIX).map((k) => {
       const n = Number(kvGet(db, k));
       return [k.slice(TRIAGE_ATTEMPTS_PREFIX.length), Number.isInteger(n) && n > 0 ? n : 0];
+    }),
+  );
+}
+
+/** `kv`-Präfix der Dauer offener Rückfragen je Run (`rueckfragen.md §2.4`). */
+export const ASKED_MS_PREFIX = 'asked_ms:';
+
+/**
+ * `kv`-Präfix des offenen Aufrufs je Run: die IDs seiner Fragen in Feldreihenfolge, JSON. Jeder
+ * Eingang einer Rückfrage des Runs überschreibt ihn; Antwort und Fortsetzung lesen nur diese
+ * Fragen (`rueckfragen.md §2.4`, §2.5).
+ */
+export const ASK_CALL_PREFIX = 'ask_call:';
+
+/** Ein Wert, der keine nicht-negative Zahl ist, zählt als 0. */
+function askedMs(db: DatabaseSync): Map<string, number> {
+  return new Map(
+    kvKeys(db, ASKED_MS_PREFIX).map((k) => {
+      const n = Number(kvGet(db, k));
+      return [k.slice(ASKED_MS_PREFIX.length), Number.isFinite(n) && n > 0 ? n : 0];
     }),
   );
 }

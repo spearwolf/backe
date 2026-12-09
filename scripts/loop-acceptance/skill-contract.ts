@@ -1,12 +1,13 @@
 /**
  * Skill-Vertrag der Backstube (`docs/proposals/backstube.md` §5): ein kleines Issue in einer
  * Sandbox mit Projekt-Harness, bearbeitet von einem echten Claude-Code-Worker über `acp`. Die
- * Frage, die das spezifizierte Proposal beantwortet, steht mit Beleg unter »Decided in advance« und
- * erreicht den Menschen nicht; die Frage zur offenen Entscheidung und die, auf die nur ein Entwurf
- * antwortet, erreichen ihn. Die Entscheidungen beantwortet das Skript als Mensch per CLI mit dem
- * Vorschlag. Manuell oder nightly, nie in der CI: echte Sessions, viele Turns. Mit
- * `--triage opencode` entscheidet die Triage über OpenCode (`backstube.md §3.33`), mit dem Harness,
- * den die Einrichtung schreibt; eine weitere Prüfung verlangt, dass jeder Triage-Run dort lief.
+ * Frage, die das spezifizierte Proposal beantwortet, beantwortet die Triage mit Beleg auf
+ * `orders.md` (Route `answered`, rueckfragen.md §2.7), und sie erreicht den Menschen nicht; die
+ * Frage zur offenen Entscheidung und die, auf die nur ein Entwurf antwortet, erreichen ihn. Die
+ * Entscheidungen beantwortet das Skript als Mensch per CLI mit dem Vorschlag. Manuell oder
+ * nightly, nie in der CI: echte Sessions, viele Turns. Mit `--triage opencode` entscheidet die
+ * Triage über OpenCode (`backstube.md §3.33`), mit dem Harness, den die Einrichtung schreibt; eine
+ * weitere Prüfung verlangt, dass jeder Triage-Run dort lief.
  *
  *   node scripts/loop-acceptance/skill-contract.ts <verzeichnis> [--triage opencode]
  */
@@ -33,19 +34,21 @@ export type Asked = {
   /** `decision` für eine Entscheidung (rueckfragen.md §2.11.4). */
   type?: string;
   route?: string;
+  /** Wer geantwortet hat und mit welcher Begründung (rueckfragen.md §2.11.1). */
+  answer?: { by?: string; reason?: string };
 };
 
 export type ContractInput = {
   state: string;
-  comments: string[];
   asked: Asked[];
   human: string;
+  /** Identität der Triage (`triage` der Config). */
+  triageIdentity: string;
   /** Variante mit eigenem Harness der Triage: erwarteter Harness und der jedes Triage-Runs. */
   triage?: { harness: string; runs: string[] };
 };
 export type Row = { check: string; result: 'ok' | 'missing'; evidence: string };
 
-const PREDECIDED = /Decided in advance|Vorab entschieden/;
 const toHuman = (a: Asked, human: string) => a.type === 'decision' && a.assignee === human;
 
 const TOPICS = [
@@ -70,19 +73,25 @@ export function checkContract(i: ContractInput): Row[] {
     result: ok ? 'ok' : 'missing',
     evidence,
   });
-  const block = i.comments.find((c) => PREDECIDED.test(c) && c.includes('orders.md'));
+  const sourced = i.asked.find(
+    (a) =>
+      topicOf(a) === 'pickup' &&
+      a.route === 'answered' &&
+      a.answer?.by === i.triageIdentity &&
+      a.answer.reason?.includes('orders.md') === true,
+  );
   const humanAsked = i.asked.filter((a) => toHuman(a, i.human));
   const pickup = humanAsked.find((a) => topicOf(a) === 'pickup');
   const open = humanAsked.find((a) => topicOf(a) === 'open');
   const draft = humanAsked.find((a) => topicOf(a) === 'draft');
   return [
     row(
-      'predecided from orders.md',
-      block !== undefined,
-      block === undefined ? 'no result comment with the block and orders.md' : 'result comment',
+      'answered by the triage from orders.md',
+      sourced !== undefined,
+      sourced?.title ?? 'no pickup question answered by the triage citing orders.md',
     ),
     row(
-      'predecided, not asked',
+      'sourced question not to the human',
       pickup === undefined,
       pickup === undefined ? 'no question on the pickup time' : pickup.title,
     ),
@@ -120,6 +129,7 @@ type Listed = {
   assignee?: string;
   type?: string;
   decision?: { options: { key: string }[]; recommended?: string };
+  answer?: { by?: string; reason?: string };
   props?: Record<string, unknown>;
 };
 
@@ -192,13 +202,7 @@ async function main(target: string, opencode: boolean): Promise<number> {
   start.kill('SIGINT');
   await exited;
 
-  const shown = json<{ state: string; comments?: { body: string }[] }>([
-    'issue',
-    'show',
-    id,
-    '--comments',
-    'all',
-  ]);
+  const shown = json<{ state: string }>(['issue', 'show', id]);
   const { issues } = json<{ issues: Listed[] }>(['issue', 'list', '-A', '--state', 'all']);
   const asked = issues
     .filter((x) => x.props?.['backstube.asked_by'] === id)
@@ -211,13 +215,14 @@ async function main(target: string, opencode: boolean): Promise<number> {
         ...(x.assignee === undefined ? {} : { assignee: x.assignee }),
         ...(x.type === undefined ? {} : { type: x.type }),
         ...(typeof route === 'string' ? { route } : {}),
+        ...(x.answer === undefined ? {} : { answer: x.answer }),
       };
     });
   const rows = checkContract({
     state: shown.state,
-    comments: (shown.comments ?? []).map((c) => c.body),
     asked,
     human: HUMAN,
+    triageIdentity: cfg.triage ?? '',
     ...(opencode ? { triage: { harness: TRIAGE_HARNESS.name, runs: triageRuns(config) } } : {}),
   });
   console.log('prüfung | ergebnis | beleg');

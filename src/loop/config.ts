@@ -135,8 +135,9 @@ export const LoopConfigSchema = z.strictObject({
     .strictObject({
       via: z.enum(['remote-control', 'backlog']).default('backlog'),
       as: z.string().default('bs-ask'),
+      live_wait_min: z.number().int().min(0).default(120),
     })
-    .default({ via: 'backlog', as: 'bs-ask' }),
+    .default({ via: 'backlog', as: 'bs-ask', live_wait_min: 120 }),
   notify: z
     .strictObject({
       command: z.array(z.string()).min(1),

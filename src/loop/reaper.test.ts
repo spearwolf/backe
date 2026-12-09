@@ -3,10 +3,11 @@ import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { addCodeRepo, type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import { OPTIONS } from '../../test/helpers/loop-arbitraries.ts';
+import { askless } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { git } from '../git/exec.ts';
-import { moveIssue, reopenIssue } from '../services/issues.ts';
+import { editIssue, moveIssue, reopenIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { closeSprint, createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
@@ -100,6 +101,7 @@ test('kills handles without a running run and keeps those of running runs', asyn
 
 test('a failing kill is journalled and the reaper goes on', async () => {
   const broken: HarnessRuntime = {
+    ...askless,
     spawn: async () => 'x',
     alive: async () => true,
     kill: async () => {
@@ -167,9 +169,71 @@ test('prunes journal entries older than 90 days', async () => {
   expect(journal().map((e) => e.created_at)).toEqual(['2026-05-01T00:00:00.000Z']);
 });
 
+test('drops asked_ms of runs that no longer run (rueckfragen.md §2.4)', async () => {
+  const running = run('bk-a', 'h-a');
+  const parked = run('bk-b', 'h-b');
+  updateRun(f.db, parked.id, { status: 'parked' });
+  for (const id of [running.id, parked.id, 'bs-gone-run-1']) kvSet(f.db, `asked_ms:${id}`, '60000');
+
+  await reap(deps());
+
+  expect(kvGet(f.db, `asked_ms:${running.id}`)).toBe('60000');
+  expect(kvGet(f.db, `asked_ms:${parked.id}`)).toBeUndefined();
+  expect(kvGet(f.db, 'asked_ms:bs-gone-run-1')).toBeUndefined();
+});
+
+test('keeps ask_call only for running runs and for the parked session of an open issue (rueckfragen.md §2.5)', async () => {
+  const owner = await f.b.context();
+  const open = await f.issue({ title: 'open', state: 'in_progress' });
+  const done = await f.issue({ title: 'done', state: 'done' });
+  const replaced = await f.issue({ title: 'replaced', state: 'in_progress' });
+  const running = run('bk-a', 'h-a');
+  const parked = run(open, 'h-o');
+  const parkedDone = run(done, 'h-d');
+  const parkedOld = run(replaced, 'h-r1');
+  const newer = run(replaced, 'h-r2');
+  const ended = run('bk-c', 'h-c');
+  for (const r of [parked, parkedDone, parkedOld]) updateRun(f.db, r.id, { status: 'parked' });
+  updateRun(f.db, ended.id, { status: 'done' });
+  for (const [id, r] of [
+    [open, parked],
+    [done, parkedDone],
+    [replaced, newer],
+  ] as const)
+    await editIssue(owner, id, { props: [`backstube.session=${r.id}`] });
+  await syncNow(owner, noSpawn);
+  const ids = [running, parked, parkedDone, parkedOld, ended].map((r) => r.id);
+  for (const id of [...ids, 'bs-gone-run-1']) kvSet(f.db, `ask_call:${id}`, '["bk-q"]');
+
+  await reap(deps());
+
+  const kept = [...ids, 'bs-gone-run-1'].filter(
+    (id) => kvGet(f.db, `ask_call:${id}`) !== undefined,
+  );
+  expect(kept).toEqual([running.id, parked.id]);
+});
+
+test('drops resume_vetoes of finished or missing issues (rueckfragen.md §2.10)', async () => {
+  const open = await f.issue({ title: 'open', state: 'in_progress' });
+  const todo = await f.issue({ title: 'todo', state: 'todo' });
+  const finished = await Promise.all(
+    (['done', 'cancelled', 'rejected'] as const).map((state) => f.issue({ title: state, state })),
+  );
+  const all = [open, todo, ...finished, 'bk-gone'];
+  for (const id of all) kvSet(f.db, `resume_vetoes:${id}`, '[{"id":"bk-q","old":"A"}]');
+
+  await reap(deps());
+
+  expect(all.filter((id) => kvGet(f.db, `resume_vetoes:${id}`) !== undefined)).toEqual([
+    open,
+    todo,
+  ]);
+});
+
 /** Die Fake-Runtime, wie eine neue Instanz sie sieht: `list()` kennt keinen früheren Handle. */
 function restarted(): HarnessRuntime {
   return {
+    ...askless,
     spawn: (s) => f.runtime.spawn(s),
     alive: (h) => f.runtime.alive(h),
     kill: (h) => f.runtime.kill(h),

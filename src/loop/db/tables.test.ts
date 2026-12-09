@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { tempDir } from '../../../test/helpers/backlog.ts';
 import { openStateDb } from './open.ts';
 import {
+  getRun,
   insertFailure,
   insertMergeJob,
   insertOrder,
@@ -41,6 +42,25 @@ const runInput = (issue: string, phase = 'build') => ({
 });
 
 describe('runs', () => {
+  test('insertRun speichert resumed_from; ohne Angabe sind die Wiederaufnahme-Spalten null', async () => {
+    const db = await open();
+    const first = insertRun(db, runInput('bk-7f3k2'));
+    expect(first).toMatchObject({ acp_session: null, resumed_from: null, asking_since: null });
+    const next = insertRun(db, { ...runInput('bk-7f3k2'), resumed_from: first.id });
+    expect(getRun(db, next.id)?.resumed_from).toBe(first.id);
+  });
+
+  test('updateRun schreibt parked, acp_session und asking_since', async () => {
+    const db = await open();
+    const first = insertRun(db, runInput('bk-7f3k2'));
+    updateRun(db, first.id, { status: 'parked', asking_since: null, acp_session: 's-1' });
+    expect(getRun(db, first.id)).toMatchObject({
+      status: 'parked',
+      asking_since: null,
+      acp_session: 's-1',
+    });
+  });
+
   test('insertRun vergibt bs-<issue>-<phase>-<n> mit kleinstem freiem n', async () => {
     const db = await open();
     expect(insertRun(db, runInput('bk-7f3k2')).id).toBe('bs-bk-7f3k2-build-1');
@@ -57,6 +77,9 @@ describe('runs', () => {
       ...runInput('bk-a'),
       id: 'bs-bk-a-build-1',
       ended_at: null,
+      acp_session: null,
+      resumed_from: null,
+      asking_since: null,
     });
   });
 

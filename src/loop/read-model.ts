@@ -35,7 +35,7 @@ import { readJournal } from './journal.ts';
 import { loopPaths } from './paths.ts';
 import { readPausedReason } from './pause.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
-import { roles } from './rules/shared.ts';
+import { isAsking, roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
 import { backstubeView, pickWorkflow, resolveWorkflows, type WorkflowDef } from './workflows.ts';
 
@@ -84,7 +84,13 @@ function slotEntries(cfg: LoopConfig, runs: RunRow[]): LoopState['slots'] {
   });
 }
 
-function runEntry(r: RunRow): LoopState['runs'][number] {
+const MINUTE_MS = 60_000;
+
+function runEntry(r: RunRow, cfg: LoopConfig): LoopState['runs'][number] {
+  // Wie die Engine: Nur ein laufender Run mit `asking_since` fragt.
+  const until = isAsking(r)
+    ? new Date(Date.parse(r.asking_since as string) + cfg.questions.live_wait_min * MINUTE_MS)
+    : undefined;
   return {
     id: r.id,
     issue: r.issue_id,
@@ -95,6 +101,8 @@ function runEntry(r: RunRow): LoopState['runs'][number] {
     started_at: r.started_at,
     heartbeat_at: r.heartbeat_at,
     ...(r.ended_at === null ? {} : { ended_at: r.ended_at }),
+    ...(until === undefined ? {} : { asking_until: until.toISOString() }),
+    ...(r.resumed_from === null ? {} : { resumed_from: r.resumed_from }),
   };
 }
 
@@ -284,7 +292,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       },
       scope: scopeIds,
       slots: slotEntries(cfg, runs),
-      runs: runs.filter((r) => scope.has(r.issue_id)).map(runEntry),
+      runs: runs.filter((r) => scope.has(r.issue_id)).map((r) => runEntry(r, cfg)),
       rounds:
         db === undefined ? [] : scopeIds.flatMap((id) => listFailures(db, id)).map(roundEntry),
       queues: db === undefined ? [] : queueEntries(db, paused),

@@ -14,6 +14,7 @@ import { listIssueComments } from '../services/comments.ts';
 import { bodyEdit } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { Action } from './actions.ts';
+import { askOf } from './ask.ts';
 import {
   questionMootText,
   triageFallbackComment,
@@ -22,12 +23,22 @@ import {
 } from './backlog-texts.ts';
 import { editProps, type Props, writeBackstube } from './backlog-writes.ts';
 import type { LoopConfig } from './config.ts';
-import { insertRun, kvDelete, kvGet, kvSet, listRuns, updateRun } from './db/tables.ts';
+import {
+  getRun,
+  insertRun,
+  kvDelete,
+  kvGet,
+  kvSet,
+  listRuns,
+  type RunRow,
+  updateRun,
+} from './db/tables.ts';
 import { vetoedLabel } from './decision-read.ts';
 import { m } from './execute.messages.ts';
 import type { EngineDeps } from './execute.ts';
 import { backstubeView } from './issue-view.ts';
 import { Skipped } from './journal.ts';
+import { addResumeVeto, openCallIds, parkRun } from './park.ts';
 import { triagePrompt } from './prompt.ts';
 import { latestRun } from './rules/shared.ts';
 import {
@@ -235,23 +246,25 @@ export async function orphanQuestion(
  * `backstube.vetoed: true`, die Frage geht an den Menschen. Die verworfene Antwort hat der `reopen`
  * schon in den Transition-Kommentar gelegt (rueckfragen.md §2.11.2); ihr Label steht als `vetoed`
  * im Ergebnis. Ein noch nicht erledigtes Arbeits-Issue geht zurück auf `blocked` mit der
- * Entscheidung in `blocked_by`; läuft dort gerade eine Phase, steht sie danach auf `waiting`, damit
- * Regel 2.2 die Session beendet und das Fortsetzen sie ohne Fehlversuch neu startet. Ein schon
- * erledigtes Arbeits-Issue nennt die Entscheidung im Body als »Nacharbeit nach Veto«. Passen Route
- * und State inzwischen wieder zusammen, ist nichts zu tun.
+ * Entscheidung in `blocked_by`; läuft dort gerade eine Phase, steht sie danach auf `waiting`. Ein
+ * schon erledigtes Arbeits-Issue nennt die Entscheidung im Body als »Nacharbeit nach Veto«. Passen
+ * Route und State inzwischen wieder zusammen, ist nichts zu tun. Nach dem Batch kommt die Session
+ * des Arbeits-Issues dran (`resumeAfterVeto`); `runtimeOf` liefert die Runtime eines Runs.
  */
 export async function bookVeto(
   a: Extract<Action, { kind: 'veto' }>,
   deps: EngineDeps,
-): Promise<{ vetoed?: string } | Skipped> {
+  runtimeOf: (run: RunRow) => HarnessRuntime,
+): Promise<{ vetoed?: string; parked?: string; noted?: true } | Skipped> {
   let booked: Issue | undefined;
+  let work: Issue | undefined;
   await writeBackstube(deps, (s) => {
     const stored = s.issues.get(a.issue);
     const q = stored?.data;
     if (q === undefined || stored === undefined) return [];
     const reopened = isReopened(q);
     const by = askedBy(q);
-    const work = by === undefined ? undefined : s.issues.get(by)?.data;
+    work = by === undefined ? undefined : s.issues.get(by)?.data;
     const ops: Operation[] = reopened
       ? toHuman(q, deps.cfg.human, { 'backstube.vetoed': true })
       : [];
@@ -268,15 +281,89 @@ export async function bookVeto(
   if (booked === undefined) return new Skipped('no_veto');
   const comments = await listIssueComments(await deps.as('backstube'), a.issue);
   const label = vetoedLabel(booked, comments);
-  return label === undefined ? {} : { vetoed: label };
+  // Ein Veto gegen `invalid` hat keine Antwort verworfen; die Session bekam live »Not answered: …«.
+  // Fehlt sonst das alte Label, weil die Frage seither noch einmal bewegt wurde, merkt es nichts.
+  const old = booked.props?.['backstube.route'] === 'invalid' ? NOT_ANSWERED : label;
+  const session =
+    work === undefined || old === undefined
+      ? {}
+      : await resumeAfterVeto(deps, runtimeOf, work, booked, old);
+  return { ...(label === undefined ? {} : { vetoed: label }), ...session };
 }
 
-/** Das fragende Issue wartet auf die Entscheidung `id`; eine laufende Phase steht danach auf `waiting`. */
+/** Altes Label eines Vetos gegen `invalid` im Fortsetzungs-Prompt (rueckfragen.md §2.7). */
+const NOT_ANSWERED = 'not answered';
+
+/** Phasen-Status, in denen die Session des Arbeits-Issues lebt. */
+const LIVE: readonly unknown[] = ['running', 'asking'];
+
+/**
+ * Ist `run` die Session, die `asked` gestartet hat, oder eine ihrer Fortsetzungen? Folgt der Kette
+ * `resumed_from` bis zu ihrem Anfang.
+ */
+function continues(deps: EngineDeps, run: RunRow, asked: string): boolean {
+  const seen = new Set<string>();
+  for (let r: RunRow | undefined = run; r !== undefined && !seen.has(r.id); ) {
+    if (r.id === asked) return true;
+    seen.add(r.id);
+    r = r.resumed_from === null ? undefined : getRun(deps.db, r.resumed_from);
+  }
+  return false;
+}
+
+/**
+ * Veto mit Fortsetzung (rueckfragen.md §2.7): Ist die Session, die `backstube.session` des
+ * Arbeits-Issues `work` (Stand vor dem Batch) nennt, die Session, die die vetierte Frage `question`
+ * gestellt hat (`backstube.ask.run`), oder eine ihrer Fortsetzungen, und lebt sie noch, parkt sie
+ * wie in §2.5, statt dass Regel 2.2 sie beendet (`parked`); steht sie schon auf `parked`, bleibt
+ * sie es. In beiden Fällen kommt das Veto mit dem alten Label `old` nach `resume_vetoes:<work>` und
+ * damit in den Fortsetzungs-Prompt (`noted`). Nichts bekommen: ein erledigtes Arbeits-Issue, eine
+ * Frage ohne `backstube.ask`, eine andere Session (etwa ein frischer Run der nächsten Phase), eine
+ * andere Phase und ein beendeter oder toter Run; dort startet die Phase wie bisher neu. Ebenso
+ * nichts, solange die Frage im offenen Aufruf des Runs (`ask_call:<run>`) steht. Ein
+ * angehaltenes Issue parkt sie nicht: Regel 2.1 steht im selben Tick vor Regel 2.10 und hat dessen
+ * Session schon geparkt oder beendet.
+ */
+async function resumeAfterVeto(
+  deps: EngineDeps,
+  runtimeOf: (run: RunRow) => HarnessRuntime,
+  work: Issue,
+  question: Issue,
+  old: string,
+): Promise<{ parked?: string; noted?: true }> {
+  const asked = askOf(question)?.run;
+  if (isSettled(work.state) || asked === undefined) return {};
+  const view = backstubeView(work);
+  const run = view.session === undefined ? undefined : getRun(deps.db, view.session);
+  // Ohne `backstube.phase` steht das Issue auf der ersten Phase; erst ein Wechsel setzt sie
+  // (wie Regel 2.1).
+  const moved = view.phase !== undefined && view.phase !== run?.phase;
+  if (run === undefined || moved || !continues(deps, run, asked)) return {};
+  // Noch im offenen Aufruf: Die Session hat die alte Antwort nie bekommen, die Antwort im Fenster
+  // bzw. der Fortsetzungs-Prompt trägt die neue, und bis dahin hält `blocked_by` die Session.
+  if (openCallIds(deps.db, run.id).includes(question.id)) return {};
+  let parked: string | undefined;
+  if (run.status === 'running') {
+    if (work.state === 'on_hold' || !LIVE.includes(view.status) || run.handle === null) return {};
+    const runtime = runtimeOf(run);
+    if (!(await runtime.alive(run.handle))) return {};
+    await runtime.park(run.handle);
+    await parkRun(deps, { issue: work.id, run: run.id });
+    parked = run.id;
+  } else if (run.status !== 'parked') return {};
+  addResumeVeto(deps.db, work.id, { id: question.id, old });
+  return { ...(parked === undefined ? {} : { parked }), noted: true };
+}
+
+/**
+ * Das fragende Issue wartet auf die Entscheidung `id`; eine laufende oder fragende Phase steht
+ * danach auf `waiting`.
+ */
 function waitOn(work: Issue, id: string): Operation[] {
   if (work.state === 'blocked')
     return [{ op: 'issue.edit', id: work.id, add: { blocked_by: [id] } }];
   return [
-    ...(backstubeView(work).status === 'running'
+    ...(LIVE.includes(backstubeView(work).status)
       ? editProps(work, { 'backstube.status': 'waiting' })
       : []),
     { op: 'issue.move', id: work.id, from: work.state, to: 'blocked', blocked_by: [id] },

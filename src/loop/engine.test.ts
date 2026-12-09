@@ -9,7 +9,7 @@ import {
   type MergeFixture,
   mergeFixture,
 } from '../../test/helpers/loop.ts';
-import type { FakeStep } from '../../test/helpers/loop-runtime.ts';
+import { askless, type FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { setLocale } from '../i18n/locale.ts';
@@ -231,6 +231,7 @@ describe('restart of the Backstube', () => {
     await heldIssue();
     const boom = new Error('kill failed');
     const runtime: HarnessRuntime = {
+      ...askless,
       spawn: (spec) => f.runtime.spawn(spec),
       alive: (handle) => f.runtime.alive(handle),
       kill: async () => {
@@ -254,6 +255,7 @@ describe('restart of the Backstube', () => {
     await heldIssue();
     const killed: string[] = [];
     const runtime: HarnessRuntime = {
+      ...askless,
       spawn: (spec) => f.runtime.spawn(spec),
       alive: async () => false,
       kill: async (handle) => {
@@ -594,6 +596,7 @@ describe('tickOnce (backe loop tick)', () => {
     // Ohne die Sperre tickte `tickOnce` zur selben Frist immer wieder.
     let kills = 0;
     const runtime: HarnessRuntime = {
+      ...askless,
       spawn: (spec) => f.runtime.spawn(spec),
       alive: (handle) => f.runtime.alive(handle),
       kill: async (handle) => {
@@ -1029,12 +1032,71 @@ describe('runtime events', () => {
     expect(JSON.parse(event?.payload_json ?? '')).toEqual({ run: 'bs-x-1', payload: { a: 1 } });
   });
 
+  test('a session event with session_id stores it as acp_session of the run (rueckfragen.md §2.5)', async () => {
+    await heldIssue();
+    const engine = await start();
+    await engine.tick();
+    const [run] = listRuns(engine.deps.db);
+    engine.runtimeEvent({
+      run: run?.id as string,
+      kind: 'session',
+      status: 'succeeded',
+      payload: { handle: 'fake-1', session_id: 's-1' },
+    });
+    expect(listRuns(engine.deps.db)[0]?.acp_session).toBe('s-1');
+  });
+
   test('after stop an event is dropped without an error', async () => {
     const engine = await start();
     await stop(engine);
     expect(() =>
       engine.runtimeEvent({ run: 'bs-x-1', kind: 'turn_end', status: 'failed', payload: null }),
     ).not.toThrow();
+  });
+});
+
+describe('questions of a session (rueckfragen.md §2.3)', () => {
+  const form = {
+    questions: [
+      {
+        field: 'question_1',
+        question: 'Which storage?',
+        multi: false,
+        options: [{ label: 'SQLite' }, { label: 'Postgres' }],
+      },
+    ],
+    context: 'At the schema.',
+  };
+
+  test('a question of a running phase becomes a decision; the session stays asking', async () => {
+    await fixture(() => ({ kind: 'ask', form }));
+    const id = await heldIssue();
+    const engine = await start();
+    f.runtime.onAsk = (spec, asked) => engine.askQuestions(spec, asked);
+
+    await engine.tick();
+    await f.runtime.settle();
+
+    const [run] = listRuns(engine.deps.db);
+    expect(f.runtime.asking(run?.handle as string)).toBe(true);
+    expect(run?.asking_since).toBe(now().toISOString());
+    const work = await seen('backstube', id);
+    expect(work.state).toBe('blocked');
+    expect(work.props?.['backstube.status']).toBe('asking');
+    expect(work.blocked_by).toHaveLength(1);
+  });
+
+  test('after stop the engine takes no question: it rejects, so the runtime declines', async () => {
+    const id = await heldIssue();
+    const engine = await start();
+    await engine.tick();
+    const [spec] = f.runtime.spawned;
+    await stop(engine);
+
+    await expect(
+      engine.askQuestions(spec as SpawnSpec, { toolCallId: 't-1', ...form }),
+    ).rejects.toBeInstanceOf(BackeError);
+    expect((await seen('backstube', id)).state).toBe('in_progress');
   });
 });
 

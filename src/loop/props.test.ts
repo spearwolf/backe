@@ -3,7 +3,7 @@ import { type PropDeclaration, PropDeclarationSchema } from '../core/schemas.ts'
 import { BACKSTUBE_PROPS } from './props.ts';
 
 const ENUMS: Record<string, string[]> = {
-  'backstube.status': ['running', 'waiting', 'done', 'failed', 'stalled'],
+  'backstube.status': ['running', 'asking', 'waiting', 'done', 'failed', 'stalled'],
   'backstube.target': ['default', 'sprint'],
   'backstube.gate': ['none', 'plan'],
   'backstube.route': ['answered', 'escalated', 'invalid'],
@@ -11,6 +11,7 @@ const ENUMS: Record<string, string[]> = {
 
 const TYPES: Record<string, string> = {
   'backstube.choices': 'json',
+  'backstube.ask': 'json',
   'backstube.attempts': 'integer',
   'backstube.round': 'integer',
   'backstube.predecided': 'integer',
@@ -39,6 +40,7 @@ const KEYS = [
   'asked_by',
   'route',
   'vetoed',
+  'ask',
 ].map((k) => `backstube.${k}`);
 
 describe('BACKSTUBE_PROPS', () => {

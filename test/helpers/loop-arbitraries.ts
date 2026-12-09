@@ -80,6 +80,9 @@ export function run(issueId: string, over: Partial<RunRow> = {}): RunRow {
     started_at: RECENT,
     heartbeat_at: RECENT,
     ended_at: null,
+    acp_session: null,
+    resumed_from: null,
+    asking_since: null,
     ...over,
   };
 }
@@ -212,6 +215,8 @@ export type SnapInput = {
   paused?: { all?: boolean; repos?: readonly string[] };
   /** Erste Frage → Fehlversuche ihres Bündels aus `kv` `triage_attempts:<id>` (`backstube.md §2.10.3`). */
   triageAttempts?: Record<string, number>;
+  /** Run-ID → Dauer offener Rückfragen in ms aus `kv` `asked_ms:<run>` (`rueckfragen.md §2.4`). */
+  askedMs?: Record<string, number>;
 };
 
 function partsOf(issues: readonly Issue[], outside: readonly Issue[]): Map<string, Issue[]> {
@@ -250,6 +255,7 @@ export function snapshot(i: SnapInput = {}): LoopSnapshot {
     stuckSeen: new Map(Object.entries(i.stuckSeen ?? {}).map(([k, v]) => [Number(k), v])),
     paused: { all: i.paused?.all ?? false, repos: [...(i.paused?.repos ?? [])] },
     triageAttempts: new Map(Object.entries(i.triageAttempts ?? {})),
+    askedMs: new Map(Object.entries(i.askedMs ?? {})),
     denials: new Map(
       Object.entries(i.denials ?? {}).map(([run, commands]) => [
         run,
@@ -276,7 +282,15 @@ const STATES = [
   'cancelled',
   'rejected',
 ] as const;
-const RUN_STATUSES: RunStatus[] = ['running', 'done', 'failed', 'waiting', 'stalled', 'killed'];
+const RUN_STATUSES: RunStatus[] = [
+  'running',
+  'done',
+  'failed',
+  'waiting',
+  'stalled',
+  'killed',
+  'parked',
+];
 const JOB_STATUSES: MergeJobStatus[] = ['pending', 'running', 'merged', 'conflict'];
 const TIMES = [STALE, RECENT, '2026-06-01T10:30:00.000Z', '2026-06-01T07:00:00.000Z'];
 
@@ -292,7 +306,7 @@ const mostly = <T>(common: T[], rare: T[]) =>
   );
 
 const arbProps = fc.record({
-  status: optional(fc.constantFrom('running', 'waiting', 'done', 'failed', 'stalled')),
+  status: optional(fc.constantFrom('running', 'asking', 'waiting', 'done', 'failed', 'stalled')),
   phase: optional(mostly(['build', 'review'], ['merge', 'run', 'bogus'])),
   workflow: optional(mostly(['direct'], ['task', 'nope'])),
   attempts: fc.integer({ min: 0, max: 3 }),
@@ -313,6 +327,8 @@ const arbIssueSpec = (roles: string[]) =>
         started_at: fc.constantFrom(...TIMES),
         handle: fc.boolean(),
         live: fc.boolean(),
+        /** Seit wann eine Rückfrage offen ist (`asking_since`), nur an Runs auf `running`. */
+        asking: optional(fc.constantFrom(...TIMES)),
       }),
       { maxLength: 2 },
     ),
@@ -443,6 +459,7 @@ export function arbPlanCase(): fc.Arbitrary<PlanCase> {
             started_at: r.started_at,
             heartbeat_at: r.started_at,
             handle: r.handle ? `h-${id}-${k}` : null,
+            asking_since: r.status === 'running' ? (r.asking ?? null) : null,
           });
           runs.push(row);
           const canLive =

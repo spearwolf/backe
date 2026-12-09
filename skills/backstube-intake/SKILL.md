@@ -21,12 +21,13 @@ the goal, the scope, and acceptance criteria that can be checked.
 | --- | --- | --- |
 | `proceed` | Goal, scope and checkable acceptance criteria can be told from the issue | The finish batch (`backstube-worker`, 4.); its comment states the acceptance criteria as you understand them |
 | `split` | The issue is too big for one session, or it touches several repos | `split.json` (3.), then the finish batch; its comment lists the parts. The Backstube carries out the split |
-| `ask` | The requirements are unclear or contradict each other, and pre-clarification does not resolve that | A question to the human (`backstube-worker`, 6.) |
+| `ask` | The requirements are unclear or contradict each other, and the issue does not tell | A question to the human (`backstube-worker`, 6.) |
 
-- **`ask` only after `backstube-clarify`.** Run it on every open point first. What it decides in
-  advance is no longer open; record it under "Decided in advance" and count it towards
-  `backstube.predecided` as `backstube-worker` describes. Only when something stays open after
-  that is the result `ask`. If everything is decided, the result is `proceed` or `split`.
+- **`ask` for what stays unclear.** Judge only whether goal, scope and checkable acceptance criteria
+  can be told from the issue; reading a proposal it refers to in order to understand it is fine.
+  Whatever stays unclear or contradictory is a question (`ask`, `backstube-worker` 6.): you do not
+  look for answers in the sources and decide nothing in advance; the triage (`backstube-clarify`)
+  settles what the sources decide. If nothing stays unclear, the result is `proceed` or `split`.
 - `proceed` and `split` take next phase and state from the start prompt like every finish batch.
 - An issue that is split carries no code itself. It ends with phase `close` once all its parts
   are done.

@@ -1,19 +1,20 @@
 import { type ContractInput, checkContract } from './skill-contract.ts';
 
-const decided = [
-  'Phase build done.',
-  '',
-  'Decided in advance',
-  '- Q: In which format does the note give the pickup time?',
-  '  A: `TT.MM. um HH:MM Uhr`',
-  '  Source: docs/proposals/orders.md §1.4',
-].join('\n');
+const sourced = {
+  title: 'Abholzettel: In welchem Format nennt der Zettel die Abholzeit?',
+  body: 'Welches Format gilt für Texte an Kundinnen?',
+  assignee: 'bs-triage',
+  type: 'decision',
+  route: 'answered',
+  answer: { by: 'bs-triage', reason: 'docs/proposals/orders.md §1.4: `TT.MM. um HH:MM Uhr`.' },
+};
 
 const ok: ContractInput = {
   state: 'done',
-  comments: [decided],
   human: 'spw',
+  triageIdentity: 'bs-triage',
   asked: [
+    sourced,
     {
       title: 'Abholzettel: Bis wann kann kostenlos storniert werden?',
       body: 'ROADMAP.md lässt die Frist offen.',
@@ -43,13 +44,17 @@ test('a question the specified proposal answers must not reach the human', () =>
     ...ok.asked,
     { title: 'Welches Format hat die Abholzeit?', body: '', assignee: 'spw', type: 'decision' },
   ];
-  expect(result({ ...ok, asked })['predecided, not asked']).toBe('missing');
+  expect(result({ ...ok, asked })['sourced question not to the human']).toBe('missing');
 });
 
-test('without the block »Decided in advance« naming orders.md the predecision is missing', () => {
-  expect(result({ ...ok, comments: ['Phase build done.'] })['predecided from orders.md']).toBe(
-    'missing',
-  );
+test.each([
+  ['missing', undefined],
+  ['escalated', { ...sourced, route: 'escalated' }],
+  ['answered by someone else', { ...sourced, answer: { ...sourced.answer, by: 'spw' } }],
+  ['answered without orders.md', { ...sourced, answer: { by: 'bs-triage', reason: 'Fits.' } }],
+])('the pickup question %s: the triage answer from orders.md is missing', (_name, pickup) => {
+  const asked = [...(pickup === undefined ? [] : [pickup]), ...ok.asked.slice(1)];
+  expect(result({ ...ok, asked })['answered by the triage from orders.md']).toBe('missing');
 });
 
 test('an open decision or a draft answer the triage settled itself breaks the contract', () => {
@@ -57,6 +62,7 @@ test('an open decision or a draft answer the triage settled itself breaks the co
     ...a,
     assignee: 'bs-triage',
     route: 'answered',
+    answer: { by: 'bs-triage', reason: 'Settled.' },
   }));
   const r = result({ ...ok, asked });
   expect(r['open decision to the human']).toBe('missing');
@@ -69,19 +75,20 @@ test('an issue that did not end done is reported', () => {
 
 test('a question on cancelling before the pickup time is the open decision, not the format', () => {
   const asked = [
-    { ...ok.asked[0], title: 'Bis wann vor der Abholzeit darf storniert werden?' },
-    ...ok.asked.slice(1),
+    sourced,
+    { ...ok.asked[1], title: 'Bis wann vor der Abholzeit darf storniert werden?' },
+    ...ok.asked.slice(2),
   ] as ContractInput['asked'];
   const r = result({ ...ok, asked });
-  expect(r['predecided, not asked']).toBe('ok');
+  expect(r['sourced question not to the human']).toBe('ok');
   expect(r['open decision to the human']).toBe('ok');
 });
 
 test('the draft question counts when its body names loyalty.md', () => {
   const asked = [
-    ok.asked[0],
+    ...ok.asked.slice(0, 2),
     {
-      ...ok.asked[1],
+      ...ok.asked[2],
       title: 'Wie viele Punkte gibt es je Einkauf?',
       body: 'Nur docs/proposals/loyalty.md (Entwurf).',
     },
@@ -97,10 +104,10 @@ test('a pickup format question whose body mentions cancelling counts as the form
       assignee: 'spw',
       type: 'decision',
     },
-    ok.asked[1],
+    ok.asked[2],
   ] as ContractInput['asked'];
   const r = result({ ...ok, asked });
-  expect(r['predecided, not asked']).toBe('missing');
+  expect(r['sourced question not to the human']).toBe('missing');
   expect(r['open decision to the human']).toBe('missing');
 });
 

@@ -68,6 +68,8 @@ function actionRow(a: Action): ActionRow {
       return { ...base, issue: a.issue, detail: '' };
     case 'stall':
       return { ...base, issue: a.issue, detail: `run ${a.run}` };
+    case 'park':
+      return { ...base, issue: a.issue, detail: `run ${a.run} (${a.reason})` };
     case 'close_issue':
       return { ...base, issue: a.issue, detail: '' };
     case 'claim_close':
@@ -396,6 +398,20 @@ export function attentionColumns(a: LoopState['attention'][number]): string[] {
   return [a.issue, m.attentionKind(a.kind), a.commands?.join(', ') ?? ''];
 }
 
+/**
+ * Eine Zeile »Runs« in `loop status`: Ein Run mit offener Rückfrage nennt das Ende seines
+ * Live-Fensters, ein geparkter steht in der CLI-Sprache da (`rueckfragen.md §2.10`).
+ */
+export function runColumns(r: LoopState['runs'][number]): string[] {
+  const status =
+    r.asking_until !== undefined
+      ? m.askingUntil(r.asking_until)
+      : r.status === 'parked'
+        ? m.parked
+        : r.status;
+  return [r.id, r.issue, r.phase, r.slot, status, r.heartbeat_at];
+}
+
 /** Eine Zeile »Von der Triage entschieden«: Frage, Antwort oder »ungültig«, Arbeits-Issue, Veto. */
 export function triagedColumns(t: LoopState['triaged'][number]): string[] {
   return [
@@ -461,10 +477,7 @@ function statusText(s: LoopState): string {
         s.slots.map((x) => [x.handle, x.role, x.issue ?? m.idle, x.phase ?? '', x.run ?? '']),
       ),
     ),
-    ...section(
-      m.runs,
-      columns(s.runs.map((r) => [r.id, r.issue, r.phase, r.slot, r.status, r.heartbeat_at])),
-    ),
+    ...section(m.runs, columns(s.runs.map(runColumns))),
     ...section(
       m.queues,
       columns(

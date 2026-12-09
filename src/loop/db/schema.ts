@@ -1,5 +1,5 @@
 /** Aktuelle Schema-Version von `state.db`; steht in `kv` unter `schema_version`. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /**
  * Migrationen in Reihenfolge; Index `n` hebt das Schema von Version `n` auf `n + 1`.
@@ -80,5 +80,11 @@ CREATE TABLE orders (             -- Aufträge aus backe loop start (§2.3.1); R
   created_at    TEXT NOT NULL,
   ended_at      TEXT
 );
+`,
+  // Version 2: Wiederaufnahme der ACP-Session nach einer Rückfrage (`rueckfragen.md` §2.10)
+  `
+ALTER TABLE runs ADD COLUMN acp_session TEXT;   -- ACP-Session-ID des Workers, zum Wiederaufnehmen
+ALTER TABLE runs ADD COLUMN resumed_from TEXT REFERENCES runs(id); -- der geparkte Run, den dieser fortsetzt
+ALTER TABLE runs ADD COLUMN asking_since TEXT;  -- Beginn der offenen Rückfrage, sonst NULL
 `,
 ];

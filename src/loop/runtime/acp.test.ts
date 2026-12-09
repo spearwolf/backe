@@ -14,8 +14,9 @@ import {
   agentEnv,
   FOLLOW_UP_PROMPT,
   parseEtime,
+  withGuard,
 } from './acp.ts';
-import type { RuntimeEvent, SpawnSpec } from './types.ts';
+import type { AskForm, RuntimeEvent, SpawnSpec } from './types.ts';
 
 const groups: number[] = [];
 /** Einzelne Prozesse außerhalb jeder Testgruppe (`sleep-escape`). */
@@ -98,6 +99,7 @@ async function setup(
     phaseStatus: opts.phaseStatus ?? (async () => 'done'),
     env: process.env,
     report: (e) => events.push(e),
+    ask: async () => undefined,
     logs,
     ...opts.deps,
   };
@@ -411,7 +413,7 @@ test('a worker that finishes after the follow-up prompt gets no turn_end', async
   expect(s.events.map((e) => e.kind)).toEqual(['session', 'follow_up']);
 });
 
-test.each<PhaseStatus | undefined>(['waiting', 'failed', 'stalled', undefined])(
+test.each<PhaseStatus | undefined>(['asking', 'waiting', 'failed', 'stalled', undefined])(
   'phaseStatus %s ends the session without a follow-up prompt',
   async (status) => {
     const s = await setup({ turns: [{}, {}] }, { phaseStatus: async () => status });
@@ -482,6 +484,699 @@ test('the allowlist decides permission requests, a rejection is reported', async
       },
     },
   ]);
+});
+
+describe('elicitation (rueckfragen.md §2.2, §2.3)', () => {
+  /** Ein `AskUserQuestion`-Formular mit einer Frage, wie der Adapter 0.113.0 es baut. */
+  const colour = {
+    message: 'Which colour?',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        question_0: {
+          type: 'string',
+          title: 'Colour',
+          oneOf: [
+            { const: 'blue', title: 'blue', description: 'calm' },
+            { const: 'red', title: 'red' },
+          ],
+        },
+        question_0_custom: { type: 'string', title: 'Other' },
+      },
+    },
+  };
+  const colourQuestions = [
+    {
+      field: 'question_0',
+      header: 'Colour',
+      question: 'Which colour?',
+      multi: false,
+      options: [{ label: 'blue', description: 'calm' }, { label: 'red' }],
+    },
+  ];
+  const elicitations = async (record: string) =>
+    (await readRecord(record))
+      .filter((r) => r.method === 'elicitation/create')
+      .map((r) => ({ id: (r.params as { toolCallId?: string }).toolCallId, result: r.result }));
+  const declined = (tool_call_id: string | null, reason: string, message?: unknown) => ({
+    run: 'run-1',
+    kind: 'elicitation',
+    status: 'skipped',
+    payload: { tool_call_id, declined: reason, ...(message === undefined ? {} : { message }) },
+  });
+
+  test.each([true, undefined] as const)(
+    'initialize names elicitation.form exactly for spec.elicitation = %s',
+    async (elicitation) => {
+      const s = await setup({ turns: [{}] });
+      const handle = await s.spawn(elicitation ? { elicitation } : {});
+      await s.exits.exited(handle);
+      const init = (await readRecord(s.record)).find((r) => r.method === 'initialize')?.params as {
+        clientCapabilities: Record<string, unknown>;
+      };
+      expect(init.clientCapabilities).toEqual({
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        ...(elicitation ? { elicitation: { form: {} } } : {}),
+      });
+    },
+  );
+
+  test.each([
+    {
+      name: 'a question of Claude Code itself (confirm_)',
+      ask: { toolCallId: 'confirm_1', form: colour },
+      over: { elicitation: true as const },
+      event: declined('confirm_1', 'confirm'),
+    },
+    {
+      name: 'a question of Claude Code itself on another tool call (confirm_)',
+      ask: { toolCallId: 'confirm_2', toolName: 'Bash', form: colour },
+      over: { elicitation: true as const },
+      event: declined('confirm_2', 'confirm'),
+    },
+    {
+      name: 'another tool',
+      ask: { toolCallId: 't-1', toolName: 'ExitPlanMode', form: colour },
+      over: { elicitation: true as const },
+      event: declined('t-1', 'not_ask_user_question'),
+    },
+    {
+      name: 'an MCP form',
+      ask: {
+        toolCallId: null,
+        form: {
+          message: 'Your token?',
+          requestedSchema: { type: 'object', properties: { token: { type: 'string' } } },
+        },
+      },
+      over: { elicitation: true as const },
+      event: declined(null, 'not_ask_user_question'),
+    },
+    {
+      name: 'a form with a single option',
+      ask: {
+        toolCallId: 't-1',
+        form: {
+          message: 'Which colour?',
+          requestedSchema: {
+            type: 'object',
+            properties: { question_0: { type: 'string', oneOf: [{ const: 'blue' }] } },
+          },
+        },
+      },
+      over: { elicitation: true as const },
+      event: declined('t-1', 'invalid_form'),
+    },
+    {
+      name: 'a session without the capability',
+      ask: { toolCallId: 't-1', form: colour },
+      over: {},
+      event: declined('t-1', 'intake_failed', 'session was started without elicitation'),
+    },
+  ])('$name gets decline and an elicitation event', async ({ ask, over, event }) => {
+    const intake = vi.fn(async () => undefined);
+    const s = await setup({ turns: [{ ask: [ask] }] }, { deps: { ask: intake } });
+    const handle = await s.spawn(over);
+    await s.exits.exited(handle);
+    expect((await elicitations(s.record)).map((e) => e.result)).toEqual([{ action: 'decline' }]);
+    expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([event]);
+    expect(intake).not.toHaveBeenCalled();
+  });
+
+  test('an AskUserQuestion goes to deps.ask with the text since the last tool call; answer accepts it once', async () => {
+    const asked = gate<{ spec: SpawnSpec; form: AskForm }>();
+    const intake = gate<void>();
+    const s = await setup(
+      {
+        turns: [
+          {
+            updates: 1,
+            ask: [
+              { toolCallId: 't-1', toolName: 'Read', text: 'Reading the spec. ' },
+              { toolCallId: 't-2', text: 'The spec leaves the colour open.', form: colour },
+            ],
+          },
+        ],
+      },
+      {
+        deps: {
+          ask: (spec, form) => {
+            asked.resolve({ spec, form });
+            return intake.promise;
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+
+    const { spec, form } = await asked.promise;
+    expect(spec.run).toBe('run-1');
+    expect(form).toEqual({
+      toolCallId: 't-2',
+      questions: colourQuestions,
+      context: 'The spec leaves the colour open.',
+    });
+    // Angenommen ist die Frage erst, wenn `deps.ask` sie geschrieben hat.
+    expect(s.rt.asking(handle)).toBe(false);
+    expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(false);
+    intake.resolve();
+    // Die Runtime wartet direkt auf dieses Versprechen; ihre Fortsetzung läuft vor dieser.
+    await intake.promise;
+    expect(s.rt.asking(handle)).toBe(true);
+
+    expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(true);
+    expect(s.rt.asking(handle)).toBe(false);
+    expect(s.rt.answer(handle, { question_0: 'red' })).toBe(false);
+    await s.exits.exited(handle);
+
+    expect(await elicitations(s.record)).toEqual([
+      { id: 't-2', result: { action: 'accept', content: { question_0: 'blue' } } },
+    ]);
+    expect(s.events.map((e) => e.kind)).toEqual(['session']);
+  });
+
+  test('the worker context keeps the last 4000 characters', async () => {
+    const asked = gate<AskForm>();
+    const text = `${'x'.repeat(5000)}end`;
+    const s = await setup(
+      { turns: [{ ask: [{ text, form: colour }] }] },
+      {
+        deps: {
+          ask: async (_spec, form) => {
+            asked.resolve(form);
+            throw new Error('enough');
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+    const { context } = await asked.promise;
+    await s.exits.exited(handle);
+    expect(context).toBe(`…${text.slice(-3999)}`);
+  });
+
+  test('deps.ask failing declines with intake_failed and its message', async () => {
+    const s = await setup(
+      { turns: [{ ask: [{ toolCallId: 't-1', form: colour }] }] },
+      {
+        deps: {
+          ask: async () => {
+            throw new Error('issue is not running');
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+    await s.exits.exited(handle);
+    expect((await elicitations(s.record)).map((e) => e.result)).toEqual([{ action: 'decline' }]);
+    expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([
+      declined('t-1', 'intake_failed', 'issue is not running'),
+    ]);
+    expect(s.rt.asking(handle)).toBe(false);
+  });
+
+  test('a second elicitation while one is open is declined as busy', async () => {
+    const intake = vi.fn(async () => undefined);
+    const busy = gate<void>();
+    const s = await setup(
+      {
+        turns: [
+          {
+            ask: [
+              { toolCallId: 't-1', form: colour },
+              { toolCallId: 't-2', form: colour },
+            ],
+          },
+        ],
+      },
+      {
+        deps: {
+          ask: intake,
+          report: (e) => {
+            s.events.push(e);
+            if (e.kind === 'elicitation') busy.resolve();
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+    await busy.promise;
+    expect(s.rt.asking(handle)).toBe(true);
+    expect(s.rt.answer(handle, { question_0: 'red' })).toBe(true);
+    await s.exits.exited(handle);
+
+    expect(intake).toHaveBeenCalledTimes(1);
+    expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([declined('t-2', 'busy')]);
+    expect(await elicitations(s.record)).toEqual(
+      expect.arrayContaining([
+        { id: 't-2', result: { action: 'decline' } },
+        { id: 't-1', result: { action: 'accept', content: { question_0: 'red' } } },
+      ]),
+    );
+  });
+
+  test('an elicitation arriving while the session is being killed is declined before deps.ask', async () => {
+    const intake = vi.fn(async () => undefined);
+    const second = gate<void>();
+    let rt: AcpRuntime | undefined;
+    let handle = '';
+    const s = await setup(
+      {
+        turns: [
+          {
+            ask: [
+              { toolCallId: 'confirm_1', form: colour },
+              { toolCallId: 't-2', form: colour },
+            ],
+          },
+        ],
+      },
+      {
+        deps: {
+          ask: intake,
+          report: (e) => {
+            s.events.push(e);
+            if (e.kind !== 'elicitation') return;
+            // Die erste Ablehnung startet `kill`; die zweite Elicitation liegt schon in der Leitung.
+            if ((e.payload as { declined: string }).declined === 'confirm') void rt?.kill(handle);
+            else second.resolve();
+          },
+        },
+      },
+    );
+    rt = s.rt;
+    handle = await s.spawn({ elicitation: true });
+    await second.promise;
+    await s.exits.exited(handle);
+
+    expect(intake).not.toHaveBeenCalled();
+    expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([
+      declined('confirm_1', 'confirm'),
+      declined('t-2', 'intake_failed', 'session is ending'),
+    ]);
+  });
+
+  test('a session that ends with an open elicitation is no longer asking', async () => {
+    const asked = gate<void>();
+    const intake = gate<void>();
+    const s = await setup(
+      { turns: [{ ask: [{ form: colour }] }] },
+      {
+        deps: {
+          ask: () => {
+            asked.resolve();
+            return intake.promise;
+          },
+        },
+      },
+    );
+    const handle = await s.spawn({ elicitation: true });
+    await asked.promise;
+    intake.resolve();
+    await intake.promise;
+    expect(s.rt.asking(handle)).toBe(true);
+    await s.rt.kill(handle);
+    await s.exits.exited(handle);
+    expect(s.rt.asking(handle)).toBe(false);
+    expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(false);
+  });
+
+  describe('park and resume (rueckfragen.md §2.5, §3.8)', () => {
+    /** `deps.ask`, das die Rückfrage annimmt; nach `opened()` ist sie offen (`asking`). */
+    function intake() {
+      const asked = gate<void>();
+      const written = gate<void>();
+      return {
+        ask: () => {
+          asked.resolve();
+          return written.promise;
+        },
+        opened: async () => {
+          await asked.promise;
+          written.resolve();
+          // Die Runtime wartet direkt auf dieses Versprechen; ihre Fortsetzung läuft vor dieser.
+          await written.promise;
+        },
+      };
+    }
+
+    test('park withdraws the open question by session/cancel: no answer, no follow-up, no turn_end, onExit', async () => {
+      const take = intake();
+      const phaseStatus = vi.fn(async (): Promise<PhaseStatus> => 'running');
+      const s = await setup(
+        { turns: [{ ask: [{ form: colour }] }, {}] },
+        { phaseStatus, deps: { ask: take.ask } },
+      );
+      const handle = await s.spawn({ elicitation: true });
+      await take.opened();
+      expect(s.rt.asking(handle)).toBe(true);
+
+      await s.rt.park(handle);
+      expect(s.rt.asking(handle)).toBe(false);
+      expect(s.rt.answer(handle, { question_0: 'blue' })).toBe(false);
+      await s.exits.exited(handle);
+
+      const rec = await readRecord(s.record);
+      expect(rec.filter((r) => r.method === 'session/cancel').map((r) => r.params)).toEqual([
+        { sessionId: 'fake-session-1' },
+      ]);
+      expect(rec.filter((r) => r.method === '$/cancel_request')).toHaveLength(1);
+      expect(await elicitations(s.record)).toEqual([]);
+      expect(await requests(s.record, 'session/prompt')).toHaveLength(1);
+      expect(
+        rec
+          .filter((r) => r.method === 'session/prompt' && r.result !== undefined)
+          .map((r) => r.result),
+      ).toEqual([{ stopReason: 'cancelled' }]);
+      // Der Status wird nach dem Turn noch gelesen, der Folge-Prompt bleibt trotzdem aus.
+      expect(phaseStatus).toHaveBeenCalledTimes(1);
+      expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    });
+
+    test('park ends the group after graceMs when the agent ignores session/cancel', async () => {
+      const take = intake();
+      const s = await setup(
+        { turns: [{ ask: [{ form: colour }], ignoreCancel: true }] },
+        { deps: { ask: take.ask, graceMs: 1000 } },
+      );
+      const handle = await s.spawn({ elicitation: true });
+      await take.opened();
+      const pgid = pgidOf(handle);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const kill = vi.spyOn(process, 'kill');
+      let parked = false;
+      const park = s.rt.park(handle).then(() => {
+        parked = true;
+      });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(kill).not.toHaveBeenCalled();
+      expect(parked).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await park;
+      expect(kill.mock.calls).toEqual([[-pgid, 'SIGTERM']]);
+      await s.exits.exited(handle);
+      expect(await elicitations(s.record)).toEqual([]);
+      expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    });
+
+    test.each([
+      {
+        when: 'after the start prompt',
+        before: [] as PhaseStatus[],
+        kinds: ['session'],
+        prompts: 1,
+      },
+      {
+        when: 'after the follow-up prompt',
+        before: ['running'] as PhaseStatus[],
+        kinds: ['session', 'follow_up'],
+        prompts: 2,
+      },
+    ])(
+      'park while the phase status $when is pending: no further prompt, no turn_end',
+      async ({ before, kinds, prompts }) => {
+        const answers = [...before];
+        const asked = gate<void>();
+        const status = gate<PhaseStatus>();
+        const s = await setup(
+          { turns: [{}, {}, {}] },
+          {
+            phaseStatus: async () => {
+              const next = answers.shift();
+              if (next !== undefined) return next;
+              asked.resolve();
+              return status.promise;
+            },
+          },
+        );
+        const handle = await s.spawn();
+        await asked.promise;
+        const parked = s.rt.park(handle);
+        status.resolve('running');
+        await parked;
+        await s.exits.exited(handle);
+        expect(await requests(s.record, 'session/prompt')).toHaveLength(prompts);
+        expect(s.events.map((e) => e.kind)).toEqual(kinds);
+      },
+    );
+
+    test('park while deps.ask is writing: its failure answers nothing', async () => {
+      const asked = gate<void>();
+      let fail: (error: Error) => void = () => undefined;
+      const written = new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      });
+      const s = await setup(
+        { turns: [{ ask: [{ form: colour }] }] },
+        {
+          deps: {
+            ask: () => {
+              asked.resolve();
+              return written;
+            },
+          },
+        },
+      );
+      const handle = await s.spawn({ elicitation: true });
+      await asked.promise;
+      const parked = s.rt.park(handle);
+      fail(new Error('issue is not running'));
+      await parked;
+      await s.exits.exited(handle);
+      expect(s.events.map((e) => e.kind)).toEqual(['session']);
+      expect(await elicitations(s.record)).toEqual([]);
+    });
+
+    test('park before the session exists sends no session/cancel and no prompt', async () => {
+      const s = await setup({ turns: [{}] });
+      const handle = await s.spawn();
+      // Noch vor jeder Antwort des Agents: Die kommt erst mit dem nächsten I/O-Schritt.
+      await s.rt.park(handle);
+      await s.exits.exited(handle);
+      const rec = await readRecord(s.record);
+      expect(rec.filter((r) => r.method === 'session/cancel')).toEqual([]);
+      expect(await requests(s.record, 'session/prompt')).toEqual([]);
+      expect(s.events.map((e) => e.kind)).toEqual(['session']);
+    });
+
+    test('an elicitation arriving while the session is parking is declined before deps.ask', async () => {
+      const intake = vi.fn(async () => undefined);
+      const second = gate<void>();
+      let rt: AcpRuntime | undefined;
+      let handle = '';
+      const s = await setup(
+        {
+          turns: [
+            {
+              ask: [
+                { toolCallId: 'confirm_1', form: colour },
+                { toolCallId: 't-2', form: colour },
+              ],
+            },
+          ],
+        },
+        {
+          deps: {
+            ask: intake,
+            report: (e) => {
+              s.events.push(e);
+              if (e.kind !== 'elicitation') return;
+              // Die erste Ablehnung startet `park`; die zweite Elicitation liegt schon in der Leitung.
+              if ((e.payload as { declined: string }).declined === 'confirm') void rt?.park(handle);
+              else second.resolve();
+            },
+          },
+        },
+      );
+      rt = s.rt;
+      handle = await s.spawn({ elicitation: true });
+      await second.promise;
+      await s.exits.exited(handle);
+      expect(intake).not.toHaveBeenCalled();
+      expect(s.events.filter((e) => e.kind === 'elicitation')).toEqual([
+        declined('confirm_1', 'confirm'),
+        declined('t-2', 'intake_failed', 'session is ending'),
+      ]);
+    });
+
+    test('park of a foreign handle ends its group like kill', async () => {
+      const status = gate<PhaseStatus>();
+      const asked = gate<void>();
+      const s = await setup(
+        { turns: [{}] },
+        {
+          phaseStatus: () => {
+            asked.resolve();
+            return status.promise;
+          },
+        },
+      );
+      const handle = await s.spawn();
+      await asked.promise;
+      await new AcpRuntime({ ...s.deps }).park(handle);
+      await s.exits.exited(handle);
+      expect(await requests(s.record, 'session/cancel')).toEqual([]);
+      status.resolve('done');
+    });
+
+    const RESUME = { session: 'parked-1', prompt: 'Backstube resume. Continue.' };
+
+    test('resume: session/resume with the setup of session/new, then mode and model as at start and the resume prompt', async () => {
+      const meta = { claudeCode: { options: { settings: { remoteControlAtStartup: false } } } };
+      const s = await setup(
+        { turns: [{}], capabilities: { resume: true, loadSession: true } },
+        { harness: { mode: 'default', sessionMeta: meta } },
+      );
+      const handle = await s.spawn({
+        guard: 'guard-cmd',
+        model: 'opus',
+        mcpServers: [{ name: 'backe', command: ['/usr/bin/backe', 'mcp'], env: { A: 'b' } }],
+        resume: RESUME,
+      });
+      await s.exits.exited(handle);
+
+      const rec = await readRecord(s.record);
+      expect(rec.filter((r) => r.method === 'session/new' || r.method === 'session/load')).toEqual(
+        [],
+      );
+      expect(rec.find((r) => r.method === 'session/resume')?.params).toEqual({
+        sessionId: 'parked-1',
+        cwd: s.dir,
+        mcpServers: [
+          {
+            name: 'backe',
+            command: '/usr/bin/backe',
+            args: ['mcp'],
+            env: [{ name: 'A', value: 'b' }],
+          },
+        ],
+        _meta: withGuard(meta, 'guard-cmd'),
+      });
+      expect(rec.find((r) => r.method === 'session/set_mode')?.params).toEqual({
+        sessionId: 'parked-1',
+        modeId: 'default',
+      });
+      expect(rec.find((r) => r.method === 'session/set_config_option')?.params).toEqual({
+        sessionId: 'parked-1',
+        configId: 'model',
+        value: 'opus',
+      });
+      expect((await requests(s.record, 'session/prompt')).map((p) => p.params)).toEqual([
+        { sessionId: 'parked-1', prompt: [{ type: 'text', text: RESUME.prompt }] },
+      ]);
+      expect(s.events).toEqual([
+        {
+          run: 'run-1',
+          kind: 'session',
+          status: 'succeeded',
+          payload: {
+            handle,
+            session_id: 'parked-1',
+            mode: { id: 'default', state: 'set' },
+            model: { id: 'opus', state: 'set' },
+            additional_directories: 'none',
+            resume: 'resumed',
+          },
+        },
+      ]);
+    });
+
+    test('only loadSession: session/load, whose replay yields no context; session event loaded', async () => {
+      const asked = gate<AskForm>();
+      const s = await setup(
+        {
+          turns: [{ ask: [{ text: 'After the load.', form: colour }] }],
+          capabilities: { loadSession: true },
+        },
+        {
+          deps: {
+            ask: async (_spec, form) => {
+              asked.resolve(form);
+              throw new Error('enough');
+            },
+          },
+        },
+      );
+      const handle = await s.spawn({ elicitation: true, resume: RESUME });
+      expect((await asked.promise).context).toBe('After the load.');
+      await s.exits.exited(handle);
+
+      const rec = await readRecord(s.record);
+      expect(
+        rec.filter((r) => r.method === 'session/new' || r.method === 'session/resume'),
+      ).toEqual([]);
+      expect(rec.find((r) => r.method === 'session/load')?.params).toEqual({
+        sessionId: 'parked-1',
+        cwd: s.dir,
+        mcpServers: [],
+      });
+      expect((await requests(s.record, 'session/prompt')).map((p) => p.params)).toEqual([
+        { sessionId: 'parked-1', prompt: [{ type: 'text', text: RESUME.prompt }] },
+      ]);
+      expect(s.events.find((e) => e.kind === 'session')?.payload).toEqual({
+        handle,
+        session_id: 'parked-1',
+        additional_directories: 'none',
+        resume: 'loaded',
+      });
+    });
+
+    test.each([
+      {
+        name: 'neither resume nor loadSession',
+        script: {},
+        tried: [],
+        fallback: { fallback: 'not_supported' },
+      },
+      {
+        name: 'session/resume failing',
+        script: { capabilities: { resume: true }, resumeError: true as const },
+        tried: ['session/resume'],
+        fallback: { fallback: 'error', message: 'session not found' },
+      },
+      {
+        name: 'session/load failing',
+        script: { capabilities: { loadSession: true }, resumeError: true as const },
+        tried: ['session/load'],
+        fallback: { fallback: 'error', message: 'session not found' },
+      },
+    ])(
+      '$name: session/new and the start prompt, the session event names the fallback',
+      async ({ script, tried, fallback }) => {
+        const s = await setup({ turns: [{}], ...script });
+        const handle = await s.spawn({ resume: RESUME });
+        await s.exits.exited(handle);
+
+        const rec = await readRecord(s.record);
+        expect(
+          rec
+            .filter((r) => r.method === 'session/resume' || r.method === 'session/load')
+            .map((r) => r.method),
+        ).toEqual(tried);
+        expect(rec.filter((r) => r.method === 'session/new')).toHaveLength(1);
+        expect((await requests(s.record, 'session/prompt')).map((p) => p.params)).toEqual([
+          {
+            sessionId: 'fake-session-1',
+            prompt: [{ type: 'text', text: 'Start the build phase of bk-1.' }],
+          },
+        ]);
+        expect(s.events).toEqual([
+          {
+            run: 'run-1',
+            kind: 'session',
+            status: 'succeeded',
+            payload: {
+              handle,
+              session_id: 'fake-session-1',
+              additional_directories: 'none',
+              resume: fallback,
+            },
+          },
+        ]);
+      },
+    );
+  });
 });
 
 test('a throwing report does not stop the session', async () => {

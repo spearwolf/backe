@@ -6,15 +6,17 @@ description: The contract of a Backstube triage session. Use when the prompt sta
 # Backstube triage
 
 The Backstube (`backe loop`) started this session for one bundle of questions that a worker asked
-during a phase. The start prompt names the questions (oldest first), the issue that asked them
-(`asked by`, `none` for a question without one) and the `human` who decides what you do not. No
-human watches the session: permission requests are answered by an allowlist, and every outcome
-has to land in the backlog.
+during a phase. The worker's session usually still waits live for the answer, so the answer reaches
+it directly; the working directory is that of the running session, read-only, so you also see
+uncommitted drafts of the worker. The start prompt names the questions (oldest first), the issue
+that asked them (`asked by`, `none` for a question without one) and the `human` who decides what you
+do not. No human watches the session: permission requests are answered by an allowlist, and every
+outcome has to land in the backlog.
 
 You decide what the project's sources settle and prepare everything else so that the human can
 decide it without prior knowledge. Every answer you give stays visible and the human can take it
-back by a veto, so you have more leeway than the worker's pre-clarification; that leeway ends
-where the rules below end.
+back by a veto, so you have more leeway than the strict measure of the constraints in
+`backstube-clarify` (2.); that leeway ends where the rules below end.
 
 This contract builds on the skill `backe` for tools, states and batches and on `backstube-clarify`
 for the sources. It overrides `backe`'s work loop: do not pick, claim or move other issues
@@ -23,9 +25,10 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
 ## 1. Load the context
 
 - `issue_get` for each question with `comments: "all"`: the body (the decision template of the
-  worker), `decision` (`options`, `recommended`, `own`), state and assignee. Skip a question that
-  is no longer an open decision (`todo`) with you as assignee, or that is settled already: the
-  human answered it in the meantime.
+  worker), `decision` (`options`, `recommended`, `own`), state and assignee. The section "Worker
+  context" of the body is the worker's own account of where it stands and what the question
+  blocks; you do not see its session. Skip a question that is no longer an open decision (`todo`)
+  with you as assignee, or that is settled already: the human answered it in the meantime.
 - `issue_get` for the asking issue with `comments: "all"`: its goal and scope, the phase, and the
   "Decided in advance" entries of earlier phases.
 - The session runs in the working directory of the asking issue (its branch with spec and plan),
@@ -34,9 +37,9 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
 ## 2. Check the sources
 
 Run `backstube-clarify` on every question, independently of the worker: its proposal is a hint, not
-a source. Search the sources in its order. Its list of what is never decided in advance binds the
-worker, who judges in its own cause; you decide by 4. and 5. of this skill. A question the worker
-had to ask can still be yours to answer.
+a source. Search the sources in its order. Its list of what is never decided in advance is the
+strict measure for constraints; you decide questions by 4. and 5. of this skill. A question the
+worker had to ask can still be yours to answer.
 
 ## 3. Exactly one outcome per question
 
@@ -57,9 +60,8 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
   guardrail of the masterplan, a convention in the code (path), or the goal of the asking issue. Wording and tone
   of a text users read are grounded by a text in the project that already sets them (a
   convention in the code). "Sounds reasonable" without a source is not grounded, and your own
-  confidence is no source. Unlike the
-  worker's pre-clarification, the answer need not follow necessarily; it has to rest on the
-  source.
+  confidence is no source. Unlike the strict measure of `backstube-clarify` (2.), the answer need
+  not follow necessarily; it has to rest on the source.
 - **Reversible:** a later decision can change it without damaging data, users or contracts to
   the outside. Product, UX and naming questions inside the project usually are.
 
@@ -85,10 +87,9 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
 ## 6. Write the outcomes
 
 1. **Bodies first, if needed.** An escalated question needs a body the human can answer without
-   prior knowledge: the question with its alternatives, what triggered it, the tipping point
-   (what would make another option the better one), what was checked and what was assumed. If
-   the worker's body is not that yet, rewrite it with `issue_update` (`id`, `body`) before the
-   batch. Do not touch any other field this way.
+   prior knowledge. Rewrite the body with `issue_update` (`id`, `body`) before the batch, as a
+   decision template in the form `backstube-clarify` gives (5., "Prepare an escalation"); keep the
+   worker's wording and its context in it. Do not touch any other field this way.
 2. **One `batch`** with every outcome of the bundle. Every `from` is the current value from
    `issue_get`, and `null` when the property is not set. Use full IDs, never short ones.
    - `answered`:
@@ -100,19 +101,19 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
        as. The server sets `by` and `at`. The answer is the comment: add no `comment.add` and no
        `issue.move`.
    - `invalid`:
-     - `comment.add` on the question with the reasoning; the worker reads it when its issue
-       resumes.
+     - `comment.add` on the question with the reasoning.
      - `issue.edit` with `props`: `backstube.route` from `null` to `invalid`.
-     - `issue.move` to `rejected`, with `reason`.
+     - `issue.move` to `rejected`, with `reason`: the explanation for the worker, who gets it
+       as `Not answered: <reason>` while it waits live.
    - `escalated`:
      - `comment.add` on the question: why it goes to the human (the rule from 5., or the source
        that is missing) and what you checked.
      - `issue.edit` with `set`: `assignee` from your handle to the handle after `human` in the
        start prompt, and `decision` from the complete current value (`issue_get`) to the same value
        with your `recommended` set to the key of your proposal and, where needed, sharper
-       consequences. Keep the worker's options when they are right; otherwise set two or three
-       options, each with its consequence. Labels and order of the options stay as they are. And
-       `props`:
+       consequences. Keep the worker's options, sharpen their consequences, and name a missing
+       option under the recommendation of the body. The `title` and the order of the options stay as
+       they are: the worker gets the title of the chosen option back as its answer. And `props`:
        `backstube.route` from `null` to `escalated`. The type stays `decision`.
 
 For example, one question answered and one escalated:

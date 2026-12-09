@@ -1,7 +1,7 @@
 import type { Action, Rule } from '../actions.ts';
 import { hitAllowlist } from '../allowlist-hold.ts';
 import { backstubeView } from '../workflows.ts';
-import { lastRun } from './shared.ts';
+import { isAsking, lastRun } from './shared.ts';
 import { isTriageRun } from './triage.ts';
 
 /**
@@ -18,6 +18,8 @@ export const phaseEnded: Rule = (s, p) => {
   const out: Action[] = [];
   for (const r of s.runs) {
     if (r.status !== 'running' || p.touched.has(r.issue_id) || isTriageRun(r, p.cfg)) continue;
+    // Eine offene Rückfrage endet nur mit Antwort oder Parken (`rueckfragen.md §2.4`).
+    if (isAsking(r)) continue;
     const issue = s.issues.get(r.issue_id);
     if (issue === undefined) continue;
     const view = backstubeView(issue);

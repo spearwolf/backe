@@ -1,6 +1,6 @@
 # Rückfragen — Fragen der Worker über ACP, Triage, Fortsetzung der Session und Entscheidungen als Issue-Typ
 
-> **Status: in Umsetzung.** Verbindlicher Spec. Gebaut sind die Entscheidung als Issue-Typ (§2.11) und die Mehrfachauswahl (§2.8); BK, BS und UI beschreiben sie an ihren Stellen und verweisen für Einzelheiten auf §2.11. Nicht gebaut sind Elicitation, Live-Fenster, Parken und Fortsetzen samt Worker-Vertrag, Datenmodell und Konfiguration (§2.2 bis §2.7, §2.9, §2.10). Löst dafür die in §4.1 genannten Abschnitte von BS ab und geht dort vor; bis zum Umbau beschreiben sie den gebauten Stand.
+> **Status: gebaut.** Verbindlicher Spec, beschreibt den gebauten Stand. BK, BS und UI beschreiben Rückfragen und Entscheidungen an ihren Stellen knapp und verweisen für Einzelheiten hierher; in den Abschnitten aus §4.1 geht RF vor. Offen sind die zwei Entscheidungen in §4.2, späterer Ausbau in §4.3.
 > Bezug: BS §2.8, §2.9, §2.10, §2.11.2, §3.7 (`backstube.md`); BK §2.4, §2.6, §2.7, §2.13, §2.15.3, §2.16.4, §2.19, §2.25, §3.11 (`backe.md`); UI §2.9.1, §2.9.6, §2.18; ADR-012, ADR-015.
 
 ## 0. Problem & Abgrenzung
@@ -31,11 +31,15 @@ Ein Worker, der den Menschen etwas fragen will, kann es heute nicht mit dem Werk
 
 ## 1. Ist-Zustand
 
-- Die Runtime `acp` meldet beim `initialize` nur `fs` und `terminal` als Client-Capabilities (`src/loop/runtime/acp.ts`). Der Adapter `@agentclientprotocol/claude-agent-acp` 0.113.0 nimmt `AskUserQuestion` deshalb ganz aus der Session (`disallowedTools`, `dist/v1/acp-agent.js`): ohne Form-Elicitation beim Client keine Möglichkeit, die Frage darzustellen.
-- Fragen laufen über den Skill (BS §2.10.2): Vorab-Klärung im Worker (BS §2.10.4), Issues per Batch, Session-Ende, Neustart der Phase mit Wiedereinstieg über das Backlog.
-- Die Triage ist gebaut (BS §2.10.3, `src/loop/triage.ts`): eine Session je Bündel, ohne Verlauf des Workers, Ergebnis `answered`, `invalid` oder `escalated`, Veto per `reopen`.
-- Der Adapter 0.113.0 bietet `loadSession: true` und `sessionCapabilities.resume` an (`initialize`, gelesen im Quelltext); `session/resume` nimmt eine gespeicherte Session ohne Replay wieder auf, `session/load` mit Replay. Die Backstube nutzt beides nicht; die ACP-Session-ID steht nur im Journal.
-- Entscheidungen sind ein eingebauter Issue-Typ nach §2.11 (ADR-015): `type: decision` mit den Feldern `decision` und `answer`, eigener Lebenszyklus, `done` nur über `issue.decide` (`src/core/decision.ts`, `src/ops/decide-op.ts`), Abfragen über `--type decision`, Fragebogen in CLI und UI, Formatversion `2` mit `backe backlog migrate` (`src/services/backlog-migrate.ts`). Die Backstube erkennt Fragen, Freigaben und Eskalationen am Typ und am Assignee (`src/loop/decision-read.ts`); der Worker legt seine Fragen per Batch als Entscheidungen mit `decision.own: true` an (BS §2.10.2), ohne `backstube.ask`.
+Gebaut wie in §2 beschrieben:
+
+- **Elicitation:** Die Runtime `acp` meldet für jede Session mit Run außer der Triage die Client-Capability `elicitation: { form: {} }`; der Adapter `@agentclientprotocol/claude-agent-acp` 0.113.0 gibt `AskUserQuestion` damit frei (ohne die Capability nimmt er es per `disallowedTools` aus der Session). Formular lesen, Batch, Antwortformular und Fortsetzungs-Prompt sind reine Funktionen in `src/loop/ask.ts`, der Eingang einer Frage steht in `src/loop/ask-intake.ts`, die Elicitation selbst in `src/loop/runtime/acp.ts`.
+- **Live-Fenster, Parken, Fortsetzen:** Regel `asking` (`src/loop/rules/asking.ts`) parkt nach dem Live-Fenster oder ohne lebende Session; Antwort im Fenster, Parken und Wiederaufnahme beim Start der Phase in `src/loop/execute.ts` und `src/loop/park.ts`. Der Adapter bietet `sessionCapabilities.resume` und `loadSession: true` an; die Backstube nimmt `session/resume`, ersatzweise `session/load`. `runs` trägt dafür `acp_session`, `resumed_from` und `asking_since` (Schema-Version 2, `src/loop/db/schema.ts`).
+- **Triage** (BS §2.10.3, `src/loop/triage.ts`): startet, sobald Fragen offen an ihr stehen, also während die Worker-Session wartet; Veto mit Fortsetzung nach §2.7.
+- **Skills:** `backstube-worker` fragt über `AskUserQuestion` ohne Vorab-Klärung (§2.9), `backstube-intake` ebenso; `backstube-clarify` prüft und bereitet auf (§2.6), `backstube-triage` regelt die Writes (§2.7). Ohne Fragewerkzeug bleibt der Weg über einen Issue-Batch und den Neustart der Phase (BS §2.10.2).
+- **Lesemodell** (BS §2.14): `asking_until` an einem Run, der gerade fragt, `resumed_from` an der Fortsetzung eines geparkten Runs, Status `parked`; `backe loop status` (BS §2.13) nennt sie in der Spalte Status der Runs (§2.10).
+- **Entscheidungen** sind ein eingebauter Issue-Typ nach §2.11 (ADR-015): `type: decision` mit den Feldern `decision` und `answer`, eigener Lebenszyklus, `done` nur über `issue.decide` (`src/core/decision.ts`, `src/ops/decide-op.ts`), Abfragen über `--type decision`, Fragebogen in CLI und UI, Formatversion `2` mit `backe backlog migrate` (`src/services/backlog-migrate.ts`). Die Backstube erkennt Fragen, Freigaben und Eskalationen am Typ und am Assignee (`src/loop/decision-read.ts`).
+- **Belegt** im E2E gegen echtes `backe` mit dem Fake-Agent (`test/loop/engine.e2e.test.ts`, »live over ACP elicitation«): Antwort der Triage im Fenster, Parken nach Ablauf und Fortsetzen mit der Antwort, Neustart der Backstube während einer offenen Frage, Veto während die Session läuft.
 
 ## 2. Soll-Zustand
 
@@ -86,6 +90,14 @@ Die Backstube unterscheidet die eingehenden Elicitations:
 | `AskUserQuestion` eines Workers: Tool-Call mit `_meta.claudeCode.toolName` `AskUserQuestion`, Formular mit Feldern `question_<n>`, Tool-Call-ID ohne Präfix `confirm_` | Rückfrage nach §2.3 |
 | Rückfrage von Claude Code selbst (Tool-Call-ID mit Präfix `confirm_`), MCP-Elicitation eines Servers, jedes andere Formular | sofort `decline`; Journal `runtime`-Ereignis `elicitation` mit `declined` |
 
+Der Grund im Journal (`declined`, Status `skipped`, fest englisch wie jedes Journal) ist einer von diesen:
+
+- `not_ask_user_question`: Die Elicitation gehört zu keinem gemeldeten `AskUserQuestion`-Tool-Call, etwa eine MCP-Elicitation.
+- `confirm`: Tool-Call-ID mit Präfix `confirm_`.
+- `invalid_form`: Das Formular ist nicht das aus diesem Abschnitt: nicht im Modus `form`, kein oder mehr als vier Felder `question_<n>`, ein Feld ohne `oneOf` bzw. `items.anyOf`, weniger als zwei oder mehr als vier Optionen, ein Label, das fehlt, einen Zeilenumbruch trägt oder in derselben Frage doppelt vorkommt, oder eine Frage ohne Text (`description` des Feldes, nur bei genau einer Frage ersatzweise `message`). Label und Fragetext werden Titel und Antwort; was davon nicht eindeutig oder nicht einzeilig ist, kann die Backstube nicht zurückgeben.
+- `busy`: Eine zweite Elicitation derselben Session, während die erste noch offen ist.
+- `intake_failed` mit Meldung: Die Session endet gerade (Prozessende, Parken), sie wurde ohne die Capability gestartet, oder der Eingang nach §2.3 scheiterte, bevor die Fragen im Backlog standen.
+
 `decline` lässt den Turn weiterlaufen: Das Modell liest, der Mensch habe übersprungen (Quelltext 0.113.0, `applyAskElicitationResponse`). `cancel` bricht den Tool-Call ab und ist dem Parken vorbehalten (§2.5).
 
 ### 2.3 Aus der Frage wird ein Issue
@@ -93,34 +105,64 @@ Die Backstube unterscheidet die eingehenden Elicitations:
 Beim Eingang einer Rückfrage schreibt die Backstube einen Batch, signiert mit dem Key des Slots der Session (so ist die Frage eine des Workers):
 
 - je Frage ein `issue.create` mit `type: decision` (§2.11), Projekten und Sprints des Arbeits-Issues, `backstube.asked_by: <id>`, `backstube.ask: {"run": <run>, "field": "question_<n>"}`, mit Triage an die Triage-Identität, ohne Triage an `human`;
-- Titel: der Fragetext, gekürzt auf eine Zeile; Body nach §2.6;
+- Titel: die erste nicht leere Zeile des Fragetexts, höchstens 200 Zeichen (gekürzt mit `…`); Body nach §2.6;
 - `decision.options` aus den Optionen in ihrer Reihenfolge: `key` `a` bis `d`, `title` das Label, `consequence` die Beschreibung der Option (leer, wenn sie fehlt); `decision.own: true`, denn das Formular hat immer ein Feld für eine eigene Antwort; bei Mehrfachauswahl `decision.multi: true` (§2.8);
 - `issue.move` des Arbeits-Issues nach `blocked` mit `blocked_by` auf die neuen Fragen und `backstube.status: asking`.
 
-Die Elicitation weckt die Schleife wie ein Turn-Ende; der Tick startet die Triage (BS §2.9.3, Punkt 3.5) bzw. schickt die Meldung `question` (Punkt 2.12) sofort. Die Session lebt weiter, ihr Slot bleibt belegt, und die offene Elicitation wartet auf die Antwort.
+Der Batch gilt nur, solange das Arbeits-Issue unter dem Write-Lock noch so dasteht, wie die Session es begann: `in_progress` oder `review`, `backstube.status: running` und `backstube.session` gleich ihrem Run. Sonst ist die Frage überholt (der Mensch hat gehalten, ein anderer Run läuft), nichts wird geschrieben, und die Elicitation bekommt `decline` mit `intake_failed` (§2.2). Steht der Batch, gelingt der Eingang immer, denn das Backlog ist die Wahrheit, und eine abgelehnte Frage, auf die das Issue schon wartet, ließe es hängen: Danach setzt die Backstube in einer Transaktion `asking_since` des Runs (an ihm hängt das Live-Fenster, §2.4) und den offenen Aufruf `ask_call:<run>` in `kv`, zuletzt den Journal-Eintrag `elicitation` mit `tool_call_id` und den IDs der Fragen; scheitert einer dieser Schritte, steht das nur im Journal.
 
-**Kontext des Workers.** Die Runtime puffert den Text der `agent_message_chunk`-Updates seit dem letzten Tool-Call. Beim Eingang der Elicitation steht dieser Text, auf 4000 Zeichen gekürzt, als »Kontext des Workers« im Body jeder Frage des Aufrufs. Der Worker-Vertrag verlangt, dass er dort vor dem Aufruf schreibt, woran er gerade ist und warum die Frage ihn blockiert (§2.9).
+**Offener Aufruf.** Ein Run kann nacheinander mehrere `AskUserQuestion`-Aufrufe stellen. `ask_call:<run>` hält die IDs der Fragen des jüngsten Aufrufs in der Reihenfolge der Felder; Antwort im Fenster (§2.4) und Fortsetzungs-Prompt (§2.5) nennen genau diese Fragen, denn frühere Aufrufe desselben Runs sind schon beantwortet. `backstube.ask` an der Frage bleibt `{run, field}`; den Fragebogen (§2.11.5) bildet die Ansicht daraus.
+
+Der Commit des Batches weckt die Schleife wie jeder Commit einer Session (BS §2.9.3, »Wann ein Tick läuft«); einen eigenen Weckruf gibt es nicht. Der Tick startet die Triage (BS §2.9.3, Punkt 3.5) bzw. schickt die Meldung `question` (Punkt 2.12). Die Session lebt weiter, ihr Slot bleibt belegt, und die offene Elicitation wartet auf die Antwort.
+
+**Kontext des Workers.** Die Runtime puffert den Text der `agent_message_chunk`-Updates seit dem letzten Tool-Call. Meldet der Adapter den Tool-Call von `AskUserQuestion` (`tool_call`), hält sie den Puffer an dessen ID fest; beim Eingang der Elicitation steht er als »Kontext des Workers« im Body jeder Frage des Aufrufs. Gekürzt wird vorn auf höchstens 4000 Zeichen samt `…` am Anfang: Es bleibt das Ende, also die Sätze unmittelbar vor dem Aufruf; ein leerer Puffer ergibt einen leeren Abschnitt. Der Worker-Vertrag verlangt, dass er dort unmittelbar vor dem Aufruf schreibt, woran er gerade ist und warum die Frage ihn blockiert (§2.9).
 
 ### 2.4 Live-Fenster
 
 Solange die Elicitation offen ist, steht das Issue auf `backstube.status: asking`. Für diesen Status gilt:
 
-- **Antwort:** Sind alle Fragen des Aufrufs erledigt (`done`, `rejected` oder `cancelled`), antwortet die Backstube auf die Elicitation mit `accept`. Je Frage: `question_<n>` ist der `title` der Option aus `answer.chosen` (bei Mehrfachauswahl die Liste), `question_<n>_custom` ist `answer.reason`; eine eigene Antwort (`answer.own`) steht nur in `question_<n>_custom`, gefolgt von `answer.reason`, wenn es eine gibt; eine Frage auf `rejected` oder `cancelled` bekommt kein `question_<n>` und `question_<n>_custom` = »Not answered: <Begründung aus dem Transition-Kommentar>« bzw. »Withdrawn: <Begründung>« (§2.11.2). Im selben Tick `resume` des Arbeits-Issues (BS §2.9.3, Punkt 2.5) mit `backstube.status: running`, ohne die Session zu beenden.
-- **Zeit:** `phase_timeout_min` ruht (BS §2.9.3, Punkt 2.7 gilt nicht für `asking`). Stattdessen läuft das Live-Fenster `questions.live_wait_min` ab dem Eingang der Elicitation (Default 120, §2.10).
-- **Fenster abgelaufen:** Parken nach §2.5.
-- **Mensch hat Vorrang:** Hält oder bricht der Mensch das Arbeits-Issue ab (BS §2.9.3, Punkt 2.1), parkt die Backstube die Session, statt sie zu verwerfen; ein `resume` des Menschen setzt sie nach §2.5 fort.
+- **Antwort:** Sind alle Fragen des Aufrufs erledigt (`done`, `rejected` oder `cancelled`), ist das Arbeits-Issue entsperrt, und die Backstube antwortet im Tick, der das sieht, auf die Elicitation mit `accept`. Je Frage des offenen Aufrufs (`ask_call:<run>`, §2.3): `question_<n>` ist der `title` der Option aus `answer.chosen` (bei Mehrfachauswahl die Liste in Optionsreihenfolge), `question_<n>_custom` ist `answer.reason`; eine eigene Antwort (`answer.own`) steht nur in `question_<n>_custom`, gefolgt von einer Leerzeile und `answer.reason`, wenn es eine gibt; eine Frage auf `rejected` oder `cancelled` bekommt kein `question_<n>` und `question_<n>_custom` = »Not answered: <Begründung aus dem Transition-Kommentar>« bzw. »Withdrawn: <Begründung>« (§2.11.2), ohne Begründung `no reason given`. Hat der Mensch eine Frage von Hand aus `blocked_by` genommen, ohne sie zu beantworten, bekommt sie kein `question_<n>`, sondern `question_<n>_custom` = »Still open: <id>«, wie `still open (<id>)` im Fortsetzungs-Prompt (§2.5). Den Titel nimmt die Backstube unverändert aus `decision.options`; eine Triage, die eine Option umbenennt, gäbe dem Worker ein anderes Label (§2.6 verbietet es).
+- **Reihenfolge der Antwort:** Erst prüft die Backstube, ob die Session noch eine offene Elicitation hat (`asking` der Runtime). Dann schreibt sie `resume` des Arbeits-Issues (BS §2.9.3, Punkt 2.5) mit `backstube.status: running`, ohne die Session zu beenden; dann geht die Antwort hinaus, sodass ein Write, den der Worker gleich danach schickt, das Issue schon fortgesetzt findet; zuletzt in einer Transaktion die Buchführung des Runs: Wartezeit nach `asked_ms:<run>`, `asking_since` leer, `ask_call:<run>` gelöscht. Gibt es live nichts zu beantworten, weil die Session keine offene Elicitation mehr hat (`not_asking`) oder `ask_call:<run>` keine Fragen nennt (`no_open_call`), parkt die Backstube die Session sofort nach §2.5; der nächste Start setzt fort oder fällt zurück. Nimmt die Runtime die Antwort nicht mehr an, ist die Session eben geendet: `asking_since` bleibt, und das Parken ohne Fehlversuch folgt im nächsten Tick.
+- **Zeit:** `phase_timeout_min` ruht (BS §2.9.3, Punkt 2.7 gilt nicht für `asking`). Stattdessen läuft das Live-Fenster `questions.live_wait_min` ab dem Eingang der Elicitation (`asking_since`, Default 120, §2.10). Die Wartezeit einer live beantworteten Frage zählt auch danach nicht zur Frist: `asked_ms:<run>` in `kv` summiert die abgeschlossenen Wartezeiten des Runs, und Punkt 2.7 rechnet `started_at + phase_timeout_min + asked_ms`. Eine Spalte braucht das nicht, denn nur die Frist des laufenden Runs liest den Wert. Das Parken schreibt ihn nicht: Ein geparkter Run läuft nie wieder, und die Fortsetzung ist ein neuer Run, dessen Frist ab seinem eigenen Start zählt.
+- **Fenster abgelaufen:** Parken nach §2.5 (Punkt 2.7). Das Ende gehört noch zum Fenster: Sieht ein Tick genau zum Ende des Fensters die Antworten, antwortet er live; danach parkt die Session, auch wenn die Antworten schon vor diesem Tick eingegangen waren. Bei `questions.live_wait_min: 0` parkt der erste Tick nach dem Eingang, und die Triage startet trotzdem im selben Tick.
+- **Session tot:** Endet der Agent-Prozess, während die Frage offen ist, oder stammt der Run von einer früheren Instanz, parkt die Backstube ohne Fehlversuch (Punkt 2.8, §2.5); Punkt 2.3 (Absturz) greift nicht, denn der Status ist `asking`.
+- **Mensch hat Vorrang:** Überstimmt der Mensch die Session (BS §2.9.3, Punkt 2.1: Hold, Abbruch, `rejected`, `backstube.skip` oder ein anderer Assignee), parkt die Backstube sie, statt sie zu verwerfen; nur ein Issue, das nicht mehr im Backlog steht, beendet den Run als `killed`. Eine andere Phase zählt in Punkt 2.1 nur bei `backstube.status: running`: Setzt der Mensch `backstube.phase` um, während die Session fragt, parkt sie am Ende des Fensters, und der Start der neuen Phase setzt sie nicht fort (§2.5); kommt die Antwort vorher, steht das Issue wieder auf `running`, und Punkt 2.1 beendet die Session. Ein `resume` des Menschen setzt nach §2.5 fort. Punkt 2.2 beendet eine fragende Session nie: Eine offene Frage endet nur mit Antwort oder Parken.
+
+> **Hinweis, Mehrfachauswahl und Notiz.** Der Adapter 0.113.0 hängt bei Mehrfachauswahl den Text aus `question_<n>_custom` als weitere gewählte Option an (Quelltext, `applyAskElicitationResponse`); das Modell liest eine Begründung dort also wie eine zusätzliche Wahl. Gebaut ist die Abbildung trotzdem wie oben: `answer.reason` steht auch bei Mehrfachauswahl in `question_<n>_custom`, und die Notiz erreicht den Worker, wenn auch als weitere Wahl. Kipp-Punkt: Ein Worker baut nachweislich auf einer solchen Notiz wie auf einer gewählten Option auf; dann bleibt `question_<n>_custom` bei Mehrfachauswahl leer, und die Begründung liest der Worker aus `answer.reason` im Backlog. Ein neuer Adapter, der Wahl und Notiz trennt, löst den Hinweis auf.
 
 ### 2.5 Parken und Fortsetzen
 
-**Parken.** Die Backstube schickt `session/cancel`; der Adapter zieht die offene Elicitation per `$/cancel_request` zurück, und der Turn endet mit `stopReason: cancelled` (§3.8). Die zurückgezogene Elicitation beantwortet die Backstube nicht mehr. Danach beendet sie die Prozessgruppe, setzt `backstube.status: waiting` und den Run auf `parked`. Der Slot ist frei. Ein Neustart der Backstube, während eine Session auf `asking` steht, parkt sie ebenso: Der Agent ist mit der Instanz geendet (BS §2.9.3, Punkt 2.8), der Run geht ohne Fehlversuch auf `parked`.
+**Parken.** Lebt die Session, schickt die Backstube `session/cancel`; der Adapter zieht die offene Elicitation per `$/cancel_request` zurück, und der Turn endet mit `stopReason: cancelled` (§3.8). Die zurückgezogene Elicitation beantwortet die Backstube nicht mehr, auch nicht mit `decline`, und schickt keinen Prompt mehr. Danach beendet sie die Prozessgruppe, spätestens nach der Frist bis zum `SIGKILL` (BS §2.9.4), setzt den Run auf `parked` (mit `ended_at`, `asking_since` leer) und `backstube.status: waiting`, Letzteres nur, solange das Issue noch auf `asking` oder `running` steht. Der Slot ist frei. Ein Neustart der Backstube, während eine Session auf `asking` steht, parkt sie ebenso: Der Agent ist mit der Instanz geendet (BS §2.9.3, Punkt 2.8), der Run geht ohne Fehlversuch auf `parked`.
 
-**Fortsetzen.** Ist das Arbeits-Issue entsperrt und steht auf `waiting` mit einem Run auf `parked`, startet der Dispatch (BS §2.9.3, Punkt 3.1, vor neuen Claims) im Slot des Issues einen neuen Agent-Prozess und nimmt die Session wieder auf:
+**Fortsetzen.** Ist das Arbeits-Issue entsperrt, entfernt `resume` den Status `waiting` (bzw. `asking` ohne lebende Session), und der Dispatch (BS §2.9.3, Punkt 3.1, vor neuen Claims) startet die Phase aus `backstube.phase` wie nach jeder Rückfrage. Ob fortgesetzt wird, erkennt der Start, nicht die Regel (§3.3): Nennt `backstube.session` des Issues einen Run auf `parked` in derselben Phase, startet er im Slot des Issues einen neuen Agent-Prozess und nimmt die Session wieder auf:
 
 1. `initialize` wie bei jedem Start, dann `session/resume` mit der gespeicherten `acp_session` und denselben Angaben wie `session/new` (`cwd`, MCP-Server, `_meta` samt Hook der Sperrliste); bietet der Harness kein `resume`, aber `loadSession`, dann `session/load`, dessen Replay die Backstube nicht auswertet. Den Modus setzt sie wie beim Start (BS §2.11.2).
-2. `session/prompt` mit dem Fortsetzungs-Prompt, fest englisch (BS §3.27): »Backstube resume. Your questions were answered while the session was parked: `<n>`. "<question>" → "<label>" (<by human | by triage>), note: "<reason>" | "<question>" → not answered: "<reason>" | "<question>" → withdrawn: "<reason>" | … Continue the phase where you stopped. Do not ask these questions again.«
-3. Ein neuer Run mit `resumed_from` auf den geparkten, `attempts` unverändert; Journal `session` mit `resumed`.
+2. `session/prompt` mit dem Fortsetzungs-Prompt statt des Start-Prompts, fest englisch (BS §3.27).
+3. Ein neuer Run mit `resumed_from` auf den geparkten, `attempts` unverändert; das Journal-Ereignis `session` trägt `resume: resumed` bzw. `loaded`, der Start selbst `resumed_from`.
 
-**Rückfallweg.** Scheitert die Wiederaufnahme (die Session ist nicht mehr gespeichert, `cwd` fehlt, der Harness bietet weder `resume` noch `loadSession`, `session/resume` endet mit Fehler, oder die Run-Zeile fehlt nach Verlust der `state.db`), startet die Phase frisch wie in BS §2.10.2, Punkt 5, ohne Fehlversuch; der Worker liest die Antworten aus dem Backlog (§2.9). Das Journal vermerkt den Grund.
+Erst eine gestartete Session verbraucht, was sie fortsetzt: Danach löscht die Backstube `ask_call` des geparkten Runs und `resume_vetoes:<issue>` (§2.7). Scheitert der Spawn, bucht er wie jeder gescheiterte Start einen Fehlversuch, setzt `backstube.session` aber wieder auf den geparkten Run, damit der nächste Start erneut fortsetzt.
+
+**Fortsetzungs-Prompt.** Je Frage des offenen Aufrufs ein Eintrag, nummeriert ab 1, getrennt durch `; `, der letzte mit Punkt:
+
+```
+Backstube resume. Your questions were answered while the session was parked: 1. "<question>" → "<label>" (by human), note: "<reason>"; 2. "<question>" → not answered: "<reason>"; 3. "<question>" → withdrawn: "<reason>". Continue the phase where you stopped. Do not ask these questions again.
+```
+
+`<question>` ist der Titel der Frage, `<label>` der Titel der gewählten Option, bei Mehrfachauswahl die Titel mit `, ` verbunden, bei einer eigenen Antwort deren Text. `(by triage)` statt `(by human)` steht, wenn `answer.by` die Triage-Identität ist; `, note: "…"` nur mit `answer.reason`. Eine Frage auf `rejected` oder `cancelled` ohne Begründung bekommt `no reason given`. Eine Frage, die noch offen ist, weil der Mensch das Issue ohne Antwort weiterlaufen ließ (Blocker per `backe issue resume` aufgehoben oder von Hand entfernt), steht als `<n>. "<question>" → still open (<id>)` da; der Worker fragt sie nicht erneut, macht ohne sie weiter oder wartet über den Batch aus BS §2.10.2 auf sie (`backstube-worker`, Abschnitt 1). Vetos aus §2.7 folgen als eigene Sätze; ein Prompt nur mit Vetos beginnt mit `Backstube resume.` und nennt keine Antworten.
+
+**Rückfallweg.** Scheitert die Wiederaufnahme, startet die Phase frisch wie in BS §2.10.2 ohne Fehlversuch, mit dem gewöhnlichen Start-Prompt; der Worker liest die Antworten aus dem Backlog (§2.9). Die Gründe:
+
+| Grund | Wann | Wo vermerkt |
+| --- | --- | --- |
+| `run_missing` | `backstube.session` nennt einen Run ohne Zeile, an dem aber Fragen hängen (`backstube.ask.run`): Die `state.db` ging verloren | Start (`resume_fallback`) |
+| `no_session` | der geparkte Run hat keine `acp_session` | Start |
+| `cwd_missing` | das Arbeitsverzeichnis des geparkten Runs fehlt; geprüft vor dem Vorbereiten, das es neu anlegte | Start |
+| `cwd_changed` | das Vorbereiten liefert ein anderes Arbeitsverzeichnis | Start |
+| `call_missing` | weder ein offener Aufruf (`ask_call`) noch ein gemerktes Veto: Für den Prompt gäbe es nichts | Start |
+| `not_supported` | der Harness bietet weder `resume` noch `loadSession` | Ereignis `session` (`resume: {fallback}`) |
+| `error` | `session/resume` bzw. `session/load` endet mit Fehler, samt Meldung | Ereignis `session` |
+
+Bei den Gründen der Runtime öffnet derselbe Prozess danach `session/new`; bei denen des Starts versucht er die Wiederaufnahme gar nicht erst. Ohne offenen Aufruf setzt der Start trotzdem fort, wenn `resume_vetoes:<issue>` ein Veto enthält; der Prompt trägt dann nur die Vetos.
 
 **Arbeitsverzeichnis.** Die Fortsetzung braucht dasselbe `cwd`; der Worktree eines offenen Issues bleibt nach BS §2.5.3 ohnehin stehen, ein Scratch-Verzeichnis ebenso, solange das Issue offen ist.
 
@@ -151,7 +193,12 @@ Die Triage bleibt optional (`triage`, BS §2.10.3) und läuft als eigene Session
 - **Kontext:** die Fragen mit Body (samt Kontext des Workers), das Arbeits-Issue mit Kommentaren, das Arbeitsverzeichnis, die Quellen der Vorab-Klärung (BS §2.10.4) in deren Reihenfolge. Den Verlauf der Worker-Session sieht sie nicht; was sie davon braucht, steht im Kontext des Workers.
 - **Ergebnisse** wie BS §2.10.3 (`answered`, `invalid`, `escalated`) mit demselben Spielraum (begründet und umkehrbar). `escalated` schreibt den Body als aufbereitete Entscheidungsvorlage nach §2.6.
 - **Skill:** `backstube-clarify` trägt beides, die Prüfung (Quellen, Spielraum, Pflicht-Eskalation) und die Aufbereitung nach §2.6; `backstube-triage` regelt die Writes.
-- **Veto** wie BS §2.10.3. Ist die Session des Arbeits-Issues zur vetierten Frage noch in derselben Phase, gilt statt des Neustarts: Läuft sie (`running`), parkt die Backstube sie nach §2.5; nach der Antwort des Menschen setzt sie sie mit dem Prompt »Backstube resume. The human vetoed the answer to "<question>" ("<old label>") and decided "<label>", note: "<comment>". Revise what you built on the old answer, then continue the phase.« fort. Ist sie schon geparkt, steht dieser Absatz zusätzlich im Fortsetzungs-Prompt aus §2.5.
+- **Veto** wie BS §2.10.3, mit Fortsetzung statt Neustart, wenn die Session dazu noch passt: `backstube.session` des Arbeits-Issues nennt den Run, der die vetierte Frage gestellt hat (`backstube.ask.run`), oder eine seiner Fortsetzungen (Kette über `resumed_from`), und das Issue steht noch in dessen Phase und ist nicht erledigt. Dann gilt:
+  - Steht die vetierte Frage noch im offenen Aufruf des Runs (`ask_call:<run>`, §2.3), hat die Session die alte Antwort nie bekommen: Die Backstube parkt nichts und merkt sich nichts, denn die Antwort im Live-Fenster bzw. der Fortsetzungs-Prompt trägt die neue Antwort, und bis dahin hält `blocked_by` die Session.
+  - Lebt die Session (Status `running` oder `asking`, Issue nicht auf `on_hold`), parkt die Backstube sie nach §2.5, statt dass Punkt 2.2 sie beendet. Bei einem angehaltenen Issue parkt das Veto nichts, denn Punkt 2.1 hat dessen Session im selben Tick schon behandelt: Eine fragende (`asking`) hat er geparkt, für sie gilt der nächste Punkt; eine laufende (`running`) hat er beendet, und nach dem `resume` des Menschen startet die Phase neu.
+  - Steht der Run schon auf `parked`, bleibt er es.
+  - In beiden Fällen merkt sich die Backstube das Veto in `kv` `resume_vetoes:<issue>` als `[{id, old}]` (ID der Entscheidung, altes Label), jede Entscheidung einmal. `blocked_by` trägt es nicht bis zur Fortsetzung, denn `resume` entfernt es; deshalb `kv`. Nach der Antwort des Menschen setzt der Start die Session mit dem Satz »The human vetoed the answer to "<question>" ("<old label>") and decided "<label>", note: "<comment>". Revise what you built on the old answer, then continue the phase.« fort, angehängt an den Fortsetzungs-Prompt aus §2.5; `note` steht nur mit `answer.reason`. Das alte Label eines Vetos gegen `invalid` ist `not answered`, denn die Session bekam damals »Not answered: …«. Fehlt das alte Label sonst, weil die Frage seither noch einmal bewegt wurde, merkt sich die Backstube nichts.
+  - Sonst (erledigtes Arbeits-Issue, Frage ohne `backstube.ask`, eine andere Session wie ein frischer Run der nächsten Phase, eine andere Phase, ein beendeter oder toter Run) gilt der Weg aus BS §2.10.3 mit Neustart der Phase.
 
 ### 2.8 Mehrfachauswahl in Entscheidungen
 
@@ -159,22 +206,23 @@ Eine Entscheidung mit `decision.multi: true` nimmt in `answer.chosen` eine Liste
 
 ### 2.9 Worker-Vertrag
 
-`backstube-worker` regelt Fragen so (ersetzt BS §2.8, Punkte 1 und 7, und den Abschnitt »Questions« des Skills):
+`backstube-worker` regelt Fragen so (Abschnitt »Questions« des Skills; BS §2.8, Punkte 1 und 7, verweist hierher):
 
-- **Fragen mit dem Werkzeug des Harness.** Hat die Session ein Fragewerkzeug (`AskUserQuestion`), fragt sie damit, wo immer ein Skill den Menschen fragen würde. Sie sammelt, was die Phase gerade blockiert, in einen Aufruf mit bis zu vier Fragen.
-- **Kontext davor.** Unmittelbar vor dem Aufruf schreibt sie in ihrer Antwort zwei bis fünf Sätze: woran sie ist, was die Frage blockiert, was sie schon geprüft hat. Dieser Text geht als Kontext des Workers ins Issue (§2.3).
-- **Zwischenstand sichern.** Im Modus `worktree` committet sie Spec- oder Plan-Entwurf vor dem Aufruf, damit der Rückfallweg (§2.5) ihn findet.
-- **Keine Vorab-Entscheidung.** Die Session entscheidet offene Fragen nicht selbst; was das Projekt schon entschieden hat, findet die Triage. Prozessfragen (BS §2.5.6) beantwortet sie weiter selbst nach dem Prompt, und in der Phase `spec` sammelt sie weiter die Vorgaben aus bindenden Quellen (BS §2.5.2). `backstube.predecided` schreibt sie nicht mehr.
-- **Nach der Antwort** liest sie die Antwort im Tool-Ergebnis bzw. im Fortsetzungs-Prompt. Eine Antwort »Not answered: …« heißt: Die Frage war ungültig; »Withdrawn: …« heißt: Sie ist hinfällig geworden; die Begründung steht jeweils dabei.
+- **Fragen mit dem Werkzeug des Harness.** Hat die Session ein Fragewerkzeug (`AskUserQuestion`), fragt sie damit, wo immer ein Skill den Menschen fragen würde. Sie sammelt, was die Phase gerade blockiert, in einen Aufruf mit bis zu vier Fragen, je mit zwei bis vier Optionen samt einzeiliger Beschreibung; blockieren mehr als vier, stellt sie die vier, die am meisten blockieren, und den Rest nach den Antworten.
+- **Zuerst den Zwischenstand sichern.** Im Modus `worktree` committet sie Spec- oder Plan-Entwurf und Teilarbeit vor dem Aufruf, damit der Rückfallweg (§2.5) sie findet; in `integrate` nie einen unfertigen Merge mit Konfliktmarkern.
+- **Kontext zuletzt.** Danach, unmittelbar vor dem Aufruf, schreibt sie in ihrer Antwort zwei bis fünf Sätze: woran sie ist, was die Frage blockiert, was sie schon geprüft hat. Zwischen diesen Sätzen und `AskUserQuestion` steht kein Tool-Call, denn die Runtime hält nur den Text seit dem letzten fest; er geht als Kontext des Workers ins Issue (§2.3).
+- **Keine Vorab-Entscheidung.** Die Session entscheidet offene Fragen nicht selbst; was das Projekt schon entschieden hat, findet die Triage. Prozessfragen (BS §2.5.6) beantwortet sie weiter selbst nach dem Prompt, und in der Phase `spec` sammelt sie weiter die Vorgaben aus bindenden Quellen (BS §2.5.2). `backstube.predecided` schreibt sie nicht mehr. Dasselbe gilt für die Eingangsprüfung (`backstube-intake`): Was unklar bleibt, fragt sie, statt in den Quellen eine Antwort zu suchen.
+- **Nach der Antwort** liest sie die Antwort im Tool-Ergebnis bzw. im Fortsetzungs-Prompt. Eine Antwort »Not answered: …« heißt: Die Frage war ungültig; »Withdrawn: …« heißt: Sie ist hinfällig geworden; die Begründung steht jeweils dabei. Zu »Still open: <id>« bzw. `still open (<id>)` siehe §2.4 und §2.5.
 - **Ohne Fragewerkzeug** (ein Harness ohne Elicitation) gilt der Weg aus BS §2.10.2 mit Issue-Batch und Neustart unverändert, ohne Vorab-Klärung im Worker.
-- **Freigaben** (Plan-Gate, BS §3.8) stellt sie weiter als Entscheidung im Abschluss nach BS §2.10.1, nicht über das Fragewerkzeug.
+- **Freigaben** (Plan-Gate, BS §3.8) und Änderungen, die dem Menschen vorbehalten sind (ADRs, Masterplan, Proposal-Index, BS §2.5.7), stellt sie weiter als Entscheidung im Batch, der den Abschluss ersetzt (BS §2.10.1, §2.10.2), nicht über das Fragewerkzeug.
 
 ### 2.10 Datenmodell und Konfiguration
 
-- `runs` (BS §2.9.1) bekommt `acp_session TEXT` (ID aus `session/new`, bei jedem Run gesetzt), `resumed_from TEXT REFERENCES runs(id)` und den Status `parked`; `asking_since TEXT` hält den Eingang der offenen Elicitation.
-- Neue Werte von `backstube.status`: `asking`. Neue Properties an Fragen: `backstube.ask`. Der Entscheidungstyp mit `type`, `decision` und `answer` steht in §2.11.
-- Config der Backstube (BS §2.3.5): `questions.live_wait_min`, ganze Minuten, Default 120; `0` parkt sofort. Wie jede Betriebsgröße liest die Instanz den Wert bei ihrem Start.
-- Lesemodell (BS §2.14): `asking` mit Ende des Live-Fensters und `parked` als Zustand eines Issues; `backe loop status` nennt beide. Wie der Tab Loop sie zeigt, regelt UI (UI §2.18).
+- `runs` (BS §2.9.1) hat `acp_session TEXT` (ID der Session aus dem Journal-Ereignis `session`, bei jedem Run gesetzt, dessen Session angelegt wurde), `resumed_from TEXT REFERENCES runs(id)` und den Status `parked`; `asking_since TEXT` hält den Eingang der offenen Elicitation und ist sonst `NULL`. Eine `state.db` der Schema-Version 1 bekommt die Spalten beim Öffnen per Migration auf Version 2.
+- `kv` (BS §2.9.1): `ask_call:<run>` (IDs der Fragen des offenen Aufrufs in Feldreihenfolge, §2.3), `asked_ms:<run>` (Summe der abgeschlossenen Wartezeiten in ms, §2.4), `resume_vetoes:<issue>` (gemerkte Vetos `[{id, old}]`, §2.7). Der Reaper räumt `asked_ms` jedes Runs ab, der nicht mehr `running` ist, und `ask_call` jedes Runs, der weder `running` ist noch als geparkter Run die `backstube.session` seines unerledigten Issues; `resume_vetoes` löscht der nächste gelungene Start einer Session des Issues (§2.5), der Reaper den eines erledigten (`done`, `cancelled`, `rejected`) oder nicht mehr vorhandenen Issues.
+- Neue Werte von `backstube.status`: `asking`. Neue Properties an Fragen: `backstube.ask` (`json`, `{"run": "<run>", "field": "question_<n>"}`). Der Entscheidungstyp mit `type`, `decision` und `answer` steht in §2.11.
+- Config der Backstube (BS §2.3.5): `questions.live_wait_min`, ganze Minuten ab `0`, Default 120; `0` parkt im ersten Tick nach dem Eingang. Wie jede Betriebsgröße liest die Instanz den Wert bei ihrem Start.
+- Lesemodell (BS §2.14): Die Zustände stehen am Run: `asking_until` (Ende des Live-Fensters, `asking_since` plus `questions.live_wait_min`) nur an einem Run auf `running` mit offener Frage, der Status `parked` am geparkten Run, `resumed_from` an seiner Fortsetzung. `backe loop status` nennt sie in der Spalte Status der Runs (»asking until <Zeit>« bzw. »parked«, in der Sprache des CLI). Wie der Tab Loop sie zeigt, regelt UI (UI §2.18).
 
 ### 2.11 Entscheidung als Issue-Typ
 
@@ -309,6 +357,8 @@ Viele Fragen beantwortet die Triage in Minuten, und ein Mensch am Rechner antwor
 
 Die gespeicherte Session trägt den vollen Kontext: Überlegungen, gelesene Dateien, den Stand des Dialogs. ACP standardisiert die Wiederaufnahme, und der Adapter bietet sie an. Der Neustart der Phase bleibt als Rückfall, weil der Verlauf auf dem Host liegt und verloren gehen kann; das Backlog bleibt damit die Wahrheit (BS §3.17). Verworfen: Verlauf selbst speichern und als Prompt einspielen (ein zweites Transkriptformat neben dem des Harness).
 
+Ob fortgesetzt wird, entscheidet der Start der Phase, nicht die Reconcile-Regel: Punkt 3.1 plant wie nach jeder Rückfrage einen Start, und der Start erkennt die Wiederaufnahme an `backstube.session` (§2.5). So hat der Dispatch nur einen Startpfad, und eine verlorene `state.db` ist ein erkennbarer Rückfallgrund: Die Session nennt einen Run ohne Zeile, an dem Fragen hängen (`run_missing`). Verworfen: die Wiederaufnahme schon in Punkt 3.1 planen (ohne Run-Zeile sähe ein Issue mit verlorener Session dort aus wie eines ohne Rückfrage, und der Grund ginge verloren).
+
 ### 3.4 Keine Vorab-Klärung im Worker
 
 Ein Worker, der in eigener Sache entscheidet, ob eine Frage schon beantwortet ist, legt Regeln aus, die er selbst anwendet; was er so entscheidet, sieht niemand vor dem Review. Die Klärung sitzt allein in der Triage, unabhängig und sichtbar, mit Veto. Ohne Triage geht jede Frage zum Menschen; das ist der Preis des Abschaltens. Verworfen: Vorab-Klärung in beiden (dieselbe Abwägung zweimal, die erste unscharf).
@@ -355,15 +405,15 @@ Wer entschieden hat, ist ein Nachweis an der Antwort: `answer.by` nennt Mensch o
 
 ## 4. Was offen bleibt
 
-### 4.1 Was dieses Proposal in BS ersetzt
+### 4.1 Was dieses Proposal in BS abgelöst hat
 
-Diese Stellen löst dieses Proposal ab; jede trägt einen Verweis hierher:
+Diese Stellen hat dieses Proposal abgelöst. Seit dem Bau beschreibt BS sie als Ist, knapp und mit Verweis hierher; für Einzelheiten geht RF dort vor (Vorrangregel im Proposal-Index). Die Tabelle hält fest, was sich geändert hat:
 
 | Stelle | Was sich ändert |
 | --- | --- |
 | BS §2.3.5 | `questions.live_wait_min` (§2.10) |
 | BS §2.8 | Punkt 1 (Wiedereinstieg) und Punkt 7 (Rückfragen) nach §2.9 |
-| BS §2.9.1 | `runs`: `acp_session`, `resumed_from`, `asking_since`, Status `parked` (§2.10) |
+| BS §2.9.1 | `runs`: `acp_session`, `resumed_from`, `asking_since`, Status `parked`; `kv`: `ask_call`, `asked_ms`, `resume_vetoes` (§2.10) |
 | BS §2.9.3 | Punkte 2.1, 2.2, 2.5, 2.7, 2.8 für `asking` und `parked`; Punkt 3.1 setzt geparkte Sessions fort; Punkt 3.5 startet die Triage beim Eingang der Frage (§2.4, §2.5, §2.7) |
 | BS §2.10, §2.10.1, §2.10.2 | Ablauf einer Rückfrage, Weiterführung (§2.2 bis §2.5) |
 | BS §2.10.3 | Auslöser, Arbeitsverzeichnis, Body einer Eskalation, Veto mit Fortsetzung (§2.6, §2.7) |
@@ -386,9 +436,11 @@ Skills: `backstube-worker` (§1 und »Questions« nach §2.9), `backstube-clarif
 
 - **Runtime gegen einen Fake-Agent über NDJSON:** Capability `elicitation.form` nur für Worker-Prozesse, nie für die Triage; Formular mit einer und mit vier Fragen, Einfach- und Mehrfachauswahl wird zu Issues mit korrekten `decision.options`, `decision.multi` und `backstube.ask`; `confirm_`-ID und MCP-Elicitation bekommen `decline`.
 - **Antwort-Abbildung tabellengetrieben:** Option, Option mit Kommentar, eigene Antwort, Mehrfachauswahl, `rejected` ergeben je das erwartete `accept`-Formular und denselben Inhalt im Fortsetzungs-Prompt.
-- **Reconcile als reine Funktion:** `asking` ruht für `phase_timeout_min`; abgelaufenes Fenster parkt; Antwort im Fenster antwortet und setzt fort ohne Session-Ende; Hold des Menschen parkt; Neustart der Backstube macht aus `asking` ein `parked` ohne Fehlversuch; Dispatch setzt geparkte Runs vor neuen Claims fort.
-- **Wiederaufnahme:** `session/resume` mit gespeicherter ID und denselben Angaben wie `session/new`; Rückfall auf `session/load`, dann auf Neustart bei fehlender Capability, fehlendem `cwd`, Fehler und fehlender Run-Zeile, jeweils ohne Fehlversuch und mit Grund im Journal.
-- **Kontext des Workers:** Puffer seit dem letzten Tool-Call, Kürzung auf 4000 Zeichen, leerer Puffer ergibt einen leeren Abschnitt.
+- **Reconcile als reine Funktion:** `asking` ruht für `phase_timeout_min`, und `asked_ms` verlängert die Frist danach; abgelaufenes Fenster parkt, eine Antwort genau am Ende des Fensters geht noch live hinaus; Antwort im Fenster antwortet und setzt fort ohne Session-Ende; jeder Grund aus Punkt 2.1 parkt; Punkt 2.2 beendet keine fragende Session; Neustart der Backstube und tote Session machen aus `asking` ein `parked` ohne Fehlversuch; Dispatch setzt geparkte Runs vor neuen Claims fort; Fenster `0` parkt im ersten Tick, und die Triage startet trotzdem.
+- **Antwort im Fenster:** ohne offene Elicitation (`not_asking`) oder ohne offenen Aufruf (`no_open_call`) sofort parken; eine Antwort, die die Runtime nicht mehr annimmt, lässt `asking_since` stehen.
+- **Wiederaufnahme:** `session/resume` mit gespeicherter ID und denselben Angaben wie `session/new`; Rückfall auf `session/load`, dann auf Neustart mit jedem Grund aus §2.5, jeweils ohne Fehlversuch und mit Grund im Journal; gescheiterter Spawn behält den geparkten Run in `backstube.session`.
+- **Kontext des Workers:** Puffer seit dem letzten Tool-Call vor `AskUserQuestion`, gekürzt vorn auf 4000 Zeichen samt `…`, leerer Puffer ergibt einen leeren Abschnitt.
+- **E2E gegen echtes `backe`** mit dem Fake-Agent (`test/loop/engine.e2e.test.ts`): Triage antwortet im Fenster; ohne Triage läuft das Fenster ab, der Slot nimmt ein anderes Issue, und die Antwort setzt die Session fort; Neustart der Backstube während einer offenen Frage; Veto während die Session läuft, Fortsetzung mit dem Veto-Satz.
 - **Veto mit Fortsetzung:** laufende Session wird geparkt und mit Veto-Prompt fortgesetzt; geparkte bekommt den Absatz zusätzlich; erledigtes Arbeits-Issue bleibt bei »Nacharbeit nach Veto«.
 - **Zeit nur über Fake Timers**, Ereignisse der Runtime über den Fake-Agent; keine echten Wartezeiten.
 - **Entscheidungstyp, Schema:** `decision` Pflicht genau bei `type: decision`; `answer` genau bei `done`; `options` zwei bis fünf mit gültigen `key`s; `recommended` aus `options`; `type` unveränderlich; kanonische Reihenfolge der Felder.
