@@ -173,6 +173,26 @@ describe('readLoopState', () => {
     expect((await read())?.attention).toEqual([]);
   });
 
+  test('without triage (triage: null) the same open question waits for the human', async () => {
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(f.paths.config, JSON.stringify({ ...raw, triage: null }));
+    const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
+    const question = await f.issue({
+      title: 'Which flour?',
+      state: 'todo',
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options: OPTIONS },
+      props: [`backstube.asked_by=${id}`],
+    });
+    await moveIssue(owner, id, { to: 'blocked', blockedBy: [question] });
+    await syncAll();
+
+    expect((await read())?.attention).toEqual([
+      expect.objectContaining({ issue: id, kind: 'decision', decision: question }),
+    ]);
+  });
+
   test('the proposal approval of the Backstube is a decision, not an escalation', async () => {
     const id = await f.issue({ title: 'w', state: 'todo', assignee: 'bs-w1' });
     await syncAll('backstube');

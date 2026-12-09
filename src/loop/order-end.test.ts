@@ -49,6 +49,19 @@ function end(i: SnapInput, touched: string[] = []) {
     : { kind: r.kind };
 }
 
+describe('orderEnd without triage (triage: null)', () => {
+  test('an issue blocked on an open question waits for the human: the order is stuck', () => {
+    const s = snapshot({
+      issues: [issue(A, { state: 'blocked', blocked_by: [D] })],
+      blockers: [question(D, A, 'bs-triage')],
+    });
+    const r = orderEnd(s, planConfig({ triage: null }), new Set(), 1);
+    expect(r.kind === 'stuck' && r.hanging.map((h) => [h.issue, h.kind, h.on])).toEqual([
+      [A, 'decision', [D]],
+    ]);
+  });
+});
+
 describe('orderEnd', () => {
   test.each<[string, SnapInput, string[], ReturnType<typeof end>]>([
     [
