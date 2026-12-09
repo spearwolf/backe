@@ -3,7 +3,8 @@
  * (`props.kind`) auf `type: decision` um und hebt die Formatversion auf 2, nur für Admins.
  * Synchron mit dem Remote wie ein Claim (backe.md §2.16.5): erst eine Sync-Runde, die ungepushte
  * lokale Commits noch nach den Regeln von Version 1 einspielt, dann die Umstellung als ein
- * signierter Commit, dann die Push-Runde.
+ * signierter Commit, dann die Push-Runde. Kam die Migration eines anderen Admins zuerst auf den
+ * Remote, meldet der Lauf einen Konflikt (`migratedElsewhere`) statt einer zweiten Umstellung.
  */
 import { withFileLock } from '../context/lock.ts';
 import { type ResolvedContext, requireWriter } from '../context/resolve.ts';
