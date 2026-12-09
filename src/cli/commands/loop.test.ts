@@ -15,6 +15,7 @@ import {
   outcomeText,
   pausedReasonLines,
   previewLines,
+  runColumns,
   setupAsk,
   startOutcomeJson,
   startUi,
@@ -493,6 +494,40 @@ describe('attention lines of loop status', () => {
       ['ab-6', 'Doppelt?', 'ungültig', '', 'Veto: backe issue reopen ab-6'],
     ]);
   });
+});
+
+test('runColumns names an asking run with the end of its live window and a parked run, in both languages', () => {
+  const run = {
+    id: 'bs-ab-1-build-1',
+    issue: 'ab-1',
+    phase: 'build',
+    slot: 'bs-w1',
+    harness: 'fake',
+    status: 'running' as const,
+    started_at: '2026-06-01T10:00:00.000Z',
+    heartbeat_at: '2026-06-01T10:01:00.000Z',
+  };
+  const asking = { ...run, asking_until: '2026-06-01T12:00:00.000Z' };
+  const parked = { ...run, status: 'parked' as const, ended_at: '2026-06-01T12:00:00.000Z' };
+  setLocale('en');
+  expect([run, asking, parked].map(runColumns)).toEqual([
+    ['bs-ab-1-build-1', 'ab-1', 'build', 'bs-w1', 'running', '2026-06-01T10:01:00.000Z'],
+    [
+      'bs-ab-1-build-1',
+      'ab-1',
+      'build',
+      'bs-w1',
+      'asking until 2026-06-01T12:00:00.000Z',
+      '2026-06-01T10:01:00.000Z',
+    ],
+    ['bs-ab-1-build-1', 'ab-1', 'build', 'bs-w1', 'parked', '2026-06-01T10:01:00.000Z'],
+  ]);
+  setLocale('de');
+  expect([asking, parked].map((r) => runColumns(r)[4])).toEqual([
+    'fragt bis 2026-06-01T12:00:00.000Z',
+    'geparkt',
+  ]);
+  setLocale('en');
 });
 
 test('pausedReasonLines says why the Backstube paused a repo and how to go on, in both languages', () => {

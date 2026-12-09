@@ -16,13 +16,14 @@ export const askless: Pick<HarnessRuntime, 'asking' | 'answer' | 'park'> = {
 /**
  * Was eine Fake-Session tut: als Slot schreiben und enden, ohne Write sterben, bis `kill` leben
  * oder fragen. `ask` reicht das Formular an `onAsk` und lebt danach bis `kill` oder `park`; die
- * Rückfrage ist offen, bis `answer` sie annimmt.
+ * Rückfrage ist offen, bis `answer` sie annimmt. Danach macht die Session mit `then` weiter, etwa
+ * `finish` für eine Phase, die nach der Antwort endet; ohne `then` lebt sie weiter wie `hang`.
  */
 export type FakeStep =
   | { kind: 'finish'; write(ctx: ResolvedContext, spec: SpawnSpec): Promise<void> }
   | { kind: 'crash' }
   | { kind: 'hang' }
-  | { kind: 'ask'; form: Omit<AskForm, 'toolCallId'> };
+  | { kind: 'ask'; form: Omit<AskForm, 'toolCallId'>; then?: FakeStep };
 
 /**
  * Fake-Runtime für Engine-Tests: kein Prozess, keine Zeit. `finish` schreibt über den Kontext des
@@ -49,6 +50,8 @@ export class FakeRuntime implements HarnessRuntime {
   private readonly listeners = new Set<(handle: string) => void>();
   private readonly crashed: string[] = [];
   private readonly pending = new Set<Promise<void>>();
+  /** Was eine fragende Session nach der Antwort tut (`ask.then`), je Handle. */
+  private readonly continuations = new Map<string, { spec: SpawnSpec; step: FakeStep }>();
   private counter = 0;
 
   private readonly script: (spec: SpawnSpec) => FakeStep;
@@ -67,7 +70,11 @@ export class FakeRuntime implements HarnessRuntime {
     const handle = `fake-${this.counter}`;
     this.spawned.push(spec);
     this.live.add(handle);
-    const step = this.script(spec);
+    this.run(handle, spec, this.script(spec));
+    return handle;
+  }
+
+  private run(handle: string, spec: SpawnSpec, step: FakeStep): void {
     if (step.kind === 'crash') {
       // Ein Prozessende kann nie vor dem Rückgabewert von `spawn` ankommen: der Handle lebt, bis
       // `settle()` das Ende zustellt. Kein Timer, damit Fake Timers nichts blockieren.
@@ -76,10 +83,10 @@ export class FakeRuntime implements HarnessRuntime {
       const job = this.finish(handle, spec, step).finally(() => this.pending.delete(job));
       this.pending.add(job);
     } else if (step.kind === 'ask') {
+      if (step.then !== undefined) this.continuations.set(handle, { spec, step: step.then });
       const job = this.ask(handle, spec, step.form).finally(() => this.pending.delete(job));
       this.pending.add(job);
     }
-    return handle;
   }
 
   private async finish(
@@ -113,6 +120,7 @@ export class FakeRuntime implements HarnessRuntime {
   private exit(handle: string): void {
     if (!this.live.delete(handle)) return;
     this.asked.delete(handle);
+    this.continuations.delete(handle);
     for (const listener of [...this.listeners]) listener(handle);
   }
 
@@ -157,6 +165,9 @@ export class FakeRuntime implements HarnessRuntime {
   answer(handle: string, content: AskAnswer): boolean {
     if (!this.asked.delete(handle)) return false;
     this.answered.push({ handle, content });
+    const next = this.continuations.get(handle);
+    this.continuations.delete(handle);
+    if (next !== undefined) this.run(handle, next.spec, next.step);
     return true;
   }
 

@@ -18,16 +18,19 @@ import { triageFallbackComment, vetoFollowUpText } from '../../src/loop/backlog-
 import { updateLoopConfig } from '../../src/loop/config-write.ts';
 import { SCHEMA_VERSION } from '../../src/loop/db/schema.ts';
 import {
+  getRun,
   kvGet,
   kvKeys,
   kvSet,
   listMergeJobs,
   listOrders,
   listRuns,
+  type RunRow,
 } from '../../src/loop/db/tables.ts';
 import { type Engine, startEngine, type TickResult } from '../../src/loop/engine.ts';
 import { instanceStatus } from '../../src/loop/instance.ts';
 import { readJournal } from '../../src/loop/journal.ts';
+import { readLoopState } from '../../src/loop/read-model.ts';
 import type { SpawnSpec } from '../../src/loop/runtime/types.ts';
 import { backstubeView } from '../../src/loop/workflows.ts';
 import { addAttachment } from '../../src/services/attachments.ts';
@@ -1341,6 +1344,227 @@ describe('questions through the backlog', () => {
       ]);
     }
     expect(kvKeys(engine.deps.db, 'triage_attempts:')).toEqual([]);
+  });
+
+  describe('live over ACP elicitation (rueckfragen.md §2.4, §2.5, §2.7)', () => {
+    const FORM = {
+      questions: [
+        {
+          field: 'question_1',
+          question: 'Which storage?',
+          multi: false,
+          options: [{ label: 'SQLite' }, { label: 'Postgres' }],
+        },
+      ],
+      context: 'At the schema.',
+    };
+
+    /**
+     * Ein Slot, `task`-Issues; die erste Worker-Session fragt mit `FORM` und macht nach der Antwort
+     * mit `then` weiter (ohne: sie lebt weiter), jede weitere schließt ihre Phase ab.
+     */
+    async function askFixture(config: Record<string, unknown> = {}, then?: FakeStep) {
+      let asked = false;
+      f = await loopFixture({
+        slots: ['bs-w1'],
+        config,
+        script: (spec) => {
+          if (spec.phase === 'triage') return triageStep();
+          if (asked) return finish;
+          asked = true;
+          return { kind: 'ask', form: FORM, ...(then === undefined ? {} : { then }) };
+        },
+      });
+    }
+
+    /**
+     * Rückfragen der Fake-Sessions gehen an `engine`. Davor meldet die Session ihre ID wie der
+     * ACP-Adapter nach `session/new`; daran hängt die Wiederaufnahme (`rueckfragen.md §2.5`).
+     */
+    function connect(engine: Engine): Engine {
+      f.runtime.onAsk = async (spec, form) => {
+        engine.runtimeEvent({
+          run: spec.run,
+          kind: 'session',
+          status: 'succeeded',
+          payload: { session_id: `acp-${spec.run}` },
+        });
+        await engine.askQuestions(spec, form);
+      };
+      return engine;
+    }
+
+    const workerSpawns = () => f.runtime.spawned.filter((x) => x.phase === 'run');
+    const askingRun = (engine: Engine) =>
+      listRuns(engine.deps.db).find((r) => r.asking_since !== null) as RunRow;
+    const loopState = async () =>
+      readLoopState({ homes: f.b.homes, backlog: 'acme', ctx: await f.b.context(), lock });
+
+    test('(a) the triage answers in the window: the answer reaches the session live, the phase ends', async () => {
+      triageStep = () => triage(['answered']);
+      await askFixture({}, finish);
+      const [id] = (await sprintOrder()) as [string];
+      const engine = connect(await start());
+
+      await ticksUntil(engine, async () => (await view(id)).status === 'asking');
+      const asked = askingRun(engine);
+      expect(asked.asking_since).toBe(now().toISOString());
+      const [q] = (await seen('backstube', id)).blocked_by as [string];
+      expect(await seen('backstube', q)).toMatchObject({ type: 'decision', assignee: 'bs-triage' });
+
+      // Die Triage startet im Tick nach dem Eingang, nicht erst nach dem Ende der Session.
+      expect(labels(await tick(engine))).toContain('3.5 start_triage');
+      expect(triageSpawns()).toHaveLength(1);
+      expect(await seen('backstube', q)).toMatchObject({
+        state: 'done',
+        answer: { chosen: 'a', by: 'bs-triage' },
+      });
+
+      const answered = await tick(engine);
+      expect(answered.actions).toContainEqual(
+        expect.objectContaining({ rule: '2.5', kind: 'resume', issue: id }),
+      );
+      expect(f.runtime.answered).toEqual([
+        {
+          handle: asked.handle,
+          content: {
+            question_1: 'SQLite',
+            question_1_custom: 'See docs/proposals/x.md §1 (fake).',
+          },
+        },
+      ]);
+      await runThrough(engine, id);
+      expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
+      expect(f.runtime.parked).toEqual([]);
+      expect(workerSpawns()).toHaveLength(1);
+      expect(getRun(engine.deps.db, asked.id)).toMatchObject({ status: 'done' });
+    });
+
+    test('(b) without triage the window runs out: parked, the slot takes another issue, the answer resumes the session', async () => {
+      await askFixture({ triage: null });
+      const [a, b] = (await sprintOrder(2)) as [string, string];
+      const engine = connect(await start());
+
+      await ticksUntil(engine, async () => askingRun(engine) !== undefined);
+      const asked = askingRun(engine);
+      const asker = asked.issue_id;
+      const other = asker === a ? b : a;
+      const [q] = (await seen('backstube', asker)).blocked_by as [string];
+      expect(await seen('backstube', q)).toMatchObject({ assignee: f.cfg.human });
+      const until = new Date(
+        Date.parse(asked.asking_since as string) + f.cfg.questions.live_wait_min * 60_000,
+      ).toISOString();
+      expect((await loopState())?.runs).toContainEqual(
+        expect.objectContaining({ id: asked.id, status: 'running', asking_until: until }),
+      );
+
+      // Im Fenster hält die Session ihren Slot: Das zweite Issue wartet.
+      await tick(engine);
+      expect(workerSpawns()).toHaveLength(1);
+
+      clock += f.cfg.questions.live_wait_min * 60_000;
+      const parked = await tick(engine);
+      expect(parked.actions).toContainEqual(
+        expect.objectContaining({ rule: '2.7', kind: 'park', issue: asker, run: asked.id }),
+      );
+      expect(f.runtime.parked).toEqual([asked.handle]);
+      expect(getRun(engine.deps.db, asked.id)).toMatchObject({ status: 'parked' });
+      expect(await view(asker)).toMatchObject({ status: 'waiting', attempts: 0 });
+      const state = await loopState();
+      expect(state?.runs.find((r) => r.id === asked.id)).toMatchObject({ status: 'parked' });
+      expect(state?.runs.find((r) => r.id === asked.id)).not.toHaveProperty('asking_until');
+
+      // Der freie Slot nimmt das andere Issue.
+      await runThrough(engine, other);
+      expect(workerSpawns()[1]).toMatchObject({ issue: other, slot: 'bs-w1' });
+      expect(workerSpawns()[1]).not.toHaveProperty('resume');
+
+      await answer(q);
+      await ticksUntil(engine, async () => workerSpawns().length === 3);
+      expect(workerSpawns()[2]).toMatchObject({
+        issue: asker,
+        slot: 'bs-w1',
+        cwd: asked.cwd,
+        resume: {
+          session: `acp-${asked.id}`,
+          prompt:
+            'Backstube resume. Your questions were answered while the session was parked: 1. "Which storage?" → "SQLite" (by human), note: "Take the first option.". Continue the phase where you stopped. Do not ask these questions again.',
+        },
+      });
+      expect(listRuns(engine.deps.db).at(-1)).toMatchObject({
+        issue_id: asker,
+        resumed_from: asked.id,
+      });
+      await runThrough(engine, asker);
+      expect(await view(asker)).toMatchObject({ status: 'done', attempts: 0 });
+    });
+
+    test('(c) a restart of the Backstube while asking parks without an attempt; the answer resumes the session', async () => {
+      await askFixture({ triage: null });
+      const [id] = (await sprintOrder()) as [string];
+      const first = connect(await start());
+      await ticksUntil(first, async () => (await view(id)).status === 'asking');
+      const asked = askingRun(first);
+      const [q] = (await seen('backstube', id)).blocked_by as [string];
+      await stop(first);
+
+      clock += 60_000;
+      const second = connect(await start());
+      const t = await tick(second);
+      expect(t.actions).toContainEqual(
+        expect.objectContaining({ rule: '2.8', kind: 'park', issue: id, run: asked.id }),
+      );
+      expect(getRun(second.deps.db, asked.id)).toMatchObject({ status: 'parked' });
+      expect(await view(id)).toMatchObject({ status: 'waiting', attempts: 0 });
+      expect(journal(second).map((e) => e.action)).not.toContain('book_crash');
+
+      await answer(q);
+      await ticksUntil(second, async () => workerSpawns().length === 2);
+      expect(workerSpawns()[1]).toMatchObject({
+        issue: id,
+        cwd: asked.cwd,
+        resume: { session: `acp-${asked.id}` },
+      });
+      await runThrough(second, id);
+      expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
+    });
+
+    test('(d) a veto on a triage answer while the session runs parks it; the answer of the human resumes it with the veto sentence', async () => {
+      triageStep = () => triage(['answered']);
+      await askFixture();
+      const [id] = (await sprintOrder()) as [string];
+      const engine = connect(await start());
+
+      await ticksUntil(engine, async () => f.runtime.answered.length === 1);
+      const asked = listRuns(engine.deps.db).find((r) => r.phase === 'run') as RunRow;
+      expect(await view(id)).toMatchObject({ status: 'running' });
+      const [q] = promptQuestions(triageSpawns()[0] as SpawnSpec) as [string];
+
+      await byHuman((human) => reopenIssue(human, q));
+      const vetoed = await ticksUntil(engine, async () => f.runtime.parked.length === 1, 3);
+      expect(vetoed.map(label)).toContain('2.10 veto');
+      expect(f.runtime.parked).toEqual([asked.handle]);
+      expect(getRun(engine.deps.db, asked.id)).toMatchObject({ status: 'parked' });
+      expect(await seen('backstube', id)).toMatchObject({ state: 'blocked', blocked_by: [q] });
+      expect(await view(id)).toMatchObject({ status: 'waiting', attempts: 0 });
+
+      await byHuman((human) =>
+        decideIssue(human, q, { choice: ['b'], reason: 'Take the second option.' }),
+      );
+      await ticksUntil(engine, async () => workerSpawns().length === 2);
+      expect(workerSpawns()[1]).toMatchObject({
+        issue: id,
+        resume: {
+          session: `acp-${asked.id}`,
+          prompt:
+            'Backstube resume. The human vetoed the answer to "Which storage?" ("SQLite") and decided "Postgres", note: "Take the second option.". Revise what you built on the old answer, then continue the phase.',
+        },
+      });
+      await runThrough(engine, id);
+      expect(await view(id)).toMatchObject({ status: 'done', attempts: 0 });
+      // Ein Veto geht nie zurück an die Triage.
+      expect(triageSpawns()).toHaveLength(1);
+    });
   });
 });
 

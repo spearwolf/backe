@@ -59,6 +59,13 @@ export type LoopState = {
     started_at: string;
     heartbeat_at: string;
     ended_at?: string;
+    /**
+     * Ende des Live-Fensters einer offenen Rückfrage (`rueckfragen.md §2.4`): `asking_since` plus
+     * `questions.live_wait_min`; nur, solange der Run fragt.
+     */
+    asking_until?: string;
+    /** Der geparkte Run, den dieser fortsetzt (`rueckfragen.md §2.5`). */
+    resumed_from?: string;
   }[];
   rounds: {
     issue: string;

@@ -84,7 +84,13 @@ function slotEntries(cfg: LoopConfig, runs: RunRow[]): LoopState['slots'] {
   });
 }
 
-function runEntry(r: RunRow): LoopState['runs'][number] {
+const MINUTE_MS = 60_000;
+
+function runEntry(r: RunRow, cfg: LoopConfig): LoopState['runs'][number] {
+  const until =
+    r.asking_since === null
+      ? undefined
+      : new Date(Date.parse(r.asking_since) + cfg.questions.live_wait_min * MINUTE_MS);
   return {
     id: r.id,
     issue: r.issue_id,
@@ -95,6 +101,8 @@ function runEntry(r: RunRow): LoopState['runs'][number] {
     started_at: r.started_at,
     heartbeat_at: r.heartbeat_at,
     ...(r.ended_at === null ? {} : { ended_at: r.ended_at }),
+    ...(until === undefined ? {} : { asking_until: until.toISOString() }),
+    ...(r.resumed_from === null ? {} : { resumed_from: r.resumed_from }),
   };
 }
 
@@ -284,7 +292,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       },
       scope: scopeIds,
       slots: slotEntries(cfg, runs),
-      runs: runs.filter((r) => scope.has(r.issue_id)).map(runEntry),
+      runs: runs.filter((r) => scope.has(r.issue_id)).map((r) => runEntry(r, cfg)),
       rounds:
         db === undefined ? [] : scopeIds.flatMap((id) => listFailures(db, id)).map(roundEntry),
       queues: db === undefined ? [] : queueEntries(db, paused),

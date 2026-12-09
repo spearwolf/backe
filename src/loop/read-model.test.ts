@@ -537,6 +537,43 @@ describe('readLoopState', () => {
     expect(state?.rounds[1]).not.toHaveProperty('feedback');
   });
 
+  test('an asking run ends its live window at asking_until; a resumed run names its parked one (rueckfragen.md §2.10)', async () => {
+    const id = await f.issue({ title: 'w', state: 'in_progress', assignee: 'bs-w1' });
+    await syncAll();
+    const base = {
+      issue_id: id,
+      phase: 'build',
+      slot: 'bs-w1',
+      harness: 'fake',
+      cwd: '/x',
+      started_at: '2026-06-01T10:00:00.000Z',
+      heartbeat_at: '2026-06-01T10:00:00.000Z',
+    };
+    const parked = insertRun(f.db, { ...base, handle: 'h1', status: 'running' });
+    updateRun(f.db, parked.id, { status: 'parked', ended_at: '2026-06-01T12:00:00.000Z' });
+    const asking = insertRun(f.db, {
+      ...base,
+      handle: 'h2',
+      status: 'running',
+      started_at: '2026-06-01T13:00:00.000Z',
+      resumed_from: parked.id,
+      asking_since: '2026-06-01T13:30:00.000Z',
+    });
+
+    const runs = (await read())?.runs;
+
+    // `questions.live_wait_min` ist im Fixture der Default, 120 Minuten.
+    expect(runs?.find((r) => r.id === asking.id)).toMatchObject({
+      status: 'running',
+      asking_until: '2026-06-01T15:30:00.000Z',
+      resumed_from: parked.id,
+    });
+    const first = runs?.find((r) => r.id === parked.id);
+    expect(first).toMatchObject({ status: 'parked' });
+    expect(first).not.toHaveProperty('asking_until');
+    expect(first).not.toHaveProperty('resumed_from');
+  });
+
   test('queues group merge jobs by repo and target', async () => {
     const id = await f.issue({ title: 'w', state: 'in_progress', assignee: 'bs-w1' });
     await syncAll();
