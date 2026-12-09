@@ -114,7 +114,12 @@ test('a node names its tone in icon and text and carries it for the colour', asy
 
 test('a node waiting on the triage says so in lilac, with the questions', async () => {
   const issues = scopeIssues();
-  issues[1] = testIssue(2, { title: 'Rye?', assignee: 'bs-triage', props: { kind: 'question' } });
+  issues[1] = testIssue(2, {
+    title: 'Rye?',
+    assignee: 'bs-triage',
+    type: 'decision',
+    decision: { options: [] },
+  });
   issues[2] = testIssue(3, { title: 'Bake the bread', state: 'blocked', blocked_by: [T2] });
   const slots = [...scopeState().slots, { handle: 'bs-triage', role: 'triage' as const }];
   view({ issues, state: scopeState({ slots }) });
@@ -316,7 +321,7 @@ test('every text on a toned node keeps AA contrast in both themes', async () => 
   const issues = [
     ...scopeIssues(),
     testIssue(4, { state: 'blocked', blocked_by: [tid(5)] }),
-    testIssue(5, { assignee: 'bs-triage', props: { kind: 'question' } }),
+    testIssue(5, { assignee: 'bs-triage', type: 'decision', decision: { options: [] } }),
     testIssue(6, { state: 'on_hold' }),
     testIssue(7, {
       props: {
