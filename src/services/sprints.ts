@@ -1,4 +1,4 @@
-/** Sprints (backe.md §2.10, §2.14, §2.18): anlegen, listen, zeigen, abschließen. */
+/** Sprints (backe.md §2.10, §2.14, §2.18): anlegen, listen, zeigen, bearbeiten, abschließen. */
 import type { ResolvedContext } from '../context/resolve.ts';
 import { compareCodeUnits } from '../core/compare.ts';
 import { BackeError } from '../core/errors.ts';
@@ -8,6 +8,7 @@ import { compareCreated, hasOpenDeps, matchesFilter } from '../ops/issue-query.t
 import type { OpOf } from '../ops/operation.ts';
 import { compareIssues } from '../ops/order.ts';
 import type { IssueListItem } from './issue-list.ts';
+import { bodyEdit } from './issues.ts';
 import { type WriteOutcome, writeOp } from './outcome.ts';
 import { effectiveFilter, type ListHeader, openSnapshot } from './read.ts';
 import { m } from './sprints.messages.ts';
@@ -124,6 +125,51 @@ export async function showSprint(
       .map((issue) => ({ issue, openDeps: hasOpenDeps(s, issue) })),
   })).filter((g) => g.items.length > 0);
   return { header: shownHeader, sprint: stored.data, body: stored.body, groups };
+}
+
+export type SprintEditInput = {
+  title?: string;
+  /** `null` entfernt das Datum. */
+  start?: string | null;
+  end?: string | null;
+  /** Das Sprint-Ziel; ein leerer Text leert es. */
+  body?: string;
+};
+
+/**
+ * Titel, Daten und Ziel eines Sprints ändern, als `entity.edit` wie ein Hand-Edit (backe.md §2.10).
+ * Ein Feld, das schon den Zielwert trägt, ist ein No-op der Operation; das Schema prüft das
+ * Ergebnis (Ende nicht vor Beginn).
+ */
+export function editSprint(
+  ctx: ResolvedContext,
+  slug: string,
+  input: SprintEditInput,
+  deps?: WriteDeps,
+): Promise<WriteOutcome> {
+  const { body, ...fields } = input;
+  const changes = Object.entries(fields).filter(([, to]) => to !== undefined);
+  if (changes.length === 0 && body === undefined) {
+    throw new BackeError('usage', m.nothingToChange);
+  }
+  return writeOp(
+    ctx,
+    (s) => {
+      const current = s.sprints.get(slug);
+      if (current === undefined) throw new BackeError('not_found', m.sprintNotFound(slug));
+      const op: OpOf<'entity.edit'> = { op: 'entity.edit', kind: 'sprint', key: slug };
+      if (changes.length > 0) {
+        const { title, start, end } = current.data;
+        const data: Record<string, string | undefined> = { title, start, end };
+        op.set = Object.fromEntries(
+          changes.map(([field, to]) => [field, { from: data[field] ?? null, to }]),
+        );
+      }
+      if (body !== undefined) op.body = bodyEdit(current.body, body);
+      return op;
+    },
+    deps,
+  );
 }
 
 export function closeSprint(

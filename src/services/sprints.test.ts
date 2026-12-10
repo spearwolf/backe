@@ -4,7 +4,7 @@ import type { ResolvedContext } from '../context/resolve.ts';
 import { resolveContext } from '../context/resolve.ts';
 import { createIssue } from './issues.ts';
 import { createProject } from './projects.ts';
-import { closeSprint, createSprint, listSprints, showSprint } from './sprints.ts';
+import { closeSprint, createSprint, editSprint, listSprints, showSprint } from './sprints.ts';
 import { executeWrite } from './write.ts';
 
 let b: TestBacklog;
@@ -106,5 +106,54 @@ describe('sprints', () => {
     const s2 = await showSprint(ctx, 's2');
     expect(s2.groups.flatMap((g) => g.items.map((i) => i.issue.title))).toEqual(['offen']);
     expect((await listSprints(ctx)).find((r) => r.slug === 's1')?.closed).toBe(true);
+  });
+
+  test('sprint edit changes title, dates and goal in one commit', async () => {
+    await createSprint(ctx, { slug: 's1', title: 'S1', start: '2026-11-16', body: 'Alt.' });
+    const r = await editSprint(ctx, 's1', {
+      title: 'Sprint 1',
+      start: null,
+      end: '2026-11-22',
+      body: 'Neu.',
+    });
+    expect(r.commit).toBeDefined();
+    expect(r.op).toMatchObject({ op: 'entity.edit', kind: 'sprint', key: 's1' });
+    const shown = await showSprint(ctx, 's1');
+    expect(shown.sprint).toEqual({ title: 'Sprint 1', end: '2026-11-22' });
+    expect(shown.body.trim()).toBe('Neu.');
+  });
+
+  test('sprint edit with an empty body clears the goal, other fields stay', async () => {
+    await createSprint(ctx, { slug: 's1', title: 'S1', body: 'Ziel.' });
+    await editSprint(ctx, 's1', { body: '' });
+    const shown = await showSprint(ctx, 's1');
+    expect(shown.body).toBe('');
+    expect(shown.sprint.title).toBe('S1');
+  });
+
+  test('sprint edit without effect writes no commit', async () => {
+    await createSprint(ctx, { slug: 's1', title: 'S1', body: 'Ziel.' });
+    expect((await editSprint(ctx, 's1', { title: 'S1', body: 'Ziel.' })).commit).toBeUndefined();
+  });
+
+  test('sprint edit rejects nothing to change, an unknown slug and a start after the end', async () => {
+    await createSprint(ctx, { slug: 's1', title: 'S1', end: '2026-11-22' });
+    expect(await catchErrAsync(() => editSprint(ctx, 's1', {}))).toMatchObject({ code: 'usage' });
+    expect(await catchErrAsync(() => editSprint(ctx, 'nope', { title: 'x' }))).toMatchObject({
+      code: 'not_found',
+    });
+    expect(await catchErrAsync(() => editSprint(ctx, 's1', { start: '2026-12-01' }))).toMatchObject(
+      { code: 'validation' },
+    );
+    expect((await showSprint(ctx, 's1')).sprint).toEqual({ title: 'S1', end: '2026-11-22' });
+  });
+
+  test('a closed sprint can still be edited', async () => {
+    await createSprint(ctx, { slug: 's1', title: 'S1' });
+    await closeSprint(ctx, 's1', {});
+    await editSprint(ctx, 's1', { body: 'Nachtrag.' });
+    const shown = await showSprint(ctx, 's1');
+    expect(shown.sprint.closed).toBe(true);
+    expect(shown.body.trim()).toBe('Nachtrag.');
   });
 });
