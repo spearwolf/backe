@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.12.0](https://github.com/spearwolf/backe/compare/v0.11.0...v0.12.0) (2026-12-10)
+
+
+### Neu
+
+* **cli:** backe sprint edit (backe.md §2.10) ([0790bee](https://github.com/spearwolf/backe/commit/0790beec8bbbb432f834a63f82cadb4e365163c3))
+* **loop:** Lesemodell trägt Schicht und Schichtenliste (backstube.md §2.14) ([0c3ea1c](https://github.com/spearwolf/backe/commit/0c3ea1c51c5b12ee9a26b09a0273a8869524faea))
+* **loop:** Merge-Jobs der Issues im Lesemodell (backstube.md §2.14) ([970a9f9](https://github.com/spearwolf/backe/commit/970a9f9f9457ccea25d40732550ff6bb7bb2d8e6))
+* **loop:** Schema 3 mit Schichten und ihren Mitgliedern (backstube.md §2.9.1) ([4fca787](https://github.com/spearwolf/backe/commit/4fca78733eaabd8238343b7ad6b99d67e30b185a))
+* **loop:** Schicht öffnen, Mitglieder führen, bei Leerlauf schließen (backstube.md §2.9.3) ([287f00c](https://github.com/spearwolf/backe/commit/287f00ca85e8401b7d5b01ecc114bc5f6de7b921))
+* **loop:** Sprint-Ziel als Quelle der Vorab-Klärung für Worker und Triage (backstube.md §2.10.4) ([e23d3c7](https://github.com/spearwolf/backe/commit/e23d3c78f6f1dd940f0a5558723cb7578f6e39fd))
+* **loop:** Start-Prompts nennen den Sprint des Auftrags, wenn er ein Ziel hat (backstube.md §2.8, §2.10.3) ([974abdc](https://github.com/spearwolf/backe/commit/974abdc8aa9021116b659c6ab7085e3c0471cfb6))
+* **loop:** Tick führt die Schicht, Vordergrund und stop schließen sie (backstube.md §2.9.3, §2.3.1) ([950308b](https://github.com/spearwolf/backe/commit/950308b59b3a0e71c66f17d53a50ae7015053428))
+* **loop:** Verlauf eines Issues aus Läufen und Merge-Jobs (backstube.md §2.14) ([bfa3c14](https://github.com/spearwolf/backe/commit/bfa3c14ff0c4bc7342401d209378c4b1f233c930))
+* **sprint:** editSprint ändert Titel, Daten und Ziel über entity.edit (backe.md §2.10) ([94a1721](https://github.com/spearwolf/backe/commit/94a17213cfc14bbd14cffcde2d467f3a081ab419))
+* **ui:** erledigte Knoten mit Nummer und Zeit, Spalte Erledigt (ui.md §2.18) ([ed0db89](https://github.com/spearwolf/backe/commit/ed0db89f5d059111d84e207e0f53424fe4b932f5))
+* **ui:** Graph des Loops hält die Ansicht bei wachsender Struktur (ui.md §2.18) ([a8dd087](https://github.com/spearwolf/backe/commit/a8dd08760b7bdee668337a20a99ef772ff9fe233))
+* **ui:** Graph und Liste zeigen alle Mitglieder der Schicht (ui.md §2.18) ([c7a8293](https://github.com/spearwolf/backe/commit/c7a82930c7826ed872731e93c564c5e3a211410d))
+* **ui:** Graph-Fläche mit Knotenarten eigener Größe (ui.md §2.9.5) ([922f979](https://github.com/spearwolf/backe/commit/922f9796b6aa3fd2b05dcebd174b00514165c15a))
+* **ui:** Graph-Modell mit Start, Merge und Entscheidung als eigene Knoten (ui.md §2.18) ([e99744b](https://github.com/spearwolf/backe/commit/e99744bc5c63db5cf50ca11b451f04a99975e5b7))
+* **ui:** Kreise für Start und Merge, eigener Knoten für Entscheidungen (ui.md §2.18) ([34453f8](https://github.com/spearwolf/backe/commit/34453f8c4e2af87e53f8f07fa4cf12fa2388d113))
+* **ui:** Loop-Zustand einer Schicht abrufen, loop status nennt die Schicht (ui.md §2.3.1, backstube.md §2.13) ([a0e289e](https://github.com/spearwolf/backe/commit/a0e289e234751e2886d0b0a8069b154a027779ab))
+* **ui:** Schicht per Route und Auswahl, Marke an beendeten Schichten (ui.md §2.18) ([7049f19](https://github.com/spearwolf/backe/commit/7049f190caffb2d497ad35afb4775f96e73e5460))
+* **ui:** Sprints in den Settings bearbeiten (ui.md §2.10) ([618115c](https://github.com/spearwolf/backe/commit/618115cdffb20f368e69ef027ed108af94bf0c4f))
+* **ui:** Stepper zeigt Durchgänge je Phase (ui.md §2.18) ([78aaceb](https://github.com/spearwolf/backe/commit/78aaceb9e4ee96d1f42ed5e04309259868aaf25e))
+* **ui:** Tool sprint_update (ui.md §2.3.2) ([c264147](https://github.com/spearwolf/backe/commit/c2641474c2e5e050d3e3266e164552380a73fd3f))
+* **ui:** Verlauf einer Entscheidung in der Schnellansicht (ui.md §2.18) ([2a91745](https://github.com/spearwolf/backe/commit/2a91745c1bc971bae10b5d5007e6f7beba562a19))
+* **ui:** Verlauf nach Durchgängen in der Schnellansicht (ui.md §2.18) ([a37dedd](https://github.com/spearwolf/backe/commit/a37dedd604a8bdb84f500e7b51cb5c990b377768))
+
+
+### Behoben
+
+* **loop:** Ende im Vordergrund schließt die Schicht auch nach spät beendetem Merge-Job (backstube.md §2.3.1) ([5063981](https://github.com/spearwolf/backe/commit/50639813202b6d450f175d977ed78679ddc9c4ed))
+* **loop:** Entscheidungen im blocked_by werden Mitglied der Schicht, Runden nennen ihren Merge-Job, integrate kennt seine Rückkehr (backstube.md §2.9.1, §2.9.3, §2.14) ([a269b12](https://github.com/spearwolf/backe/commit/a269b12bafd9f4bdc1886e1cbb9d0d3649f8ebdf))
+* **loop:** Mitgliederzahl nur für gelistete Schichten (backstube.md §2.14) ([e9994a3](https://github.com/spearwolf/backe/commit/e9994a3a5ad1a5926c848628ef2a555d1fe8cc26))
+* **loop:** Verlauf kennt close vor dem Doc-Merge, das Ziel von integrate und Reverts (backstube.md §2.14) ([8838a58](https://github.com/spearwolf/backe/commit/8838a588f3c92266130b3be8199b94a9e5bdf791))
+* **sprint:** Sprint bearbeiten zeichnet nur Wirksames auf, Triage eskaliert Widerspruch zum Sprint-Ziel ([22a8c1d](https://github.com/spearwolf/backe/commit/22a8c1d0a5bc8a5bda36a08d720c7a2b7779486a))
+* **ui:** aktuelle Schicht bleibt live, Auswahl führt zu ihr über /loop (ui.md §2.18) ([0c7f79f](https://github.com/spearwolf/backe/commit/0c7f79f60732f22e3d0b5cf9dea079eca0caa604))
+* **ui:** Erledigen verschiebt im Graphen des Loops keinen Knoten, Gleiten ohne hängende Marke (ui.md §2.18) ([285b95d](https://github.com/spearwolf/backe/commit/285b95dcb93dbc80746980643f35806ca5f136ca))
+* **ui:** Fokus-Ring und Namen der Graph-Knoten, Merge-Text behält die Zeit (ui.md §2.18) ([15e1f89](https://github.com/spearwolf/backe/commit/15e1f89798473e14a9d3b90d41fcdf082dabc3eb))
+* **ui:** Graph-Modell sagt bei Reverts, Doku-Merges und unbeantworteten Entscheidungen die Wahrheit (ui.md §2.18) ([b36039a](https://github.com/spearwolf/backe/commit/b36039a347cf9f051b92d895249babba4cad92d1))
+* **ui:** Kanten blenden nach dem Gleiten ein, Startansicht steht sofort (ui.md §2.18) ([6d1edbe](https://github.com/spearwolf/backe/commit/6d1edbe4b07e05f679fed1cee35f0fb879ee5f2d))
+* **ui:** Liste sortiert nach dem sichtbaren Ausgang, Verlauf kennt die wartende nächste Phase (ui.md §2.18, backstube.md §2.14) ([44c98e2](https://github.com/spearwolf/backe/commit/44c98e26e3df0cea637102b3023c6782de1fc276))
+* **ui:** Nummern nur für Arbeits-Issues, erledigte Voraussetzungen unter dem Auftragsfilter als Kontext (ui.md §2.18) ([976b706](https://github.com/spearwolf/backe/commit/976b706888c06f48f789bda246f0e69700775276))
+* **ui:** Schnellansicht zeigt Kopfzeile und Merge-Versuche nach Spec, »Braucht dich« bleibt live (ui.md §2.18) ([fe03dd4](https://github.com/spearwolf/backe/commit/fe03dd42abcdfc6b4744c407b5af1cf7de7eecbf))
+* **ui:** Verlauf einer Entscheidung zeigt den Lauf ihres Bündels, Fragen bei der Triage ohne Stepper (ui.md §2.18) ([64f3373](https://github.com/spearwolf/backe/commit/64f33739745ebd76089bfada1911d4484316bd7b))
+* **ui:** Verlauf nennt Runde und Rückkehr von integrate, Liste zeigt den Stand der Entscheidungen, Start nur zu Mitgliedern (ui.md §2.18) ([0c1d4c3](https://github.com/spearwolf/backe/commit/0c1d4c3ec0e37dbb44ead1c070d6967fa44cbbcb))
+
 ## [0.11.0](https://github.com/spearwolf/backe/compare/v0.10.0...v0.11.0) (2026-12-09)
 
 
