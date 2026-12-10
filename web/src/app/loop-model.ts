@@ -302,7 +302,12 @@ export function loopNode(
   const { course, phases } = loopCourse(loop, id, issue);
   const at = currentStep(course, view?.phase);
   if (at !== undefined) node.pass = { n: at.pass, phase: at.step.phase };
-  if (view !== undefined && phases !== undefined && !decision) {
+  // Auch eine Frage an die Triage durchläuft keinen Workflow.
+  if (
+    view !== undefined &&
+    phases !== undefined &&
+    !(issue !== undefined && isDecision(s, issue))
+  ) {
     const current = view.phase === undefined ? -1 : phases.indexOf(view.phase);
     const marks = at === undefined ? [] : phaseMarks(course, phases);
     node.stepper = phases.map((phase, i): StepperPhase => {
@@ -466,6 +471,8 @@ export type DecisionNode = {
   at?: string;
   /** Bei `triage` der Start des Laufs. */
   since?: string;
+  /** Ein Veto steht an ihr: gebucht (Flag) oder noch nicht (Stand `vetoed`), auch nach einer Antwort. */
+  vetoed?: true;
   faded: boolean;
 };
 
@@ -489,18 +496,24 @@ function triageRuns(s: BacklogSnapshot, loop: LoopJson, issue: Issue): LoopJson[
 }
 
 /**
- * Der jüngste Lauf der Triage, der diese Entscheidung prüfte: gestartet nach ihrer Anlage und, wenn
- * sie erledigt ist, vor ihrem Ende; ein späteres Bündel desselben Issues gilt ihr nicht.
+ * Der Lauf der Triage einer Entscheidung. Im Stand `triage` der laufende, den auch die Stand-Regel
+ * findet. Sonst kommen die Läufe an ihr oder an einer Frage desselben `backstube.asked_by` in
+ * Frage, die nicht vor ihrer Anlage endeten, in Startreihenfolge; gezeigt wird der erste
+ * erledigte, sonst der letzte, denn ein gescheiterter Lauf ist durch den Neuversuch ersetzt und
+ * eine Frage gehört zu einem Bündel.
  */
 export function triageRunOf(
   s: BacklogSnapshot,
   loop: LoopJson,
   issue: Issue,
-  settledAt: string | undefined,
+  stand: DecisionStand,
 ): LoopJson['runs'][number] | undefined {
-  return triageRuns(s, loop, issue).findLast(
-    (r) => r.started_at >= issue.created && (settledAt === undefined || r.started_at <= settledAt),
-  );
+  const runs = triageRuns(s, loop, issue);
+  if (stand === 'triage') return runs.find((r) => r.status === 'running');
+  const own = runs
+    .filter((r) => r.ended_at === undefined || r.ended_at >= issue.created)
+    .sort((a, b) => a.started_at.localeCompare(b.started_at));
+  return own.find((r) => r.status === 'done') ?? own.at(-1);
 }
 
 /**
@@ -528,19 +541,20 @@ function decisionNode(
     stand: 'other',
     faded: isSettled(issue.state),
   };
+  if (p['backstube.vetoed'] === true) node.vetoed = true;
   if (!node.faded) {
     const triage = triageHandle(loop);
     const atTriage = triage !== undefined && issue.assignee === triage && !decided;
-    const run = atTriage
-      ? triageRuns(s, loop, issue).find((r) => r.status === 'running')
-      : undefined;
+    const run = atTriage ? triageRunOf(s, loop, issue, 'triage') : undefined;
     if (run !== undefined) {
       node.stand = 'triage';
       node.who = run.slot;
       node.since = run.started_at;
       // Wieder offen nach einer Entscheidung der Triage ist ein Veto, auch bevor es gebucht ist.
-    } else if (p['backstube.vetoed'] === true || decided) node.stand = 'vetoed';
-    else if (atTriage) node.stand = 'pending';
+    } else if (p['backstube.vetoed'] === true || decided) {
+      node.stand = 'vetoed';
+      node.vetoed = true;
+    } else if (atTriage) node.stand = 'pending';
     else if (me !== null && issue.assignee === me) {
       node.stand = route === 'escalated' ? 'escalated' : 'answer';
     }
@@ -715,9 +729,10 @@ export function loopRows(
       marks: n.marks,
     };
     if (n.title !== undefined) row.title = n.title;
-    if (view?.phase !== undefined) row.phase = view.phase;
+    const flow = issue !== undefined && !isDecision(s, issue);
+    if (flow && view?.phase !== undefined) row.phase = view.phase;
     // Ein erledigtes Issue zeigt seinen Ausgang; ein übrig gebliebener Status gilt nicht mehr.
-    if (view?.status !== undefined && n.settled === undefined) row.status = view.status;
+    if (flow && view?.status !== undefined && n.settled === undefined) row.status = view.status;
     if (n.holder !== undefined) row.slot = n.holder.handle;
     if (n.round !== undefined) row.round = n.round;
     // `build 3` nur, wo der Durchgang zur Phase der Zeile gehört.
@@ -733,6 +748,7 @@ export function loopRows(
 export type LoopSortKey = 'id' | 'title' | 'phase' | 'status' | 'slot' | 'round' | 'settled';
 
 const STATUS_ORDER: readonly string[] = ['running', 'waiting', 'stalled', 'failed', 'done'];
+const OUTCOME_ORDER: readonly string[] = ['done', 'cancelled', 'rejected'];
 
 /** `undefined`: die Zeile hat für die Spalte keinen Wert. */
 function sortValue(key: LoopSortKey, r: LoopRow): string | number | undefined {
@@ -744,8 +760,11 @@ function sortValue(key: LoopSortKey, r: LoopRow): string | number | undefined {
     case 'phase':
       return r.phase;
     case 'status':
-      // Erledigte Zeilen zeigen ihren Ausgang: hinter jedem Status, untereinander nach ID.
-      if (r.outcome !== undefined) return STATUS_ORDER.length;
+      // Erledigte Zeilen zeigen ihren Ausgang: hinter jedem Status, untereinander nach Ausgang.
+      if (r.outcome !== undefined) {
+        const i = OUTCOME_ORDER.indexOf(r.outcome);
+        return STATUS_ORDER.length + (i < 0 ? OUTCOME_ORDER.length : i);
+      }
       return r.status === undefined ? undefined : STATUS_ORDER.indexOf(r.status);
     case 'slot':
       return r.slot;

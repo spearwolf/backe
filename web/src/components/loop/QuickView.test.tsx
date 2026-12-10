@@ -686,9 +686,13 @@ describe('the course of a decision', () => {
       ...rest,
     });
   };
-  const show = async (issue: ReturnType<typeof testIssue>, runs: ReturnType<typeof run>[]) => {
+  const show = async (
+    issue: ReturnType<typeof testIssue>,
+    runs: ReturnType<typeof run>[],
+    more: ReturnType<typeof testIssue>[] = [],
+  ) => {
     const { dialog } = await open(D, {
-      issues: [...scopeIssues(), issue],
+      issues: [...scopeIssues(), issue, ...more],
       state: scopeState({
         scope: [T1, T2, T3, D],
         slots: [{ handle: 'bs-w1', role: 'slot', issue: T1, phase: 'build', run: 'r1' }, TRIAGE],
@@ -701,10 +705,12 @@ describe('the course of a decision', () => {
       }),
     });
     const course = within(dialog).getByRole('region', { name: m.decisionCourse });
+    last = dialog;
     return within(course)
       .getAllByRole('listitem')
       .map((li) => li.textContent ?? '');
   };
+  let last: HTMLElement;
   const asked = (items: string[]) => {
     expect(items[0]).toContain(m.decisionAsked);
     expect(items[0]).toContain(formatTime(question().created));
@@ -780,5 +786,64 @@ describe('the course of a decision', () => {
     expect(items[2]).toContain(m.outcomeCancelled);
     expect(items[2]).toContain(formatTime(END));
     expect(items).toHaveLength(3);
+  });
+
+  // Eine zweite Frage desselben Fragenden, an der der Lauf der Triage steht.
+  const sibling = (over: Parameters<typeof testIssue>[1] = {}) =>
+    testIssue(11, {
+      type: 'decision',
+      assignee: 'bs-triage',
+      props: { 'backstube.asked_by': T1 },
+      ...over,
+    });
+
+  test('a question that joins a running bundle lists the running run', async () => {
+    const items = await show(
+      question({ created: '2026-11-28T10:00:30Z' }),
+      [triageRun({ id: 't1', issue: tid(11), status: 'running', ended_at: undefined })],
+      [sibling()],
+    );
+    expect(items[1]).toContain('bs-triage');
+    expect(items[1]).toContain(m.courseSince(formatTime('2026-11-28T10:00:00Z')));
+  });
+
+  test('a vetoed question keeps its own run when a later bundle of the same issue ran again', async () => {
+    const items = await show(
+      question({
+        assignee: 'spw',
+        props: { 'backstube.route': 'answered', 'backstube.vetoed': true },
+      }),
+      [
+        triageRun(),
+        triageRun({
+          id: 't2',
+          issue: tid(11),
+          started_at: '2026-11-28T10:06:00Z',
+          ended_at: '2026-11-28T10:07:00Z',
+        }),
+      ],
+      [sibling({ created: '2026-11-28T10:05:00Z' })],
+    );
+    expect(items[1]).toContain(formatTime('2026-11-28T10:00:00Z'));
+    expect(items.some((i) => i.includes(formatTime('2026-11-28T10:06:00Z')))).toBe(false);
+  });
+
+  test('a failed run followed by a done retry lists the retry', async () => {
+    const items = await show(question({ props: { 'backstube.route': 'answered' } }), [
+      triageRun({
+        id: 't0',
+        status: 'failed',
+        started_at: '2026-11-28T09:58:00Z',
+        ended_at: '2026-11-28T09:58:30Z',
+      }),
+      triageRun(),
+    ]);
+    expect(items[1]).toContain(formatTime('2026-11-28T10:00:00Z'));
+    expect(items.some((i) => i.includes(formatTime('2026-11-28T09:58:00Z')))).toBe(false);
+  });
+
+  test('a question assigned to the triage shows no workflow stepper', async () => {
+    await show(question({ props: { 'backstube.workflow': 'default' } }), []);
+    expect(within(last).queryByRole('list', { name: m.stepper })).toBeNull();
   });
 });

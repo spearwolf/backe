@@ -69,7 +69,7 @@ export function DecisionCourse(props: {
     }
     return undefined;
   }, [state, snapshot, by, ask]);
-  const run = triageRunOf(snapshot, state, issue, node.at);
+  const run = triageRunOf(snapshot, state, issue, node.stand);
   const when = node.at === undefined ? null : <At iso={node.at} />;
   const { stand } = node;
   return (
@@ -104,7 +104,7 @@ export function DecisionCourse(props: {
             <span>{m.decisionEscalated}</span>
           </Item>
         )}
-        {(issue.props?.['backstube.vetoed'] === true || stand === 'vetoed') && (
+        {node.vetoed === true && (
           <Item mark={icon(RotateCcw)}>
             <span>{m.decisionVetoed}</span>
           </Item>

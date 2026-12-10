@@ -388,7 +388,8 @@ function QuickContent(props: {
           />
         )}
       <DecisionsFor ids={[id, ...blockers]} backlog={backlog} />
-      {decision === undefined && (
+      {(decision === undefined ||
+        course.some((p) => p.steps.some((s) => s.outcome !== 'todo'))) && (
         <Course backlog={backlog} course={course} snapshot={snapshot} now={now} />
       )}
       <details>

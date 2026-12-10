@@ -897,6 +897,39 @@ test('a settled row carries its outcome instead of a leftover status and sorts b
   expect(sortLoopRows(rows, 'status', 'desc').map((r) => r.id)).toEqual([T(1), T(2), T(3), T(4)]);
 });
 
+test('settled rows sort by the outcome they show, then by id', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { state: 'rejected' }),
+    testIssue(3, { state: 'done' }),
+    testIssue(4, { state: 'cancelled' }),
+  );
+  const l = loop({
+    scope: [],
+    shift: shift(...[1, 2, 3, 4].map((n) => ({ id: T(n), settled_at: at(n) }))),
+  });
+  const { rows } = loopRows(s, l, plain);
+  expect(sortLoopRows(rows, 'status', 'asc').map((r) => r.id)).toEqual([T(1), T(3), T(4), T(2)]);
+});
+
+test('a question assigned to the triage has no stepper and no phase in its row', () => {
+  const s = snapshot(
+    testIssue(1, {
+      type: 'decision',
+      assignee: 'bs-triage',
+      props: { 'backstube.workflow': 'flow', 'backstube.phase': 'build' },
+    }),
+  );
+  const l = loop({
+    scope: [T(1)],
+    workflows: { flow: ['build', 'review', 'merge'] },
+    issue_workflows: { [T(1)]: 'flow' },
+    slots: [{ handle: 'bs-triage', role: 'triage' }],
+  });
+  expect(loopNode(s, l, T(1), 'spw').stepper).toEqual([]);
+  expect(loopRows(s, l, plain).rows[0]).not.toHaveProperty('phase');
+});
+
 test('a row names the pass only where its phase is the phase of that pass', () => {
   const props = (phase: string) => ({
     props: { 'backstube.workflow': 'flow', 'backstube.phase': phase, 'backstube.status': 'done' },
@@ -1257,7 +1290,7 @@ const STAND_CASES: StandCase[] = [
       props: { 'backstube.asked_by': T(1), 'backstube.route': 'answered' },
     },
     runs: [triageRun(T(3))],
-    node: { stand: 'vetoed' },
+    node: { stand: 'vetoed', vetoed: true },
   },
   {
     name: 'waiting for the triage without a running run',
@@ -1274,7 +1307,7 @@ const STAND_CASES: StandCase[] = [
         'backstube.vetoed': true,
       },
     },
-    node: { stand: 'vetoed' },
+    node: { stand: 'vetoed', vetoed: true },
   },
   {
     name: 'escalated by the triage to you',
@@ -1327,7 +1360,7 @@ const STAND_CASES: StandCase[] = [
         'backstube.vetoed': true,
       },
     },
-    node: { stand: 'answered', who: 'spw', chosen: 'a, b', at: at(6), faded: true },
+    node: { stand: 'answered', who: 'spw', chosen: 'a, b', at: at(6), faded: true, vetoed: true },
   },
   {
     name: 'an orphan question cancelled without an answer',
