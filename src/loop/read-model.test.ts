@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import { OPTIONS } from '../../test/helpers/loop-arbitraries.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
@@ -11,14 +12,19 @@ import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { loadSnapshot } from '../store/snapshot.ts';
 import { splitApprovalTitle } from './backlog-texts.ts';
+import { MIGRATIONS } from './db/schema.ts';
 import {
+  endShift,
   insertFailure,
   insertMergeJob,
   insertOrder,
   insertRun,
+  insertShift,
+  insertShiftIssue,
   insertStepEvent,
   kvSet,
   setOrderState,
+  setShiftIssueSettled,
   updateMergeJob,
   updateRun,
 } from './db/tables.ts';
@@ -694,6 +700,148 @@ describe('readLoopState', () => {
       role: 'triage',
       issue: id,
       phase: 'triage',
+    });
+  });
+
+  describe('shifts', () => {
+    const T0 = '2026-06-01T08:00:00.000Z';
+    const T1 = '2026-06-01T09:00:00.000Z';
+    const T2 = '2026-06-01T10:00:00.000Z';
+    const runBase = { slot: 'bs-w1', harness: 'fake', cwd: '/x', heartbeat_at: T0 };
+
+    test('shift is the open shift with its members; shifts lists newest first with their orders', async () => {
+      const id = await f.issue({ title: 'a', state: 'todo' });
+      await syncAll();
+      const order1 = insertOrder(f.db, { kind: 'issue', ref: id }, new Date(T0));
+      setOrderState(f.db, order1.id, 'done', T1);
+      const order2 = insertOrder(f.db, { kind: 'issue', ref: id }, new Date(T2));
+      insertShift(f.db, 'u1', T0);
+      endShift(f.db, 'u1', T1);
+      insertShift(f.db, 'u2', T2);
+      insertShiftIssue(f.db, 'u2', id, T2);
+
+      const state = await read();
+
+      expect(state?.shift).toEqual({ id: 'u2', started_at: T2, issues: [{ id, seen_at: T2 }] });
+      expect(state?.shifts).toEqual([
+        { id: 'u2', started_at: T2, issues: 1, orders: [order2.id] },
+        { id: 'u1', started_at: T0, ended_at: T1, issues: 0, orders: [order1.id] },
+      ]);
+    });
+
+    test('without an open shift, shift is the latest ended one', async () => {
+      insertShift(f.db, 'u1', T0);
+      endShift(f.db, 'u1', T1);
+      insertShift(f.db, 'u2', T1);
+      endShift(f.db, 'u2', T2);
+
+      const state = await read();
+
+      expect(state?.shift).toEqual({ id: 'u2', started_at: T1, ended_at: T2, issues: [] });
+    });
+
+    test('runs, rounds and issue_workflows keep covering a settled member after its order is done', async () => {
+      const id = await f.issue({ title: 'a', state: 'done' });
+      await syncAll();
+      const order = insertOrder(f.db, { kind: 'issue', ref: id }, new Date(T0));
+      setOrderState(f.db, order.id, 'done', T1);
+      insertShift(f.db, 'u1', T0);
+      insertShiftIssue(f.db, 'u1', id, T0);
+      setShiftIssueSettled(f.db, 'u1', id, T1);
+      const run = insertRun(f.db, {
+        ...runBase,
+        issue_id: id,
+        phase: 'build',
+        handle: 'h1',
+        status: 'done',
+        started_at: T0,
+      });
+      insertFailure(f.db, { issue_id: id, round: 1, kind: 'conflict', fingerprint: 'fp' });
+
+      const state = await read();
+
+      expect(state?.scope).toEqual([]);
+      expect(state?.shift?.issues).toEqual([{ id, seen_at: T0, settled_at: T1 }]);
+      expect(state?.runs.map((r) => r.id)).toEqual([run.id]);
+      expect(state?.rounds).toEqual([expect.objectContaining({ issue: id, round: 1 })]);
+      expect(Object.keys(state?.issue_workflows ?? {})).toEqual([id]);
+    });
+
+    test('input.shift returns that shift with its runs; an unknown id is not_found', async () => {
+      const a = await f.issue({ title: 'a', state: 'done' });
+      const b = await f.issue({ title: 'b', state: 'done' });
+      await syncAll();
+      insertShift(f.db, 'u1', T0);
+      endShift(f.db, 'u1', T1);
+      insertShiftIssue(f.db, 'u1', a, T0);
+      insertShift(f.db, 'u2', T2);
+      insertShiftIssue(f.db, 'u2', b, T2);
+      const old = insertRun(f.db, {
+        ...runBase,
+        issue_id: a,
+        phase: 'build',
+        handle: 'h1',
+        status: 'done',
+        started_at: T0,
+      });
+      insertRun(f.db, {
+        ...runBase,
+        issue_id: b,
+        phase: 'build',
+        handle: 'h2',
+        status: 'done',
+        started_at: T2,
+      });
+
+      const state = await readLoopState({
+        homes: f.b.homes,
+        backlog,
+        ctx: owner,
+        lock,
+        shift: 'u1',
+      });
+
+      expect(state?.shift?.id).toBe('u1');
+      expect(state?.runs.map((r) => r.id)).toEqual([old.id]);
+      expect(state?.shifts.map((s) => s.id)).toEqual(['u2', 'u1']);
+      await expect(
+        readLoopState({ homes: f.b.homes, backlog, ctx: owner, lock, shift: 'nope' }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    test('a member that no longer exists in the backlog stays in shift.issues', async () => {
+      insertShift(f.db, 'u1', T0);
+      insertShiftIssue(f.db, 'u1', 'gone', T0);
+      insertRun(f.db, {
+        ...runBase,
+        issue_id: 'gone',
+        phase: 'build',
+        handle: 'h1',
+        status: 'done',
+        started_at: T0,
+      });
+
+      const state = await read();
+
+      expect(state?.shift?.issues).toEqual([{ id: 'gone', seen_at: T0 }]);
+      expect(state?.issue_workflows).toEqual({});
+      expect(state?.runs).toHaveLength(1);
+    });
+
+    test('a state.db on version 2 yields shifts: [] and no shift', async () => {
+      f.db.close();
+      for (const suffix of ['', '-wal', '-shm'])
+        await rm(f.paths.stateDb + suffix, { force: true });
+      const old = new DatabaseSync(f.paths.stateDb);
+      old.exec(MIGRATIONS[0] as string);
+      old.exec(MIGRATIONS[1] as string);
+      old.exec("INSERT INTO kv (key, value) VALUES ('schema_version', '2')");
+      old.close();
+
+      const state = await read();
+
+      expect(state?.shifts).toEqual([]);
+      expect(state).not.toHaveProperty('shift');
     });
   });
 

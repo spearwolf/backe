@@ -27,6 +27,7 @@ function loop(over: Partial<LoopState> = {}): LoopState {
   return {
     instance: { running: true, host: 'h', pid: 1, last_tick: null },
     paused: { all: false, repos: [] },
+    shifts: [],
     orders: [],
     triaged: [],
     workflows: { direct: ['spec', 'plan', 'build', 'review', 'integrate'] },

@@ -11,13 +11,14 @@ import type { LockOptions } from '../context/lock.ts';
 import type { Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { triagedQuestions } from '../core/decision.ts';
+import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { BacklogSnapshot } from '../store/snapshot.ts';
 import { allowlistHold, listedDenials } from './allowlist-hold.ts';
 import { attentionOf, vetoedAttention } from './attention.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
-import { hasKvTable, openStateDbReadOnly } from './db/open.ts';
+import { hasKvTable, hasShiftTables, openStateDbReadOnly } from './db/open.ts';
 import {
   type FailureRow,
   kvGet,
@@ -25,8 +26,11 @@ import {
   listMergeJobs,
   listOrders,
   listRuns,
+  listShiftIssues,
+  listShifts,
   type OrderRow,
   type RunRow,
+  type ShiftRow,
   type StepEventRow,
   selectStepEventsSince,
 } from './db/tables.ts';
@@ -35,6 +39,7 @@ import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
 import { loopPaths } from './paths.ts';
 import { readPausedReason } from './pause.ts';
+import { m } from './read-model.messages.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { isAsking, roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
@@ -62,6 +67,8 @@ export type ReadModelInput = {
    * eines Live-Watchers (`ui.md` §2.4.2); fehlt er, lädt ihn das Lesemodell aus der Arbeitskopie.
    */
   snapshot?: BacklogSnapshot;
+  /** Schicht statt der offenen bzw. jüngsten; eine unbekannte ID ist `not_found`. */
+  shift?: string;
   /** Testhaken: wird nach dem ersten Lesen aus `state.db` aufgerufen (innerhalb der Lese-Transaktion). */
   afterFirstRead?: () => void;
 };
@@ -208,6 +215,54 @@ function issueWorkflows(
   return out;
 }
 
+/**
+ * Die Schicht für `shift` und `shifts` (`backstube.md §2.14`): die gewählte, sonst die offene, sonst
+ * die jüngste. Eine Datenbank der Version 2 hat keine Schicht-Tabellen und damit keine Schicht.
+ */
+function shiftEntries(
+  db: DatabaseSync | undefined,
+  allOrders: OrderRow[],
+  id: string | undefined,
+): { shift?: LoopState['shift']; shifts: LoopState['shifts'] } {
+  const all = db !== undefined && hasShiftTables(db) ? listShifts(db) : [];
+  const pick: ShiftRow | undefined =
+    id === undefined
+      ? (all.find((s) => s.ended_at === null) ?? all[0])
+      : all.find((s) => s.id === id);
+  if (id !== undefined && pick === undefined) throw new BackeError('not_found', m.unknownShift(id));
+  const ended = (s: ShiftRow) => (s.ended_at === null ? {} : { ended_at: s.ended_at });
+  const members = db === undefined || pick === undefined ? [] : listShiftIssues(db, pick.id);
+  return {
+    ...(pick === undefined
+      ? {}
+      : {
+          shift: {
+            id: pick.id,
+            started_at: pick.started_at,
+            ...ended(pick),
+            issues: members.map((i) => ({
+              id: i.issue_id,
+              seen_at: i.seen_at,
+              ...(i.settled_at === null ? {} : { settled_at: i.settled_at }),
+            })),
+          },
+        }),
+    shifts: all.map((s) => ({
+      id: s.id,
+      started_at: s.started_at,
+      ...ended(s),
+      issues: (db === undefined ? [] : listShiftIssues(db, s.id)).length,
+      // Aufträge, deren Laufzeit die der Schicht schneidet; ISO-Strings sortieren lexikografisch.
+      orders: allOrders
+        .filter(
+          (o) =>
+            o.created_at <= (s.ended_at ?? '\uffff') && (o.ended_at ?? '\uffff') >= s.started_at,
+        )
+        .map((o) => o.id),
+    })),
+  };
+}
+
 /** `instance` samt `last_tick` einer geöffneten `state.db`; ohne Datenbank der Ruhezustand. */
 function instanceOf(db: DatabaseSync | undefined, lock?: LockOptions): LoopState['instance'] {
   const instance = db === undefined ? NO_INSTANCE : instanceStatus(db, lock);
@@ -258,11 +313,16 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       });
       if (order.state === 'active' || order.state === 'stuck') for (const id of ids) scope.add(id);
     }
+    const { shift, shifts } = shiftEntries(db, allOrders, input.shift);
     const roleHandles = roles(cfg);
     for (const [id, issue] of all) {
       if (issue.assignee !== undefined && roleHandles.has(issue.assignee)) scope.add(id);
     }
     const scopeIds = [...scope].sort();
+    // Läufe, Runden und Workflows bleiben auch für erledigte Mitglieder der Schicht sichtbar,
+    // nachdem ihr Auftrag schon fertig ist.
+    const shown = new Set([...scope, ...(shift?.issues.map((i) => i.id) ?? [])]);
+    const shownIds = [...shown].sort();
 
     const runs = db === undefined ? [] : listRuns(db);
     const harness = db === undefined ? undefined : readHarnessPause(db);
@@ -286,20 +346,28 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
     return {
       instance: instanceOf(db, input.lock),
       paused,
+      ...(shift === undefined ? {} : { shift }),
+      shifts,
       orders,
       workflows: Object.fromEntries(
         [...workflows].map(([name, wf]) => [name, wf.phases.map((p) => p.name)]),
       ),
-      issue_workflows: issueWorkflows(scopeIds, all, orderIssues, cfg, workflows),
+      issue_workflows: issueWorkflows(
+        shownIds.filter((id) => all.has(id)),
+        all,
+        orderIssues,
+        cfg,
+        workflows,
+      ),
       limits: {
         review_rounds: cfg.limits.review_rounds,
         integrate_rounds: cfg.limits.integrate_rounds,
       },
       scope: scopeIds,
       slots: slotEntries(cfg, runs),
-      runs: runs.filter((r) => scope.has(r.issue_id)).map((r) => runEntry(r, cfg)),
+      runs: runs.filter((r) => shown.has(r.issue_id)).map((r) => runEntry(r, cfg)),
       rounds:
-        db === undefined ? [] : scopeIds.flatMap((id) => listFailures(db, id)).map(roundEntry),
+        db === undefined ? [] : shownIds.flatMap((id) => listFailures(db, id)).map(roundEntry),
       queues: db === undefined ? [] : queueEntries(db, paused),
       attention: [
         ...scopeIds.flatMap((id) => {

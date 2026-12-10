@@ -40,6 +40,24 @@ export type LoopState = {
     /** Umfang des Auftrags: alle seine Issues, auch erledigte, sortiert. */
     issues: string[];
   }[];
+  /**
+   * Die offene Schicht, sonst die jüngste (oder die per ID gewählte); ohne jede Schicht fehlt das
+   * Feld (`backstube.md §2.9.1`, §2.14). `issues` sind ihre Mitglieder nach `seen_at`.
+   */
+  shift?: {
+    id: string;
+    started_at: string;
+    ended_at?: string;
+    issues: { id: string; seen_at: string; settled_at?: string }[];
+  };
+  /** Alle Schichten, neueste zuerst; `orders` sind die Aufträge, deren Laufzeit die Schicht schneidet. */
+  shifts: {
+    id: string;
+    started_at: string;
+    ended_at?: string;
+    issues: number;
+    orders: number[];
+  }[];
   /** Phasennamen je aufgelöstem Workflow (eingebaut und konfiguriert), in Reihenfolge. */
   workflows: Record<string, string[]>;
   /**

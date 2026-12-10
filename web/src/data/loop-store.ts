@@ -66,6 +66,7 @@ export class LoopStore {
       const paused = this.paused.get();
       const limits = this.limits.get();
       const state = {
+        shifts: [],
         orders: this.orders.get(),
         scope: this.scope.get(),
         workflows: this.workflows.get(),
