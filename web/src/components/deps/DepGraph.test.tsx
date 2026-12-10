@@ -1,15 +1,29 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useLayoutEffect, useState } from 'react';
-import { depGraph, type DepGraph as Graph } from '../../app/dep-graph.ts';
+import type { NodeProps } from '@xyflow/react';
+import { type ReactNode, useLayoutEffect, useState } from 'react';
+import { type DepEdge, depGraph, type DepGraph as Graph } from '../../app/dep-graph.ts';
 import { Router, RouterContext } from '../../app/router.ts';
 import { Store } from '../../data/store.ts';
 import { testIssue, testState, tid } from '../../test/state.ts';
 import { flushFrames, installXyflowStubs } from '../../test/xyflow.ts';
 import { m } from '../../views/deps.messages.ts';
-import { anchoredViewport, DepGraph, FlowGraph, READABLE_ZOOM } from './DepGraph.tsx';
+import {
+  anchoredViewport,
+  DepGraph,
+  FlowGraph,
+  type FlowIssueNode,
+  READABLE_ZOOM,
+} from './DepGraph.tsx';
 import { DepIssueNode, HANDLE_STYLE, type IssueNodeData } from './DepNode.tsx';
-import { DEP_NODE_HEIGHT, DEP_NODE_SIZE, DEP_NODE_WIDTH, layoutDeps } from './dep-layout.ts';
+import {
+  DEP_MORE_ID,
+  DEP_NODE_HEIGHT,
+  DEP_NODE_SIZE,
+  DEP_NODE_WIDTH,
+  layoutDeps,
+  type NodeSize,
+} from './dep-layout.ts';
 
 vi.mock('./dep-layout.ts', async (original) => {
   const mod = await original<typeof import('./dep-layout.ts')>();
@@ -740,17 +754,15 @@ test('controls are labelled from the catalogue and offer no interactivity toggle
 
 type KindData = { label: string };
 type FlowN = { id: string; kind?: string };
-type KindRenderer = Parameters<typeof FlowGraph<FlowN, KindData>>[0]['renderer'];
+type KindProps = NodeProps<FlowIssueNode<KindData>>;
 const KIND_CIRCLE = { width: 96, height: 96 };
-function PlainRenderer({ data }: { data: KindData }) {
+function PlainRenderer({ data }: KindProps) {
   return <div data-dep-node="plain">{data.label}</div>;
 }
-function CircleRenderer({ data }: { data: KindData }) {
+function CircleRenderer({ data }: KindProps) {
   return <div data-dep-node="circle">{data.label}</div>;
 }
-const KINDS = {
-  circle: { size: KIND_CIRCLE, renderer: CircleRenderer as unknown as KindRenderer },
-};
+const KINDS = { circle: { size: KIND_CIRCLE, renderer: CircleRenderer } };
 
 function kindGraph(edgeKinds: Array<'start' | 'merge' | 'depends_on'>) {
   const nodes: FlowN[] = [{ id: 's', kind: 'circle' }, { id: 'a' }];
@@ -758,15 +770,19 @@ function kindGraph(edgeKinds: Array<'start' | 'merge' | 'depends_on'>) {
   return { key: edgeKinds.join(), nodes, edges, more: 0 };
 }
 
-function kindTree(graph: ReturnType<typeof kindGraph>, viewKey = 'k') {
+function kindTree(
+  graph: { key: string; nodes: FlowN[]; edges: DepEdge[]; more: number },
+  viewKey = 'k',
+  kinds: Record<string, { size: NodeSize; renderer: (p: KindProps) => ReactNode }> = KINDS,
+) {
   return (
     <FlowGraph<FlowN, KindData>
       graph={graph}
       label="flow"
       centre="a"
       size={DEP_NODE_SIZE}
-      renderer={PlainRenderer as unknown as KindRenderer}
-      kinds={KINDS}
+      renderer={PlainRenderer}
+      kinds={kinds}
       dataOf={(n) => ({ label: n.id })}
       same={() => false}
       viewKey={viewKey}
@@ -791,6 +807,70 @@ test('FlowGraph renders a node of a kind with its renderer and its measures', as
   const a = parseTransform(placed(container, 'a'));
   expect(s.x + KIND_CIRCLE.width / 2).toBeCloseTo(a.x + DEP_NODE_WIDTH / 2, 5);
   expect(a.y).toBeGreaterThanOrEqual(s.y + KIND_CIRCLE.height);
+});
+
+test('FlowGraph looks up only own kinds; issue and more stay the surface’s own', async () => {
+  // Ein Eintrag für `issue` oder `more` gälte sonst mit dem Renderer der Fläche und seiner Größe.
+  const reserved = { ...KINDS, issue: { size: KIND_CIRCLE, renderer: CircleRenderer } };
+  const graph = {
+    key: 'k',
+    nodes: [{ id: 'a' }, { id: 'p', kind: 'constructor' }, { id: 'i', kind: 'issue' }],
+    edges: [],
+    more: 0,
+  };
+  const { container } = render(kindTree(graph, 'k', reserved));
+  await settle();
+  // Ein geerbter Schlüssel (`constructor`) ist keine Art: Issue-Knoten mit der Größe der Fläche.
+  for (const id of ['p', 'i']) {
+    const wrapper = container.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement;
+    expect(wrapper.classList.contains('react-flow__node-issue')).toBe(true);
+    expect([wrapper.style.width, wrapper.style.height]).toEqual([
+      `${DEP_NODE_WIDTH}px`,
+      `${DEP_NODE_HEIGHT}px`,
+    ]);
+  }
+  expect(container.querySelectorAll('[data-dep-node="plain"]')).toHaveLength(3);
+});
+
+test('the start edge is thin and unlike parent, in the graph and in the legend', async () => {
+  const graph = {
+    key: 'k',
+    nodes: [{ id: 's', kind: 'circle' }, { id: 'a' }, { id: 'b' }],
+    edges: [
+      { from: 's', to: 'a', kind: 'start' as const },
+      { from: 'a', to: 'b', kind: 'parent' as const },
+    ],
+    more: 0,
+  };
+  const { container } = render(kindTree(graph));
+  await settle();
+  const start = edgePath(container, 's>a:start');
+  const parent = edgePath(container, 'a>b:parent');
+  expect(Number.parseFloat(start.style.strokeWidth)).toBeLessThan(
+    Number.parseFloat(parent.style.strokeWidth),
+  );
+  expect(start.style.strokeDasharray).not.toBe(parent.style.strokeDasharray);
+  // Die Legende zeigt denselben Strich.
+  const legend = screen.getByRole('list', { name: m.legend });
+  const line = (kind: string) =>
+    within(legend).getByText(m.kind(kind)).parentElement?.querySelector('line');
+  expect(line('start')?.getAttribute('stroke-width')).toBe(start.style.strokeWidth);
+  expect(line('start')?.getAttribute('stroke-dasharray') ?? '').toBe(start.style.strokeDasharray);
+  expect(line('parent')?.getAttribute('stroke-width')).toBe(parent.style.strokeWidth);
+});
+
+test('with nodes of two sizes the collector stands below the lowest bottom edge', async () => {
+  // Der Kreis (96 hoch) steht unten, das Issue (64 hoch) oben.
+  const graph = {
+    key: 'k',
+    nodes: [{ id: 'a' }, { id: 's', kind: 'circle' }],
+    edges: [{ from: 'a', to: 's', kind: 'depends_on' as const }],
+    more: 3,
+  };
+  const { container } = render(kindTree(graph));
+  await settle();
+  const bottom = parseTransform(placed(container, 's')).y + KIND_CIRCLE.height;
+  expect(parseTransform(placed(container, DEP_MORE_ID)).y).toBeGreaterThan(bottom);
 });
 
 test('the legend lists start and merge edges only when present', async () => {

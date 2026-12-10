@@ -53,8 +53,16 @@ const DASH: Record<DepEdgeKind, string | undefined> = {
   depends_on: undefined,
   blocked_by: '6 4',
   parent: '2 4',
-  start: '1 6',
+  start: '12 4',
   merge: '10 3 2 3',
+};
+/** Strichstärke je Kantenart: `start` dünn (ui.md §2.18), nicht nur anders gefärbt (§2.13). */
+const WIDTH: Record<DepEdgeKind, number> = {
+  depends_on: 1.5,
+  blocked_by: 1.5,
+  parent: 1.5,
+  start: 0.75,
+  merge: 1.5,
 };
 const MARKER: EdgeMarker = { type: MarkerType.ArrowClosed, color: STROKE };
 
@@ -264,6 +272,15 @@ export type FlowIssueNode<D extends Record<string, unknown>> = Node<D, 'issue'>;
 type FlowNode<D extends Record<string, unknown>> = FlowIssueNode<D> | MoreFlowNode;
 
 /**
+ * Der Eintrag einer Art in `kinds`: nur ein eigener Schlüssel, nie ein geerbter (`constructor`),
+ * und nie `issue` oder `more`, die die Fläche selbst rendert.
+ */
+function kindEntry<E>(kinds: Record<string, E> | undefined, kind: string | undefined) {
+  if (kinds === undefined || kind === undefined || kind === 'issue' || kind === 'more') return;
+  return Object.hasOwn(kinds, kind) ? kinds[kind] : undefined;
+}
+
+/**
  * Darf das Knotenobjekt der letzten Runde bleiben? Nur dann behält xyflow seinen internen Knoten
  * und rendert ihn nicht neu. Das Issue zählt nach Identität: Der Store hält sie für unveränderte
  * Issues, ein Patch ersetzt nur die Objekte der geänderten.
@@ -302,7 +319,7 @@ function Legend({ present }: { present: ReadonlySet<DepEdgeKind> }) {
               x2="24"
               y2="4"
               stroke="currentColor"
-              strokeWidth="1.5"
+              strokeWidth={WIDTH[kind]}
               strokeDasharray={DASH[kind]}
             />
           </svg>
@@ -344,7 +361,8 @@ export function FlowGraph<
   renderer: ComponentType<NodeProps<FlowIssueNode<D>>>;
   /**
    * Renderer und Größe je Knotenart (`kind` am Knoten); ohne Eintrag gelten `renderer` und
-   * `size`. Stabil (Modulebene) wie `renderer`.
+   * `size`. Stabil (Modulebene) wie `renderer`. `issue` und `more` sind der Fläche vorbehalten,
+   * Einträge dafür gelten nicht.
    */
   kinds?: Record<string, { size: NodeSize; renderer: ComponentType<NodeProps<FlowIssueNode<D>>> }>;
   /** Daten je Knoten; ein neuer Callback prüft alle Knoten neu, `same` hält die gleichen. */
@@ -428,7 +446,7 @@ export function FlowGraph<
   // biome-ignore lint/correctness/useExhaustiveDependencies: `graph.key` ist der Auslöser, nicht `graph`.
   const sizeOf = useMemo(() => {
     const kindOf = new Map(graph.nodes.map((n) => [n.id, n.kind]));
-    return (id: string): NodeSize => kinds?.[kindOf.get(id) ?? '']?.size ?? size;
+    return (id: string): NodeSize => kindEntry(kinds, kindOf.get(id))?.size ?? size;
   }, [graph.key, size, kinds]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `sizeOf` ändert sich mit `graph.key`.
   const positions = useMemo(() => layoutDeps(graph, sizeOf), [sizeOf]);
@@ -446,7 +464,8 @@ export function FlowGraph<
       const old = last.get(node.id);
       const data = dataOf(node);
       // Eine Art ohne Eintrag in `kinds` ist ein Issue-Knoten.
-      const kind = node.kind !== undefined && kinds?.[node.kind] ? node.kind : 'issue';
+      const kind =
+        node.kind !== undefined && kindEntry(kinds, node.kind) !== undefined ? node.kind : 'issue';
       const nodeFixed = fixedOf(sizeOf(node.id));
       if (old?.type === kind && old.position === position && same(old.data as D, data)) {
         return old;
@@ -491,7 +510,7 @@ export function FlowGraph<
         target: to,
         type: 'smoothstep',
         markerEnd: MARKER,
-        style: { stroke: STROKE, strokeWidth: 1.5, strokeDasharray: DASH[kind] },
+        style: { stroke: STROKE, strokeWidth: WIDTH[kind], strokeDasharray: DASH[kind] },
         ariaLabel: m.edge(from, m.kind(kind), to),
         domAttributes: NO_ROLE_DESCRIPTION,
       })),

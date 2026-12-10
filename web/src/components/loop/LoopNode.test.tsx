@@ -1,8 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { within } from '@testing-library/react';
+import {
+  type DecisionNode,
+  type DecisionStand,
+  type MergeNode,
+  mergeNodeId,
+  START_ID,
+  type StartNode,
+} from '../../app/loop-model.ts';
 import { formatTime } from '../../lib/format.ts';
 import { passRuns, run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
+import { showGraph } from '../../test/loop-graph.tsx';
 import { registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
 import { testIssue, tid } from '../../test/state.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -83,7 +92,8 @@ test('a node shows id, title, stepper, slot, runtime, round and marks as icon an
   const marks = within(n).getByRole('list', { name: m.colMarks });
   expect(within(marks).getByText(m.attentionEscalated)).toBeTruthy();
   expect(within(marks).getByText(m.markBlocked)).toBeTruthy();
-  expect(within(marks).getByText(m.markQueued(2, 'webapp'))).toBeTruthy();
+  // Den Platz in der Merge-Queue zeigt im Graphen der Merge-Knoten (ui.md §2.18).
+  expect(within(marks).queryByText(m.markQueued(2, 'webapp'))).toBeNull();
   // Jede Marke trägt ein Icon neben dem Text.
   for (const item of within(marks).getAllByRole('listitem')) {
     expect(item.querySelector('svg')).toBeTruthy();
@@ -149,7 +159,7 @@ test('a stalled node says so without an accent colour, the Backstube handles it 
   expect(node(T2).className).not.toMatch(/attention|brand|destructive/);
 });
 
-test('a node in a running merge job says »working« and names the step', async () => {
+test('a node in a running merge job says »working«, the step stands on the merge node', async () => {
   const running = {
     issue: T2,
     kind: 'issue' as const,
@@ -165,9 +175,7 @@ test('a node in a running merge job says »working« and names the step', async 
   });
   await settle();
   expect(node(T2).getAttribute('data-tone')).toBe('working');
-  const marks = within(node(T2)).getByRole('list', { name: m.colMarks });
-  expect(within(marks).getByText(m.markMerging('webapp', '3/5 verify'))).toBeTruthy();
-  expect(within(marks).getByRole('listitem').querySelector('svg')).toBeTruthy();
+  expect(within(node(T2)).queryByRole('list', { name: m.colMarks })).toBeNull();
   expect(within(node(T2)).getByText(m.runtime('2 min'))).toBeTruthy();
 });
 
@@ -417,6 +425,21 @@ function nodeBackground(cls: string, t: Map<string, Rgb>): Rgb {
   return solid === undefined ? pane : token(t, solid);
 }
 
+/** Texte unter AA (4,5:1) in beiden Themes, je mit dem Namen ihres Knotens. */
+function belowAA(els: readonly HTMLElement[], nameOf: (el: HTMLElement) => string): string[] {
+  const below: string[] = [];
+  for (const el of els) {
+    for (const [theme, t] of Object.entries(THEMES)) {
+      const bg = nodeBackground(el.className, t);
+      for (const name of textTokens(el, t)) {
+        const ratio = contrast(token(t, name), bg);
+        if (ratio < 4.5) below.push(`${nameOf(el)} ${theme} ${name} ${ratio.toFixed(2)}:1`);
+      }
+    }
+  }
+  return below;
+}
+
 /** Textfarben im Knoten: Vordergrund und Gedämpftes immer, dazu jede Farbklasse darin. */
 function textTokens(el: HTMLElement, t: Map<string, Rgb>): string[] {
   const tone = /\[--tone:var\(--([\w-]+)\)\]/.exec(el.className)?.[1];
@@ -468,15 +491,67 @@ test('every text on a toned node keeps AA contrast in both themes', async () => 
   // trägt kein Issue-Knoten: Sie ist im Graphen ein eigener Knoten (ui.md §2.18).
   const own = Object.keys(TONES).filter((t) => t !== 'answer' && t !== 'decision');
   expect(new Set(toned.map((el) => el.dataset.tone))).toEqual(new Set(own));
-  const below: string[] = [];
-  for (const el of toned) {
-    for (const [theme, t] of Object.entries(THEMES)) {
-      const bg = nodeBackground(el.className, t);
-      for (const name of textTokens(el, t)) {
-        const ratio = contrast(token(t, name), bg);
-        if (ratio < 4.5) below.push(`${el.dataset.tone} ${theme} ${name} ${ratio.toFixed(2)}:1`);
-      }
-    }
-  }
-  expect(below).toEqual([]);
+  expect(belowAA(toned, (el) => el.dataset.tone ?? '')).toEqual([]);
+});
+
+/** Jeder Stand eines Merges und einer Entscheidung, vollständig dank `satisfies`. */
+const MERGE_STATES = Object.keys({
+  queued: 1,
+  running: 1,
+  merged: 1,
+  conflict: 1,
+  verify_failed: 1,
+  push_rejected: 1,
+  reverted: 1,
+} satisfies Record<MergeNode['state'], 1>) as MergeNode['state'][];
+const DONE_STANDS = { triaged: 1, invalid: 1, cancelled: 1, answered: 1 } as const;
+const STANDS = Object.keys({
+  triage: 1,
+  vetoed: 1,
+  pending: 1,
+  escalated: 1,
+  answer: 1,
+  other: 1,
+  ...DONE_STANDS,
+} satisfies Record<DecisionStand, 1>) as DecisionStand[];
+
+test('every text on a start, merge or decision node keeps AA contrast in both themes', async () => {
+  const at = '2026-11-28T09:40:00Z';
+  const merges = MERGE_STATES.map(
+    (state): MergeNode => ({
+      kind: 'merge',
+      id: mergeNodeId(state),
+      issue: state,
+      state,
+      position: 1,
+      step: '3/5 verify',
+      target: 'main',
+      sha: 'abc1234def',
+      at,
+      attempts: 2,
+    }),
+  );
+  const decisions = STANDS.map(
+    (stand): DecisionNode => ({
+      kind: 'decision',
+      id: stand,
+      title: 'Which flour?',
+      question: true,
+      stand,
+      who: 'alice',
+      chosen: 'b',
+      since: at,
+      at,
+      faded: stand in DONE_STANDS,
+    }),
+  );
+  const start: StartNode = { kind: 'start', id: START_ID, at, shift: 'u1', orders: ['sprint w50'] };
+  await showGraph([start, ...merges, ...decisions]);
+  const els = [
+    ...document.querySelectorAll<HTMLElement>('[data-loop-start], [data-loop-merge], [data-stand]'),
+  ];
+  const name = (el: HTMLElement) => el.dataset.state ?? el.dataset.stand ?? 'start';
+  // Jeder Stand steht im Bild, auch ein neuer.
+  expect(new Set(els.map(name))).toEqual(new Set([...MERGE_STATES, ...STANDS, 'start']));
+  expect(belowAA(els, name)).toEqual([]);
 });

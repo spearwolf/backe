@@ -6,16 +6,32 @@
  */
 import { useCallback, useMemo } from 'react';
 import type { DepEdge } from '../../app/dep-graph.ts';
-import type { IssueNode, LoopGraphNode, LoopNode } from '../../app/loop-model.ts';
+import type { LoopGraphNode } from '../../app/loop-model.ts';
 import type { Clock } from '../../lib/use-now.ts';
 import { m } from '../../views/loop.messages.ts';
 import { FlowGraph } from '../deps/DepGraph.tsx';
+import { LOOP_DECISION_SIZE, LoopDecisionNode } from './LoopDecisionNode.tsx';
+import { LOOP_MERGE_SIZE, LoopMergeNode } from './LoopMergeNode.tsx';
 import { LOOP_NODE_SIZE, LoopIssueNode, type LoopNodeData, sameLoopNode } from './LoopNode.tsx';
+import { LOOP_START_SIZE, LoopStartNode } from './LoopStartNode.tsx';
 
-/** Struktur des Graphen: Knoten, Kanten und Sammelknoten; Inhalte der Knoten zählen nicht. */
-function structureKey(graph: { nodes: LoopNode[]; edges: DepEdge[]; more: number }): string {
+/**
+ * Renderer und Größe der Knotenarten neben dem Issue. Eine Konstante: `FlowGraph` hält
+ * `nodeTypes` und Layout an ihrer Identität, ein neues Objekt je Render hängte jeden Knoten neu ein.
+ */
+const KINDS = {
+  start: { size: LOOP_START_SIZE, renderer: LoopStartNode },
+  merge: { size: LOOP_MERGE_SIZE, renderer: LoopMergeNode },
+  decision: { size: LOOP_DECISION_SIZE, renderer: LoopDecisionNode },
+};
+
+/**
+ * Struktur des Graphen: Knoten mit Art (sie bestimmt die Größe), Kanten und Sammelknoten. Der Stand
+ * eines Knotens zählt nicht: Ein Merge, der gemergt wird, verschiebt nichts.
+ */
+function structureKey(graph: { nodes: LoopGraphNode[]; edges: DepEdge[]; more: number }): string {
   return [
-    graph.nodes.map((n) => n.id).join(','),
+    graph.nodes.map((n) => `${n.kind}:${n.id}`).join(','),
     graph.edges.map((e) => `${e.from}>${e.to}:${e.kind}`).join(','),
     graph.more,
   ].join('|');
@@ -39,23 +55,16 @@ export function LoopGraph(props: {
   // dagre rechnete neu, obwohl Knoten und Kanten dieselben sind, und React hängte sein Element um,
   // das dann ohne Übergang springt. Die Reihenfolge des Modells gilt nur für die Knotengrenze.
   const flow = useMemo(() => {
-    // Bis Start, Merge und Entscheidung eigene Renderer haben, zeigt die Fläche nur Issue-Knoten
-    // und die Kanten zwischen ihnen.
-    const nodes = graph.nodes
-      .filter((n): n is IssueNode => n.kind === 'issue')
-      .sort((a, b) => a.id.localeCompare(b.id));
-    const shown = new Set(nodes.map((n) => n.id));
-    const edges = graph.edges
-      .filter((e) => shown.has(e.from) && shown.has(e.to))
-      .sort(
-        (a, b) =>
-          a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.kind.localeCompare(b.kind),
-      );
+    const nodes = graph.nodes.toSorted((a, b) => a.id.localeCompare(b.id));
+    const edges = graph.edges.toSorted(
+      (a, b) =>
+        a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.kind.localeCompare(b.kind),
+    );
     const sorted = { nodes, edges, more: graph.more };
     return { ...sorted, key: structureKey(sorted) };
   }, [graph]);
   const dataOf = useCallback(
-    (node: LoopNode): LoopNodeData => ({
+    (node: LoopGraphNode): LoopNodeData => ({
       node,
       sig: JSON.stringify(node),
       selected: node.id === selected,
@@ -85,6 +94,7 @@ export function LoopGraph(props: {
       frameClassName="h-[min(70vh,48rem)] min-h-80 motion-safe:data-relayout:[&_.react-flow\_\_node]:[transition:transform_200ms] motion-safe:data-[relayout=a]:[&_.react-flow\_\_edges]:animate-[loop-edges-a_320ms] motion-safe:data-[relayout=b]:[&_.react-flow\_\_edges]:animate-[loop-edges-b_320ms] motion-safe:data-gliding:[&_.react-flow\_\_viewport]:[transition:transform_200ms]"
       size={LOOP_NODE_SIZE}
       renderer={LoopIssueNode}
+      kinds={KINDS}
       dataOf={dataOf}
       same={sameLoopNode}
       viewKey={viewKey}

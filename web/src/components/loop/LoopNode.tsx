@@ -1,12 +1,12 @@
 /**
- * Ein Knoten im Graphen des Tabs Loop (ui.md §2.18): ID, gekürzter Titel, Phasen-Stepper, Slot
+ * Ein Issue im Graphen des Tabs Loop (ui.md §2.18): ID, gekürzter Titel, Phasen-Stepper, Slot
  * bzw. Reviewer, Laufzeit der Phase, Runde und Marken, alles als Icon und Text. Ein Klick irgendwo
  * auf den Knoten filtert das Journal und öffnet die Details. Er liegt im Graph-Chunk, denn er
  * braucht die Andockpunkte von xyflow.
  */
 import type { NodeProps } from '@xyflow/react';
 import { ageSince } from '../../app/loop-format.ts';
-import type { LoopNode } from '../../app/loop-model.ts';
+import type { LoopGraphNode, LoopNode } from '../../app/loop-model.ts';
 import { type Clock, useNow } from '../../lib/use-now.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -22,8 +22,9 @@ import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
  */
 export const LOOP_NODE_SIZE: NodeSize = { width: 320, height: 124 };
 
+/** Daten jedes Knotens im Graphen, gleich welcher Art; jeder Renderer liest nur seine Art. */
 export type LoopNodeData = {
-  node: LoopNode;
+  node: LoopGraphNode;
   /** `node` als JSON: Vergleich mit der letzten Runde und Auslöser der Hervorhebung. */
   sig: string;
   selected: boolean;
@@ -79,9 +80,13 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
     props.height ?? LOOP_NODE_SIZE.height,
   );
   const flash = useFlashOnChange(sig);
+  if (node.kind !== 'issue') return null;
   const dim = node.faded ? 'text-muted-foreground' : undefined;
   const meta = [node.holder?.handle, node.phaseStartedAt, node.round].some((v) => v !== undefined);
   const tone = TONES[node.tone];
+  // Platz in der Merge-Queue und Schritt des Merges zeigt im Graphen der Merge-Knoten
+  // (ui.md §2.18); die Liste behält die Marken.
+  const marks = node.marks.filter((x) => x.kind !== 'queued' && x.kind !== 'merging');
 
   return (
     <div
@@ -152,7 +157,7 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
           {node.round !== undefined && <span className="font-mono">{node.round}</span>}
         </div>
       )}
-      <MarkList marks={node.marks} className="min-w-0 overflow-hidden" />
+      <MarkList marks={marks} className="min-w-0 overflow-hidden" />
     </div>
   );
 }

@@ -1,5 +1,7 @@
+import type { LoopState } from '@backe/loop/read-model-types.ts';
 import { act, cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { mergeNodeId, START_ID } from '../../app/loop-model.ts';
 import { run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { entry, registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
 import { testIssue, tid } from '../../test/state.ts';
@@ -7,7 +9,10 @@ import { m as deps } from '../../views/deps.messages.ts';
 import { m } from '../../views/loop.messages.ts';
 import { READABLE_ZOOM } from '../deps/DepGraph.tsx';
 import { layoutDeps } from '../deps/dep-layout.ts';
+import { LOOP_DECISION_SIZE } from './LoopDecisionNode.tsx';
+import { LOOP_MERGE_SIZE } from './LoopMergeNode.tsx';
 import { LOOP_NODE_SIZE } from './LoopNode.tsx';
+import { LOOP_START_SIZE } from './LoopStartNode.tsx';
 
 vi.mock('../deps/dep-layout.ts', async (original) => {
   const mod = await original<typeof import('../deps/dep-layout.ts')>();
@@ -353,4 +358,143 @@ test('settling a member moves no node: same order, same places, no new layout, n
   expect(layoutDeps).not.toHaveBeenCalled();
   // Nur das Aussehen des Knotens ändert sich: Er trägt jetzt Nummer und Zeit.
   expect(nodeEl(T2).querySelector('[data-settled-stamp]')?.textContent).toContain('#2');
+});
+
+type Job = LoopState['merges'][number];
+const job = (over: Partial<Job>): Job => ({
+  id: 1,
+  issue: T1,
+  kind: 'issue',
+  repo: 'webapp',
+  target: 'main',
+  status: 'pending',
+  created_at: SEEN,
+  updated_at: SEEN,
+  ...over,
+});
+const queue = (over: Partial<LoopState['queues'][number]>): LoopState['queues'][number] => ({
+  repo: 'webapp',
+  target: 'main',
+  paused: false,
+  pending: [],
+  ...over,
+});
+const flowNode = (id: string) =>
+  document.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement | null;
+const T4 = tid(4);
+/** Schicht mit Issues, einer Entscheidung und einem Merge in der Queue: alle Knotenarten im Bild. */
+const allKinds = (status: Job['status'] = 'pending') => ({
+  issues: [
+    ...scopeIssues(),
+    testIssue(4, { title: 'Rye?', type: 'decision' as const, decision: { options: [] } }),
+  ],
+  state: scopeState({
+    scope: [T1, T2, T3, T4],
+    shift: shiftOf('s1', [{ id: T1 }, { id: T2 }, { id: T3 }, { id: T4 }]),
+    merges: [job({ status, ...(status === 'merged' ? { new_sha: 'abc1234def' } : {}) })],
+    queues: [queue({ pending: status === 'pending' ? [{ id: 1, issue: T1, kind: 'issue' }] : [] })],
+  }),
+});
+
+test('passes the kinds to the flow graph', async () => {
+  const { issues, state } = allKinds();
+  const { apply } = await show({ issues, state });
+  const sizes = [
+    [START_ID, 'start', LOOP_START_SIZE],
+    [mergeNodeId(T1), 'merge', LOOP_MERGE_SIZE],
+    [T4, 'decision', LOOP_DECISION_SIZE],
+    [T1, 'issue', LOOP_NODE_SIZE],
+  ] as const;
+  for (const [id, kind, size] of sizes) {
+    const el = flowNode(id);
+    expect(el?.classList.contains(`react-flow__node-${kind}`)).toBe(true);
+    expect([el?.style.width, el?.style.height]).toEqual([`${size.width}px`, `${size.height}px`]);
+  }
+  const rendered = () => [
+    document.querySelector('[data-loop-start]'),
+    document.querySelector(`[data-loop-merge="${T1}"]`),
+    document.querySelector(`[data-loop-node="${T4}"]`),
+    document.querySelector(`[data-loop-node="${T1}"]`),
+  ];
+  const before = rendered();
+  expect(before.every((el) => el !== null)).toBe(true);
+  expect(before[2]?.getAttribute('data-stand')).toBe('other');
+
+  // Dieselben Arten bei jedem Render: Bei unverändertem Graphen bleibt jedes Element dasselbe, und
+  // das Layout rechnet nicht neu (es hängt an der Identität von `kinds`). Ein neuer Tick rendert
+  // den Graphen neu, ohne ihn zu ändern.
+  vi.mocked(layoutDeps).mockClear();
+  apply({ ...state, instance: { ...state.instance, last_tick: '2026-11-28T10:00:10Z' } });
+  await settle();
+  for (const [i, el] of rendered().entries()) expect(el).toBe(before[i]);
+  expect(layoutDeps).not.toHaveBeenCalled();
+});
+
+test('an issue node in the graph shows no queue or merge mark', async () => {
+  const user = userEvent.setup();
+  const running = {
+    issue: T2,
+    kind: 'issue' as const,
+    step: 'verify',
+    base_sha: null,
+    started_at: SEEN,
+  };
+  await show({
+    state: scopeState({
+      merges: [job({ id: 1, issue: T2, status: 'running', step: 'verify' }), job({ id: 2 })],
+      queues: [queue({ running, pending: [{ id: 2, issue: T1, kind: 'issue' }] })],
+    }),
+  });
+  // Der Merge-Knoten zeigt Platz und Schritt (ui.md §2.18), das Issue nicht.
+  for (const id of [T1, T2]) {
+    expect(within(nodeEl(id)).queryByRole('list', { name: m.colMarks })).toBeNull();
+  }
+  expect(
+    within(document.querySelector(`[data-loop-merge="${T1}"]`) as HTMLElement).getByText(
+      m.mergeQueue(1),
+    ),
+  ).toBeTruthy();
+  expect(
+    within(document.querySelector(`[data-loop-merge="${T2}"]`) as HTMLElement).getByText(
+      '3/5 verify',
+    ),
+  ).toBeTruthy();
+  // Die Liste behält die Marken.
+  await user.click(screen.getByRole('button', { name: m.viewList }));
+  const row = (id: string) => document.querySelector(`[data-loop-row="${id}"]`) as HTMLElement;
+  expect(within(row(T1)).getByText(m.markQueued(1, 'webapp'))).toBeTruthy();
+  expect(within(row(T2)).getByText(m.markMerging('webapp', '3/5 verify'))).toBeTruthy();
+});
+
+test('a merge circle takes the depends_on edge of its issue', async () => {
+  const issues = scopeIssues();
+  issues[1] = testIssue(2, { title: 'Knead the dough', depends_on: [T1] });
+  await show({ issues, state: scopeState({ merges: [job({ status: 'merged' })] }) });
+  const edge = (id: string) => document.querySelector(`.react-flow__edge[data-id="${id}"]`);
+  expect(edge(`${T1}>${mergeNodeId(T1)}:merge`)).not.toBeNull();
+  expect(edge(`${mergeNodeId(T1)}>${T2}:depends_on`)).not.toBeNull();
+  expect(edge(`${T1}>${T2}:depends_on`)).toBeNull();
+});
+
+test('a merge changing its state moves nothing: no new layout, no glide', async () => {
+  const { issues, state } = allKinds('pending');
+  const { apply } = await show({ issues, state });
+  const elements = () => [...document.querySelectorAll<HTMLElement>('.react-flow__node')];
+  const before = elements();
+  const places = before.map((el) => el.style.transform);
+  const frame = document.querySelector('.react-flow')?.parentElement as HTMLElement;
+  vi.mocked(layoutDeps).mockClear();
+
+  apply(allKinds('running').state);
+  await settle();
+  apply(allKinds('merged').state);
+  await settle();
+  expect(layoutDeps).not.toHaveBeenCalled();
+  expect(elements()).toHaveLength(before.length);
+  expect(elements().every((el, i) => el === before[i])).toBe(true);
+  expect(elements().map((el) => el.style.transform)).toEqual(places);
+  expect(frame.dataset.relayout).toBeUndefined();
+  expect(document.querySelector(`[data-loop-merge="${T1}"]`)?.getAttribute('data-state')).toBe(
+    'merged',
+  );
 });

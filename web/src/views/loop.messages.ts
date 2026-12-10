@@ -134,6 +134,23 @@ export const m = catalog({
     markQueued: (position: number, repo: string) => `merge queue #${position} (${repo})`,
     markMerging: (repo: string, step?: string) =>
       step === undefined ? `merging (${repo})` : `merging ${step} (${repo})`,
+    // Start, Merge und Entscheidung im Graphen (ui.md §2.18)
+    startAt: (time: string) => `Start ${time}`,
+    mergeOf: (issue: string, attempts: number) =>
+      attempts > 1 ? `merge of ${issue}, ${attempts} attempts:` : `merge of ${issue}:`,
+    mergeQueue: (position?: number) =>
+      position === undefined ? 'in the merge queue' : `queue ${position}`,
+    mergeAttempt: (outcome: string, n: number) => `${outcome}, attempt ${n}`,
+    mergeReverted: 'reverted',
+    decisionQuestion: 'question',
+    decisionTriage: (slot?: string) =>
+      slot === undefined ? 'triage reviewing' : `triage reviewing · ${slot}`,
+    decisionVetoed: 'vetoed, open again',
+    decisionPending: 'waiting for the triage',
+    decisionEscalated: 'from the triage to you',
+    decisionByTriage: (option: string) => `triage: ${option}`,
+    decisionAnswered: (option: string, who?: string) =>
+      who === undefined ? `answered: ${option}` : `${who}: ${option}`,
     // Schnellansicht
     closeQuickView: 'Close quick view',
     openIssue: 'Open in issue tab',
@@ -308,6 +325,22 @@ export const m = catalog({
     markQueued: (position: number, repo: string) => `Merge-Queue #${position} (${repo})`,
     markMerging: (repo: string, step?: string) =>
       step === undefined ? `im Merge (${repo})` : `im Merge ${step} (${repo})`,
+    startAt: (time: string) => `Start ${time}`,
+    mergeOf: (issue: string, attempts: number) =>
+      attempts > 1 ? `Merge von ${issue}, ${attempts} Versuche:` : `Merge von ${issue}:`,
+    mergeQueue: (position?: number) =>
+      position === undefined ? 'in der Merge-Queue' : `Queue ${position}`,
+    mergeAttempt: (outcome: string, n: number) => `${outcome}, Versuch ${n}`,
+    mergeReverted: 'zurückgenommen',
+    decisionQuestion: 'Rückfrage',
+    decisionTriage: (slot?: string) =>
+      slot === undefined ? 'Triage prüft' : `Triage prüft · ${slot}`,
+    decisionVetoed: 'Veto, wieder offen',
+    decisionPending: 'wartet auf die Triage',
+    decisionEscalated: 'von der Triage an dich',
+    decisionByTriage: (option: string) => `Triage: ${option}`,
+    decisionAnswered: (option: string, who?: string) =>
+      who === undefined ? `beantwortet: ${option}` : `${who}: ${option}`,
     closeQuickView: 'Schnellansicht schließen',
     openIssue: 'Im Issue-Tab öffnen',
     qvState: 'State',
