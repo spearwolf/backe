@@ -86,6 +86,14 @@ export const m = catalog({
     allOrders: 'all orders',
     orderLabel: (kind: string, ref: string) => `${kind} ${ref}`,
     activeOnly: 'Only active',
+    // Schicht
+    shift: 'Shift',
+    shiftLabel: (start: string, orders: string, short: string) =>
+      [start, orders, short].filter((part) => part !== '').join(' · '),
+    shiftRunningSince: (start: string) => `running since ${start}`,
+    shiftEnded: (from: string, to: string) => `Ended shift, ${from} – ${to}`,
+    shiftCurrent: 'Go to the current shift',
+    shiftUnknown: 'This backlog has no shift with this ID.',
     graphLabel: 'Loop graph',
     listLabel: 'Issues of the loop',
     emptyScope: 'No issues in the loop’s scope',
@@ -232,6 +240,13 @@ export const m = catalog({
     allOrders: 'alle Aufträge',
     orderLabel: (kind: string, ref: string) => `${kind} ${ref}`,
     activeOnly: 'Nur aktiv',
+    shift: 'Schicht',
+    shiftLabel: (start: string, orders: string, short: string) =>
+      [start, orders, short].filter((part) => part !== '').join(' · '),
+    shiftRunningSince: (start: string) => `läuft seit ${start}`,
+    shiftEnded: (from: string, to: string) => `Abgeschlossene Schicht, ${from} – ${to}`,
+    shiftCurrent: 'Zur aktuellen Schicht',
+    shiftUnknown: 'Dieses Backlog hat keine Schicht mit dieser ID.',
     graphLabel: 'Graph des Loops',
     listLabel: 'Issues des Loops',
     emptyScope: 'Keine Issues im Bereich des Loops',

@@ -89,9 +89,17 @@ export function putBytes<T>(path: string, bytes: Blob, fetchFn: Fetch = defaultF
   );
 }
 
-/** `GET /api/b/<b>/loop`: der Loop-Zustand; 404 `not_found`, wenn das Backlog keinen Loop hat. */
-export function loopState(backlog: string, fetchFn: Fetch = defaultFetch): Promise<LoopJson> {
-  return getJson<LoopJson>(`/api/b/${encodeURIComponent(backlog)}/loop`, fetchFn);
+/**
+ * `GET /api/b/<b>/loop?shift=<uuid>`: der Loop-Zustand, mit `shift` der einer bestimmten Schicht;
+ * 404 `not_found`, wenn das Backlog keinen Loop hat oder die Schicht unbekannt ist.
+ */
+export function loopState(
+  backlog: string,
+  fetchFn: Fetch = defaultFetch,
+  shift?: string,
+): Promise<LoopJson> {
+  const qs = shift === undefined ? '' : `?shift=${encodeURIComponent(shift)}`;
+  return getJson<LoopJson>(`/api/b/${encodeURIComponent(backlog)}/loop${qs}`, fetchFn);
 }
 
 /** `GET /api/b/<b>/loop/journal`: neueste zuerst; `before` = nur Einträge mit kleinerer ID. */

@@ -7,6 +7,11 @@ describe('routes', () => {
     expect(parseRoute('/b/main/backlog')).toEqual({ kind: 'backlog', backlog: 'main' });
     expect(parseRoute('/b/main/board')).toEqual({ kind: 'board', backlog: 'main' });
     expect(parseRoute('/b/main/loop')).toEqual({ kind: 'loop', backlog: 'main' });
+    expect(parseRoute('/b/main/loop/3f9a1c2e-5b7d-4e0f-9a1c-2e5b7d4e0f9a')).toEqual({
+      kind: 'loop',
+      backlog: 'main',
+      shift: '3f9a1c2e-5b7d-4e0f-9a1c-2e5b7d4e0f9a',
+    });
     expect(parseRoute('/b/main/issue/bk-1')).toEqual({
       kind: 'issue',
       backlog: 'main',
@@ -42,7 +47,7 @@ describe('routes', () => {
       '/b/main/nope',
       '/b/main/issue',
       '/b/main/board/extra',
-      '/b/main/loop/extra',
+      '/b/main/loop/a/b',
       '/b/main/settings/a/b',
       '/b/%E0%A4%A/backlog',
     ]) {
@@ -55,10 +60,12 @@ describe('routes', () => {
       { kind: 'backlog', backlog: 'a b' },
       { kind: 'board', backlog: 'main' },
       { kind: 'loop', backlog: 'a b' },
+      { kind: 'loop', backlog: 'main', shift: 'u1' },
       { kind: 'issue', backlog: 'main', id: '100%/x?#' },
       { kind: 'settings', backlog: 'main', section: undefined },
       { kind: 'settings', backlog: 'main', section: 'ü/x' },
     ] as const;
     for (const route of routes) expect(parseRoute(routeHref(route))).toEqual(route);
+    expect(routeHref({ kind: 'loop', backlog: 'main', shift: 'u1' })).toBe('/b/main/loop/u1');
   });
 });

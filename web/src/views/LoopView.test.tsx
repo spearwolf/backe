@@ -3,7 +3,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HIGHLIGHT_MS } from '../app/backlog-list.ts';
 import { m as w } from '../components/write/write.messages.ts';
-import { formatTime } from '../lib/format.ts';
+import { formatDate, formatTime } from '../lib/format.ts';
 import { call, entry, loopState, registerLoopViewHarness, view } from '../test/loop-view.tsx';
 import { testIssue, testPatch, tid } from '../test/state.ts';
 import { m } from './loop.messages.ts';
@@ -597,6 +597,145 @@ test('a filter loads its first page, More the next; all issues shows no older on
   // Ohne Filter stehen nur die lückenlos geladenen Einträge, nicht die älteren des Issues.
   await user.selectOptions(select, m.allIssues);
   expect(ids()).toEqual([time(6), time(5), time(4)]);
+});
+
+describe('shift', () => {
+  const OPEN = '3f9a1c2e-5b7d-4e0f-9a1c-2e5b7d4e0f9a';
+  const ENDED = '7b2d4e6f-1a3c-4b5d-8e6f-1a3c4b5d8e6f';
+  const openShift = {
+    id: OPEN,
+    started_at: '2026-11-28T09:14:00Z',
+    issues: [{ id: tid(2), seen_at: '2026-11-28T09:14:00Z' }],
+  };
+  const endedShift = {
+    id: ENDED,
+    started_at: '2026-11-27T08:00:00Z',
+    ended_at: '2026-11-27T17:30:00Z',
+    issues: [{ id: tid(1), seen_at: '2026-11-27T08:00:00Z', settled_at: '2026-11-27T09:00:00Z' }],
+  };
+  const shifts = [
+    { id: OPEN, started_at: openShift.started_at, issues: 1, orders: [1] },
+    {
+      id: ENDED,
+      started_at: endedShift.started_at,
+      ended_at: endedShift.ended_at,
+      issues: 1,
+      orders: [],
+    },
+  ];
+  const live = () =>
+    loopState({
+      orders: [
+        { id: 1, kind: 'sprint', ref: 'w50', state: 'active', open: 1, done: 0, issues: [tid(2)] },
+      ],
+      scope: [tid(2)],
+      shift: openShift,
+      shifts,
+      slots: [{ handle: 'bs-w1', role: 'slot', issue: tid(2), phase: 'build' }],
+    });
+  const marker = () =>
+    m.shiftEnded(formatDate(endedShift.started_at), formatDate(endedShift.ended_at));
+  const notFound = () =>
+    new Response(JSON.stringify({ error: { code: 'not_found', message: 'no such shift' } }), {
+      status: 404,
+    });
+  /** Antwortet auf `?shift=<ENDED>` mit der beendeten Schicht; zählt die Anfragen. */
+  const fetchEnded = (urls: string[]) => async (url: string) => {
+    urls.push(url);
+    if (url === `/api/b/acme/loop?shift=${ENDED}`) {
+      return new Response(
+        JSON.stringify(loopState({ scope: [tid(3)], shift: endedShift, shifts })),
+      );
+    }
+    if (url.startsWith('/api/b/acme/loop?shift=')) return notFound();
+    return new Response(JSON.stringify({ events: [] }));
+  };
+
+  test('the shift select lists shifts newest first and navigates to the chosen one', async () => {
+    const user = userEvent.setup();
+    view({ state: live() });
+    const select = screen.getByRole('combobox', { name: m.shift }) as HTMLSelectElement;
+    expect(
+      within(select)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual([
+      m.shiftLabel(m.shiftRunningSince(formatDate(openShift.started_at)), 'sprint w50', '3f9a1c2e'),
+      m.shiftLabel(formatDate(endedShift.started_at), '', '7b2d4e6f'),
+    ]);
+    expect(select.value).toBe(OPEN);
+    await user.selectOptions(select, ENDED);
+    expect(window.location.pathname).toBe(`/b/acme/loop/${ENDED}`);
+  });
+
+  test('an ended shift shows the marker; the link to the current one only when a newer exists', async () => {
+    // Die jüngste Schicht ist beendet: Marke, aber kein Link.
+    view({ state: loopState({ shift: endedShift, shifts: shifts.slice(1) }) });
+    expect(screen.getByText(marker())).toBeTruthy();
+    expect(screen.queryByRole('link', { name: m.shiftCurrent })).toBeNull();
+    cleanup();
+    // Eine ältere Schicht per Route: Marke und Link zur aktuellen.
+    view({ state: live(), shift: ENDED, fetch: fetchEnded([]) });
+    expect(await screen.findByText(marker())).toBeTruthy();
+    const link = screen.getByRole('link', { name: m.shiftCurrent });
+    expect(link.getAttribute('href')).toBe('/b/acme/loop');
+    cleanup();
+    // Die offene Schicht trägt keine Marke.
+    view({ state: live() });
+    expect(screen.queryByText(marker())).toBeNull();
+  });
+
+  test('a chosen shift shows only its members while the sidebar stays live', async () => {
+    localStorage.setItem('backe-ui:acme:loop-view', 'list');
+    const urls: string[] = [];
+    view({
+      state: live(),
+      shift: ENDED,
+      issues: [testIssue(1, { state: 'done' }), testIssue(2), testIssue(3)],
+      fetch: fetchEnded(urls),
+    });
+    const rowIds = () =>
+      [...document.querySelectorAll('[data-loop-row]')].map((el) =>
+        el.getAttribute('data-loop-row'),
+      );
+    await waitFor(() => expect(rowIds()).toEqual([tid(1)]));
+    // Die Seitenleiste zeigt weiter den Ist-Zustand: Slot mit dem Issue der offenen Schicht.
+    expect(within(region(m.slots)).getByText(tid(2))).toBeTruthy();
+    expect(urls.filter((u) => u.includes('?shift='))).toEqual([`/api/b/acme/loop?shift=${ENDED}`]);
+  });
+
+  test('an unknown shift shows a hint with a link to the current shift', async () => {
+    const user = userEvent.setup();
+    view({ state: live(), shift: 'nope', fetch: fetchEnded([]) });
+    expect(await screen.findByText(m.shiftUnknown)).toBeTruthy();
+    const link = screen.getByRole('link', { name: m.shiftCurrent });
+    expect(link.getAttribute('href')).toBe('/b/acme/loop');
+    await user.click(link);
+    expect(window.location.pathname).toBe('/b/acme/loop');
+  });
+
+  test('the status line names the short id of the open shift', () => {
+    view({ state: live() });
+    expect(within(status()).getByText('3f9a1c2e')).toBeTruthy();
+    cleanup();
+    view({ state: loopState({ shift: endedShift, shifts: shifts.slice(1) }) });
+    expect(within(status()).queryByText('7b2d4e6f')).toBeNull();
+  });
+
+  test('the shift texts exist in English and German', () => {
+    expect(m.shiftLabel(m.shiftRunningSince('09:14'), 'sprint w50', '3f9a1c2e')).toBe(
+      'running since 09:14 · sprint w50 · 3f9a1c2e',
+    );
+    expect(m.shiftLabel('09:14', '', '3f9a1c2e')).toBe('09:14 · 3f9a1c2e');
+    expect(m.shiftEnded('08:00', '17:30')).toBe('Ended shift, 08:00 – 17:30');
+    setLocale('de');
+    expect(m.shift).toBe('Schicht');
+    expect(m.shiftLabel(m.shiftRunningSince('09:14'), 'sprint w50', '3f9a1c2e')).toBe(
+      'läuft seit 09:14 · sprint w50 · 3f9a1c2e',
+    );
+    expect(m.shiftEnded('08:00', '17:30')).toBe('Abgeschlossene Schicht, 08:00 – 17:30');
+    expect(m.shiftCurrent).toBe('Zur aktuellen Schicht');
+  });
 });
 
 describe('highlight', () => {

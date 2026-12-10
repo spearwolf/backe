@@ -1,5 +1,6 @@
 import { act, screen, within } from '@testing-library/react';
 import { m as app } from '../app/app.messages.ts';
+import { formatDate } from '../lib/format.ts';
 import { preload } from '../test/chunks.ts';
 import { json, registerCreateHarness, setup } from '../test/create-issue.tsx';
 import { loopState } from '../test/loop-view.tsx';
@@ -52,6 +53,39 @@ test('a direct visit asks GET /loop once and shows the view on 200', async () =>
   expect(await screen.findByRole('region', { name: m.statusLine })).toBeTruthy();
   expect(asked).toBe(1);
   expect(loopTab()).toBeTruthy();
+});
+
+test('a shift route asks for that shift and keeps the Loop tab selected', async () => {
+  const id = '7b2d4e6f-1a3c-4b5d-8e6f-1a3c4b5d8e6f';
+  const ended = {
+    id,
+    started_at: '2026-11-27T08:00:00Z',
+    ended_at: '2026-11-27T17:30:00Z',
+    issues: [],
+  };
+  const shifts = [
+    { id: 'u-new', started_at: '2026-11-28T09:14:00Z', issues: 0, orders: [] },
+    { id, started_at: ended.started_at, ended_at: ended.ended_at, issues: 0, orders: [] },
+  ];
+  const asked: string[] = [];
+  await setup(`/b/acme/loop/${id}`, {
+    answer: ({ url }) => {
+      if (!url.startsWith('/api/b/acme/loop')) return undefined;
+      asked.push(url);
+      if (url === '/api/b/acme/loop') return json(loopState({ shifts }));
+      if (url === `/api/b/acme/loop?shift=${id}`) return json(loopState({ shift: ended, shifts }));
+      return json({ events: [] });
+    },
+  });
+  expect(
+    await screen.findByText(m.shiftEnded(formatDate(ended.started_at), formatDate(ended.ended_at))),
+  ).toBeTruthy();
+  // Die App läuft unter StrictMode, die den Effekt beim Einhängen doppelt ausführt; dass die
+  // Ansicht je ID genau einmal fragt, prüft LoopView.test.tsx ohne StrictMode.
+  expect(new Set(asked.filter((u) => u.includes('?shift=')))).toEqual(
+    new Set([`/api/b/acme/loop?shift=${id}`]),
+  );
+  expect(loopTab()?.getAttribute('aria-selected')).toBe('true');
 });
 
 test('switching the backlog closes the quick view and clears the journal filter', async () => {

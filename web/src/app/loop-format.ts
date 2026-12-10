@@ -22,5 +22,8 @@ export function ageSince(iso: string | null | undefined, now: number): string | 
 export const shortSha = (sha: string | null | undefined): string | undefined =>
   sha === null || sha === undefined ? undefined : sha.slice(0, 7);
 
+/** Die ersten acht Zeichen der UUID einer Schicht (ui.md §2.18). */
+export const shortShift = (id: string): string => id.slice(0, 8);
+
 /** Nur http(s) wird ein Link; ein Session-Name bleibt Text. */
 export const isWebUrl = (value: string): boolean => /^https?:\/\//i.test(value);

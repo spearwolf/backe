@@ -1,7 +1,12 @@
-import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
+import type { LoopJson } from '@backe/ui/api.ts';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { m as app } from '../app/app.messages.ts';
+import { shortShift } from '../app/loop-format.ts';
 import { type LoopScopeOpts, loopGraph, loopRows } from '../app/loop-model.ts';
+import { useLinkClick, useRouter } from '../app/router.ts';
+import { routeHref } from '../app/routes.ts';
 import { ChunkBoundary } from '../components/ChunkBoundary.tsx';
+import { ErrorAlert } from '../components/ErrorPage.tsx';
 import { AttentionPanel } from '../components/loop/AttentionPanel.tsx';
 import { QuickViewContext } from '../components/loop/IssueLink.tsx';
 import { JournalPanel } from '../components/loop/JournalPanel.tsx';
@@ -12,10 +17,12 @@ import { SlotsPanel } from '../components/loop/SlotsPanel.tsx';
 import { StatusLine } from '../components/loop/StatusLine.tsx';
 import { TriagePanel } from '../components/loop/TriagePanel.tsx';
 import { Button } from '../components/ui/button.tsx';
+import { type ApiError, asApiError } from '../data/api-client.ts';
 import type { LoopStore } from '../data/loop-store.ts';
 import { useStore } from '../data/store-context.tsx';
 import { useSignal } from '../data/use-signal.ts';
 import { useWrites } from '../data/write-context.tsx';
+import { formatDate } from '../lib/format.ts';
 import { readText, writeText } from '../lib/storage.ts';
 import { type Clock, systemClock, useNow } from '../lib/use-now.ts';
 import { m } from './loop.messages.ts';
@@ -36,12 +43,65 @@ const readView = (backlog: string): View =>
 type Props = {
   backlog: string;
   loop: LoopStore;
+  /** Die per Route gewählte Schicht (`/b/<b>/loop/<uuid>`); ohne die aktuelle. */
+  shift?: string;
   /** Die Uhr der Zeitangaben; Tests geben eine feste mit. */
   clock?: Clock;
 };
 
+/**
+ * Auswahl der Schicht (ui.md §2.18), neueste zuerst: Startzeit, bei der offenen »läuft seit«, die
+ * Aufträge und die gekürzte UUID. Die Wahl navigiert auf die Route der Schicht.
+ */
+function ShiftSelect(props: { backlog: string; loop: LoopStore; shown: string | undefined }) {
+  const { backlog, loop, shown } = props;
+  const shifts = useSignal(loop.shifts);
+  const orders = useSignal(loop.orders);
+  const router = useRouter();
+  if (shifts.length === 0) return null;
+  const ordersOf = (ids: number[]) =>
+    orders
+      .filter((o) => ids.includes(o.id))
+      .map((o) => m.orderLabel(o.kind, o.ref))
+      .join(', ');
+  return (
+    <select
+      aria-label={m.shift}
+      value={shown ?? ''}
+      onChange={(e) => router.navigate(routeHref({ kind: 'loop', backlog, shift: e.target.value }))}
+      className="h-7 rounded-md border bg-background px-2 text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+    >
+      {shifts.map((s) => {
+        const start = formatDate(s.started_at);
+        return (
+          <option key={s.id} value={s.id}>
+            {m.shiftLabel(
+              s.ended_at === undefined ? m.shiftRunningSince(start) : start,
+              ordersOf(s.orders),
+              shortShift(s.id),
+            )}
+          </option>
+        );
+      })}
+    </select>
+  );
+}
+
+/** Der Link »zur aktuellen Schicht«: die Route ohne UUID. */
+function CurrentShiftLink({ backlog }: { backlog: string }) {
+  const go = useLinkClick();
+  const href = routeHref({ kind: 'loop', backlog });
+  return (
+    <a href={href} onClick={go(href)} className="underline underline-offset-2">
+      {m.shiftCurrent}
+    </a>
+  );
+}
+
 function Toolbar(props: {
+  backlog: string;
   loop: LoopStore;
+  shown: string | undefined;
   view: View;
   onView: (view: View) => void;
   order: number | undefined;
@@ -49,10 +109,11 @@ function Toolbar(props: {
   activeOnly: boolean;
   onActiveOnly: (on: boolean) => void;
 }) {
-  const { loop, view, onView, order, onOrder, activeOnly, onActiveOnly } = props;
+  const { backlog, loop, shown, view, onView, order, onOrder, activeOnly, onActiveOnly } = props;
   const orders = useSignal(loop.orders);
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <ShiftSelect backlog={backlog} loop={loop} shown={shown} />
       <fieldset aria-label={m.view} className="flex gap-1 border-0 p-0">
         {(['graph', 'list'] as const).map((v) => (
           <Button
@@ -93,21 +154,47 @@ function Toolbar(props: {
   );
 }
 
+/** Antwort auf `GET …/loop?shift=<id>`; ohne `json` und `error` ist die Schicht unbekannt (404). */
+type ShiftAnswer = { id: string; json?: LoopJson; error?: ApiError };
+
 /**
  * Hauptfläche: Graph oder Liste der Issues im Bereich (ui.md §2.18). Beide rechnen auf dem
- * Store-Snapshot und dem Stand des Loops und aktualisieren sich live.
+ * Store-Snapshot und dem Stand des Loops und aktualisieren sich live. Eine per Route gewählte
+ * Schicht holt die Ansicht einmal je ID; aus ihrer Antwort stammen nur Schicht, Läufe, Runden und
+ * Workflows, alles andere bleibt live.
  */
 function LoopMain(props: {
   backlog: string;
   loop: LoopStore;
+  shift: string | undefined;
   clock: Clock;
   selected: string | undefined;
   onSelect: (id: string) => void;
 }) {
-  const { backlog, loop, clock, selected, onSelect } = props;
+  const { backlog, loop, shift, clock, selected, onSelect } = props;
   const store = useStore();
   const snapshot = useSignal(store.toSnapshot);
-  const state = useSignal(loop.toJson);
+  const live = useSignal(loop.toJson);
+  const [fetched, setFetched] = useState<ShiftAnswer | undefined>(undefined);
+  useEffect(() => {
+    if (shift === undefined) return;
+    let current = true;
+    loop.fetchShift(shift).then(
+      (json) => current && setFetched(json === undefined ? { id: shift } : { id: shift, json }),
+      (cause) => current && setFetched({ id: shift, error: asApiError(cause) }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [loop, shift]);
+  // Eine Antwort für eine andere ID gilt nicht: Die neue lädt noch.
+  const answer = shift !== undefined && fetched?.id === shift ? fetched : undefined;
+  const state = useMemo((): LoopJson | undefined => {
+    if (shift === undefined) return live;
+    if (live === undefined || answer?.json === undefined) return undefined;
+    const { shift: chosen, runs, rounds, issue_workflows } = answer.json;
+    return { ...live, shift: chosen, runs, rounds, issue_workflows };
+  }, [shift, live, answer]);
   const [stored, setStored] = useState(() => ({ backlog, view: readView(backlog) }));
   const view = stored.backlog === backlog ? stored.view : readView(backlog);
   const [chosen, setChosen] = useState<number | undefined>(undefined);
@@ -116,9 +203,11 @@ function LoopMain(props: {
   const order = state?.orders.some((o) => o.id === chosen) === true ? chosen : undefined;
 
   const { me } = useWrites();
+  const pinned = shift !== undefined;
   const opts = useMemo(
-    (): LoopScopeOpts => (order === undefined ? { activeOnly, me } : { order, activeOnly, me }),
-    [order, activeOnly, me],
+    (): LoopScopeOpts =>
+      order === undefined ? { activeOnly, me, pinned } : { order, activeOnly, me, pinned },
+    [order, activeOnly, me, pinned],
   );
   const graph = useMemo(
     () =>
@@ -140,11 +229,15 @@ function LoopMain(props: {
     writeText(viewKey(backlog), next);
   };
   const empty = graph?.nodes.length === 0 || list?.rows.length === 0;
+  const shown = state?.shift;
+  const shifts = useSignal(loop.shifts);
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Toolbar
+        backlog={backlog}
         loop={loop}
+        shown={shown?.id}
         view={view}
         onView={changeView}
         order={order}
@@ -152,7 +245,28 @@ function LoopMain(props: {
         activeOnly={activeOnly}
         onActiveOnly={setActiveOnly}
       />
-      {empty ? (
+      {shown?.ended_at !== undefined && (
+        <p className="flex flex-wrap gap-x-2 text-sm text-muted-foreground">
+          <span>{m.shiftEnded(formatDate(shown.started_at), formatDate(shown.ended_at))}</span>
+          {shifts[0]?.id !== shown.id && <CurrentShiftLink backlog={backlog} />}
+        </p>
+      )}
+      {answer?.error !== undefined ? (
+        <ErrorAlert
+          title={app.loadFailed}
+          message={answer.error.message}
+          hint={answer.error.hint}
+        />
+      ) : answer !== undefined && answer.json === undefined ? (
+        <p className="flex flex-wrap gap-x-2 text-sm text-muted-foreground">
+          <span>{m.shiftUnknown}</span>
+          <CurrentShiftLink backlog={backlog} />
+        </p>
+      ) : state === undefined ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {app.loading}
+        </p>
+      ) : empty ? (
         <p className="text-sm text-muted-foreground">{m.emptyScope}</p>
       ) : graph !== undefined ? (
         <ChunkBoundary>
@@ -181,7 +295,7 @@ function LoopMain(props: {
  * Knoten, eine Zeile oder ein Link auf ein Issue öffnet die Schnellansicht; Knoten und Zeile
  * filtern dazu das Journal.
  */
-export default function LoopView({ backlog, loop, clock = systemClock }: Props) {
+export default function LoopView({ backlog, loop, shift, clock = systemClock }: Props) {
   const now = useNow(clock);
   const [issue, setIssue] = useState<string | undefined>(undefined);
   const [quick, setQuick] = useState<string | undefined>(undefined);
@@ -205,6 +319,7 @@ export default function LoopView({ backlog, loop, clock = systemClock }: Props) 
             <LoopMain
               backlog={backlog}
               loop={loop}
+              shift={shift}
               clock={clock}
               selected={quick}
               onSelect={select}

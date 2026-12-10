@@ -96,10 +96,13 @@ export function view(
     canWrite?: boolean;
     fetch?: (url: string) => Promise<Response>;
     backlog?: string;
+    /** Die per Route gewählte Schicht. */
+    shift?: string;
   } = {},
 ) {
   const backlog = opts.backlog ?? 'acme';
-  window.history.replaceState(null, '', `/b/${backlog}/loop`);
+  const path = `/b/${backlog}/loop`;
+  window.history.replaceState(null, '', opts.shift === undefined ? path : `${path}/${opts.shift}`);
   const router = new Router(window);
   const store = new Store();
   store.load(testState(opts.issues ?? []));
@@ -119,7 +122,7 @@ export function view(
     <RouterContext.Provider value={router}>
       <StoreContext.Provider value={store}>
         <WriteContext.Provider value={access}>
-          <LoopView backlog={backlog} loop={loop} clock={clock} />
+          <LoopView backlog={backlog} loop={loop} shift={opts.shift} clock={clock} />
         </WriteContext.Provider>
       </StoreContext.Provider>
     </RouterContext.Provider>,

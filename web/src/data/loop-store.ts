@@ -238,6 +238,19 @@ export class LoopStore {
     }
   }
 
+  /**
+   * Zustand einer Schicht per ID; `undefined` bei 404. Der Store selbst bleibt beim Live-Zustand:
+   * Die Antwort geht nur an den Aufrufer (ui.md §2.18).
+   */
+  async fetchShift(id: string): Promise<LoopJson | undefined> {
+    try {
+      return await loopState(this.#backlog, this.#fetch, id);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 404) return undefined;
+      throw cause;
+    }
+  }
+
   /** Ein neuer Stand aus dem Ereignis `loop`; alles in einem Batch. */
   apply(state: LoopJson): void {
     if (this.#disposed) return;

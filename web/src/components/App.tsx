@@ -83,7 +83,15 @@ type PanelProps = Omit<ViewProps, 'loop'> & { session: Session };
  * Der Tab Loop über seine Route. Ohne Loop-Config gibt es ihn nicht: Nach dem ersten Laden
  * des Backlogs zeigt die Route dann dieselbe Seite wie jeder unbekannte Pfad.
  */
-function LoopRoute({ backlog, loop }: { backlog: string; loop: LoopStore }) {
+function LoopRoute({
+  backlog,
+  loop,
+  shift,
+}: {
+  backlog: string;
+  loop: LoopStore;
+  shift: string | undefined;
+}) {
   const store = useStore();
   const present = useSignal(loop.present);
   const loaded = useSignal(store.loaded);
@@ -105,7 +113,7 @@ function LoopRoute({ backlog, loop }: { backlog: string; loop: LoopStore }) {
     return (
       <ChunkBoundary key="loop" className="p-4">
         <Suspense fallback={<Loading />}>
-          <LoopView backlog={backlog} loop={loop} />
+          <LoopView backlog={backlog} loop={loop} shift={shift} />
         </Suspense>
       </ChunkBoundary>
     );
@@ -124,7 +132,7 @@ function LoopRoute({ backlog, loop }: { backlog: string; loop: LoopStore }) {
 function View({ route, loop, me, onClose, settingsShown }: ViewProps) {
   switch (route.kind) {
     case 'loop':
-      return <LoopRoute backlog={route.backlog} loop={loop} />;
+      return <LoopRoute backlog={route.backlog} loop={loop} shift={route.shift} />;
     // Eigene Keys: Sonst übernähme die Grenze der einen Ansicht den Fehlerzustand der anderen.
     case 'board':
       return (

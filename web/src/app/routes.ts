@@ -3,7 +3,8 @@ export type Route =
   | { kind: 'home' }
   | { kind: 'backlog'; backlog: string }
   | { kind: 'board'; backlog: string }
-  | { kind: 'loop'; backlog: string }
+  /** Ohne `shift` die aktuelle Schicht, mit `shift` die per UUID gewählte (ui.md §2.18). */
+  | { kind: 'loop'; backlog: string; shift?: string }
   | { kind: 'issue'; backlog: string; id: string }
   | { kind: 'settings'; backlog: string; section: string | undefined }
   | { kind: 'not-found'; path: string };
@@ -38,6 +39,7 @@ export function parseRoute(pathname: string): Route {
   }
   if (arg === '') return notFound;
   if (view === 'issue') return { kind: 'issue', backlog, id: arg };
+  if (view === 'loop') return { kind: 'loop', backlog, shift: arg };
   if (view === 'settings') return { kind: 'settings', backlog, section: arg };
   return notFound;
 }
@@ -47,8 +49,11 @@ export function routeHref(route: Exclude<Route, { kind: 'home' | 'not-found' }>)
   switch (route.kind) {
     case 'backlog':
     case 'board':
-    case 'loop':
       return `${base}/${route.kind}`;
+    case 'loop':
+      return route.shift === undefined
+        ? `${base}/loop`
+        : `${base}/loop/${encodeURIComponent(route.shift)}`;
     case 'issue':
       return `${base}/issue/${encodeURIComponent(route.id)}`;
     case 'settings':

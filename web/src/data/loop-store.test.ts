@@ -500,3 +500,28 @@ describe('LoopStore.toJson', () => {
     s.dispose();
   });
 });
+
+describe('LoopStore.fetchShift', () => {
+  it('asks GET /loop?shift=<id>, leaves the live state alone and gives undefined on 404', async () => {
+    const urls: string[] = [];
+    const chosen = state({
+      shift: { id: 'u 1', started_at: 't0', ended_at: 't1', issues: [] },
+      scope: ['other'],
+    });
+    const fetch = vi.fn(async (url: string) => {
+      urls.push(url);
+      return url.endsWith('shift=u%201')
+        ? new Response(JSON.stringify(chosen))
+        : new Response(JSON.stringify({ error: { code: 'not_found', message: 'no shift' } }), {
+            status: 404,
+          });
+    });
+    const s = new LoopStore('main', fetch);
+    s.apply(state());
+    expect(await s.fetchShift('u 1')).toEqual(chosen);
+    expect(s.toJson()).toEqual(state());
+    expect(await s.fetchShift('nope')).toBeUndefined();
+    expect(urls).toEqual(['/api/b/main/loop?shift=u%201', '/api/b/main/loop?shift=nope']);
+    s.dispose();
+  });
+});
