@@ -1141,6 +1141,46 @@ test.each<{
     queues: [],
     node: { state: 'verify_failed', at: at(4), attempts: 2 },
   },
+  {
+    name: 'queued at the place of the work job, not of a docs job',
+    merges: [job(T(1)), job(T(1), { id: 5, kind: 'docs' })],
+    queues: [
+      queue({
+        pending: [
+          { id: 5, issue: T(1), kind: 'docs' },
+          { id: 1, issue: T(1), kind: 'issue' },
+        ],
+      }),
+    ],
+    node: { state: 'queued', position: 2, attempts: 1 },
+  },
+  {
+    name: 'merged, then reverted',
+    merges: [
+      job(T(1), { id: 1, status: 'merged', new_sha: 'abc1234', updated_at: at(2) }),
+      job(T(1), { id: 2, kind: 'revert', status: 'merged', new_sha: 'def5678', updated_at: at(4) }),
+    ],
+    queues: [],
+    node: { state: 'reverted', sha: 'def5678', at: at(4), attempts: 1 },
+  },
+  {
+    name: 'merged, the revert failed',
+    merges: [
+      job(T(1), { id: 1, status: 'merged', new_sha: 'abc1234', updated_at: at(2) }),
+      job(T(1), { id: 2, kind: 'revert', status: 'conflict', updated_at: at(4) }),
+    ],
+    queues: [],
+    node: { state: 'merged', sha: 'abc1234', at: at(2), attempts: 1 },
+  },
+  {
+    name: 'conflict, then merged',
+    merges: [
+      job(T(1), { id: 1, status: 'conflict', updated_at: at(2) }),
+      job(T(1), { id: 2, status: 'merged', new_sha: 'abc1234', updated_at: at(4) }),
+    ],
+    queues: [],
+    node: { state: 'merged', sha: 'abc1234', at: at(4), attempts: 2 },
+  },
 ])(
   'merge node states: queued with position, running with step, merged with sha, failed with attempts ($name)',
   ({ merges, queues, node }) => {
@@ -1159,6 +1199,19 @@ test.each<{
     expect(loopRows(s, l, plain).rows[0]?.marks).toEqual(loopNode(s, l, T(1), 'spw').marks);
   },
 );
+
+test('an issue whose jobs only merge docs or revert it has no merge node', () => {
+  const s = snapshot(testIssue(1), testIssue(2, { depends_on: [T(1)] }));
+  for (const kind of ['docs', 'revert'] as const) {
+    const l = loop({
+      scope: [T(1), T(2)],
+      merges: [job(T(1), { kind, status: 'merged', new_sha: 'abc1234' })],
+    });
+    const g = loopGraph(s, l, plain);
+    expect(g.nodes.filter((n) => n.kind === 'merge')).toEqual([]);
+    expect(g.edges).toEqual([{ from: T(1), to: T(2), kind: 'depends_on' }]);
+  }
+});
 
 const options = [
   { key: 'a', title: 'A', consequence: '' },
@@ -1184,6 +1237,30 @@ test.each<{
     issue: { assignee: 'bs-triage' },
     runs: [triageRun(T(3))],
     node: { stand: 'triage', who: 'bs-triage', since: at(3) },
+  },
+  {
+    name: 'escalated while the run on it still runs',
+    issue: {
+      assignee: 'spw',
+      props: { 'backstube.asked_by': T(1), 'backstube.route': 'escalated' },
+    },
+    runs: [triageRun(T(2))],
+    node: { stand: 'escalated' },
+  },
+  {
+    // Wieder offen nach `answered`, das Veto ist noch nicht gebucht (backstube.md §2.10.3).
+    name: 'a reopened sibling still at the triage is vetoed, not under triage',
+    issue: {
+      assignee: 'bs-triage',
+      props: { 'backstube.asked_by': T(1), 'backstube.route': 'answered' },
+    },
+    runs: [triageRun(T(3))],
+    node: { stand: 'vetoed' },
+  },
+  {
+    name: 'waiting for the triage without a running run',
+    issue: { assignee: 'bs-triage' },
+    node: { stand: 'pending', who: 'bs-triage' },
   },
   {
     name: 'vetoed, ahead of escalated',
@@ -1250,6 +1327,27 @@ test.each<{
     },
     node: { stand: 'answered', who: 'spw', chosen: 'a, b', at: at(6), faded: true },
   },
+  {
+    name: 'an orphan question cancelled without an answer',
+    issue: { state: 'cancelled', assignee: 'bs-triage' },
+    node: { stand: 'cancelled', at: at(6), faded: true },
+  },
+  {
+    name: 'a decision rejected without an answer',
+    issue: { state: 'rejected', assignee: 'spw' },
+    node: { stand: 'cancelled', at: at(6), faded: true },
+  },
+  {
+    name: 'an answered legacy decision',
+    issue: {
+      state: 'done',
+      assignee: 'spw',
+      type: undefined,
+      decision: undefined,
+      props: { kind: 'decision', 'backstube.asked_by': T(1), 'decision.chosen': 'b' },
+    },
+    node: { stand: 'answered', chosen: 'b', at: at(6), faded: true },
+  },
 ])('decision stands ($name)', ({ issue, runs = [], node }) => {
   const asked = { 'backstube.asked_by': T(1) };
   const s = snapshot(
@@ -1296,7 +1394,7 @@ test('a question to the triage is a decision node, not an issue node', () => {
     [T(1), 'issue'],
     [T(2), 'decision'],
   ]);
-  expect(g.nodes[1]).toMatchObject({ question: true, stand: 'other', who: 'bs-triage' });
+  expect(g.nodes[1]).toMatchObject({ question: true, stand: 'pending', who: 'bs-triage' });
   // Das fragende Issue behält den Ton »Triage prüft«, die Kante ist die vorhandene `blocked_by`.
   expect(issues(g)[0]).toMatchObject({ tone: 'triage', waitsOn: [T(2)] });
   expect(g.edges).toEqual([{ from: T(2), to: T(1), kind: 'blocked_by' }]);
