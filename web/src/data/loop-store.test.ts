@@ -12,6 +12,7 @@ function state(over: Partial<LoopState> = {}): LoopState {
     triaged: [],
     workflows: { default: ['plan', 'review', 'merge'] },
     integrate_targets: { default: 'review' },
+    integrate_returns: {},
     issue_workflows: {},
     limits: { review_rounds: 3, integrate_rounds: 2 },
     scope: ['main'],
@@ -473,7 +474,14 @@ describe('LoopStore.toJson', () => {
     const s = new LoopStore();
     expect(s.toJson()).toBeUndefined();
     const rounds = [
-      { issue: 'bk-1', round: 1, kind: 'conflict' as const, fingerprint: 'f1', created_at: 't1' },
+      {
+        issue: 'bk-1',
+        round: 1,
+        kind: 'conflict' as const,
+        fingerprint: 'f1',
+        merge_job: 4,
+        created_at: 't1',
+      },
       {
         issue: 'bk-1',
         round: 2,
@@ -482,7 +490,7 @@ describe('LoopStore.toJson', () => {
         created_at: 't2',
       },
     ];
-    const next = state({ rounds });
+    const next = state({ rounds, integrate_returns: { 'bk-1': 'build' } });
     s.apply(next);
     expect(s.toJson()).toEqual(next);
     s.dispose();

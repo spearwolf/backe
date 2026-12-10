@@ -64,6 +64,12 @@ describe('recordShift (backstube.md §2.9.3)', () => {
     expect(listShiftIssues(db, 'u1')).toHaveLength(1);
   });
 
+  test('without an open shift and without work it takes no write lock', () => {
+    const exec = vi.spyOn(db, 'exec');
+    recordShift(db, issues({ 'bk-1': 'todo' }), at(0), () => 'u1');
+    expect(exec).not.toHaveBeenCalled();
+  });
+
   test('an unchanged tick writes nothing', () => {
     order('sprint', 'w50');
     recordShift(db, issues({ 'bk-1': 'todo' }), at(0), () => 'u1');

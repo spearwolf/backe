@@ -51,7 +51,7 @@ import type {
   SpawnSpec,
 } from './runtime/types.ts';
 import { defaultBackeCommand } from './session.ts';
-import { closeShiftIfIdle, recordShift } from './shift.ts';
+import { closeShiftIfIdle, recordShift, shiftIssues } from './shift.ts';
 import { buildSnapshot, type LoopSnapshot } from './snapshot.ts';
 import { loopWorkdirs } from './workdirs.ts';
 import { backstubeView, resolveStart, resolveWorkflows, type WorkflowDef } from './workflows.ts';
@@ -351,6 +351,18 @@ function journalRuntimeEvent(deps: EngineDeps, e: RuntimeEvent): void {
 }
 
 /**
+ * Die Schicht ist Aufzeichnung, keine Steuerung: Scheitert sie, steht der Fehler im Journal
+ * (`recovery`), und der Tick geht weiter (§2.9.3).
+ */
+function recorded(deps: EngineDeps, action: string, write: () => void): void {
+  try {
+    write();
+  } catch (error) {
+    journalFailed(deps.db, { tick: deps.tick, action, rule: 'recovery' }, error, deps.now);
+  }
+}
+
+/**
  * Ein Tick nach §2.9.3: Sync, Snapshot, Schicht, Plan, Aktionen, Heartbeats, jeder zehnte mit Reaper,
  * am Ende die Prüfung auf Leerlauf. Die Schicht schreibt der Tick nur fort; `planTick` sieht sie nie.
  */
@@ -359,7 +371,7 @@ async function runTick(deps: EngineDeps, opts: TickOptions = {}): Promise<TickRe
   deps.tick = tick;
   await syncBackstube(deps);
   const built = await buildSnapshot(deps, tick);
-  recordShift(deps.db, built.issues, deps.now());
+  recorded(deps, 'record_shift', () => recordShift(deps.db, shiftIssues(built), deps.now()));
   // Ohne Dispatch wie unter der Notbremse, aber nur für diesen Tick: `kv` bleibt unberührt.
   const snapshot =
     opts.dispatch === false ? { ...built, paused: { ...built.paused, all: true } } : built;
@@ -372,7 +384,7 @@ async function runTick(deps: EngineDeps, opts: TickOptions = {}): Promise<TickRe
   heartbeat(deps, snapshot.live);
   if (tick % REAP_EVERY === 0) await reap(deps);
   kvSet(deps.db, 'last_tick', deps.now().toISOString());
-  closeShiftIfIdle(deps.db, deps.now());
+  recorded(deps, 'close_shift', () => closeShiftIfIdle(deps.db, deps.now()));
   return { tick, actions, done, again };
 }
 

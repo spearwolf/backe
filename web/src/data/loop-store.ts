@@ -48,6 +48,7 @@ export class LoopStore {
   readonly scope = createSignal<LoopState['scope']>([], { attach: this });
   readonly workflows = createSignal<LoopState['workflows']>({}, { attach: this });
   readonly integrateTargets = createSignal<LoopState['integrate_targets']>({}, { attach: this });
+  readonly integrateReturns = createSignal<LoopState['integrate_returns']>({}, { attach: this });
   readonly issueWorkflows = createSignal<LoopState['issue_workflows']>({}, { attach: this });
   readonly limits = createSignal<LoopState['limits'] | undefined>(undefined, { attach: this });
   readonly attention = createSignal<LoopState['attention']>([], { attach: this });
@@ -78,6 +79,7 @@ export class LoopStore {
         scope: this.scope.get(),
         workflows: this.workflows.get(),
         integrate_targets: this.integrateTargets.get(),
+        integrate_returns: this.integrateReturns.get(),
         issue_workflows: this.issueWorkflows.get(),
         attention: this.attention.get(),
         triaged: this.triaged.get(),
@@ -269,6 +271,7 @@ export class LoopStore {
       this.#setIfChanged(this.scope, 'scope', state.scope);
       this.#setIfChanged(this.workflows, 'workflows', state.workflows);
       this.#setIfChanged(this.integrateTargets, 'integrate_targets', state.integrate_targets);
+      this.#setIfChanged(this.integrateReturns, 'integrate_returns', state.integrate_returns);
       this.#setIfChanged(this.issueWorkflows, 'issue_workflows', state.issue_workflows);
       this.#setIfChanged(this.limits, 'limits', state.limits);
       this.#setIfChanged(this.attention, 'attention', state.attention);

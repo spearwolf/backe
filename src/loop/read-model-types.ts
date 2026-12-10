@@ -57,7 +57,10 @@ export type LoopState = {
     ended_at?: string;
     issues: { id: string; seen_at: string; settled_at?: string }[];
   };
-  /** Alle Schichten, neueste zuerst; `orders` sind die Aufträge, deren Laufzeit die Schicht schneidet. */
+  /**
+   * Die 50 neuesten Schichten, neueste zuerst, dazu hinten die per ID gewählte, wenn sie älter ist;
+   * `orders` sind die Aufträge, deren Laufzeit die Schicht schneidet.
+   */
   shifts: {
     id: string;
     started_at: string;
@@ -72,6 +75,12 @@ export type LoopState = {
    * `workflows.ts`); ein Workflow ohne `merge` fehlt.
    */
   integrate_targets: Record<string, string>;
+  /**
+   * Je Issue in `scope` und Mitglied von `shift`, dessen `integrate` ein Konflikt beim frischen
+   * Stand auslöste, die Phase, in die es zurückführt (`kv` `integrate_return:<issue>`,
+   * `backstube.md §2.6.1`); sie gilt für dieses Issue vor `integrate_targets`.
+   */
+  integrate_returns: Record<string, string>;
   /**
    * Workflow je Issue in `scope`, aufgelöst wie in der Engine (Issue, Proposal-Bezug, Auftrag,
    * Host-Config); ein Issue, dessen Workflow nicht in `workflows` steht, fehlt.
@@ -128,6 +137,8 @@ export type LoopState = {
     kind: FailureKind;
     fingerprint: string;
     feedback?: string;
+    /** Der Merge-Job, dessen gescheiterter Versuch die Runde auslöste; fehlt beim frischen Stand. */
+    merge_job?: number;
     created_at: string;
   }[];
   queues: {

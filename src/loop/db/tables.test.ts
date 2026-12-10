@@ -364,4 +364,58 @@ describe('shifts', () => {
     );
     db.close();
   });
+
+  test('listShifts breaks a tie of started_at by insertion, newest first', async () => {
+    const db = await open();
+    // Die UUIDs sortieren gegen die Reihenfolge der Anlage.
+    insertShift(db, 'z', t0);
+    endShift(db, 'z', t0);
+    insertShift(db, 'a', t0);
+    expect(listShifts(db).map((s) => s.id)).toEqual(['a', 'z']);
+    db.close();
+  });
+
+  test('listShifts with a limit returns only the newest', async () => {
+    const db = await open();
+    insertShift(db, 'a', t0);
+    endShift(db, 'a', t0);
+    insertShift(db, 'b', t1);
+    endShift(db, 'b', t1);
+    insertShift(db, 'c', t1);
+    expect(listShifts(db, 2).map((s) => s.id)).toEqual(['c', 'b']);
+    db.close();
+  });
+});
+
+describe('id lists longer than one statement may bind', () => {
+  // Über der Grenze von SQLite (32766 Variablen je Anweisung in node:sqlite).
+  const many = Array.from({ length: 40_000 }, (_, i) => `bk-${String(i).padStart(5, '0')}`);
+
+  test('listMergeJobs filters by them and keeps the id order across chunks', async () => {
+    const db = await open();
+    const late = insertMergeJob(
+      db,
+      { issue_id: 'bk-39999', repo: '/r', target: 'main', branch: 'b' },
+      T0,
+    );
+    const early = insertMergeJob(
+      db,
+      { issue_id: 'bk-00000', repo: '/r', target: 'main', branch: 'b' },
+      T0,
+    );
+    insertMergeJob(db, { issue_id: 'other', repo: '/r', target: 'main', branch: 'b' }, T0);
+    expect(listMergeJobs(db, { issues: many }).map((j) => j.id)).toEqual([late.id, early.id]);
+    db.close();
+  });
+
+  test('listFailures takes them in one call, by issue, then round', async () => {
+    const db = await open();
+    insertFailure(db, { issue_id: 'bk-39999', round: 1, kind: 'conflict', fingerprint: 'z' }, T0);
+    insertFailure(db, { issue_id: 'bk-00000', round: 2, kind: 'conflict', fingerprint: 'b' }, T0);
+    insertFailure(db, { issue_id: 'bk-00000', round: 1, kind: 'conflict', fingerprint: 'a' }, T0);
+    insertFailure(db, { issue_id: 'other', round: 1, kind: 'conflict', fingerprint: 'x' }, T0);
+    expect(listFailures(db, many).map((f) => f.fingerprint)).toEqual(['a', 'b', 'z']);
+    expect(listFailures(db, [])).toEqual([]);
+    db.close();
+  });
 });

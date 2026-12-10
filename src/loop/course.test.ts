@@ -587,3 +587,55 @@ test('the property counts only once the last step has ended, and only while open
     ],
   ]);
 });
+
+test('an asking run of a settled issue reads as left, not as an open question', () => {
+  const course = issueCourse({
+    runs: [r(1, 'build', 'done'), r(2, 'review', 'done'), r(3, 'build', 'waiting')],
+    merges: [],
+    phases: P,
+    open: false,
+  });
+  expect(shape(course)[1]).toEqual([['build', 'killed']]);
+  const parked = issueCourse({
+    runs: [r(1, 'build', 'parked')],
+    merges: [],
+    phases: P,
+    open: false,
+  });
+  expect(shape(parked)).toEqual([[['build', 'killed']]]);
+});
+
+test('a done step before a revert stays done: no reviewer sent it back', () => {
+  const course = issueCourse({
+    runs: [r(1, 'build', 'done'), r(3, 'close', 'done')],
+    merges: [m(2, 'merged'), { ...m(4, 'merged'), kind: 'revert' }],
+    phases: P,
+    open: false,
+  });
+  expect(shape(course)).toEqual([
+    [
+      ['build', 'done'],
+      ['merge', 'merged'],
+      ['close', 'done'],
+    ],
+    [['revert', 'merged']],
+  ]);
+});
+
+test('after a conflict at the fresh base, integrate leads back to the stored phase', () => {
+  // Der Build stand fertig, der frische Stand ergab einen Konflikt: `integrate` führt zurück zu
+  // `build` (`integrate_returns`), nicht zum Ziel des Workflows.
+  const course = issueCourse({
+    runs: [r(1, 'build', 'done'), r(2, 'integrate', 'running')],
+    merges: [],
+    phases: P,
+    open: true,
+    integrateTo: 'build',
+  });
+  expect(shape(course).at(-1)).toEqual([
+    ['integrate', 'running'],
+    ['build', 'todo'],
+    ['review', 'todo'],
+    ['merge', 'todo'],
+  ]);
+});

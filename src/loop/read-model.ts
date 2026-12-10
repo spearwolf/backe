@@ -22,7 +22,9 @@ import { hasKvTable, hasShiftTables, openStateDbReadOnly } from './db/open.ts';
 import {
   countShiftIssues,
   type FailureRow,
+  getShift,
   kvGet,
+  kvKeys,
   listFailures,
   listMergeJobs,
   listOrders,
@@ -39,6 +41,7 @@ import {
 import { readHarnessPause } from './harness-brake.ts';
 import { instanceStatus, NO_INSTANCE } from './instance.ts';
 import { readJournal } from './journal.ts';
+import { integrateReturnKey } from './merge/integrate.ts';
 import { loopPaths } from './paths.ts';
 import { readPausedReason } from './pause.ts';
 import { m } from './read-model.messages.ts';
@@ -145,6 +148,7 @@ function roundEntry(f: FailureRow): LoopState['rounds'][number] {
     kind: f.kind,
     fingerprint: f.fingerprint,
     ...(f.feedback === null ? {} : { feedback: f.feedback }),
+    ...(f.merge_job_id === null ? {} : { merge_job: f.merge_job_id }),
     created_at: f.created_at,
   };
 }
@@ -239,6 +243,9 @@ function issueWorkflows(
   return out;
 }
 
+/** So viele Schichten nennt `shifts`; jede ältere bleibt über ihre ID erreichbar. */
+const SHIFT_LIMIT = 50;
+
 /**
  * Die Schicht für `shift` und `shifts` (`backstube.md §2.14`): die gewählte, sonst die offene, sonst
  * die jüngste. Eine Datenbank der Version 2 hat keine Schicht-Tabellen und damit keine Schicht.
@@ -248,12 +255,18 @@ function shiftEntries(
   allOrders: OrderRow[],
   id: string | undefined,
 ): { shift?: LoopState['shift']; shifts: LoopState['shifts'] } {
-  const all = db !== undefined && hasShiftTables(db) ? listShifts(db) : [];
+  const tables = db !== undefined && hasShiftTables(db);
+  const newest = tables ? listShifts(db, SHIFT_LIMIT) : [];
+  // Die offene ist immer die jüngste: Eine neue beginnt erst, wenn sie geendet hat.
   const pick: ShiftRow | undefined =
     id === undefined
-      ? (all.find((s) => s.ended_at === null) ?? all[0])
-      : all.find((s) => s.id === id);
+      ? (newest.find((s) => s.ended_at === null) ?? newest[0])
+      : tables
+        ? getShift(db, id)
+        : undefined;
   if (id !== undefined && pick === undefined) throw new BackeError('not_found', m.unknownShift(id));
+  const all =
+    pick === undefined || newest.some((s) => s.id === pick.id) ? newest : [...newest, pick];
   const ended = (s: ShiftRow) => (s.ended_at === null ? {} : { ended_at: s.ended_at });
   const counts =
     db === undefined || all.length === 0 ? new Map<string, number>() : countShiftIssues(db);
@@ -287,6 +300,18 @@ function shiftEntries(
         .map((o) => o.id),
     })),
   };
+}
+
+/** Je gezeigtem Issue die Phase aus `integrate_return:<issue>` (`backstube.md §2.6.1`). */
+function integrateReturns(db: DatabaseSync, shown: Set<string>): Record<string, string> {
+  const prefix = integrateReturnKey('');
+  const out: Record<string, string> = {};
+  for (const key of kvKeys(db, prefix)) {
+    const issue = key.slice(prefix.length);
+    const phase = kvGet(db, key);
+    if (shown.has(issue) && phase !== undefined) out[issue] = phase;
+  }
+  return out;
 }
 
 /** `instance` samt `last_tick` einer geöffneten `state.db`; ohne Datenbank der Ruhezustand. */
@@ -384,6 +409,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
           return target === undefined ? [] : [[name, target.name]];
         }),
       ),
+      integrate_returns: db === undefined ? {} : integrateReturns(db, shown),
       issue_workflows: issueWorkflows(
         shownIds.filter((id) => all.has(id)),
         all,
@@ -399,8 +425,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       slots: slotEntries(cfg, runs),
       runs: runs.filter((r) => shown.has(r.issue_id)).map((r) => runEntry(r, cfg)),
       merges: db === undefined ? [] : listMergeJobs(db, { issues: shownIds }).map(mergeEntry),
-      rounds:
-        db === undefined ? [] : shownIds.flatMap((id) => listFailures(db, id)).map(roundEntry),
+      rounds: db === undefined ? [] : listFailures(db, shownIds).map(roundEntry),
       queues: db === undefined ? [] : queueEntries(db, paused),
       attention: [
         ...scopeIds.flatMap((id) => {

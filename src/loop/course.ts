@@ -60,11 +60,12 @@ function runEnd(r: Run): RunEnd {
   return r.status === 'waiting' ? 'asked' : r.status;
 }
 
-function outcome(e: Event, later: boolean, rejump: boolean): StepOutcome {
+function outcome(e: Event, later: boolean, rejump: boolean, open: boolean): StepOutcome {
   if ('merge' in e) return e.merge.status === 'pending' ? 'queued' : e.merge.status;
   const end = runEnd(e.run);
-  // Eine Rückfrage, auf die ein anderer Schritt folgt, wurde verlassen, nicht beantwortet.
-  if (end === 'asked' || end === 'parked') return later ? 'killed' : 'asking';
+  // Eine Rückfrage, auf die ein anderer Schritt folgt oder deren Issue erledigt ist, wurde
+  // verlassen, nicht beantwortet.
+  if (end === 'asked' || end === 'parked') return later || !open ? 'killed' : 'asking';
   return end === 'done' && rejump ? 'rejected' : end;
 }
 
@@ -93,7 +94,8 @@ export function issueCourse(input: {
     return phase === 'close' ? phases.length + 1 : -1;
   };
   // Ein Revert öffnet immer einen Durchgang, sonst ein Rücksprung oder `integrate`; nie der Schritt
-  // direkt nach `integrate` oder `close`, denn ihnen folgt der Weg zum Merge.
+  // direkt nach `integrate` oder `close`, denn ihnen folgt der Weg zum Merge. Zurückgewiesen hat
+  // nur ein Rücksprung; vor `integrate` und einem Revert bleibt ein erledigter Schritt erledigt.
   const opens = (prev: string, next: string) => {
     if (phases.length === 0) return false;
     if (next === 'revert') return true;
@@ -131,14 +133,14 @@ export function issueCourse(input: {
   // Ausgang und Ende eines Schritts stehen erst fest, wenn klar ist, was ihm folgt.
   const settle = (later: boolean, rejump: boolean) => {
     if (step === undefined || last === undefined) return;
-    step.outcome = outcome(last, later, rejump);
+    step.outcome = outcome(last, later, rejump, input.open);
     const ended = endedAt(last);
     if (ended !== undefined) step.ended_at = ended;
   };
   for (const e of events) {
     if (step?.phase !== e.phase) {
       const fresh = step === undefined || opens(step.phase, e.phase);
-      settle(true, fresh && e.phase !== 'integrate');
+      settle(true, fresh && e.phase !== 'integrate' && e.phase !== 'revert');
       if (fresh) passes.push({ n: passes.length + 1, steps: [] });
       step = { phase: e.phase, outcome: 'todo', started_at: e.at, runs: [], merges: [] };
       passes.at(-1)?.steps.push(step);
@@ -163,7 +165,7 @@ export function issueCourse(input: {
     next !== undefined &&
     next !== step.phase &&
     (rank(next) >= 0 || next === 'integrate') &&
-    !UNENDED.includes(outcome(last, false, false))
+    !UNENDED.includes(outcome(last, false, false, input.open))
   ) {
     const fresh = opens(step.phase, next);
     settle(true, fresh && next !== 'integrate');

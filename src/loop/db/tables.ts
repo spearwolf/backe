@@ -118,6 +118,18 @@ function where(filters: [column: string, values: readonly string[] | undefined][
   return { sql: parts.length === 0 ? '' : ` WHERE ${parts.join(' AND ')}`, params };
 }
 
+/**
+ * Eine ID-Liste in Stücken: SQLite bindet je Anweisung nur begrenzt viele Variablen, darüber
+ * scheitert sie mit `too many SQL variables`.
+ */
+const CHUNK = 500;
+
+function chunks(ids: readonly string[]): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < ids.length; i += CHUNK) out.push(ids.slice(i, i + CHUNK));
+  return out;
+}
+
 /** `UPDATE` mit den Spalten des Patches; Spaltennamen werden gegen `allowed` geprüft, nie durchgereicht. */
 function update(
   db: DatabaseSync,
@@ -392,6 +404,11 @@ export function listMergeJobs(
   db: DatabaseSync,
   filter: { issues?: string[]; status?: MergeJobStatus[] } = {},
 ): MergeJobRow[] {
+  if (filter.issues !== undefined && filter.issues.length > CHUNK) {
+    return chunks(filter.issues)
+      .flatMap((issues) => listMergeJobs(db, { ...filter, issues }))
+      .sort((a, b) => a.id - b.id);
+  }
   const { sql, params } = where([
     ['issue_id', filter.issues],
     ['status', filter.status],
@@ -442,11 +459,17 @@ export function setFailureFeedback(db: DatabaseSync, id: number, feedback: strin
   db.prepare('UPDATE failures SET feedback = ? WHERE id = ?').run(feedback, id);
 }
 
-/** Fehlschläge eines Issues aufsteigend nach `round`. */
-export function listFailures(db: DatabaseSync, issue: string): FailureRow[] {
-  return db
-    .prepare('SELECT * FROM failures WHERE issue_id = ? ORDER BY round, id')
-    .all(issue) as FailureRow[];
+/**
+ * Fehlschläge eines Issues aufsteigend nach `round`. Eine Liste geht in einer Abfrage je Stück,
+ * dort nach `issue_id`, dann `round`; eine sortierte Liste liefert so alles nach Issue sortiert.
+ */
+export function listFailures(db: DatabaseSync, issue: string | readonly string[]): FailureRow[] {
+  return chunks(typeof issue === 'string' ? [issue] : issue).flatMap((ids) => {
+    const { sql, params } = where([['issue_id', ids]]);
+    return db
+      .prepare(`SELECT * FROM failures${sql} ORDER BY issue_id, round, id`)
+      .all(...params) as FailureRow[];
+  });
 }
 
 // --- shifts ---------------------------------------------------------------
@@ -473,9 +496,16 @@ export function getShift(db: DatabaseSync, id: string): ShiftRow | undefined {
   return db.prepare('SELECT * FROM shifts WHERE id = ?').get(id) as ShiftRow | undefined;
 }
 
-/** Alle Schichten, neueste zuerst. */
-export function listShifts(db: DatabaseSync): ShiftRow[] {
-  return db.prepare('SELECT * FROM shifts ORDER BY started_at DESC, id DESC').all() as ShiftRow[];
+/**
+ * Die Schichten, neueste zuerst, mit `limit` nur so viele; bei gleichem `started_at` die zuletzt
+ * angelegte zuerst, denn die UUID sagt nichts über die Reihenfolge.
+ */
+export function listShifts(db: DatabaseSync, limit = -1): ShiftRow[] {
+  return db
+    .prepare(
+      'SELECT id, started_at, ended_at FROM shifts ORDER BY started_at DESC, rowid DESC LIMIT ?',
+    )
+    .all(limit) as ShiftRow[];
 }
 
 export function endShift(db: DatabaseSync, id: string, endedAt: string): void {

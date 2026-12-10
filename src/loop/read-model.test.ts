@@ -514,12 +514,14 @@ describe('readLoopState', () => {
       started_at: '2026-06-01T10:06:00.000Z',
     });
     insertRun(f.db, { ...base, issue_id: outside, phase: 'build', handle: 'h3', status: 'done' });
+    const job = insertMergeJob(f.db, { issue_id: id, repo: 'app', target: 'main', branch: 'b' });
     insertFailure(f.db, {
       issue_id: id,
       round: 1,
       kind: 'conflict',
       fingerprint: 'fp',
       feedback: 'fix it',
+      merge_job_id: job.id,
     });
     insertFailure(f.db, { issue_id: id, round: 2, kind: 'verify_failed', fingerprint: 'fq' });
     insertFailure(f.db, { issue_id: outside, round: 1, kind: 'conflict', fingerprint: 'zz' });
@@ -536,11 +538,20 @@ describe('readLoopState', () => {
     expect(state?.runs.map((r) => r.id)).toEqual([old.id, live.id]);
     expect(state?.runs[0]).toMatchObject({ status: 'done', ended_at: '2026-06-01T10:05:00.000Z' });
     expect(state?.runs[1]).not.toHaveProperty('ended_at');
+    // Die Runde nennt den Merge-Job, dessen Versuch sie auslöste; eine Runde aus einem Konflikt
+    // beim frischen Stand hat keinen.
     expect(state?.rounds).toEqual([
-      expect.objectContaining({ issue: id, round: 1, kind: 'conflict', feedback: 'fix it' }),
+      expect.objectContaining({
+        issue: id,
+        round: 1,
+        kind: 'conflict',
+        feedback: 'fix it',
+        merge_job: job.id,
+      }),
       expect.objectContaining({ issue: id, round: 2, kind: 'verify_failed' }),
     ]);
     expect(state?.rounds[1]).not.toHaveProperty('feedback');
+    expect(state?.rounds[1]).not.toHaveProperty('merge_job');
   });
 
   test('an asking run ends its live window at asking_until; a resumed run names its parked one (rueckfragen.md §2.10)', async () => {
@@ -866,6 +877,26 @@ describe('readLoopState', () => {
       expect(state?.shifts[0]?.orders).toEqual([endsAtStart, startsAtEnd, open]);
       expect(state?.shifts[0]?.orders).not.toContain(before);
       expect(state?.shifts[0]?.orders).not.toContain(after);
+    });
+
+    test('shifts lists only the 50 newest; an older one stays reachable by its id and is then listed too', async () => {
+      const at = (n: number) => new Date(Date.parse(T0) + n * 60_000).toISOString();
+      for (let n = 0; n < 52; n++) {
+        insertShift(f.db, `s${n}`, at(n));
+        endShift(f.db, `s${n}`, at(n));
+      }
+
+      const latest = await read();
+      expect(latest?.shifts).toHaveLength(50);
+      expect(latest?.shifts[0]?.id).toBe('s51');
+      expect(latest?.shifts.at(-1)?.id).toBe('s2');
+
+      const old = await readLoopState({ homes: f.b.homes, backlog, ctx: owner, lock, shift: 's0' });
+      expect(old?.shift?.id).toBe('s0');
+      expect(old?.shifts.map((s) => s.id)).toEqual([
+        ...(latest?.shifts.map((s) => s.id) ?? []),
+        's0',
+      ]);
     });
 
     test('a state.db on version 2 yields shifts: [] and no shift', async () => {
@@ -1199,6 +1230,18 @@ describe('workflows and limits', () => {
       direct: 'review',
       plain: 'merge',
     });
+  });
+
+  test('integrate_returns names the phase integrate returns to after a conflict at the fresh base', async () => {
+    const id = await f.issue({ title: 'w', state: 'in_progress', assignee: 'bs-w1' });
+    const outside = await f.issue({ title: 'outside', state: 'todo' });
+    await syncAll();
+    kvSet(f.db, `integrate_return:${id}`, 'build');
+    kvSet(f.db, `integrate_return:${outside}`, 'build');
+
+    const state = await read();
+
+    expect(state?.integrate_returns).toEqual({ [id]: 'build' });
   });
 
   test('issue_workflows resolves like the engine: issue, proposal, order, host config', async () => {

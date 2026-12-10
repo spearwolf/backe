@@ -184,6 +184,16 @@ test('Migration 0 ist das DDL aus backstube.md §2.9.1, wörtlich; fremde Abschn
   expect(ddl).not.toMatch(/\b[A-Z]{2} §/);
 });
 
+test('migrations 1 and 2 are the DDL blocks of versions 2 and 3 in backstube.md §2.9.1, literally', () => {
+  const doc = readFileSync(
+    join(import.meta.dirname, '../../../docs/proposals/backstube.md'),
+    'utf8',
+  );
+  const blocks = doc.split('```sql\n').map((b) => b.split('```')[0]?.trim());
+  expect(MIGRATIONS[1]?.trim()).toBe(blocks[2]);
+  expect(MIGRATIONS[2]?.trim()).toBe(blocks[3]);
+});
+
 test('eine Datenbank in Version 1 öffnet als Version 3; vorhandene Runs tragen die neuen Spalten als null', async () => {
   const path = join(await tempDir(), 'state.db');
   const old = new DatabaseSync(path);

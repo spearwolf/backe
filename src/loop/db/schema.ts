@@ -89,7 +89,7 @@ ALTER TABLE runs ADD COLUMN asking_since TEXT;  -- Beginn der offenen Rückfrage
 `,
   // Version 3: Schichten und ihre Mitglieder (`backstube.md` §2.9.1)
   `
-CREATE TABLE shifts (             -- eine Zeile je Schicht (backstube.md §2.9.1); höchstens eine offen
+CREATE TABLE shifts (             -- eine Zeile je Schicht (§2.9.1); höchstens eine offen
   id          TEXT PRIMARY KEY,   -- UUID
   started_at  TEXT NOT NULL,
   ended_at    TEXT                -- NULL: offen

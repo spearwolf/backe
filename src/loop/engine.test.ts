@@ -9,11 +9,12 @@ import {
   type MergeFixture,
   mergeFixture,
 } from '../../test/helpers/loop.ts';
+import { OPTIONS } from '../../test/helpers/loop-arbitraries.ts';
 import { askless, type FakeStep } from '../../test/helpers/loop-runtime.ts';
 import { BackeError } from '../core/errors.ts';
 import type { Issue } from '../core/schemas.ts';
 import { setLocale } from '../i18n/locale.ts';
-import { editIssue, moveIssue, resumeIssue } from '../services/issues.ts';
+import { decideIssue, editIssue, moveIssue, resumeIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { type SyncDeps, syncNow } from '../services/sync.ts';
@@ -1024,6 +1025,49 @@ describe('shift (backstube.md §2.9.3)', () => {
     await second.tick();
     expect(listShifts(second.deps.db)).toHaveLength(1);
     expect(openShift(second.deps.db)).toBeDefined();
+  });
+
+  test('an open decision in blocked_by of an issue order becomes a member and settles with its answer', async () => {
+    const owner = await f.b.context();
+    // Eine Rückfrage an den Menschen ohne Parent: Sie liegt außerhalb des Teilbaums des Auftrags.
+    const question = await f.issue({
+      title: 'which storage?',
+      type: 'decision',
+      decision: { options: OPTIONS },
+      assignee: f.b.handle,
+    });
+    const work = await f.issue({ title: 'work', state: 'todo', props: [TASK] });
+    await moveIssue(owner, work, { to: 'blocked', blockedBy: [question] });
+    await syncNow(owner, noSpawn);
+    f.order('issue', work);
+    const engine = await start();
+    await engine.tick();
+    const shift = openShift(engine.deps.db)?.id ?? '';
+    const member = () =>
+      listShiftIssues(engine.deps.db, shift).find((r) => r.issue_id === question);
+    expect(member()).toMatchObject({ seen_at: now().toISOString(), settled_at: null });
+
+    advance(60_000);
+    await decideIssue(owner, question, { choice: ['a'] });
+    await syncNow(owner, noSpawn);
+    await engine.tick();
+    expect(member()?.settled_at).toBe(now().toISOString());
+  });
+
+  test('a failing recorder does not stop the tick; the journal names the error', async () => {
+    const id = await heldIssue();
+    const engine = await start();
+    // Ohne die Tabellen der Schicht scheitern Aufzeichnung und Prüfung auf Leerlauf.
+    engine.deps.db.exec('DROP TABLE shift_issues; DROP TABLE shifts;');
+    const result = await engine.tick();
+    expect(result.actions.some((a) => 'issue' in a && a.issue === id)).toBe(true);
+    expect(listRuns(engine.deps.db, { issues: [id] })).toHaveLength(1);
+    const failed = journal(engine).filter((e) => e.status === 'failed');
+    expect(failed.map((e) => [e.action, e.rule])).toEqual([
+      ['record_shift', 'recovery'],
+      ['close_shift', 'recovery'],
+    ]);
+    expect(failed[0]?.payload_json).toMatch(/no such table/);
   });
 
   test('the tick that finishes the last order closes the shift', async () => {
