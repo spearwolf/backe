@@ -18,6 +18,7 @@ import {
   previewLines,
   runColumns,
   setupAsk,
+  shiftLines,
   startOutcomeJson,
   startUi,
   triagedColumns,
@@ -573,5 +574,22 @@ test('harnessPauseLines says why the brake paused everything and how to go on, i
   expect(harnessPauseLines(paused)[0]).toBe(
     'claude: 3 Sessions endeten in Folge, ohne einen Prompt-Turn abzuschließen (r-1, r-2, r-3)',
   );
+  setLocale('en');
+});
+
+test('shiftLines names the shift with its start and, once ended, its end, in both languages', () => {
+  const open = { id: 'u1', started_at: '2026-06-01T10:00:00.000Z', issues: [] };
+  const ended = { ...open, ended_at: '2026-06-01T11:00:00.000Z' };
+  setLocale('en');
+  expect(shiftLines(undefined)).toEqual([]);
+  expect(shiftLines(open)).toEqual(['shift: u1, since 2026-06-01T10:00:00.000Z']);
+  expect(shiftLines(ended)).toEqual([
+    'shift: u1, since 2026-06-01T10:00:00.000Z, ended 2026-06-01T11:00:00.000Z',
+  ]);
+  setLocale('de');
+  expect(shiftLines(open)).toEqual(['Schicht: u1, seit 2026-06-01T10:00:00.000Z']);
+  expect(shiftLines(ended)).toEqual([
+    'Schicht: u1, seit 2026-06-01T10:00:00.000Z, beendet 2026-06-01T11:00:00.000Z',
+  ]);
   setLocale('en');
 });

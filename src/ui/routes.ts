@@ -9,7 +9,7 @@ export type ReadRoute =
   | { kind: 'attachments'; backlog: string; id: string }
   | { kind: 'attachment'; backlog: string; id: string; name: string }
   | { kind: 'search'; backlog: string; q: string | undefined }
-  | { kind: 'loop'; backlog: string }
+  | { kind: 'loop'; backlog: string; shift?: string }
   | {
       kind: 'loop_journal';
       backlog: string;
@@ -81,7 +81,10 @@ export function readRoute(method: string, url: URL): ReadRoute | undefined {
   if (rest.length === 3 && area === 'search') {
     return { kind: 'search', backlog, q: url.searchParams.get('q') ?? undefined };
   }
-  if (area === 'loop' && rest.length === 3) return { kind: 'loop', backlog };
+  if (area === 'loop' && rest.length === 3) {
+    const shift = url.searchParams.get('shift') || undefined;
+    return shift === undefined ? { kind: 'loop', backlog } : { kind: 'loop', backlog, shift };
+  }
   if (area === 'loop' && rest.length === 4 && rawId === 'journal') {
     return journalRoute(backlog, url.searchParams);
   }

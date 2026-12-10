@@ -18,6 +18,8 @@ test.each([
   ['/api/b/acme/search?q=x', { kind: 'search', backlog: 'acme', q: 'x' }],
   ['/api/b/acme/search', { kind: 'search', backlog: 'acme', q: undefined }],
   ['/api/b/acme/loop', { kind: 'loop', backlog: 'acme' }],
+  ['/api/b/acme/loop?shift=u1', { kind: 'loop', backlog: 'acme', shift: 'u1' }],
+  ['/api/b/acme/loop?shift=', { kind: 'loop', backlog: 'acme' }],
   ['/api/b/acme/loop/journal', { kind: 'loop_journal', backlog: 'acme', limit: 100 }],
   [
     '/api/b/acme/loop/journal?issue=bk-1&before=40&limit=1000',

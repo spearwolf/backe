@@ -89,7 +89,7 @@ Alle Endpunkte liegen unter `/api` und verlangen das Sitzungs-Cookie (§2.15). J
 | `GET /api/b/<b>/issues/<id>/attachments` | wie `attach list <id> --format json`: Name, Datei oder URL, Größe; `not_loaded` bei nicht geladenen LFS-Anhängen (BK §2.8) |
 | `GET /api/b/<b>/issues/<id>/attachments/<name>` | Dateibytes eines Anhangs (§2.9.4, Header nach §2.15); ein URL-Anhang hat keine Bytes → 404 |
 | `GET /api/b/<b>/search?q=<text>` | Volltextsuche wie `issue list -q <text> --state all --all`; ohne `q` → 400 |
-| `GET /api/b/<b>/loop` | Loop-Zustand wie `backe loop status --format json` (BS §2.14); läuft für das Backlog ein Watcher (§2.4.2), kommt das Backlog aus dessen Snapshot statt aus einem neuen Laden; 404 `not_found`, wenn für das Backlog keine Loop-Config existiert |
+| `GET /api/b/<b>/loop?shift=<uuid>` | Loop-Zustand wie `backe loop status --format json` (BS §2.14); ohne `shift` (auch leer) die offene bzw. zuletzt beendete Schicht, mit `shift` die genannte; eine unbekannte UUID ergibt 404 `not_found`. Läuft für das Backlog ein Watcher (§2.4.2), kommt das Backlog aus dessen Snapshot statt aus einem neuen Laden; 404 `not_found`, wenn für das Backlog keine Loop-Config existiert |
 | `GET /api/b/<b>/loop/journal?issue=<id>&before=<n>&limit=<n>` | Journal wie `backe loop log --format json` (BS §2.9.2), neueste zuerst; `limit` Default 100, höchstens 1000; `before` ist eine Journal-ID |
 | `GET /api/b/<b>/events` | Event-Stream (§2.4.3) |
 

@@ -88,6 +88,8 @@ export const m = catalog({
     invalidBefore: (value: string) => `Invalid journal id: ${value}`,
     invalidBeforeHint: 'Pass a whole number, e.g. `--before 42`',
     instance: 'Instance',
+    shift: (id: string, since: string, ended?: string) =>
+      `shift: ${id}, since ${since}${ended === undefined ? '' : `, ended ${ended}`}`,
     orders: 'Orders',
     slots: 'Slots',
     runs: 'Runs',
@@ -216,6 +218,8 @@ export const m = catalog({
     invalidBefore: (value: string) => `Ungültige Journal-ID: ${value}`,
     invalidBeforeHint: 'Eine ganze Zahl angeben, etwa `--before 42`',
     instance: 'Instanz',
+    shift: (id: string, since: string, ended?: string) =>
+      `Schicht: ${id}, seit ${since}${ended === undefined ? '' : `, beendet ${ended}`}`,
     orders: 'Aufträge',
     slots: 'Slots',
     runs: 'Runs',

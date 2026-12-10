@@ -29,6 +29,7 @@ export async function sendLoop(
   res: ServerResponse,
   ctx: ResolvedContext,
   snapshot?: BacklogSnapshot,
+  shift?: string,
 ): Promise<void> {
   const { readLoopState } = await loadLoop();
   const backlog = ctx.backlog.value;
@@ -37,6 +38,7 @@ export async function sendLoop(
     backlog,
     ctx,
     ...(snapshot === undefined ? {} : { snapshot }),
+    ...(shift === undefined ? {} : { shift }),
   });
   if (state === undefined) throw noConfig(backlog);
   sendJson(res, 200, state);

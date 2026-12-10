@@ -3,6 +3,7 @@ import { cli } from '../../test/e2e/cli.ts';
 import { tempDir } from '../../test/helpers/backlog.ts';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import { startUi, type UiHarness } from '../../test/helpers/ui.ts';
+import { endShift, insertShift } from '../loop/db/tables.ts';
 import { journalSkip } from '../loop/journal.ts';
 import { openSnapshot } from '../services/read.ts';
 import type { StartInput } from './context.ts';
@@ -77,6 +78,26 @@ describe('GET /api/b/<b>/loop', () => {
   test('without config.jsonc answers not_found', async () => {
     await rm(f.paths.config);
     const res = await ui.get('/api/b/acme/loop');
+    expect([res.status, res.json().error.code]).toEqual([404, 'not_found']);
+  });
+
+  test('with ?shift= answers that shift, an unknown one is not_found', async () => {
+    insertShift(f.db, 'u1', '2026-06-01T08:00:00.000Z');
+    endShift(f.db, 'u1', '2026-06-01T09:00:00.000Z');
+    insertShift(f.db, 'u2', '2026-06-01T10:00:00.000Z');
+    const past = await ui.get('/api/b/acme/loop?shift=u1');
+    expect([past.status, past.json().shift?.id, past.json().shifts.length]).toEqual([200, 'u1', 2]);
+    expect((await ui.get('/api/b/acme/loop')).json().shift.id).toBe('u2');
+    const status = await cli(['loop', 'status', '--format', 'json'], {
+      env: cliEnv(),
+      cwd: f.b.root,
+    });
+    expect(JSON.parse(status.stdout)).toMatchObject({
+      shift: { id: 'u2' },
+      shifts: [{ id: 'u2' }, { id: 'u1' }],
+    });
+    expect((await ui.get('/api/b/acme/loop?shift=')).json().shift.id).toBe('u2');
+    const res = await ui.get('/api/b/acme/loop?shift=nope');
     expect([res.status, res.json().error.code]).toEqual([404, 'not_found']);
   });
 

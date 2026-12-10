@@ -460,6 +460,11 @@ export function harnessPauseLines(paused: LoopState['paused']): string[] {
   ];
 }
 
+/** Die Zeile zur Schicht: UUID, seit wann, bei einer beendeten auch bis wann; ohne Schicht keine. */
+export function shiftLines(shift: LoopState['shift']): string[] {
+  return shift === undefined ? [] : [m.shift(shift.id, shift.started_at, shift.ended_at)];
+}
+
 function statusText(s: LoopState): string {
   const instance = s.instance.running
     ? `${m.running} (${s.instance.host ?? '-'}:${s.instance.pid ?? '-'})`
@@ -467,6 +472,7 @@ function statusText(s: LoopState): string {
   const paused = pausedParts(s.paused);
   const head = [
     `${m.instance}: ${instance}, ${m.lastTick}: ${s.instance.last_tick ?? m.never}`,
+    ...shiftLines(s.shift),
     ...(paused.length === 0 ? [] : [`${m.paused}: ${paused.join(', ')}`]),
     ...harnessPauseLines(s.paused),
     ...pausedReasonLines(s.queues),

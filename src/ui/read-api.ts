@@ -46,7 +46,7 @@ export async function handleRead(
     }
     const ctx = await uiContext(env.input, env.start, route.backlog);
     if (route.kind === 'loop') {
-      await sendLoop(res, ctx, env.hub.snapshotOf(route.backlog));
+      await sendLoop(res, ctx, env.hub.snapshotOf(route.backlog), route.shift);
     } else if (route.kind === 'loop_journal') {
       await sendLoopJournal(res, ctx, route);
     } else if (route.kind === 'state') {
