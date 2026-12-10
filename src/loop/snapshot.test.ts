@@ -2,10 +2,11 @@ import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { moveIssue } from '../services/issues.ts';
 import { createProject } from '../services/projects.ts';
+import { openSnapshot } from '../services/read.ts';
 import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import { insertRun, kvSet, setOrderState, updateRun } from './db/tables.ts';
-import { buildSnapshot, type SnapshotDeps } from './snapshot.ts';
+import { buildSnapshot, goalSprintOf, type SnapshotDeps } from './snapshot.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
 
@@ -386,5 +387,58 @@ describe('stuck_seen of an older version', () => {
     kvSet(f.db, `stuck_seen:${order}`, 'a'.repeat(64));
     await syncAll('backstube');
     expect((await buildSnapshot(deps(), 1)).stuckSeen.get(order)).toEqual([]);
+  });
+});
+
+describe('goalSprintOf (backstube.md §2.8)', () => {
+  /** Der Sprint, den eine Session für `id` genannt bekäme, aus dem Stand von `backstube`. */
+  async function goal(id: string): Promise<string | undefined> {
+    await syncAll('backstube');
+    const ctx = await f.as('backstube');
+    const { snapshot } = await openSnapshot(ctx);
+    return goalSprintOf(ctx, f.db, snapshot, id);
+  }
+
+  test('a sprint order names its sprint when the sprint has a goal', async () => {
+    await createSprint(await f.b.context(), { slug: 's1', body: 'Ziel.' });
+    const id = await f.issue({ title: 'a', sprints: ['s1'] });
+    f.order('sprint', 's1');
+    expect(await goal(id)).toBe('s1');
+  });
+
+  test.each(['', ' \n'])('a sprint whose goal is %j is not named', async (body) => {
+    await createSprint(await f.b.context(), { slug: 's1', body });
+    const id = await f.issue({ title: 'a', sprints: ['s1'] });
+    f.order('sprint', 's1');
+    expect(await goal(id)).toBeUndefined();
+  });
+
+  test('a sprint order on a sprint that does not exist names nothing', async () => {
+    const id = await f.issue({ title: 'a' });
+    f.order('sprint', 'ghost');
+    expect(await goal(id)).toBeUndefined();
+  });
+
+  test('an issue order names no sprint, even when the issue belongs to one with a goal', async () => {
+    await createSprint(await f.b.context(), { slug: 's1', body: 'Ziel.' });
+    const id = await f.issue({ title: 'a', sprints: ['s1'] });
+    f.order('issue', id);
+    expect(await goal(id)).toBeUndefined();
+  });
+
+  test('the older order decides: an issue order before the sprint order names no sprint', async () => {
+    await createSprint(await f.b.context(), { slug: 's1', body: 'Ziel.' });
+    const id = await f.issue({ title: 'a', sprints: ['s1'] });
+    const other = await f.issue({ title: 'b', sprints: ['s1'] });
+    f.order('issue', id);
+    f.order('sprint', 's1');
+    expect(await goal(id)).toBeUndefined();
+    expect(await goal(other)).toBe('s1');
+  });
+
+  test('an issue outside every order names no sprint', async () => {
+    await createSprint(await f.b.context(), { slug: 's1', body: 'Ziel.' });
+    const id = await f.issue({ title: 'a', sprints: ['s1'] });
+    expect(await goal(id)).toBeUndefined();
   });
 });

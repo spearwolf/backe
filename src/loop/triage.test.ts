@@ -6,6 +6,7 @@ import type { Issue } from '../core/schemas.ts';
 import { listIssueComments } from '../services/comments.ts';
 import { decideIssue, editIssue, moveIssue, reopenIssue, resumeIssue } from '../services/issues.ts';
 import { openSnapshot } from '../services/read.ts';
+import { createSprint } from '../services/sprints.ts';
 import { syncNow } from '../services/sync.ts';
 import type { Action } from './actions.ts';
 import {
@@ -97,6 +98,60 @@ async function bodyOf(id: string): Promise<string | undefined> {
 const journal = () => readJournal(f.db, { limit: 100 }).events.reverse();
 
 describe('start_triage', () => {
+  /** Ein Sprint-Auftrag auf `s1` mit Ziel, darin eine Frage, wahlweise mit fragendem Issue. */
+  async function sprintQuestion(withAsker: boolean): Promise<{ asker?: string; q: string }> {
+    await createSprint(await f.b.context(), { slug: 's1', body: 'Login stabil.' });
+    const asker = withAsker
+      ? await f.issue({
+          title: 'asker',
+          assignee: 'bs-w1',
+          state: 'in_progress',
+          sprints: ['s1'],
+          props: ['backstube.workflow=task'],
+        })
+      : undefined;
+    const q = await f.issue({
+      title: 'Which storage?',
+      body: 'Which storage?\n',
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options: OPTIONS },
+      sprints: ['s1'],
+      ...(asker === undefined ? {} : { props: [`backstube.asked_by=${asker}`] }),
+    });
+    f.order('sprint', 's1');
+    await syncNow(await f.b.context(), noSpawn);
+    return { q, ...(asker === undefined ? {} : { asker }) };
+  }
+
+  test('under a sprint order whose sprint has a goal the prompt names the sprint (backstube.md §2.10.3)', async () => {
+    const { asker, q } = await sprintQuestion(true);
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q,
+      questions: [q],
+      askedBy: asker,
+    };
+
+    expect(await executeAction(a, deps())).toBe(true);
+
+    expect(f.runtime.spawned[0]?.prompt).toBe(
+      `Backstube triage. Questions \`${q}\` asked by \`${asker}\`, human \`${f.cfg.human}\`, sprint \`s1\`. Load the skill \`backstube-triage\`.`,
+    );
+  });
+
+  test('a question without an asking issue gets the sprint through its own order', async () => {
+    const { q } = await sprintQuestion(false);
+    const a: Action = { rule: '3.5', kind: 'start_triage', issue: q, questions: [q] };
+
+    expect(await executeAction(a, deps())).toBe(true);
+
+    expect(f.runtime.spawned[0]?.prompt).toBe(
+      `Backstube triage. Questions \`${q}\` asked by none, human \`${f.cfg.human}\`, sprint \`s1\`. Load the skill \`backstube-triage\`.`,
+    );
+  });
+
   test('starts as the triage in the working directory of the asking issue, read-only', async () => {
     const [asker, q1, q2] = await bundle();
     const cwd = await tempDir();

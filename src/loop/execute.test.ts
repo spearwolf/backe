@@ -282,6 +282,31 @@ describe('start_phase', () => {
     expect((await seen('backstube', id)).state).toBe('in_progress');
   });
 
+  test.each([
+    ['Ziel.\n', true],
+    ['', false],
+  ])(
+    'under a sprint order a sprint with goal %j is named in the prompt: %s (backstube.md §2.8)',
+    async (body, named) => {
+      await createSprint(await f.b.context(), { slug: 's1', body });
+      const id = await f.issue({
+        title: 'held',
+        assignee: 'bs-w1',
+        state: 'in_progress',
+        sprints: ['s1'],
+        props: [TASK],
+      });
+      f.order('sprint', 's1');
+      await syncNow(await f.b.context(), noSpawn);
+      const d = deps();
+      await runAll(await plan(d), d);
+      const prompt = f.runtime.spawned.find((s) => s.issue === id)?.prompt ?? '';
+      expect(prompt).toContain(', triage `bs-triage`');
+      expect(prompt.includes(', triage `bs-triage`, sprint `s1`.')).toBe(named);
+      expect(prompt.includes('sprint')).toBe(named);
+    },
+  );
+
   test('the model of the phase reaches the spawn', async () => {
     const id = await heldIssue();
     const base = deps();

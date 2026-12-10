@@ -52,7 +52,7 @@ import {
 } from './rules/triage.ts';
 import type { HarnessRuntime, SessionMode } from './runtime/types.ts';
 import { AUTO_MODE, sessionParts } from './session.ts';
-import { TRIAGE_ATTEMPTS_PREFIX } from './snapshot.ts';
+import { goalSprintOf, TRIAGE_ATTEMPTS_PREFIX } from './snapshot.ts';
 import { isDirectory } from './workdirs.ts';
 
 const attemptsKey = (question: string): string => `${TRIAGE_ATTEMPTS_PREFIX}${question}`;
@@ -100,12 +100,15 @@ export async function startTriage(
   runtime: HarnessRuntime,
 ): Promise<{ run: string; handle: string } | Skipped> {
   const slot = deps.cfg.triage as string;
-  const { snapshot } = await openSnapshot(await deps.as('backstube'));
+  const backstube = await deps.as('backstube');
+  const { snapshot } = await openSnapshot(backstube);
   const open = a.questions.filter((id) => {
     const q = snapshot.issues.get(id)?.data;
     return q !== undefined && openAtTriage(q, deps.cfg);
   });
   if (!open.includes(a.issue)) return new Skipped('question_settled');
+  // Maßgeblich ist der Auftrag des fragenden Issues, ohne es der der ersten Frage (§2.10.3).
+  const sprint = goalSprintOf(backstube, deps.db, snapshot, a.askedBy ?? a.issue);
   const { cwd, mode } = await triageDir(deps, a);
   const harness = triageHarness(deps.cfg);
   const model = deps.cfg.harnesses[harness]?.model;
@@ -140,7 +143,12 @@ export async function startTriage(
       slot,
       harness,
       ...(model === undefined ? {} : { model }),
-      prompt: triagePrompt({ questions: open, askedBy: a.askedBy, human: deps.cfg.human }),
+      prompt: triagePrompt({
+        questions: open,
+        askedBy: a.askedBy,
+        human: deps.cfg.human,
+        ...(sprint === undefined ? {} : { sprint }),
+      }),
       cwd,
       mode,
       addDirs: [],

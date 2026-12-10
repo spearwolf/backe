@@ -225,6 +225,23 @@ export function orderOfIssue(
     .find((order) => orderScope(ctx, order, snapshot, all).includes(id));
 }
 
+/**
+ * Der Sprint, dessen Ziel eine Session für `id` bekommt (`backstube.md §2.8`): der des Auftrags
+ * nach `orderOfIssue`, wenn es ein Sprint-Auftrag ist und der Sprint ein Ziel hat (Body nicht
+ * leer). Ein Sprint, dem das Issue nur angehört, zählt nicht.
+ */
+export function goalSprintOf(
+  ctx: ResolvedContext,
+  db: DatabaseSync,
+  snapshot: BacklogSnapshot,
+  id: string,
+): string | undefined {
+  const order = orderOfIssue(ctx, db, snapshot, id);
+  if (order?.kind !== 'sprint') return undefined;
+  const goal = snapshot.sprints.get(order.ref)?.body ?? '';
+  return goal.trim() === '' ? undefined : order.ref;
+}
+
 export async function buildSnapshot(deps: SnapshotDeps, tick: number): Promise<LoopSnapshot> {
   const { db, cfg } = deps;
   const activeJobs = new Set(deps.activeJobs);

@@ -116,6 +116,7 @@ import {
   ASK_SEEN_PREFIX,
   buildSnapshot,
   FAILURE_ESCALATED_PREFIX,
+  goalSprintOf,
   orderScope,
   parseAskSeen,
   type SnapshotDeps,
@@ -1285,6 +1286,13 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       mode,
       run: run.id,
     });
+    const backstube = await deps.as('backstube');
+    const sprint = goalSprintOf(
+      backstube,
+      deps.db,
+      (await openSnapshot(backstube)).snapshot,
+      s.issue,
+    );
     handle = await runtime.spawn({
       run: run.id,
       issue: s.issue,
@@ -1300,6 +1308,7 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
         skills: s.plan.skills,
         human: deps.cfg.human,
         ...(deps.cfg.triage === null ? {} : { triage: deps.cfg.triage }),
+        ...(sprint === undefined ? {} : { sprint }),
         ...phaseTransitions(
           workflow,
           phase,

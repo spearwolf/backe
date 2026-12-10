@@ -86,6 +86,36 @@ test('the triage prompt names the bundle, the asking issue and the human (backst
   );
 });
 
+describe('the sprint of the order (backstube.md §2.8, §2.10.3)', () => {
+  const base: Parameters<typeof startPrompt>[0] = {
+    issue: 'bk-1',
+    workflow: 'direct',
+    mode: 'worktree',
+    phase: 'review',
+    skills: [],
+    human: 'spw',
+    ...phaseTransitions(BUILTIN_WORKFLOWS.direct, 'review'),
+  };
+
+  test('a sprint with a goal is named after triage and before the phase clauses', () => {
+    expect(startPrompt({ ...base, triage: 'bs-triage', sprint: '2026-w47' })).toContain(
+      'human `spw`, triage `bs-triage`, sprint `2026-w47`, on changes: phase `build`',
+    );
+    expect(startPrompt({ ...base, sprint: '2026-w47' })).toContain(
+      'human `spw`, sprint `2026-w47`, on changes: phase `build`',
+    );
+    expect(startPrompt(base)).not.toContain('sprint');
+  });
+
+  test('the triage prompt names the sprint after the human', () => {
+    const i = { questions: ['bk-q1'], askedBy: 'bk-a', human: 'spw' };
+    expect(triagePrompt({ ...i, sprint: '2026-w47' })).toBe(
+      'Backstube triage. Questions `bk-q1` asked by `bk-a`, human `spw`, sprint `2026-w47`. Load the skill `backstube-triage`.',
+    );
+    expect(triagePrompt(i)).not.toContain('sprint');
+  });
+});
+
 describe('the built-in workflows', () => {
   test('direct: build goes to review, review names merge and the way back on changes', () => {
     expect(prompt('direct', 'build')).toContain(

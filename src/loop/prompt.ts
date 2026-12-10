@@ -51,6 +51,10 @@ export function phaseTransitions(
 
 const code = (s: string) => `\`${s}\``;
 
+/** `, sprint <slug>` für beide Start-Prompts; ohne Sprint nichts. */
+const sprintClause = (sprint: string | undefined): string =>
+  sprint === undefined ? '' : `, sprint ${code(sprint)}`;
+
 /** Eine Prozessfrage im Prompt (`backstube.md §2.8`): Wert am Issue, fest, empfohlen oder offen. */
 function choiceEntry(c: ChoiceState): string {
   const values = (c.values ?? [])
@@ -77,6 +81,8 @@ export function startPrompt(
     human: string;
     /** `triage` der Host-Config, wenn sie aktiv ist: Ihr stellt der Worker Fragen (§2.10.3). */
     triage?: string;
+    /** Sprint des Auftrags, wenn er ein Ziel hat (`goalSprintOf`); die Session lädt es per `sprint_get`. */
+    sprint?: string;
     /**
      * Nur beim Review nach einer `integrate`-Runde: das Feedback-Objekt der Runde und die Spitze
      * des Issue-Branches vor dem Sync (`kv` `integrate_head:<issue>`, gekürzt).
@@ -107,22 +113,25 @@ export function startPrompt(
       : `, split: at most ${i.split.planTasks} tasks per plan, at most ${i.split.parts} parts`;
   const gate = i.gate === undefined ? '' : `, gate ${i.gate}`;
   const triage = i.triage === undefined ? '' : `, triage ${code(i.triage)}`;
+  const sprint = sprintClause(i.sprint);
   const choices =
     i.choices === undefined || i.choices.length === 0
       ? ''
       : ` Process choices: ${i.choices.map(choiceEntry).join(' | ')}.`;
-  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}, human ${code(i.human)}${triage}${changes}${integrated}${split}${gate}. Skills for this phase: ${skills}.${choices} Load the skill ${code('backstube-worker')}.`;
+  return `Backstube worker. Issue ${code(i.issue)}, workflow ${code(i.workflow)}, mode ${code(i.mode)}, phase ${code(i.phase)}, next phase ${next}, state after ${state}, human ${code(i.human)}${triage}${sprint}${changes}${integrated}${split}${gate}. Skills for this phase: ${skills}.${choices} Load the skill ${code('backstube-worker')}.`;
 }
 
 /**
  * Start-Prompt einer Triage-Session nach `backstube.md §2.10.3`: das Bündel, das fragende Issue
- * (`none` bei einer Frage ohne `backstube.asked_by`) und der Mensch, an den sie eskaliert.
+ * (`none` bei einer Frage ohne `backstube.asked_by`), der Mensch, an den sie eskaliert, und der
+ * Sprint des Auftrags, wenn er ein Ziel hat.
  */
 export function triagePrompt(i: {
   questions: string[];
   askedBy: string | undefined;
   human: string;
+  sprint?: string;
 }): string {
   const by = i.askedBy === undefined ? 'none' : code(i.askedBy);
-  return `Backstube triage. Questions ${i.questions.map(code).join(', ')} asked by ${by}, human ${code(i.human)}. Load the skill ${code('backstube-triage')}.`;
+  return `Backstube triage. Questions ${i.questions.map(code).join(', ')} asked by ${by}, human ${code(i.human)}${sprintClause(i.sprint)}. Load the skill ${code('backstube-triage')}.`;
 }
