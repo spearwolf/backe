@@ -18,6 +18,7 @@ import { backstubeView, type PhaseStatus } from '@backe/loop/issue-view.ts';
 import { graphOf } from '@backe/ops/graph.ts';
 import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
 import type { LoopJson } from '@backe/ui/api.ts';
+import { m } from '../views/loop.messages.ts';
 import { DEP_NODE_LIMIT, type DepEdge, dependentsOf, prerequisitesOf } from './dep-graph.ts';
 
 /** Schritte eines Merge-Jobs in Reihenfolge (backstube.md §2.6.3). */
@@ -390,15 +391,179 @@ function pick(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts) {
   const { ids, context } = scopeIds(s, loop, opts, shift);
   const kept = ids.slice(0, DEP_NODE_LIMIT);
   const nodes = kept.map((id) => loopNode(s, loop, id, opts.me, shift, context.has(id)));
-  return { nodes, kept, more: ids.length - kept.length };
+  return { nodes, kept, more: ids.length - kept.length, shift, context };
 }
 
+/** Der Start der Schicht; Issue-IDs tragen keinen Doppelpunkt (`ids.ts`). */
+export const START_ID = ':start';
+/** Der Merge-Kreis eines Issues. */
+export const mergeNodeId = (issue: string) => `${issue}:merge`;
+
+export type StartNode = { kind: 'start'; id: string; at: string; shift: string; orders: string[] };
+
+/** Stand aus dem jüngsten Merge-Job, `attempts` die Zahl seiner Jobs (ui.md §2.18). */
+export type MergeNode = {
+  kind: 'merge';
+  id: string;
+  issue: string;
+  state: 'queued' | 'running' | 'merged' | 'conflict' | 'verify_failed' | 'push_rejected';
+  /** In der Queue: Platz unter den wartenden Jobs ihres Repos, ab 1. */
+  position?: number;
+  /** Läuft: Schritt wie `mergeStepLabel`. */
+  step?: string;
+  target: string;
+  sha?: string;
+  /** Beendet: Zeit des letzten Wechsels. */
+  at?: string;
+  attempts: number;
+};
+
+/**
+ * Wer an einer Entscheidung dran ist oder war (ui.md §2.18): `triage` die Triage prüft sie,
+ * `vetoed` nach einem Veto wieder offen, `escalated` von der Triage an dich, `answer` braucht deine
+ * Antwort, `other` jemand anderes oder niemand; erledigt `triaged` bzw. `invalid` durch die Triage,
+ * sonst `answered`.
+ */
+export type DecisionStand =
+  | 'triage'
+  | 'triaged'
+  | 'invalid'
+  | 'answer'
+  | 'escalated'
+  | 'other'
+  | 'answered'
+  | 'vetoed';
+
+export type DecisionNode = {
+  kind: 'decision';
+  id: string;
+  title?: string;
+  /** Eine Rückfrage: `backstube.asked_by` ist gesetzt. */
+  question: boolean;
+  stand: DecisionStand;
+  /** Bei `triage` der Slot, bei `other` der Assignee, bei `answered` wer geantwortet hat. */
+  who?: string;
+  /** Gewählte Optionen (Schlüssel, mit Komma) oder die eigene Antwort. */
+  chosen?: string;
+  /** Erledigt: `settled_at` der Mitgliedschaft. */
+  at?: string;
+  /** Bei `triage` der Start des Laufs. */
+  since?: string;
+  faded: boolean;
+};
+
+export type IssueNode = LoopNode & { kind: 'issue' };
+export type LoopGraphNode = IssueNode | DecisionNode | StartNode | MergeNode;
+
+/**
+ * Stand einer Entscheidung, die erste zutreffende Regel gilt (ui.md §2.18). Ein Lauf der Triage
+ * steht an der ersten Frage seines Bündels und gilt allen offenen Fragen an die Triage mit
+ * demselben `backstube.asked_by` (backstube.md §2.10.3).
+ */
+function decisionNode(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  issue: Issue,
+  me: string | null,
+  at: string | undefined,
+): DecisionNode {
+  const p = issue.props ?? {};
+  const asked = p['backstube.asked_by'];
+  const node: DecisionNode = {
+    kind: 'decision',
+    id: issue.id,
+    title: issue.title,
+    question: asked !== undefined,
+    stand: 'other',
+    faded: isSettled(issue.state),
+  };
+  if (!node.faded) {
+    const triage = triageHandle(loop);
+    const bundle = (first: string) =>
+      first === issue.id ||
+      (asked !== undefined &&
+        issue.assignee === triage &&
+        s.issues.get(first)?.data.props?.['backstube.asked_by'] === asked);
+    const run = loop.runs.find(
+      (r) => r.status === 'running' && r.slot === triage && bundle(r.issue),
+    );
+    if (run !== undefined) {
+      node.stand = 'triage';
+      node.who = run.slot;
+      node.since = run.started_at;
+    } else if (p['backstube.vetoed'] === true) node.stand = 'vetoed';
+    else if (me !== null && issue.assignee === me) {
+      node.stand = p['backstube.route'] === 'escalated' ? 'escalated' : 'answer';
+    } else if (issue.assignee !== undefined) node.who = issue.assignee;
+    return node;
+  }
+  const answer = issue.answer;
+  const chosen = answer?.own ?? [answer?.chosen ?? []].flat().join(', ');
+  if (p['backstube.route'] === 'answered' && p['backstube.vetoed'] !== true) {
+    node.stand = 'triaged';
+  } else if (p['backstube.route'] === 'invalid') node.stand = 'invalid';
+  else {
+    node.stand = 'answered';
+    if (answer !== undefined) node.who = answer.by;
+  }
+  if (chosen !== '') node.chosen = chosen;
+  if (at !== undefined) node.at = at;
+  return node;
+}
+
+/** Ein Kreis je Issue mit Merge-Job; Position aus seiner Marke `queued`. */
+function mergeNode(n: LoopNode, jobs: LoopJson['merges']): MergeNode | undefined {
+  // `merges` steht nach ID: der letzte ist der jüngste.
+  const last = jobs.at(-1);
+  if (last === undefined) return undefined;
+  const node: MergeNode = {
+    kind: 'merge',
+    id: mergeNodeId(n.id),
+    issue: n.id,
+    state: last.status === 'pending' ? 'queued' : last.status,
+    target: last.target,
+    attempts: jobs.length,
+  };
+  if (node.state === 'queued') {
+    for (const mark of n.marks) if (mark.kind === 'queued') node.position = mark.position;
+  } else if (node.state === 'running') {
+    const step = mergeStepLabel(last.step ?? null);
+    if (step !== undefined) node.step = step;
+  } else node.at = last.updated_at;
+  if (last.new_sha !== undefined) node.sha = last.new_sha;
+  return node;
+}
+
+/**
+ * Graph des Loops (ui.md §2.18): Issues und Entscheidungen im Bild, je Issue mit Merge-Job ein
+ * Merge-Kreis, mit Schicht und ohne »Nur aktiv« der Start. Die Grenze zählt Issues und
+ * Entscheidungen; Start- und Merge-Kreise kommen mit ihren Issues. `depends_on`-Kanten beginnen
+ * am Merge-Kreis ihrer Quelle, denn erst der Merge erfüllt die Voraussetzung.
+ */
 export function loopGraph(
   s: BacklogSnapshot,
   loop: LoopJson,
   opts: LoopScopeOpts,
-): { nodes: LoopNode[]; edges: DepEdge[]; more: number } {
-  const { nodes, kept, more } = pick(s, loop, opts);
+): { nodes: LoopGraphNode[]; edges: DepEdge[]; more: number } {
+  const { nodes: picked, kept, more, shift, context } = pick(s, loop, opts);
+  const nodes: LoopGraphNode[] = [];
+  const merges: MergeNode[] = [];
+  for (const n of picked) {
+    const issue = s.issues.get(n.id)?.data;
+    if (issue !== undefined && isDecision(s, issue)) {
+      const at = n.faded && !context.has(n.id) ? shift.members.get(n.id) : undefined;
+      nodes.push(decisionNode(s, loop, issue, opts.me, at));
+      continue;
+    }
+    nodes.push({ ...n, kind: 'issue' });
+    const merge = mergeNode(
+      n,
+      loop.merges.filter((j) => j.issue === n.id),
+    );
+    if (merge !== undefined) merges.push(merge);
+  }
+  const merged = new Set(merges.map((x) => x.issue));
+
   const inGraph = new Set(kept);
   const edges: DepEdge[] = [];
   const seen = new Set<string>();
@@ -407,7 +572,27 @@ export function loopGraph(
       const key = `${from}>${to}:${kind}`;
       if (!inGraph.has(from) || seen.has(key)) continue;
       seen.add(key);
-      edges.push({ from, to, kind });
+      const source = kind === 'depends_on' && merged.has(from) ? mergeNodeId(from) : from;
+      edges.push({ from: source, to, kind });
+    }
+  }
+  for (const x of merges) edges.push({ from: x.issue, to: x.id, kind: 'merge' });
+  nodes.push(...merges);
+
+  if (loop.shift !== undefined && !opts.activeOnly && kept.length > 0) {
+    const { id, started_at } = loop.shift;
+    const ids = loop.shifts.find((x) => x.id === id)?.orders ?? [];
+    nodes.push({
+      kind: 'start',
+      id: START_ID,
+      at: started_at,
+      shift: id,
+      orders: loop.orders.filter((o) => ids.includes(o.id)).map((o) => m.orderLabel(o.kind, o.ref)),
+    });
+    // Ein Kontextknoten ist nicht selbst im Bild (`LoopNode.context`), der Start gilt ihm nicht.
+    const entered = new Set(edges.map((e) => e.to));
+    for (const to of kept) {
+      if (!entered.has(to) && !context.has(to)) edges.push({ from: START_ID, to, kind: 'start' });
     }
   }
   return { nodes, edges, more };

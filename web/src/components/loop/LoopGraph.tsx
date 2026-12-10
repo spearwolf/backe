@@ -6,7 +6,7 @@
  */
 import { useCallback, useMemo } from 'react';
 import type { DepEdge } from '../../app/dep-graph.ts';
-import type { LoopNode } from '../../app/loop-model.ts';
+import type { IssueNode, LoopGraphNode, LoopNode } from '../../app/loop-model.ts';
 import type { Clock } from '../../lib/use-now.ts';
 import { m } from '../../views/loop.messages.ts';
 import { FlowGraph } from '../deps/DepGraph.tsx';
@@ -22,7 +22,7 @@ function structureKey(graph: { nodes: LoopNode[]; edges: DepEdge[]; more: number
 }
 
 export function LoopGraph(props: {
-  graph: { nodes: LoopNode[]; edges: DepEdge[]; more: number };
+  graph: { nodes: LoopGraphNode[]; edges: DepEdge[]; more: number };
   selected: string | undefined;
   /** Stabil (etwa per `useCallback`), sonst baut der Graph alle Knotenobjekte neu. */
   onSelect: (id: string) => void;
@@ -39,11 +39,18 @@ export function LoopGraph(props: {
   // dagre rechnete neu, obwohl Knoten und Kanten dieselben sind, und React hängte sein Element um,
   // das dann ohne Übergang springt. Die Reihenfolge des Modells gilt nur für die Knotengrenze.
   const flow = useMemo(() => {
-    const nodes = [...graph.nodes].sort((a, b) => a.id.localeCompare(b.id));
-    const edges = [...graph.edges].sort(
-      (a, b) =>
-        a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.kind.localeCompare(b.kind),
-    );
+    // Bis Start, Merge und Entscheidung eigene Renderer haben, zeigt die Fläche nur Issue-Knoten
+    // und die Kanten zwischen ihnen.
+    const nodes = graph.nodes
+      .filter((n): n is IssueNode => n.kind === 'issue')
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const shown = new Set(nodes.map((n) => n.id));
+    const edges = graph.edges
+      .filter((e) => shown.has(e.from) && shown.has(e.to))
+      .sort(
+        (a, b) =>
+          a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.kind.localeCompare(b.kind),
+      );
     const sorted = { nodes, edges, more: graph.more };
     return { ...sorted, key: structureKey(sorted) };
   }, [graph]);
@@ -60,7 +67,8 @@ export function LoopGraph(props: {
   // Wird der eingepasste Graph unlesbar, steht das erste Issue mit laufender Phase in der Mitte;
   // ohne eines bleibt er eingepasst. Die Reihenfolge des Bereichs allein sagt nichts darüber, was
   // gerade wichtig ist.
-  const centre = graph.nodes.find((n) => n.phaseStartedAt !== undefined)?.id ?? '';
+  const centre =
+    graph.nodes.find((n) => n.kind === 'issue' && n.phaseStartedAt !== undefined)?.id ?? '';
   return (
     <FlowGraph
       graph={flow}

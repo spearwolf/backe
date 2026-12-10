@@ -5,11 +5,16 @@ import { Store } from '../data/store.ts';
 import { testConfig, testIssue, testState, tid } from '../test/state.ts';
 import { DEP_NODE_LIMIT } from './dep-graph.ts';
 import {
+  type DecisionNode,
+  type IssueNode,
   type LoopRow,
   loopGraph,
   loopNode,
   loopRows,
+  type MergeNode,
+  mergeNodeId,
   mergeStepLabel,
+  START_ID,
   sortLoopRows,
   triageDecided,
 } from './loop-model.ts';
@@ -58,7 +63,11 @@ const run = (issue: string, over: Partial<LoopState['runs'][number]> = {}) => ({
 });
 
 const plain = { activeOnly: false, me: 'spw' };
-const ids = (g: { nodes: { id: string }[] }) => g.nodes.map((n) => n.id);
+/** IDs der Knoten im Bild: Issues und Entscheidungen, ohne Start- und Merge-Kreise. */
+const ids = (g: ReturnType<typeof loopGraph>) =>
+  g.nodes.filter((n) => n.kind === 'issue' || n.kind === 'decision').map((n) => n.id);
+const issues = (g: ReturnType<typeof loopGraph>) =>
+  g.nodes.filter((n): n is IssueNode => n.kind === 'issue');
 const T = tid;
 
 test('the scope shows open issues with edges; settled ones only as prerequisite of an open node', () => {
@@ -72,7 +81,7 @@ test('the scope shows open issues with edges; settled ones only as prerequisite 
   const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3), T(4), T(5)] }), plain);
   // Issue 2 ist erledigt und keine Voraussetzung eines offenen Knotens: fällt weg.
   expect(ids(g)).toEqual([T(3), T(4), T(5), T(1)]);
-  expect(g.nodes.map((n) => n.faded)).toEqual([false, false, false, true]);
+  expect(issues(g).map((n) => n.faded)).toEqual([false, false, false, true]);
   expect(g.edges).toEqual([
     { from: T(1), to: T(3), kind: 'depends_on' },
     { from: T(3), to: T(4), kind: 'depends_on' },
@@ -140,15 +149,15 @@ test('the stepper marks done phases, the current one with its status, and the re
     testIssue(3, { props: { 'backstube.workflow': 'unknown', 'backstube.phase': 'x' } }),
   );
   const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3)] }), plain);
-  expect(g.nodes[0]?.stepper).toEqual([
+  expect(issues(g)[0]?.stepper).toEqual([
     { phase: 'spec', state: 'done', marks: [] },
     { phase: 'plan', state: 'done', marks: [] },
     { phase: 'build', state: 'current', status: 'running', marks: [] },
     { phase: 'review', state: 'todo', marks: [] },
     { phase: 'integrate', state: 'todo', marks: [] },
   ]);
-  expect(g.nodes[1]?.stepper).toEqual([]);
-  expect(g.nodes[2]?.stepper).toEqual([]);
+  expect(issues(g)[1]?.stepper).toEqual([]);
+  expect(issues(g)[2]?.stepper).toEqual([]);
 });
 
 test('the stepper takes the workflow the read model resolved, the property only as fallback', () => {
@@ -163,13 +172,13 @@ test('the stepper takes the workflow the read model resolved, the property only 
     issue_workflows: { [T(1)]: 'direct', [T(3)]: 'task' },
   });
   const g = loopGraph(s, l, plain);
-  expect(g.nodes[0]?.stepper).toEqual([
+  expect(issues(g)[0]?.stepper).toEqual([
     { phase: 'spec', state: 'done', marks: [] },
     { phase: 'plan', state: 'current', status: 'waiting', marks: [] },
     { phase: 'build', state: 'todo', marks: [] },
   ]);
-  expect(g.nodes[1]?.stepper.map((p) => p.state)).toEqual(['done', 'done', 'current']);
-  expect(g.nodes[2]?.stepper).toEqual([{ phase: 'run', state: 'todo', marks: [] }]);
+  expect(issues(g)[1]?.stepper.map((p) => p.state)).toEqual(['done', 'done', 'current']);
+  expect(issues(g)[2]?.stepper).toEqual([{ phase: 'run', state: 'todo', marks: [] }]);
 });
 
 /** Läufe wie im Screenshot (backstube.md §2.14): zwei Builds und zwei zurückgewiesene Reviews. */
@@ -255,7 +264,7 @@ test('the round uses review_rounds, in integrate integrate_rounds, and starts at
     testIssue(3, { props: props('review', 0) }),
   );
   const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3)] }), plain);
-  expect(g.nodes.map((n) => n.round)).toEqual(['r1/3', 'r2/5', undefined]);
+  expect(issues(g).map((n) => n.round)).toEqual(['r1/3', 'r2/5', undefined]);
 });
 
 test('holder, phase start and marks come from the read model and the issue state', () => {
@@ -285,7 +294,7 @@ test('holder, phase start and marks come from the read model and the issue state
       },
     ],
   });
-  const [a, b, c] = loopGraph(s, l, plain).nodes;
+  const [a, b, c] = issues(loopGraph(s, l, plain));
   expect(a?.holder).toEqual({ handle: 'bs-rv', role: 'reviewer' });
   expect(a?.phaseStartedAt).toBe('2026-11-28T09:00:00Z');
   expect(a?.marks).toEqual([{ kind: 'escalated' }, { kind: 'decision' }]);
@@ -371,12 +380,15 @@ test('the tone tells working, waiting on the human, the human to act, failed and
       { issue: T(10), kind: 'escalated', reason: 'r', decision: T(11) },
     ],
   });
-  const byId = new Map(loopGraph(s, l, plain).nodes.map((n) => [n.id, n]));
+  const g = loopGraph(s, l, plain);
+  const byId = new Map(issues(g).map((n) => [n.id, n]));
   const tone = (n: number) => byId.get(T(n))?.tone;
   expect(tone(1)).toBe('working');
-  expect(tone(2)).toBe('answer');
+  // Im Graphen ist die Entscheidung ein eigener Knoten; die Schnellansicht nimmt den Ton.
+  expect(g.nodes.find((n) => n.id === T(2))).toMatchObject({ kind: 'decision', stand: 'answer' });
+  expect(loopNode(s, l, T(2), 'spw').tone).toBe('answer');
   // Eine Entscheidung durchläuft keinen Workflow: kein Stepper, auch mit Property.
-  expect(byId.get(T(2))?.stepper).toEqual([]);
+  expect(loopNode(s, l, T(2), 'spw').stepper).toEqual([]);
   expect(tone(3)).toBe('waiting');
   expect(byId.get(T(3))?.waitsOn).toEqual([T(2)]);
   expect(tone(4)).toBe('needs_you');
@@ -429,10 +441,13 @@ test('an open decision needs your answer only when it is assigned to you, others
   // »wartet auf deine Antwort« nur mit Entscheidungen an dich, und nur diese.
   expect(loopNode(s, l, T(4), 'spw').tone).toBe('idle');
   expect(loopNode(s, l, T(5), 'spw')).toMatchObject({ tone: 'waiting', waitsOn: [T(1)] });
-  expect(loopGraph(s, l, { activeOnly: false, me: 'alice' }).nodes.map((n) => n.tone)).toEqual([
-    'decision',
+  // Im Graphen tragen Entscheidungen ihren Stand statt eines Tons.
+  const said = (n: ReturnType<typeof loopGraph>['nodes'][number]) =>
+    n.kind === 'issue' ? n.tone : n.kind === 'decision' ? n.stand : n.kind;
+  expect(loopGraph(s, l, { activeOnly: false, me: 'alice' }).nodes.map(said)).toEqual([
+    'other',
     'answer',
-    'decision',
+    'other',
     'waiting',
     'waiting',
   ]);
@@ -518,7 +533,7 @@ test('an issue hanging at the allowlist needs the human and carries the mark', (
     scope: [T(1)],
     attention: [{ issue: T(1), kind: 'allowlist', reason: 'r', commands: ['npm test'] }],
   });
-  const [n] = loopGraph(s, l, plain).nodes;
+  const [n] = issues(loopGraph(s, l, plain));
   expect(n?.tone).toBe('needs_you');
   expect(n?.marks).toEqual([{ kind: 'allowlist' }]);
 });
@@ -529,14 +544,15 @@ test('a split issue carries the progress of its children', () => {
   );
   const s = snapshot(testIssue(1), ...kids);
   const g = loopGraph(s, loop({ scope: [T(1)] }), plain);
-  expect(g.nodes[0]?.progress).toEqual({ done: 3, total: 8 });
-  expect(g.nodes[0]?.faded).toBe(false);
+  expect(issues(g)[0]?.progress).toEqual({ done: 3, total: 8 });
+  expect(issues(g)[0]?.faded).toBe(false);
 });
 
 test('a scope id missing from the store becomes a node with just its id', () => {
   const s = snapshot(testIssue(1));
   const g = loopGraph(s, loop({ scope: [T(99), T(1)] }), plain);
-  expect(g.nodes[0]).toEqual({
+  expect(issues(g)[0]).toEqual({
+    kind: 'issue',
     id: T(99),
     tone: 'idle',
     faded: false,
@@ -653,7 +669,7 @@ const shift = (...issues: { id: string; settled_at?: string }[]) => ({
   started_at: at(0),
   issues: issues.map((i) => ({ seen_at: at(0), ...i })),
 });
-const seqs = (g: ReturnType<typeof loopGraph>) => g.nodes.map((n) => [n.id, n.settled?.seq]);
+const seqs = (g: ReturnType<typeof loopGraph>) => issues(g).map((n) => [n.id, n.settled?.seq]);
 
 test('a settled member stays in the graph, numbered by settled_at', () => {
   const s = snapshot(
@@ -671,13 +687,13 @@ test('a settled member stays in the graph, numbered by settled_at', () => {
     [T(1), 2],
     [T(2), 1],
   ]);
-  expect(g.nodes[1]).toMatchObject({
+  expect(issues(g)[1]).toMatchObject({
     faded: true,
     context: false,
     tone: 'settled',
     settled: { state: 'done', at: at(2), seq: 2 },
   });
-  expect(g.nodes[0]?.settled).toBeUndefined();
+  expect(issues(g)[0]?.settled).toBeUndefined();
 });
 
 test('equal settled_at breaks the tie by id', () => {
@@ -700,9 +716,13 @@ test('a settled decision member has a time but no number', () => {
     shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2), settled_at: at(2) }),
   });
   const g = loopGraph(s, l, plain);
-  expect(g.nodes.map((n) => [n.id, n.settled])).toEqual([
+  expect(issues(g).map((n) => [n.id, n.settled])).toEqual([
     [T(2), { state: 'done', at: at(2), seq: 1 }],
-    [T(1), { state: 'done', at: at(1) }],
+  ]);
+  expect(g.nodes.find((n) => n.id === T(1))).toMatchObject({ kind: 'decision', at: at(1) });
+  expect(loopRows(s, l, plain).rows.map((r) => [r.id, r.settledAt, r.seq])).toEqual([
+    [T(2), at(2), 1],
+    [T(1), at(1), undefined],
   ]);
 });
 
@@ -711,7 +731,7 @@ test('a settled member without settled_at counts as the newest settled, without 
   const l = loop({ shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2) }) });
   const g = loopGraph(s, l, plain);
   // Gerade erst erledigt, die Zeit kommt mit dem nächsten Tick: Es steht vor den erledigten mit Zeit.
-  expect(g.nodes.map((n) => [n.id, n.settled, n.context])).toEqual([
+  expect(issues(g).map((n) => [n.id, n.settled, n.context])).toEqual([
     [T(2), { state: 'cancelled' }, false],
     [T(1), { state: 'done', at: at(1), seq: 1 }, false],
   ]);
@@ -736,7 +756,8 @@ test('a member missing from the store is a node with only its id', () => {
   const l = loop({ shift: shift({ id: T(99), settled_at: at(1) }, { id: T(1) }) });
   const g = loopGraph(s, l, plain);
   expect(ids(g)).toEqual([T(99), T(1)]);
-  expect(g.nodes[0]).toEqual({
+  expect(issues(g)[0]).toEqual({
+    kind: 'issue',
     id: T(99),
     tone: 'idle',
     faded: false,
@@ -754,12 +775,16 @@ test('a settled prerequisite of a settled member stays as context without number
   );
   const l = loop({ scope: [T(3)], shift: shift({ id: T(2), settled_at: at(1) }, { id: T(3) }) });
   const g = loopGraph(s, l, plain);
-  expect(g.nodes.map((n) => [n.id, n.context, n.settled])).toEqual([
+  expect(issues(g).map((n) => [n.id, n.context, n.settled])).toEqual([
     [T(3), false, undefined],
     [T(2), false, { state: 'done', at: at(1), seq: 1 }],
     [T(1), true, { state: 'done' }],
   ]);
-  expect(g.edges).toEqual([{ from: T(1), to: T(2), kind: 'depends_on' }]);
+  // Issue 2 hat seine Voraussetzung im Bild, der Kontextknoten selbst bekommt keine Startkante.
+  expect(g.edges).toEqual([
+    { from: T(1), to: T(2), kind: 'depends_on' },
+    { from: START_ID, to: T(3), kind: 'start' },
+  ]);
 });
 
 test('default view adds open scope issues that are not members yet; pinned shows members only', () => {
@@ -778,7 +803,7 @@ test('without a shift the graph is the open scope as before', () => {
     testIssue(3, { state: 'done' }),
   );
   const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3)] }), plain);
-  expect(g.nodes.map((n) => [n.id, n.faded, n.context, n.settled])).toEqual([
+  expect(issues(g).map((n) => [n.id, n.faded, n.context, n.settled])).toEqual([
     [T(2), false, false, undefined],
     [T(1), true, true, { state: 'done' }],
   ]);
@@ -797,7 +822,7 @@ test('over the limit the oldest settled members go to the collective node', () =
   );
   const l = loop({ scope: issues.slice(0, 10).map((i) => i.id), shift: shift(...members) });
   const g = loopGraph(s, l, plain);
-  expect(g.nodes).toHaveLength(DEP_NODE_LIMIT);
+  expect(ids(g)).toHaveLength(DEP_NODE_LIMIT);
   expect(g.more).toBe(5);
   expect(ids(g).slice(0, 12)).toEqual([...issues.slice(0, 10).map((i) => i.id), T(11), T(total)]);
   // Die fünf ältesten erledigten mit Zeit (Issues 12 bis 16) fehlen.
@@ -913,9 +938,13 @@ test('a settled legacy decision member in a version 1 backlog has a time but no 
     shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2), settled_at: at(2) }),
   });
   const g = loopGraph(s, l, plain);
-  expect(g.nodes.map((n) => [n.id, n.settled])).toEqual([
+  expect(issues(g).map((n) => [n.id, n.settled])).toEqual([
     [T(2), { state: 'done', at: at(2), seq: 1 }],
-    [T(1), { state: 'done', at: at(1) }],
+  ]);
+  expect(g.nodes.find((n) => n.id === T(1))).toMatchObject({ kind: 'decision', at: at(1) });
+  expect(loopRows(s, l, plain).rows.map((r) => [r.id, r.settledAt, r.seq])).toEqual([
+    [T(2), at(2), 1],
+    [T(1), at(1), undefined],
   ]);
 });
 
@@ -929,7 +958,7 @@ test('under an order filter a settled member outside the order is context of a n
     ],
   });
   const g = loopGraph(s, l, { ...plain, order: 7 });
-  expect(g.nodes.map((n) => [n.id, n.context, n.settled])).toEqual([
+  expect(issues(g).map((n) => [n.id, n.context, n.settled])).toEqual([
     [T(2), false, undefined],
     [T(1), true, { state: 'done' }],
   ]);
@@ -958,4 +987,352 @@ test('active only with a shift keeps settled members only as neighbours of an ac
     [T(2), undefined],
     [T(1), 1],
   ]);
+});
+
+/** Ein Merge-Job des Lesemodells (backstube.md §2.14). */
+const job = (
+  issue: string,
+  over: Partial<LoopState['merges'][number]> = {},
+): LoopState['merges'][number] => ({
+  id: 1,
+  issue,
+  kind: 'issue',
+  repo: 'webapp',
+  target: 'main',
+  status: 'pending',
+  created_at: at(1),
+  updated_at: at(2),
+  ...over,
+});
+
+test('the start node points at every node without a prerequisite in view', () => {
+  const s = snapshot(
+    testIssue(1),
+    testIssue(2, { depends_on: [T(1)] }),
+    testIssue(3),
+    testIssue(4, { assignee: 'spw', type: 'decision', decision: { options: [] } }),
+    testIssue(5, { state: 'blocked', blocked_by: [T(4)] }),
+  );
+  const l = loop({
+    shift: shift(...[1, 2, 3, 4, 5].map((n) => ({ id: T(n) }))),
+    shifts: [{ id: 'u1', started_at: at(0), issues: 5, orders: [7] }],
+    orders: [
+      { id: 7, kind: 'sprint', ref: 'w50', state: 'active', open: 5, done: 0, issues: [] },
+      { id: 8, kind: 'issue', ref: T(9), state: 'done', open: 0, done: 1, issues: [] },
+    ],
+    merges: [job(T(1))],
+  });
+  const g = loopGraph(s, l, plain);
+  expect(g.nodes).toContainEqual({
+    kind: 'start',
+    id: START_ID,
+    at: at(0),
+    shift: 'u1',
+    orders: ['sprint w50'],
+  });
+  // Issue 2 hängt am Merge-Kreis von Issue 1, Issue 5 an der Entscheidung 4.
+  expect(g.edges.filter((e) => e.kind === 'start')).toEqual(
+    [T(1), T(3), T(4)].map((to) => ({ from: START_ID, to, kind: 'start' })),
+  );
+});
+
+test('no start node without a shift or under activeOnly', () => {
+  const s = snapshot(testIssue(1));
+  const noShift = loopGraph(s, loop({ scope: [T(1)] }), plain);
+  const active = loopGraph(
+    s,
+    loop({ scope: [T(1)], shift: shift({ id: T(1) }), runs: [run(T(1))] }),
+    { ...plain, activeOnly: true },
+  );
+  for (const g of [noShift, active]) {
+    expect(g.nodes.map((n) => n.kind)).toEqual(['issue']);
+    expect(g.edges).toEqual([]);
+  }
+  // Ohne Knoten im Bild bleibt der Graph leer, auch mit Schicht.
+  expect(loopGraph(snapshot(), loop({ shift: shift() }), plain).nodes).toEqual([]);
+});
+
+test('an issue with a merge job gets a merge node; its dependents hang on it', () => {
+  const s = snapshot(testIssue(1), testIssue(2, { depends_on: [T(1)] }));
+  const l = loop({
+    scope: [T(1), T(2)],
+    merges: [job(T(1), { status: 'merged', new_sha: 'abc1234def5678' })],
+  });
+  const g = loopGraph(s, l, plain);
+  expect(g.nodes).toContainEqual({
+    kind: 'merge',
+    id: mergeNodeId(T(1)),
+    issue: T(1),
+    state: 'merged',
+    target: 'main',
+    sha: 'abc1234def5678',
+    at: at(2),
+    attempts: 1,
+  });
+  expect(g.edges).toContainEqual({ from: T(1), to: mergeNodeId(T(1)), kind: 'merge' });
+  expect(g.edges).toContainEqual({ from: mergeNodeId(T(1)), to: T(2), kind: 'depends_on' });
+  expect(g.edges).not.toContainEqual({ from: T(1), to: T(2), kind: 'depends_on' });
+  expect(g.nodes.filter((n) => n.kind === 'merge')).toHaveLength(1);
+});
+
+test('parent and blocked_by edges stay on the issue', () => {
+  const s = snapshot(
+    testIssue(1, { parent: T(3) }),
+    testIssue(2, { state: 'blocked', blocked_by: [T(1)] }),
+    testIssue(3),
+  );
+  const l = loop({ scope: [T(1), T(2), T(3)], merges: [job(T(1), { status: 'merged' })] });
+  expect(loopGraph(s, l, plain).edges).toEqual([
+    { from: T(1), to: T(2), kind: 'blocked_by' },
+    { from: T(1), to: T(3), kind: 'parent' },
+    { from: T(1), to: mergeNodeId(T(1)), kind: 'merge' },
+  ]);
+});
+
+const queue = (over: Partial<LoopState['queues'][number]>): LoopState['queues'][number] => ({
+  repo: 'webapp',
+  target: 'main',
+  paused: false,
+  pending: [],
+  ...over,
+});
+
+test.each<{
+  name: string;
+  merges: LoopState['merges'];
+  queues: LoopState['queues'];
+  node: Partial<MergeNode>;
+}>([
+  {
+    name: 'queued with position',
+    merges: [job(T(1))],
+    queues: [
+      queue({
+        pending: [
+          { id: 9, issue: T(9), kind: 'issue' },
+          { id: 1, issue: T(1), kind: 'issue' },
+        ],
+      }),
+    ],
+    node: { state: 'queued', position: 2, attempts: 1 },
+  },
+  {
+    name: 'running with step',
+    merges: [job(T(1), { status: 'running', step: 'verify', started_at: at(1) })],
+    queues: [
+      queue({
+        running: { issue: T(1), kind: 'issue', step: 'verify', base_sha: 'b1', started_at: at(1) },
+      }),
+    ],
+    node: { state: 'running', step: '3/5 verify', attempts: 1 },
+  },
+  {
+    name: 'merged with sha',
+    merges: [job(T(1), { status: 'merged', new_sha: 'abc1234' })],
+    queues: [],
+    node: { state: 'merged', sha: 'abc1234', at: at(2), attempts: 1 },
+  },
+  {
+    name: 'failed with attempts',
+    merges: [
+      job(T(1), { id: 1, status: 'conflict', updated_at: at(2) }),
+      job(T(1), { id: 2, status: 'verify_failed', updated_at: at(4) }),
+    ],
+    queues: [],
+    node: { state: 'verify_failed', at: at(4), attempts: 2 },
+  },
+])(
+  'merge node states: queued with position, running with step, merged with sha, failed with attempts ($name)',
+  ({ merges, queues, node }) => {
+    const s = snapshot(testIssue(1));
+    const l = loop({ scope: [T(1)], merges, queues });
+    const g = loopGraph(s, l, plain);
+    expect(g.nodes.find((n) => n.kind === 'merge')).toEqual({
+      kind: 'merge',
+      id: mergeNodeId(T(1)),
+      issue: T(1),
+      target: 'main',
+      ...node,
+    });
+    // Die Marken der Merge-Queue bleiben am Issue-Knoten, die Liste braucht sie.
+    expect(issues(g)[0]?.marks).toEqual(loopNode(s, l, T(1), 'spw').marks);
+    expect(loopRows(s, l, plain).rows[0]?.marks).toEqual(loopNode(s, l, T(1), 'spw').marks);
+  },
+);
+
+const options = [
+  { key: 'a', title: 'A', consequence: '' },
+  { key: 'b', title: 'B', consequence: '' },
+];
+const triageRun = (issue: string) =>
+  run(issue, { id: `triage-${issue}`, phase: 'triage', slot: 'bs-triage', started_at: at(3) });
+
+test.each<{
+  name: string;
+  issue: Partial<ReturnType<typeof testIssue>>;
+  runs?: LoopState['runs'];
+  node: Partial<DecisionNode>;
+}>([
+  {
+    name: 'the triage works on it',
+    issue: { assignee: 'bs-triage' },
+    runs: [triageRun(T(2))],
+    node: { stand: 'triage', who: 'bs-triage', since: at(3) },
+  },
+  {
+    name: 'the triage works on the first question of its bundle',
+    issue: { assignee: 'bs-triage' },
+    runs: [triageRun(T(3))],
+    node: { stand: 'triage', who: 'bs-triage', since: at(3) },
+  },
+  {
+    name: 'vetoed, ahead of escalated',
+    issue: {
+      assignee: 'spw',
+      props: {
+        'backstube.asked_by': T(1),
+        'backstube.route': 'escalated',
+        'backstube.vetoed': true,
+      },
+    },
+    node: { stand: 'vetoed' },
+  },
+  {
+    name: 'escalated by the triage to you',
+    issue: {
+      assignee: 'spw',
+      props: { 'backstube.asked_by': T(1), 'backstube.route': 'escalated' },
+    },
+    node: { stand: 'escalated' },
+  },
+  {
+    name: 'needs your answer',
+    issue: { assignee: 'spw' },
+    // Ein Lauf der Triage an der Frage eines anderen Bündels gilt ihr nicht.
+    runs: [triageRun(T(4))],
+    node: { stand: 'answer' },
+  },
+  {
+    name: 'for someone else',
+    issue: { assignee: 'alice', props: {} },
+    node: { question: false, stand: 'other', who: 'alice' },
+  },
+  {
+    name: 'decided by the triage',
+    issue: {
+      state: 'done',
+      assignee: 'bs-triage',
+      answer: { chosen: 'b', by: 'bs-triage', at: at(5) },
+      props: { 'backstube.asked_by': T(1), 'backstube.route': 'answered' },
+    },
+    node: { stand: 'triaged', chosen: 'b', at: at(6), faded: true },
+  },
+  {
+    name: 'invalid by the triage',
+    issue: {
+      state: 'rejected',
+      assignee: 'bs-triage',
+      props: { 'backstube.asked_by': T(1), 'backstube.route': 'invalid' },
+    },
+    node: { stand: 'invalid', at: at(6), faded: true },
+  },
+  {
+    name: 'answered after a veto',
+    issue: {
+      state: 'done',
+      assignee: 'spw',
+      answer: { chosen: ['a', 'b'], by: 'spw', at: at(5) },
+      props: {
+        'backstube.asked_by': T(1),
+        'backstube.route': 'escalated',
+        'backstube.vetoed': true,
+      },
+    },
+    node: { stand: 'answered', who: 'spw', chosen: 'a, b', at: at(6), faded: true },
+  },
+])('decision stands ($name)', ({ issue, runs = [], node }) => {
+  const asked = { 'backstube.asked_by': T(1) };
+  const s = snapshot(
+    testIssue(1, { state: 'blocked', blocked_by: [T(2)] }),
+    testIssue(2, { type: 'decision', decision: { options }, props: asked, ...issue }),
+    testIssue(3, { assignee: 'bs-triage', type: 'decision', decision: { options }, props: asked }),
+    testIssue(4, {
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options },
+      props: { 'backstube.asked_by': T(9) },
+    }),
+  );
+  const settled = issue.state === undefined ? {} : { settled_at: at(6) };
+  const l = loop({
+    scope: [T(1), T(2)],
+    shift: shift({ id: T(1) }, { id: T(2), ...settled }),
+    slots: [{ handle: 'bs-triage', role: 'triage' }],
+    runs,
+  });
+  expect(loopGraph(s, l, plain).nodes.find((n) => n.id === T(2))).toEqual({
+    kind: 'decision',
+    id: T(2),
+    title: 'Issue 2',
+    question: true,
+    faded: false,
+    ...node,
+  });
+});
+
+test('a question to the triage is a decision node, not an issue node', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'blocked', blocked_by: [T(2)] }),
+    testIssue(2, {
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options },
+      props: { 'backstube.asked_by': T(1) },
+    }),
+  );
+  const l = loop({ scope: [T(1), T(2)], slots: [{ handle: 'bs-triage', role: 'triage' }] });
+  const g = loopGraph(s, l, plain);
+  expect(g.nodes.map((n) => [n.id, n.kind])).toEqual([
+    [T(1), 'issue'],
+    [T(2), 'decision'],
+  ]);
+  expect(g.nodes[1]).toMatchObject({ question: true, stand: 'other', who: 'bs-triage' });
+  // Das fragende Issue behält den Ton »Triage prüft«, die Kante ist die vorhandene `blocked_by`.
+  expect(issues(g)[0]).toMatchObject({ tone: 'triage', waitsOn: [T(2)] });
+  expect(g.edges).toEqual([{ from: T(2), to: T(1), kind: 'blocked_by' }]);
+  // Die Liste führt die Frage weiter als Zeile.
+  expect(loopRows(s, l, plain).rows.map((r) => r.id)).toEqual([T(1), T(2)]);
+});
+
+test('beyond the limit no merge node and no start edge points at a dropped issue', () => {
+  const total = DEP_NODE_LIMIT + 5;
+  // Eine Kette, Issue 2 ist eine Entscheidung; Merge-Jobs haben alle Arbeits-Issues.
+  const all = Array.from({ length: total }, (_, i) =>
+    i === 1
+      ? testIssue(2, { assignee: 'spw', type: 'decision', decision: { options } })
+      : testIssue(i + 1, i === 0 ? {} : { depends_on: [T(i)] }),
+  );
+  const s = snapshot(...all);
+  const l = loop({
+    shift: shift(...all.map((i) => ({ id: i.id }))),
+    merges: all.flatMap((i, n) => (n === 1 ? [] : [job(i.id, { id: n })])),
+  });
+  const g = loopGraph(s, l, plain);
+  // Die Grenze zählt Issues und Entscheidungen; Start- und Merge-Kreise kommen mit ihren Issues.
+  expect(ids(g)).toHaveLength(DEP_NODE_LIMIT);
+  expect(g.more).toBe(5);
+  expect(loopRows(s, l, plain).more).toBe(5);
+  expect(g.nodes.filter((n) => n.kind === 'decision')).toHaveLength(1);
+  expect(g.nodes.filter((n) => n.kind === 'merge')).toHaveLength(DEP_NODE_LIMIT - 1);
+  expect(g.nodes.filter((n) => n.kind === 'start')).toHaveLength(1);
+  const shown = new Set(g.nodes.map((n) => n.id));
+  for (const { id } of all.slice(DEP_NODE_LIMIT)) {
+    expect(shown.has(id)).toBe(false);
+    expect(shown.has(mergeNodeId(id))).toBe(false);
+  }
+  for (const e of g.edges) {
+    expect(shown.has(e.from)).toBe(true);
+    expect(shown.has(e.to)).toBe(true);
+  }
+  expect(g.edges.filter((e) => e.kind === 'start').map((e) => e.to)).toEqual([T(1), T(2)]);
 });

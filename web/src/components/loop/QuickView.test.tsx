@@ -166,7 +166,10 @@ test('a decision opens its own quick view with its block', async () => {
   ];
   const { user } = await open(T2, { issues, state: scopeState({ scope: [T1, T2, T3, tid(10)] }) });
   await user.click(screen.getByRole('button', { name: m.closeQuickView }));
-  await user.click(document.querySelector(`[data-loop-node="${tid(10)}"] button`) as HTMLElement);
+  // Im Graphen ist die Entscheidung ein eigener Knoten (ui.md §2.18); die Liste führt sie als Zeile.
+  await user.click(screen.getByRole('button', { name: m.viewList }));
+  const row = document.querySelector(`[data-loop-row="${tid(10)}"]`) as HTMLElement;
+  await user.click(within(row).getByRole('button', { name: tid(10) }));
   const dialog = screen.getByRole('dialog');
   expect(within(dialog).getByText(m.toneAnswer)).toBeTruthy();
   expect(

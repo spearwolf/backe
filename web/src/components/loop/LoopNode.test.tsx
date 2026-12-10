@@ -108,11 +108,10 @@ test('a node names its tone in icon and text and carries it for the colour', asy
   const tone = (id: string) => node(id).querySelector('[data-tone-label]');
   expect(node(T1).getAttribute('data-tone')).toBe('working');
   expect(tone(T1)?.textContent).toBe(`${m.toneWorking} · ${m.phasePass('build', 1)}`);
-  expect(node(T2).getAttribute('data-tone')).toBe('answer');
-  expect(tone(T2)?.textContent).toBe(m.toneAnswer);
+  // Die Entscheidung selbst ist im Graphen ein eigener Knoten (ui.md §2.18), kein Issue-Knoten.
   expect(node(T3).getAttribute('data-tone')).toBe('waiting');
   expect(tone(T3)?.textContent).toBe(m.toneWaiting(T2));
-  for (const id of [T1, T2, T3]) expect(tone(id)?.querySelector('svg')).toBeTruthy();
+  for (const id of [T1, T3]) expect(tone(id)?.querySelector('svg')).toBeTruthy();
 });
 
 test('a node waiting on the triage says so in lilac, with the questions', async () => {
@@ -445,14 +444,13 @@ test('every text on a toned node keeps AA contrast in both themes', async () => 
       },
     }),
     testIssue(8, { state: 'in_progress', props: { 'backstube.status': 'stalled' } }),
-    testIssue(9, { assignee: 'alice', props: { kind: 'decision' } }),
   ];
   issues[1] = testIssue(2, { assignee: 'spw', props: { kind: 'decision' } });
   issues[2] = testIssue(3, { state: 'blocked', blocked_by: [T2] });
   view({
     issues,
     state: scopeState({
-      scope: [T1, T2, T3, tid(4), tid(5), tid(6), tid(7), tid(8), tid(9)],
+      scope: [T1, T2, T3, tid(4), tid(5), tid(6), tid(7), tid(8)],
       slots: [...scopeState().slots, { handle: 'bs-triage', role: 'triage' }],
       attention: [
         { issue: T3, kind: 'decision', reason: 'r', decision: T2 },
@@ -466,12 +464,10 @@ test('every text on a toned node keeps AA contrast in both themes', async () => 
   const toned = [...document.querySelectorAll<HTMLElement>('[data-loop-node]')].filter(
     (el) => el.dataset.tone !== undefined && el.dataset.tone in TONES,
   );
-  // Jeder Ton steht im Bild, auch ein neuer.
-  expect(new Set(toned.map((el) => el.dataset.tone))).toEqual(new Set(Object.keys(TONES)));
-  // Die Entscheidung eines anderen nennt, wer dran ist.
-  expect(node(tid(9)).querySelector('[data-tone-label]')?.textContent).toBe(
-    m.toneDecision('alice'),
-  );
+  // Jeder Ton eines Issue-Knotens steht im Bild, auch ein neuer. Die Töne einer Entscheidung
+  // trägt kein Issue-Knoten: Sie ist im Graphen ein eigener Knoten (ui.md §2.18).
+  const own = Object.keys(TONES).filter((t) => t !== 'answer' && t !== 'decision');
+  expect(new Set(toned.map((el) => el.dataset.tone))).toEqual(new Set(own));
   const below: string[] = [];
   for (const el of toned) {
     for (const [theme, t] of Object.entries(THEMES)) {
