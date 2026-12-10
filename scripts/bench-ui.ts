@@ -13,6 +13,7 @@
  * `scripts/` ohne DOM-Typen.
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, watch } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -24,7 +25,15 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { type Browser, type BrowserContext, chromium, type Page } from '@playwright/test';
 import { openStateDb } from '../src/loop/db/open.ts';
-import { insertRun, kvSet, listRuns, updateRun } from '../src/loop/db/tables.ts';
+import {
+  insertMergeJob,
+  insertRun,
+  insertShift,
+  insertShiftIssue,
+  kvSet,
+  listRuns,
+  updateRun,
+} from '../src/loop/db/tables.ts';
 import { loopPaths } from '../src/loop/paths.ts';
 import { BENCH_SPRINTS, benchIssue, writeBenchFiles } from './bench-backlog.ts';
 
@@ -185,14 +194,20 @@ async function setUp(dir: string): Promise<Bench> {
     BACKE_LANG: 'en',
     NO_COLOR: '1',
   };
-  const wc = join(dir, BACKLOG);
   const remote = join(dir, `${BACKLOG}.git`);
-  const cli = (args: string[], cwd = wc) => run(process.execPath, [CLI, ...args], cwd, env);
 
   await run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'key')], dir, env);
   await run('git', ['init', '--bare', '-q', '-b', 'main', remote], dir, env);
-  const init = ['init', wc, '--name', BACKLOG, '--prefix', 'bk', '--remote', remote];
-  await cli([...init, '--key', join(dir, 'key.pub'), '--user-name', 'Spw'], dir);
+  // `init` legt die Arbeitskopie selbst unter `BACKE_HOME` an und nennt ihren Pfad (repos.md §2.2).
+  const init = ['init', '--name', BACKLOG, '--prefix', 'bk', '--remote', remote];
+  const created = await run(
+    process.execPath,
+    [CLI, ...init, '--key', join(dir, 'key.pub'), '--user-name', 'Spw'],
+    dir,
+    env,
+  );
+  const wc = created.trim();
+  const cli = (args: string[], cwd = wc) => run(process.execPath, [CLI, ...args], cwd, env);
   await cli(['config', 'set', `backlogs.${BACKLOG}.sync.mode`, 'manual']);
 
   const t0 = performance.now();
@@ -800,9 +815,14 @@ const LOOP_SLOT = 'bs-w1';
 
 type FakeLoop = { db: DatabaseSync; scratch: string };
 
+/** Mitglieder der Schicht im Fake-Loop: so viele, wie der Graph zeigt (ui.md §2.18). */
+const SHIFT_MEMBERS = 150;
+
 /**
  * Fake-Loop wie `fakeLoop` in `test/browser/fixture.ts`: `config.jsonc` mit zwei Slots, `state.db`
  * und eine lebende Instanz (dieser Prozess), dazu ein laufender Lauf in `LOOP_SLOT` auf `first`.
+ * Damit der Graph voll ist, eine offene Schicht mit den ersten `SHIFT_MEMBERS` Issues, jedes mit
+ * einem gemergten Merge-Job: 150 Issues, 150 Merge-Kreise und der Start (ui.md §2.17).
  * Vor dem Start des Servers, damit er die Loop-Config beim Start sieht.
  */
 async function setUpLoop(b: Bench, first: string): Promise<FakeLoop> {
@@ -817,6 +837,14 @@ async function setUpLoop(b: Bench, first: string): Promise<FakeLoop> {
   kvSet(db, 'instance', JSON.stringify({ host: hostname(), pid: process.pid, started_at: now }));
   kvSet(db, 'last_tick', now);
   insertRun(db, runRow(first, now, paths.scratch));
+  const shift = randomUUID();
+  insertShift(db, shift, now);
+  for (let i = 0; i < Math.min(SHIFT_MEMBERS, N); i++) {
+    const issue = benchIssue(i, N).id as string;
+    insertShiftIssue(db, shift, issue, now);
+    const job = { issue_id: issue, repo: BACKLOG, target: 'main', branch: `bench/${issue}` };
+    insertMergeJob(db, { ...job, status: 'merged' });
+  }
   return { db, scratch: paths.scratch };
 }
 
@@ -837,8 +865,9 @@ function runRow(issue: string, now: string, cwd: string): Parameters<typeof inse
 /**
  * Je Lauf ein Wechsel in `LOOP_SLOT` auf das nächste Issue aus `next`, wie ihn die Engine bucht:
  * alter Lauf endet, neuer beginnt, in einer Transaktion. Gemessen wird vom Ende des `COMMIT` bis
- * zu dem Moment, in dem die ID des neuen Issues im Tab Loop steht (`TITLE_WATCH`). Die IDs stehen
- * sonst nirgends im Tab: Ohne Aufträge ist der Bereich leer.
+ * zu dem Moment, in dem die ID des neuen Issues im Tab Loop steht (`TITLE_WATCH`). Im Graphen steht
+ * sie als Mitglied der Schicht schon; neu eingefügt wird sie mit dem Eintrag des Slots in der
+ * Seitenleiste.
  */
 async function loopCommits(
   browser: Browser,
@@ -858,7 +887,13 @@ async function loopCommits(
       .locator('section[aria-labelledby="loop-slots"] li a')
       .first()
       .waitFor({ timeout: WAIT_MS });
+    // Gemessen wird mit vollem Graphen: Start, Issues und Merge-Kreise der Schicht stehen im Tab.
+    await page.locator('[data-loop-start]').waitFor({ timeout: WAIT_MS });
     await quiet(page);
+    const shown = await page.evaluate(
+      `['.react-flow__node-issue', '.react-flow__node-decision', '.react-flow__node-merge', '.react-flow__node-start'].map((s) => document.querySelectorAll(s).length).join(' / ')`,
+    );
+    console.log(`Tab Loop, Graph (Issues / Entscheidungen / Merges / Start): ${shown}`);
     const times: number[] = [];
     for (let r = 0; r < RUNS; r++) {
       const issue = next();
