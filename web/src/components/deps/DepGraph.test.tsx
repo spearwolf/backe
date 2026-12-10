@@ -517,6 +517,39 @@ test('FlowGraph resets the viewport when viewKey changes', async () => {
   expect(frame.dataset.gliding).toBeUndefined();
 });
 
+test('FlowGraph alternates data-relayout on each relayout and drops it with a new viewKey', async () => {
+  const { container, rerender } = await showFlow(graphOf(fan(1), tid(1)), 'k', true);
+  const frame = container.querySelector('.react-flow')?.parentElement as HTMLElement;
+  // Eingehängt: nichts gleitet, keine Kante blendet ein.
+  expect(frame.dataset.relayout).toBeUndefined();
+  await rerender(graphOf(fan(2), tid(1)), 'k');
+  expect(frame.dataset.relayout).toBe('a');
+  // Nur ein Feld ändert sich: kein neues Layout, der Wert bleibt (die Animation startet nicht neu).
+  await rerender(
+    graphOf(
+      fan(2).map((i) => (i.id === tid(2) ? { ...i, title: 'Renamed' } : i)),
+      tid(1),
+    ),
+    'k',
+  );
+  expect(frame.dataset.relayout).toBe('a');
+  await rerender(graphOf(fan(3), tid(1)), 'k');
+  expect(frame.dataset.relayout).toBe('b');
+  await rerender(graphOf(fan(4), tid(1)), 'k');
+  expect(frame.dataset.relayout).toBe('a');
+  // Startansicht: alles steht sofort an seinem Platz.
+  await rerender(graphOf(fan(5), tid(1)), 'other');
+  expect(frame.dataset.relayout).toBeUndefined();
+});
+
+test('DepGraph never marks a relayout', async () => {
+  const { container, rerender } = await show(graphOf(fan(1), tid(1)));
+  await rerender(graphOf(fan(2), tid(1)));
+  await rerender(graphOf(fan(3), tid(1)));
+  const frame = container.querySelector('.react-flow')?.parentElement as HTMLElement;
+  expect(frame.dataset.relayout).toBeUndefined();
+});
+
 test('FlowGraph holds the anchor without marking a glide when motion is reduced', async () => {
   // Ohne Übergang kommt kein `transitionend`; eine gesetzte Marke bliebe für immer stehen.
   vi.stubGlobal('matchMedia', (query: string) => ({

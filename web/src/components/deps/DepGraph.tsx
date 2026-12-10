@@ -326,7 +326,10 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
   dataOf: (node: N) => D;
   /** Gleiche Daten: Das Knotenobjekt der letzten Runde bleibt, xyflow rendert es nicht neu. */
   same: (old: D, next: D) => boolean;
-  /** Startansicht nur bei neuem Wert; Default `graph.key` (heutiges Verhalten). */
+  /**
+   * Startansicht nur bei neuem Wert; Default `graph.key` (heutiges Verhalten, dann trägt der
+   * Rahmen nie `data-relayout`).
+   */
   viewKey?: string;
   /**
    * Bei neuer Struktur und gleichem `viewKey` die Ansicht am Anker halten. Solange sie dahin
@@ -352,6 +355,20 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
       ),
     [],
   );
+  // `data-relayout` am Rahmen: `a` und `b` im Wechsel bei jedem neuen Layout mit gleichem
+  // `viewKey`, ohne Wert nach dem Einhängen und jeder Startansicht. Im selben Render wie die neuen
+  // Knoten gesetzt, nicht aus einem Effekt: So gilt der Übergang, den der Aufrufer daran hängt,
+  // schon für den Schritt, in dem die Knoten ihren Platz wechseln, und eine Startansicht schaltet
+  // ihn ab, bevor sich ein Knoten bewegt. Ein Wert, kein Ereignis: nichts kann hängen bleiben.
+  const [relayout, setRelayout] = useState({
+    viewKey,
+    key: graph.key,
+    mark: undefined as 'a' | 'b' | undefined,
+  });
+  if (relayout.viewKey !== viewKey || relayout.key !== graph.key) {
+    const mark = relayout.viewKey !== viewKey ? undefined : relayout.mark === 'a' ? 'b' : 'a';
+    setRelayout({ viewKey, key: graph.key, mark });
+  }
   // xyflow warnt, wenn sich `nodeTypes` je Render ändert; der Renderer ist stabil.
   const nodeTypes = useMemo(
     () => ({ issue: renderer, more: DepMoreNode }) as NodeTypes,
@@ -430,6 +447,7 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
       <div
         className={cn(frameClassName, 'overflow-hidden rounded-md border')}
         data-gliding={gliding || undefined}
+        data-relayout={relayout.mark}
         onTransitionEnd={(e) => {
           if ((e.target as Element).classList.contains('react-flow__viewport')) setGliding(false);
         }}

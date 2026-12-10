@@ -165,10 +165,17 @@ function scopeIds(
   const open = base.filter((id) => isOpen(s, id));
   // Ohne `settled_at` ist ein Mitglied eben erst erledigt, die Zeit kommt mit dem nächsten Tick:
   // Es zählt als neuestes, sonst fiele es über der Knotengrenze kurz heraus und käme wieder.
-  const settledAt = (id: string) => members.get(id) ?? '￿';
   const settled = base
     .filter((id) => members.has(id) && !isOpen(s, id))
-    .sort((a, b) => settledAt(b).localeCompare(settledAt(a)) || a.localeCompare(b));
+    .sort((a, b) => {
+      const ta = members.get(a);
+      const tb = members.get(b);
+      if (ta === undefined || tb === undefined) {
+        if (ta !== tb) return ta === undefined ? -1 : 1;
+        return a.localeCompare(b);
+      }
+      return tb.localeCompare(ta) || a.localeCompare(b);
+    });
   const shown = new Set([...open, ...settled]);
   const faded: string[] = [];
   for (const id of [...open, ...settled]) {

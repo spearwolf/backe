@@ -644,6 +644,19 @@ test('a settled member without settled_at counts as the newest settled, without 
   ]);
 });
 
+test('settled members without settled_at come first by id, then the others newest first', () => {
+  const s = snapshot(...[1, 2, 3, 4].map((n) => testIssue(n, { state: 'done' })));
+  const l = loop({
+    shift: shift(
+      { id: T(3), settled_at: at(1) },
+      { id: T(4) },
+      { id: T(1), settled_at: at(2) },
+      { id: T(2) },
+    ),
+  });
+  expect(ids(loopGraph(s, l, plain))).toEqual([T(2), T(4), T(1), T(3)]);
+});
+
 test('a member missing from the store is a node with only its id', () => {
   const s = snapshot(testIssue(1));
   // Ohne State im Store ist es nicht erledigt, auch wenn die Mitgliedschaft eine Zeit trägt.

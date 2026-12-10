@@ -206,12 +206,38 @@ test('LoopGraph marks its frame for gliding nodes unless motion is reduced', asy
   await show();
   const frame = document.querySelector('.react-flow')?.parentElement;
   const classes = frame?.className.split(' ') ?? [];
-  expect(classes).toContain('[&_.react-flow\\_\\_node]:[transition:transform_200ms]');
-  expect(classes).toContain('motion-reduce:[&_.react-flow\\_\\_node]:[transition:none]');
+  // Knoten gleiten nur nach einem neuen Layout bei gleicher Ansicht, nie zur Startansicht.
+  expect(classes).toContain(
+    'motion-safe:data-relayout:[&_.react-flow\\_\\_node]:[transition:transform_200ms]',
+  );
+  // Kanten folgen keinem Übergang: verborgen, solange die Knoten gleiten, danach eingeblendet. Zwei
+  // gleiche Keyframes im Wechsel starten die Animation bei jedem neuen Layout neu.
+  expect(classes).toContain(
+    'motion-safe:data-[relayout=a]:[&_.react-flow\\_\\_edges]:animate-[loop-edges-a_320ms]',
+  );
+  expect(classes).toContain(
+    'motion-safe:data-[relayout=b]:[&_.react-flow\\_\\_edges]:animate-[loop-edges-b_320ms]',
+  );
   // Die Ansicht gleitet nur, solange sie einem Anker folgt, sonst hinkte sie dem Schwenken nach.
   expect(classes).toContain(
     'motion-safe:data-gliding:[&_.react-flow\\_\\_viewport]:[transition:transform_200ms]',
   );
+  // Ohne `motion-safe:` gleitet und blendet nichts.
+  expect(
+    classes.filter((c) => /transition|animate/.test(c) && !c.startsWith('motion-safe:')),
+  ).toEqual([]);
+});
+
+test('a new edge between the same nodes lays out again', async () => {
+  const { store } = await show();
+  vi.mocked(layoutDeps).mockClear();
+  act(() => store.issues.upsert([testIssue(2, { title: 'Knead the dough', depends_on: [T1] })]));
+  await settle();
+  expect(nodeIds()).toEqual([T1, T2, T3]);
+  expect(document.querySelector(`[data-id="${T1}>${T2}:depends_on"]`)).not.toBeNull();
+  expect(layoutDeps).toHaveBeenCalledTimes(1);
+  const frame = document.querySelector('.react-flow')?.parentElement as HTMLElement;
+  expect(frame.dataset.relayout).toBe('a');
 });
 
 test('a growing loop graph keeps its view, a filter change sets the start view again', async () => {
@@ -237,12 +263,17 @@ test('a growing loop graph keeps its view, a filter change sets the start view a
   expect(nodeIds()).toHaveLength(7);
   expect(layoutDeps).toHaveBeenCalledTimes(1);
   expect(viewport().zoom).toBe(fitted);
+  const frame = document.querySelector('.react-flow')?.parentElement as HTMLElement;
+  expect(frame.dataset.relayout).toBe('a');
 
-  // »Nur aktiv« ist ein neuer Filter: Startansicht für den einen Knoten.
+  // »Nur aktiv« ist ein neuer Filter: Startansicht für den einen Knoten, ohne Gleiten der Knoten
+  // und ohne Einblenden der Kanten.
   await user.click(screen.getByRole('checkbox', { name: m.activeOnly }));
   await settle();
   expect(nodeIds()).toEqual([tid(6)]);
   expect(viewport().zoom).toBeGreaterThanOrEqual(READABLE_ZOOM);
+  expect(frame.dataset.relayout).toBeUndefined();
+  expect(frame.dataset.gliding).toBeUndefined();
 });
 
 const SEEN = '2026-11-28T09:00:00Z';
@@ -264,6 +295,7 @@ test('another order sets the start view again', async () => {
   await settle();
   expect(nodeIds()).toEqual([tid(2)]);
   expect(viewport().zoom).toBeGreaterThanOrEqual(READABLE_ZOOM);
+  expect(document.querySelector('.react-flow')?.parentElement?.dataset.relayout).toBeUndefined();
 });
 
 test('another shown shift sets the start view again', async () => {
@@ -280,6 +312,7 @@ test('another shown shift sets the start view again', async () => {
   await settle();
   expect(nodeIds()).toHaveLength(2);
   expect(viewport().zoom).toBeGreaterThan(fitted);
+  expect(document.querySelector('.react-flow')?.parentElement?.dataset.relayout).toBeUndefined();
 });
 
 test('settling a member moves no node: same order, same places, no new layout, no glide', async () => {
@@ -306,6 +339,7 @@ test('settling a member moves no node: same order, same places, no new layout, n
     expect(now.map((el) => el.style.transform)).toEqual(places);
     expect(viewport()).toEqual(view);
     expect(frame.dataset.gliding).toBeUndefined();
+    expect(frame.dataset.relayout).toBeUndefined();
   };
   vi.mocked(layoutDeps).mockClear();
 

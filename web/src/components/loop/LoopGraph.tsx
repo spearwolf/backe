@@ -67,12 +67,14 @@ export function LoopGraph(props: {
       label={m.graphLabel}
       centre={centre}
       // Hauptansicht des Tabs (ui.md §2.18): so hoch wie lesbar, nicht die feste Höhe des
-      // Abschnitts Abhängigkeiten. Nach neuem Layout gleiten die Knoten an ihren Platz und die
-      // Ansicht, solange sie dem Anker folgt, im selben Takt mit: So steht der Anker still. Immer
-      // gleiten darf die Ansicht nicht, sonst hinkte sie jedem Schwenken und Zoomen nach. Die
-      // Ansicht mit `motion-safe:`: Mit `[data-gliding]` wöge ihre Regel mehr als ein
-      // `motion-reduce:` dagegen.
-      frameClassName="h-[min(70vh,48rem)] min-h-80 [&_.react-flow\_\_node]:[transition:transform_200ms] motion-reduce:[&_.react-flow\_\_node]:[transition:none] motion-safe:data-gliding:[&_.react-flow\_\_viewport]:[transition:transform_200ms]"
+      // Abschnitts Abhängigkeiten. Nach neuem Layout bei gleicher Ansicht (`data-relayout`)
+      // gleiten die Knoten an ihren Platz und die Ansicht, solange sie dem Anker folgt
+      // (`data-gliding`), im selben Takt mit: So steht der Anker still. Die Kanten folgen keinem
+      // Übergang; sie bleiben verborgen, bis die Knoten stehen (Keyframes in `styles.css`). Eine
+      // Startansicht nimmt `data-relayout` ab: Alles steht sofort an seinem Platz. Immer gleiten
+      // darf die Ansicht nicht, sonst hinkte sie jedem Schwenken und Zoomen nach. Alles nur mit
+      // `motion-safe:`, bei `prefers-reduced-motion` springt alles.
+      frameClassName="h-[min(70vh,48rem)] min-h-80 motion-safe:data-relayout:[&_.react-flow\_\_node]:[transition:transform_200ms] motion-safe:data-[relayout=a]:[&_.react-flow\_\_edges]:animate-[loop-edges-a_320ms] motion-safe:data-[relayout=b]:[&_.react-flow\_\_edges]:animate-[loop-edges-b_320ms] motion-safe:data-gliding:[&_.react-flow\_\_viewport]:[transition:transform_200ms]"
       size={LOOP_NODE_SIZE}
       renderer={LoopIssueNode}
       dataOf={dataOf}

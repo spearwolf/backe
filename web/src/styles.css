@@ -86,6 +86,25 @@
   --ring: var(--brand);
 }
 
+/*
+ * Kanten des Loop-Graphen nach einem neuen Layout (ui.md §2.18): SVG-Pfade folgen keinem Übergang
+ * der Knoten. Sie bleiben verborgen, solange die Knoten 200 ms gleiten (62,5 % von 320 ms), und
+ * blenden dann ein. Zwei gleiche Keyframes, damit `data-relayout` im Wechsel `a`/`b` die Animation
+ * bei jedem neuen Layout neu startet.
+ */
+@keyframes loop-edges-a {
+  0%,
+  62.5% {
+    opacity: 0;
+  }
+}
+@keyframes loop-edges-b {
+  0%,
+  62.5% {
+    opacity: 0;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring;
