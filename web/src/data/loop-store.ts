@@ -17,6 +17,7 @@ export const JOURNAL_LIMIT = 500;
 type Slot = LoopState['slots'][number];
 type Queue = LoopState['queues'][number];
 type Run = LoopState['runs'][number];
+type Merge = LoopState['merges'][number];
 type Round = LoopState['rounds'][number];
 
 export const queueKey = (q: Pick<Queue, 'repo' | 'target'>): string => `${q.repo}:${q.target}`;
@@ -53,6 +54,7 @@ export class LoopStore {
   readonly slots = new EntityTable<Slot>((s) => s.handle, this);
   readonly queues = new EntityTable<Queue>(queueKey, this);
   readonly runs = new EntityTable<Run>((r) => r.id, this);
+  readonly merges = new EntityTable<Merge>((m) => String(m.id), this);
   /** Fehlgeschlagene Runden je Issue, in Serverreihenfolge. */
   readonly rounds = new EntityTable<{ issue: string; rounds: Round[] }>((r) => r.issue, this);
   /** Alle geladenen Einträge, neueste zuerst; die Ansicht liest `rows`. */
@@ -80,6 +82,7 @@ export class LoopStore {
         slots: this.slots.list(),
         queues: this.queues.list(),
         runs: this.runs.list(),
+        merges: this.merges.list(),
         rounds: this.rounds.list().flatMap((r) => r.rounds),
       };
       if (instance === undefined || paused === undefined || limits === undefined) return undefined;
@@ -270,6 +273,7 @@ export class LoopStore {
       this.#sync(this.slots, 'slot', state.slots, (s) => s.handle, mark);
       this.#sync(this.queues, 'queue', state.queues, queueKey, mark);
       this.#sync(this.runs, 'run', state.runs, (r) => r.id, mark);
+      this.#sync(this.merges, 'merge', state.merges, (m) => String(m.id), mark);
       const byIssue = new Map<string, Round[]>();
       for (const r of state.rounds) byIssue.set(r.issue, [...(byIssue.get(r.issue) ?? []), r]);
       const rounds = [...byIssue].map(([issue, list]) => ({ issue, rounds: list }));

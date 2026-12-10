@@ -6,6 +6,13 @@
 export type RunStatus = 'running' | 'done' | 'failed' | 'waiting' | 'parked' | 'stalled' | 'killed';
 export type StepStatus = 'started' | 'succeeded' | 'failed' | 'skipped';
 export type MergeJobKind = 'issue' | 'docs' | 'sprint' | 'revert';
+export type MergeJobStatus =
+  | 'pending'
+  | 'running'
+  | 'merged'
+  | 'conflict'
+  | 'verify_failed'
+  | 'push_rejected';
 export type FailureKind = 'conflict' | 'verify_failed';
 export type OrderKind = 'sprint' | 'issue' | 'project';
 export type OrderState = 'active' | 'stuck' | 'done' | 'stopped';
@@ -92,6 +99,23 @@ export type LoopState = {
     asking_until?: string;
     /** Der geparkte Run, den dieser fortsetzt (`rueckfragen.md §2.5`). */
     resumed_from?: string;
+  }[];
+  /**
+   * Alle Merge-Jobs der Issues in `scope` und der Mitglieder von `shift`, auch beendete, nach ID
+   * (`backstube.md §2.14`).
+   */
+  merges: {
+    id: number;
+    issue: string;
+    kind: MergeJobKind;
+    repo: string;
+    target: string;
+    status: MergeJobStatus;
+    step?: string;
+    started_at?: string;
+    new_sha?: string;
+    created_at: string;
+    updated_at: string;
   }[];
   rounds: {
     issue: string;

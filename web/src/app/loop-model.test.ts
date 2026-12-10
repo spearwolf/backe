@@ -36,6 +36,7 @@ function loop(over: Partial<LoopState> = {}): LoopState {
     scope: [],
     slots: [],
     runs: [],
+    merges: [],
     rounds: [],
     queues: [],
     attention: [],

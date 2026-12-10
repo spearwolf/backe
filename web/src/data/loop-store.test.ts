@@ -19,6 +19,7 @@ function state(over: Partial<LoopState> = {}): LoopState {
       { handle: 'b', role: 'slot' },
     ],
     runs: [],
+    merges: [],
     rounds: [],
     queues: [{ repo: 'r', target: 'main', paused: false, pending: [] }],
     attention: [],
@@ -115,6 +116,26 @@ describe('LoopStore.apply', () => {
     expect(s.changedAt('slot:a').value).toBe(0);
     s.apply(state({ slots: [{ handle: 'c', role: 'slot', issue: 'bk-9' }] }));
     expect(s.changedAt('slot:c').value).toBe(1);
+  });
+
+  it('apply syncs merges', () => {
+    const s = new LoopStore();
+    const merge = (id: number, status: 'pending' | 'merged') => ({
+      id,
+      issue: 'bk-1',
+      kind: 'issue' as const,
+      repo: 'r',
+      target: 'main',
+      status,
+      created_at: 't',
+      updated_at: 't',
+    });
+    s.apply(state({ merges: [merge(1, 'pending'), merge(2, 'pending')] }));
+    expect(s.merges.keys.value).toEqual(['1', '2']);
+    s.apply(state({ merges: [merge(1, 'merged')] }));
+    expect(s.merges.keys.value).toEqual(['1']);
+    expect(s.merges.get('1').value?.status).toBe('merged');
+    expect(s.toJson()?.merges).toEqual([merge(1, 'merged')]);
   });
 
   it('groups rounds by issue', () => {

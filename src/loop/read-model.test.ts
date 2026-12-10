@@ -828,6 +828,46 @@ describe('readLoopState', () => {
       expect(state?.runs).toHaveLength(1);
     });
 
+    test('an unknown shift id on a state.db of version 2 is not_found', async () => {
+      f.db.close();
+      for (const suffix of ['', '-wal', '-shm'])
+        await rm(f.paths.stateDb + suffix, { force: true });
+      const old = new DatabaseSync(f.paths.stateDb);
+      old.exec(MIGRATIONS[0] as string);
+      old.exec(MIGRATIONS[1] as string);
+      old.exec("INSERT INTO kv (key, value) VALUES ('schema_version', '2')");
+      old.close();
+
+      await expect(
+        readLoopState({ homes: f.b.homes, backlog, ctx: owner, lock, shift: 'nope' }),
+      ).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    test('shifts[].orders lists only orders that overlap the shift, boundaries included', async () => {
+      const id = await f.issue({ title: 'a', state: 'todo' });
+      await syncAll();
+      const T3 = '2026-06-01T11:00:00.000Z';
+      const T4 = '2026-06-01T12:00:00.000Z';
+      const make = (from: string, to?: string) => {
+        const o = insertOrder(f.db, { kind: 'issue', ref: id }, new Date(from));
+        if (to !== undefined) setOrderState(f.db, o.id, 'done', to);
+        return o.id;
+      };
+      const before = make(T0, T1);
+      const endsAtStart = make(T0, T2);
+      const startsAtEnd = make(T3, T4);
+      const after = make(T4);
+      const open = make(T1);
+      insertShift(f.db, 'u1', T2);
+      endShift(f.db, 'u1', T3);
+
+      const state = await read();
+
+      expect(state?.shifts[0]?.orders).toEqual([endsAtStart, startsAtEnd, open]);
+      expect(state?.shifts[0]?.orders).not.toContain(before);
+      expect(state?.shifts[0]?.orders).not.toContain(after);
+    });
+
     test('a state.db on version 2 yields shifts: [] and no shift', async () => {
       f.db.close();
       for (const suffix of ['', '-wal', '-shm'])
@@ -842,6 +882,82 @@ describe('readLoopState', () => {
 
       expect(state?.shifts).toEqual([]);
       expect(state).not.toHaveProperty('shift');
+    });
+  });
+
+  describe('merges', () => {
+    const T0 = '2026-06-01T08:00:00.000Z';
+
+    test('merges lists every merge job of scope and shift members, ended ones too', async () => {
+      const scoped = await f.issue({ title: 's', state: 'todo' });
+      const member = await f.issue({ title: 'm', state: 'done' });
+      await syncAll();
+      f.order('issue', scoped);
+      insertShift(f.db, 'u1', T0);
+      insertShiftIssue(f.db, 'u1', member, T0);
+      const open = insertMergeJob(f.db, {
+        issue_id: scoped,
+        repo: 'app',
+        target: 'main',
+        branch: 'b',
+      });
+      const done = insertMergeJob(f.db, {
+        issue_id: member,
+        repo: 'app',
+        target: 'main',
+        branch: 'b',
+      });
+      updateMergeJob(
+        f.db,
+        done.id,
+        { status: 'merged', new_sha: 'abc', started_at: T0 },
+        new Date(T0),
+      );
+
+      const state = await read();
+
+      expect(state?.merges).toEqual([
+        {
+          id: open.id,
+          issue: scoped,
+          kind: 'issue',
+          repo: 'app',
+          target: 'main',
+          status: 'pending',
+          created_at: open.created_at,
+          updated_at: open.updated_at,
+        },
+        {
+          id: done.id,
+          issue: member,
+          kind: 'issue',
+          repo: 'app',
+          target: 'main',
+          status: 'merged',
+          started_at: T0,
+          new_sha: 'abc',
+          created_at: done.created_at,
+          updated_at: T0,
+        },
+      ]);
+    });
+
+    test('a job of an issue outside both is left out', async () => {
+      const scoped = await f.issue({ title: 's', state: 'todo' });
+      const other = await f.issue({ title: 'o', state: 'done' });
+      await syncAll();
+      f.order('issue', scoped);
+      const kept = insertMergeJob(f.db, {
+        issue_id: scoped,
+        repo: 'app',
+        target: 'main',
+        branch: 'b',
+      });
+      insertMergeJob(f.db, { issue_id: other, repo: 'app', target: 'main', branch: 'b' });
+
+      const state = await read();
+
+      expect(state?.merges.map((j) => j.id)).toEqual([kept.id]);
     });
   });
 

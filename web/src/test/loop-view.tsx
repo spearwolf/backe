@@ -66,6 +66,7 @@ export function loopState(over: Partial<LoopState> = {}): LoopState {
     scope: [],
     slots: [],
     runs: [],
+    merges: [],
     rounds: [],
     queues: [],
     attention: [],

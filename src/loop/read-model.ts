@@ -20,6 +20,7 @@ import { attentionOf, vetoedAttention } from './attention.ts';
 import { type LoopConfig, readLoopConfig } from './config.ts';
 import { hasKvTable, hasShiftTables, openStateDbReadOnly } from './db/open.ts';
 import {
+  countShiftIssues,
   type FailureRow,
   kvGet,
   listFailures,
@@ -28,6 +29,7 @@ import {
   listRuns,
   listShiftIssues,
   listShifts,
+  type MergeJobRow,
   type OrderRow,
   type RunRow,
   type ShiftRow,
@@ -93,6 +95,22 @@ function slotEntries(cfg: LoopConfig, runs: RunRow[]): LoopState['slots'] {
 }
 
 const MINUTE_MS = 60_000;
+
+function mergeEntry(j: MergeJobRow): LoopState['merges'][number] {
+  return {
+    id: j.id,
+    issue: j.issue_id,
+    kind: j.kind,
+    repo: j.repo,
+    target: j.target,
+    status: j.status,
+    ...(j.step === null ? {} : { step: j.step }),
+    ...(j.started_at === null ? {} : { started_at: j.started_at }),
+    ...(j.new_sha === null ? {} : { new_sha: j.new_sha }),
+    created_at: j.created_at,
+    updated_at: j.updated_at,
+  };
+}
 
 function runEntry(r: RunRow, cfg: LoopConfig): LoopState['runs'][number] {
   // Wie die Engine: Nur ein laufender Run mit `asking_since` fragt.
@@ -231,6 +249,8 @@ function shiftEntries(
       : all.find((s) => s.id === id);
   if (id !== undefined && pick === undefined) throw new BackeError('not_found', m.unknownShift(id));
   const ended = (s: ShiftRow) => (s.ended_at === null ? {} : { ended_at: s.ended_at });
+  const counts =
+    db === undefined || all.length === 0 ? new Map<string, number>() : countShiftIssues(db);
   const members = db === undefined || pick === undefined ? [] : listShiftIssues(db, pick.id);
   return {
     ...(pick === undefined
@@ -251,7 +271,7 @@ function shiftEntries(
       id: s.id,
       started_at: s.started_at,
       ...ended(s),
-      issues: (db === undefined ? [] : listShiftIssues(db, s.id)).length,
+      issues: counts.get(s.id) ?? 0,
       // Aufträge, deren Laufzeit die der Schicht schneidet; ISO-Strings sortieren lexikografisch.
       orders: allOrders
         .filter(
@@ -366,6 +386,7 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       scope: scopeIds,
       slots: slotEntries(cfg, runs),
       runs: runs.filter((r) => shown.has(r.issue_id)).map((r) => runEntry(r, cfg)),
+      merges: db === undefined ? [] : listMergeJobs(db, { issues: shownIds }).map(mergeEntry),
       rounds:
         db === undefined ? [] : shownIds.flatMap((id) => listFailures(db, id)).map(roundEntry),
       queues: db === undefined ? [] : queueEntries(db, paused),

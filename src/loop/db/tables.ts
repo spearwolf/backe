@@ -2,13 +2,22 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type {
   FailureKind,
   MergeJobKind,
+  MergeJobStatus,
   OrderKind,
   OrderState,
   RunStatus,
   StepStatus,
 } from '../read-model-types.ts';
 
-export type { FailureKind, MergeJobKind, OrderKind, OrderState, RunStatus, StepStatus };
+export type {
+  FailureKind,
+  MergeJobKind,
+  MergeJobStatus,
+  OrderKind,
+  OrderState,
+  RunStatus,
+  StepStatus,
+};
 
 /**
  * Typisierter Zugriff auf die Tabellen von `state.db` (`backstube.md` §2.9.1).
@@ -45,14 +54,6 @@ export type StepEventRow = {
   payload_json: string | null;
   created_at: string;
 };
-
-export type MergeJobStatus =
-  | 'pending'
-  | 'running'
-  | 'merged'
-  | 'conflict'
-  | 'verify_failed'
-  | 'push_rejected';
 
 /** Merge-Jobs, die noch laufen oder laufen werden; die übrigen Status sind Endstände eines Versuchs. */
 export const OPEN_JOB: readonly MergeJobStatus[] = ['pending', 'running'];
@@ -512,6 +513,14 @@ export function listShiftIssues(db: DatabaseSync, shiftId: string): ShiftIssueRo
   return db
     .prepare('SELECT * FROM shift_issues WHERE shift_id = ? ORDER BY seen_at, issue_id')
     .all(shiftId) as ShiftIssueRow[];
+}
+
+/** Die Zahl der Mitglieder je Schicht-ID; eine Schicht ohne Mitglieder fehlt. */
+export function countShiftIssues(db: DatabaseSync): Map<string, number> {
+  const rows = db
+    .prepare('SELECT shift_id, COUNT(*) AS n FROM shift_issues GROUP BY shift_id')
+    .all() as { shift_id: string; n: number }[];
+  return new Map(rows.map((r) => [r.shift_id, r.n]));
 }
 
 // --- kv -------------------------------------------------------------------

@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { tempDir } from '../../../test/helpers/backlog.ts';
 import { openStateDb } from './open.ts';
 import {
+  countShiftIssues,
   endShift,
   getRun,
   insertFailure,
@@ -342,6 +343,25 @@ describe('shifts', () => {
     ]);
     setShiftIssueSettled(db, 'a', 'bk-1', null);
     expect(listShiftIssues(db, 'a')[0]?.settled_at).toBeNull();
+    db.close();
+  });
+
+  test('countShiftIssues counts the members per shift in one query', async () => {
+    const db = await open();
+    insertShift(db, 'a', t0);
+    endShift(db, 'a', t1);
+    insertShift(db, 'b', t1);
+    endShift(db, 'b', t1);
+    insertShift(db, 'c', t1);
+    insertShiftIssue(db, 'a', 'bk-1', t0);
+    insertShiftIssue(db, 'a', 'bk-2', t0);
+    insertShiftIssue(db, 'b', 'bk-1', t1);
+    expect(countShiftIssues(db)).toEqual(
+      new Map([
+        ['a', 2],
+        ['b', 1],
+      ]),
+    );
     db.close();
   });
 });

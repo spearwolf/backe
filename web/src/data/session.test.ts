@@ -172,6 +172,7 @@ describe('openSession loop events', () => {
       scope: [],
       slots: [],
       runs: [],
+      merges: [],
       rounds: [],
       queues: [],
       attention: [],
