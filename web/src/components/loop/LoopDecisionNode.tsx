@@ -4,21 +4,9 @@
  * Icon, Text und Farbe. Ein Klick öffnet ihre Schnellansicht.
  */
 import type { NodeProps } from '@xyflow/react';
-import {
-  Ban,
-  Check,
-  CircleX,
-  Forward,
-  Hourglass,
-  type LucideIcon,
-  MessageCircleQuestion,
-  MessageCircleReply,
-  RotateCcw,
-  User,
-} from 'lucide-react';
+import { MessageCircleQuestion } from 'lucide-react';
 import { useId } from 'react';
 import { ageSince } from '../../app/loop-format.ts';
-import type { DecisionNode, DecisionStand } from '../../app/loop-model.ts';
 import { type Clock, useNow } from '../../lib/use-now.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -26,36 +14,10 @@ import type { FlowIssueNode } from '../deps/DepGraph.tsx';
 import { Handles, POINTER, useReveal } from '../deps/DepNode.tsx';
 import type { NodeSize } from '../deps/dep-layout.ts';
 import type { LoopNodeData } from './LoopNode.tsx';
-import { StatusIcon, settledStamp } from './loop-badges.tsx';
+import { DECISION_STANDS, StandIcon, settledStamp } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
 export const LOOP_DECISION_SIZE: NodeSize = { width: 288, height: 84 };
-
-// Farben wie die Töne (ui.md §2.13): Lila »die Backstube arbeitet«, Bernstein »du bist dran«, sonst
-// gedämpft; erledigte zusätzlich abgeschwächt wie ein erledigtes Issue.
-const BRAND = 'border-l-brand [--tone:var(--brand)]';
-const YOU = 'border-l-attention [--tone:var(--attention)]';
-const MUTED = 'border-l-muted-foreground [--tone:var(--muted-foreground)]';
-
-/**
- * Icon, Farbe und Text je Stand; `undefined` als Icon: das drehende von `StatusIcon`, wie beim
- * laufenden Merge, denn die Backstube arbeitet.
- */
-const STANDS: Record<
-  DecisionStand,
-  { icon: LucideIcon | undefined; color: string; text: (n: DecisionNode) => string }
-> = {
-  triage: { icon: undefined, color: BRAND, text: (n) => m.decisionTriage(n.who) },
-  vetoed: { icon: RotateCcw, color: MUTED, text: () => m.decisionVetoed },
-  pending: { icon: Hourglass, color: MUTED, text: () => m.decisionPending },
-  escalated: { icon: Forward, color: YOU, text: () => m.decisionEscalated },
-  answer: { icon: MessageCircleReply, color: YOU, text: () => m.toneAnswer },
-  other: { icon: User, color: MUTED, text: (n) => m.toneDecision(n.who) },
-  triaged: { icon: Check, color: MUTED, text: (n) => m.decisionByTriage(n.chosen ?? '') },
-  invalid: { icon: CircleX, color: MUTED, text: () => m.decisionByTriage(m.triageInvalid) },
-  cancelled: { icon: Ban, color: MUTED, text: () => m.outcomeCancelled },
-  answered: { icon: Check, color: MUTED, text: (n) => m.decisionAnswered(n.chosen ?? '', n.who) },
-};
 
 /** Wie lange der Lauf der Triage schon prüft; eigene Komponente, nur sie rendert im Takt der Uhr. */
 function Since({ since, clock }: { since: string; clock: Clock }) {
@@ -75,7 +37,7 @@ export function LoopDecisionNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) 
   const flash = useFlashOnChange(sig);
   const standId = useId();
   if (node.kind !== 'decision') return null;
-  const { icon: Icon, color, text } = STANDS[node.stand];
+  const { color, text } = DECISION_STANDS[node.stand];
   const stamp = node.at === undefined ? undefined : settledStamp(undefined, node.at);
   const dim = node.faded ? 'text-muted-foreground' : undefined;
 
@@ -126,11 +88,7 @@ export function LoopDecisionNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) 
         title={stamp?.title}
         className="inline-flex min-w-0 items-center gap-1 font-medium text-(--tone)"
       >
-        {Icon === undefined ? (
-          <StatusIcon status="running" />
-        ) : (
-          <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-        )}
+        <StandIcon stand={node.stand} />
         <span className="min-w-0 truncate">
           {text(node)}
           {node.stand === 'triage' && node.since !== undefined && (

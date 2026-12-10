@@ -9,7 +9,7 @@ import type { FailureKind } from '@backe/loop/read-model-types.ts';
 import type { LoopJson } from '@backe/ui/api.ts';
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { prerequisitesOf } from '../../app/dep-graph.ts';
-import { loopCourse, loopDecision, loopNode } from '../../app/loop-model.ts';
+import { courseStarted, loopCourse, loopDecision, loopNode } from '../../app/loop-model.ts';
 import { useLinkClick } from '../../app/router.ts';
 import { routeHref } from '../../app/routes.ts';
 import { attachmentUrl, fetchIssue } from '../../data/issue-api.ts';
@@ -388,9 +388,14 @@ function QuickContent(props: {
           />
         )}
       <DecisionsFor ids={[id, ...blockers]} backlog={backlog} />
-      {(decision === undefined ||
-        course.some((p) => p.steps.some((s) => s.outcome !== 'todo'))) && (
-        <Course backlog={backlog} course={course} snapshot={snapshot} now={now} />
+      {(decision === undefined || courseStarted(course)) && (
+        <Course
+          backlog={backlog}
+          course={course}
+          rounds={state?.rounds.filter((r) => r.issue === id) ?? []}
+          snapshot={snapshot}
+          now={now}
+        />
       )}
       <details>
         <summary className="cursor-pointer text-sm font-medium">{m.moreDetails}</summary>

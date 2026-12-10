@@ -183,6 +183,8 @@ export const m = catalog({
     courseSince: (time: string) => `since ${time}`,
     courseEnded: (time: string) => `ended ${time}`,
     courseRuns: (n: number) => `${n} runs`,
+    // Verweis eines gescheiterten Merge-Versuchs auf seine Zeile unter »Runden«
+    courseRound: (n: number) => `round ${n}`,
     decisionCourse: 'Course of the decision',
     decisionAsked: 'asked',
     decisionBy: 'by',
@@ -376,6 +378,7 @@ export const m = catalog({
     courseSince: (time: string) => `seit ${time}`,
     courseEnded: (time: string) => `beendet ${time}`,
     courseRuns: (n: number) => `${n} Läufe`,
+    courseRound: (n: number) => `Runde ${n}`,
     decisionCourse: 'Verlauf der Entscheidung',
     decisionAsked: 'gestellt',
     decisionBy: 'von',

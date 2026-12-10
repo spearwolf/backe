@@ -483,16 +483,33 @@ const onScreen = (id: string) => {
 };
 
 test.each<[string, string, LoopState]>([
-  ['a merge circle', mergeNodeId(T1), scopeState({ merges: [job({})] })],
+  ['a merge circle', mergeNodeId(T2), scopeState({ merges: [job({ issue: T2 })] })],
   ['a decision', T4, scopeState({ scope: [T1, T2, T3, T4] })],
 ])('%s appearing lays out again and keeps the anchor in place', async (_, id, next) => {
+  // Issue 2 wartet auf die Entscheidung: Kommt sie ins Bild, rückt es unter sie.
+  const [first, , third] = scopeIssues();
   const issues = [
-    ...scopeIssues(),
+    first,
+    testIssue(2, { title: 'Knead the dough', state: 'blocked', blocked_by: [T4] }),
+    third,
     testIssue(4, { title: 'Rye?', type: 'decision' as const, decision: { options: [] } }),
-  ];
+  ].filter((i) => i !== undefined);
   const { apply } = await show({ issues, state: scopeState() });
   const ids = [T1, T2, T3];
   const before = ids.map(onScreen);
+  const flowBefore = ids.map(placed);
+  const { zoom } = viewport();
+  // Anker ist der Knoten, dessen Mitte der Bildmitte (400, 192, die Fläche der Stubs) am nächsten
+  // liegt, bei Gleichstand der erste nach ID; die Startansicht steht mittig, Gleichstand ist hier
+  // die Regel, und Rundung macht ihn ungenau.
+  const distance = ({ x, y }: { x: number; y: number }) =>
+    Math.hypot(
+      x + (LOOP_NODE_SIZE.width / 2) * zoom - 400,
+      y + (LOOP_NODE_SIZE.height / 2) * zoom - 192,
+    );
+  const distances = before.map(distance);
+  const nearest = Math.min(...distances);
+  const anchor = ids[distances.findIndex((d) => d - nearest < 1e-3)] as string;
   const frame = document.querySelector('.react-flow')?.parentElement as HTMLElement;
   expect(frame.dataset.relayout).toBeUndefined();
   vi.mocked(layoutDeps).mockClear();
@@ -502,13 +519,12 @@ test.each<[string, string, LoopState]>([
   expect(flowNode(id)).not.toBeNull();
   expect(layoutDeps).toHaveBeenCalledTimes(1);
   expect(frame.dataset.relayout).toBe('a');
-  // Der Anker, der Knoten nahe der Bildmitte, steht auf dem Bildschirm still.
-  const held = ids.filter((x, i) => {
-    const now = onScreen(x);
-    const was = before[i] as { x: number; y: number };
-    return Math.abs(now.x - was.x) < 1e-6 && Math.abs(now.y - was.y) < 1e-6;
-  });
-  expect(held.length).toBeGreaterThan(0);
+  // Das neue Layout hat den Anker verschoben, sonst prüfte das Stillstehen nichts.
+  expect(placed(anchor)).not.toEqual(flowBefore[ids.indexOf(anchor)]);
+  // Der Anker steht auf dem Bildschirm still.
+  const was = before[ids.indexOf(anchor)] as { x: number; y: number };
+  expect(onScreen(anchor).x).toBeCloseTo(was.x);
+  expect(onScreen(anchor).y).toBeCloseTo(was.y);
 });
 
 test('a merge changing its state moves nothing: no new layout, no glide', async () => {

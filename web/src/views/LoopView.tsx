@@ -174,7 +174,9 @@ type ShiftAnswer = { id: string; json?: LoopJson; error?: ApiError };
 /**
  * Der Stand, den der Tab zeigt, und die Antwort auf eine geholte Schicht. Ist die per Route gewählte
  * Schicht die des Live-Zustands, bleibt er live; sonst holt der Hook ihn einmal je ID, und aus der
- * Antwort stammen nur Schicht, Läufe, Merge-Jobs, Runden und Workflows, alles andere bleibt live.
+ * Antwort stammen nur Schicht (samt der Liste, die ihre Aufträge nennt, auch wenn sie zu alt für die
+ * des Live-Zustands ist), Läufe, Merge-Jobs, Runden und Workflows, alles andere bleibt live. Eine
+ * beendete Schicht ändert sich nicht mehr; die Antwort bleibt darum der Stand beim Öffnen.
  */
 function useShownLoop(loop: LoopStore, shift: string | undefined) {
   const live = useSignal(loop.toJson);
@@ -199,8 +201,8 @@ function useShownLoop(loop: LoopStore, shift: string | undefined) {
   const state = useMemo((): LoopJson | undefined => {
     if (remote === undefined) return live;
     if (live === undefined || answer?.json === undefined) return undefined;
-    const { shift: chosen, runs, rounds, issue_workflows, merges } = answer.json;
-    return { ...live, shift: chosen, runs, rounds, issue_workflows, merges };
+    const { shift: chosen, shifts, runs, rounds, issue_workflows, merges } = answer.json;
+    return { ...live, shift: chosen, shifts, runs, rounds, issue_workflows, merges };
   }, [remote, live, answer]);
   return { state, live, answer };
 }

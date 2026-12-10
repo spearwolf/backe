@@ -1,7 +1,8 @@
 /**
  * Verlauf eines Issues in der Schnellansicht (ui.md §2.18, backstube.md §2.14): der Stand im
  * Klartext und je Durchgang die Schritte mit Zeichen, Phase, Worker, Zeitspanne, Dauer und Ausgang;
- * hat ein Schritt mehrere Läufe, stehen sie eingerückt darunter, jeder mit dem Grund seines Endes.
+ * hat ein Schritt mehrere Läufe, stehen sie eingerückt darunter, jeder mit dem Grund seines Endes;
+ * ein gescheiterter Merge-Versuch nennt die Runde, die er auslöste.
  * Gerechnet wird auf dem Stand, den der Tab zeigt, nicht auf dem Live-Zustand.
  */
 
@@ -13,8 +14,10 @@ import {
   currentStep,
 } from '@backe/loop/course.ts';
 import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
+import type { LoopJson } from '@backe/ui/api.ts';
 import { useId, useMemo } from 'react';
 import { ageSince, formatAge } from '../../app/loop-format.ts';
+import { courseStarted } from '../../app/loop-model.ts';
 import { formatTime } from '../../lib/format.ts';
 import { m } from '../../views/loop.messages.ts';
 import { IssueLink } from './IssueLink.tsx';
@@ -33,7 +36,23 @@ export function Span({ from, to }: { from: string; to: string | undefined }) {
   );
 }
 
-type Shared = { questions: ReadonlyMap<string, string[]>; backlog: string; now: number };
+type Shared = {
+  questions: ReadonlyMap<string, string[]>;
+  /** Runde je Merge-Job, dessen gescheiterter Versuch sie auslöste. */
+  rounds: ReadonlyMap<number, number>;
+  backlog: string;
+  now: number;
+};
+
+/** Der Verweis eines gescheiterten Versuchs auf seine Runde unter »Runden«; sonst nichts. */
+function RoundRef(props: {
+  job: CourseStep['merges'][number] | undefined;
+  rounds: ReadonlyMap<number, number>;
+}) {
+  const { job, rounds } = props;
+  const round = job === undefined ? undefined : rounds.get(job.id);
+  return round === undefined ? null : <span>{m.courseRound(round)}</span>;
+}
 
 function RunItem(props: { run: CourseRun; resumed: boolean } & Shared) {
   const { run, resumed, questions, backlog } = props;
@@ -99,6 +118,7 @@ function StepItem({ step, ...shared }: { step: CourseStep } & Shared) {
         )}
         {sha !== undefined && <span className="font-mono text-xs">{sha.slice(0, 12)}</span>}
         {!MARK_ONLY.includes(step.outcome) && <span>{label()}</span>}
+        {step.merges.length === 1 && <RoundRef job={merge} rounds={shared.rounds} />}
       </div>
       {step.merges.length > 1 && (
         <ol className="ml-8 space-y-0.5 text-xs text-muted-foreground">
@@ -115,6 +135,7 @@ function StepItem({ step, ...shared }: { step: CourseStep } & Shared) {
                   }
                 />
               </span>
+              <RoundRef job={job} rounds={shared.rounds} />
             </li>
           ))}
         </ol>
@@ -173,10 +194,19 @@ export function CourseHead({ course, phase }: { course: readonly CoursePass[]; p
 export function Course(props: {
   backlog: string;
   course: readonly CoursePass[];
+  /** Die Runden des Issues (backstube.md §2.14). */
+  rounds: LoopJson['rounds'];
   snapshot: BacklogSnapshot | undefined;
   now: number;
 }) {
   const { backlog, course, snapshot, now } = props;
+  const rounds = useMemo(
+    () =>
+      new Map(
+        props.rounds.flatMap((r) => (r.merge_job === undefined ? [] : [[r.merge_job, r.round]])),
+      ),
+    [props.rounds],
+  );
   const headingId = useId();
   // Die Rückfragen eines Laufs sind die Issues mit `backstube.ask.run` auf ihn, offen oder erledigt;
   // ein Fragebogen hat mehrere an einem Lauf.
@@ -188,15 +218,21 @@ export function Course(props: {
     }
     return out;
   }, [snapshot]);
-  const started = course.some((p) => p.steps.some((s) => s.outcome !== 'todo'));
   return (
     <section aria-labelledby={headingId} className="space-y-1">
       <h3 id={headingId} className="text-xs font-semibold text-muted-foreground">
         {m.course}
       </h3>
-      {started ? (
+      {courseStarted(course) ? (
         course.map((pass) => (
-          <PassItem key={pass.n} pass={pass} questions={questions} backlog={backlog} now={now} />
+          <PassItem
+            key={pass.n}
+            pass={pass}
+            questions={questions}
+            rounds={rounds}
+            backlog={backlog}
+            now={now}
+          />
         ))
       ) : (
         <p className="text-sm text-muted-foreground">{m.noCourse}</p>

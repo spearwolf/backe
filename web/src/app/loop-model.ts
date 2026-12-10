@@ -245,7 +245,10 @@ export function loopCourse(
   // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
   const workflow = loop.issue_workflows[id] ?? view?.workflow;
   const phases = workflow === undefined ? undefined : loop.workflows[workflow];
-  const integrateTo = workflow === undefined ? undefined : loop.integrate_targets[workflow];
+  // Nach einem Konflikt beim frischen Stand führt `integrate` dorthin zurück (backstube.md §2.14).
+  const integrateTo =
+    loop.integrate_returns[id] ??
+    (workflow === undefined ? undefined : loop.integrate_targets[workflow]);
   const triage = triageHandle(loop);
   const course = issueCourse({
     runs: loop.runs.filter((r) => r.issue === id),
@@ -258,6 +261,10 @@ export function loopCourse(
   });
   return { course, phases };
 }
+
+/** Ein Verlauf hat begonnen, sobald ein Schritt nicht mehr aussteht. */
+export const courseStarted = (course: readonly CoursePass[]): boolean =>
+  course.some((p) => p.steps.some((step) => step.outcome !== 'todo'));
 
 /**
  * Ein Knoten wie im Graphen, auch für die Schnellansicht (ui.md §2.18). `context`: nicht selbst im
@@ -683,9 +690,14 @@ export function loopGraph(
       orders: loop.orders.filter((o) => ids.includes(o.id)).map((o) => m.orderLabel(o.kind, o.ref)),
     });
     // Ein Kontextknoten ist nicht selbst im Bild (`LoopNode.context`), der Start gilt ihm nicht.
+    // Eine beendete Schicht beginnt nur ihre Mitglieder; ein Issue, das der nächste Tick erst
+    // aufnimmt, gehört der offenen.
     const entered = new Set(edges.map((e) => e.to));
+    const members = new Set(loop.shift.issues.map((i) => i.id));
+    const open = loop.shift.ended_at === undefined;
     for (const n of picked) {
-      if (!entered.has(n.id) && !n.context) edges.push({ from: START_ID, to: n.id, kind: 'start' });
+      if (entered.has(n.id) || n.context || !(open || members.has(n.id))) continue;
+      edges.push({ from: START_ID, to: n.id, kind: 'start' });
     }
   }
   return { nodes, edges, more };
@@ -710,6 +722,8 @@ export type LoopRow = {
   /** Zeit und Nummer wie `LoopNode.settled`. */
   settledAt?: string;
   seq?: number;
+  /** Bei einer Entscheidung ihr Knoten wie im Graphen: Die Spalte Status zeigt seinen Stand. */
+  decision?: DecisionNode;
 };
 
 /** Dieselben Issues wie `loopGraph` bei gleichen `opts`, ohne Kanten. */
@@ -730,6 +744,9 @@ export function loopRows(
     };
     if (n.title !== undefined) row.title = n.title;
     const flow = issue !== undefined && !isDecision(s, issue);
+    if (issue !== undefined && !flow) {
+      row.decision = decisionNode(s, loop, issue, opts.me, n.settled?.at);
+    }
     if (flow && view?.phase !== undefined) row.phase = view.phase;
     // Ein erledigtes Issue zeigt seinen Ausgang; ein übrig gebliebener Status gilt nicht mehr.
     if (flow && view?.status !== undefined && n.settled === undefined) row.status = view.status;
@@ -761,10 +778,12 @@ function sortValue(key: LoopSortKey, r: LoopRow): string | number | undefined {
       return r.phase;
     case 'status':
       // Erledigte Zeilen zeigen ihren Ausgang: hinter jedem Status, untereinander nach Ausgang.
+      // Offene Entscheidungen zeigen ihren Stand: zwischen beiden.
       if (r.outcome !== undefined) {
         const i = OUTCOME_ORDER.indexOf(r.outcome);
-        return STATUS_ORDER.length + (i < 0 ? OUTCOME_ORDER.length : i);
+        return STATUS_ORDER.length + 1 + (i < 0 ? OUTCOME_ORDER.length : i);
       }
+      if (r.decision !== undefined) return STATUS_ORDER.length;
       return r.status === undefined ? undefined : STATUS_ORDER.indexOf(r.status);
     case 'slot':
       return r.slot;

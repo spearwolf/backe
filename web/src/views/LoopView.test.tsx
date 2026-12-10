@@ -772,6 +772,31 @@ describe('shift', () => {
     expect(nodeIds()).toEqual([tid(1)]);
   });
 
+  test('a chosen shift older than the live list names its orders at the start from its answer', async () => {
+    // Die Liste des Live-Zustands nennt nur die neuesten Schichten; die gewählte steht nur in der
+    // Antwort.
+    view({
+      state: live({ shifts: [shifts[0] as (typeof shifts)[number]] }),
+      shift: ENDED,
+      issues: [testIssue(1)],
+      fetch: async (url) =>
+        url === `/api/b/acme/loop?shift=${ENDED}`
+          ? new Response(
+              JSON.stringify(
+                loopState({
+                  shift: endedShift,
+                  shifts: [shifts[0], { ...shifts[1], orders: [1] }] as typeof shifts,
+                }),
+              ),
+            )
+          : events(),
+    });
+    await waitFor(() => expect(document.querySelector('[data-loop-start]')).not.toBeNull());
+    expect(document.querySelector('[data-loop-start]')?.getAttribute('title')).toBe(
+      m.shiftLabel(formatDate(endedShift.started_at), 'sprint w50', ENDED),
+    );
+  });
+
   test('another shift id fetches again', async () => {
     const urls: string[] = [];
     const t = view({ state: live(), shift: ENDED, fetch: fetchEnded(urls) });

@@ -333,6 +333,52 @@ test('a merge step names target, attempts and commit', async () => {
   ]);
 });
 
+test('a failed merge attempt names the round it opened', async () => {
+  const merge = (id: number, status: 'conflict' | 'verify_failed' | 'merged', at: string) => ({
+    id,
+    issue: T1,
+    kind: 'issue' as const,
+    repo: 'acme',
+    target: 'main',
+    status,
+    created_at: day(at),
+    updated_at: day(at),
+  });
+  const round = (n: number, job: number) => ({
+    issue: T1,
+    round: n,
+    kind: 'conflict' as const,
+    fingerprint: `fp${n}`,
+    merge_job: job,
+    created_at: day('11:50'),
+  });
+  const { dialog } = await open(T1, {
+    state: scopeState({
+      ...OVEN,
+      runs: [
+        ended('b1', 'build', 'bs-w2', '09:50', '10:17'),
+        ended('v1', 'review', 'bs-rv', '10:21', '10:26'),
+        ended('i1', 'integrate', 'bs-w2', '11:30', '11:35'),
+        ended('v2', 'review', 'bs-rv', '11:36', '11:40'),
+      ],
+      merges: [
+        merge(1, 'conflict', '11:01'),
+        merge(5, 'verify_failed', '11:41'),
+        merge(6, 'merged', '11:45'),
+      ],
+      rounds: [round(1, 1), round(2, 5)],
+    }),
+  });
+  // Ein Versuch im Schritt: die Runde neben dem Ausgang.
+  expect(stepOf(dialog, 1, 'merge').textContent).toContain(m.courseRound(1));
+  // Mehrere Versuche: die Runde am gescheiterten, keine am gemergten.
+  const attempts = within(stepOf(dialog, 2, 'merge')).getAllByRole('listitem');
+  expect(attempts.map((li) => li.textContent)).toEqual([
+    expect.stringContaining(m.courseRound(2)),
+    expect.not.stringContaining(m.courseRound(2)),
+  ]);
+});
+
 test('without runs the section says there is no course yet', async () => {
   const { dialog } = await open(T2);
   expect(within(courseOf(dialog)).getByText(m.noCourse)).toBeTruthy();

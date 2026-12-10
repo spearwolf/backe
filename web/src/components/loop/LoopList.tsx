@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { type LoopRow, type LoopSortKey, sortLoopRows } from '../../app/loop-model.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
-import { MarkList, outcomeBadge, StatusLabel, settledStamp } from './loop-badges.tsx';
+import { MarkList, outcomeBadge, StandLabel, StatusLabel, settledStamp } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
 type Sort = { key: LoopSortKey; dir: 'asc' | 'desc' } | undefined;
@@ -67,7 +67,9 @@ function Row({
   const flash = useFlashOnChange(JSON.stringify(row));
   const stamp = settledStamp(row.seq, row.settledAt);
   const dim = row.faded ? 'text-muted-foreground' : undefined;
-  const outcome = row.outcome === undefined ? undefined : outcomeBadge(row.outcome);
+  // Eine Entscheidung zeigt ihren Stand wie ihr Knoten, auch erledigt.
+  const outcome =
+    row.outcome === undefined || row.decision !== undefined ? undefined : outcomeBadge(row.outcome);
   return (
     <tr
       data-loop-row={row.id}
@@ -113,6 +115,7 @@ function Row({
       <td className="px-2 py-1 whitespace-nowrap">
         {/* Ein erledigtes Issue hat keinen Status, nur seinen Ausgang wie am Knoten. */}
         {row.status !== undefined && <StatusLabel status={row.status} />}
+        {row.decision !== undefined && <StandLabel node={row.decision} />}
         {outcome !== undefined && (
           <span className="inline-flex items-center gap-1 text-muted-foreground">
             <outcome.icon className="size-3.5 shrink-0" aria-hidden="true" />

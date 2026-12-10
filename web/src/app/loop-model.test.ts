@@ -1506,3 +1506,67 @@ test('beyond the limit no merge node and no start edge points at a dropped issue
   }
   expect(g.edges.filter((e) => e.kind === 'start').map((e) => e.to)).toEqual([T(1), T(2)]);
 });
+
+test('after a conflict at the fresh base the course leads integrate back to the stored phase', () => {
+  const s = snapshot(
+    testIssue(1, {
+      props: { 'backstube.workflow': 'flow', 'backstube.phase': 'integrate' },
+    }),
+  );
+  const l = loop({
+    scope: [T(1)],
+    workflows: { flow: ['build', 'review', 'merge'] },
+    integrate_targets: { flow: 'review' },
+    runs: [
+      run(T(1), { id: 'r1', status: 'done', ended_at: '2026-11-28T10:05:00Z' }),
+      run(T(1), { id: 'r2', phase: 'integrate', started_at: '2026-11-28T10:06:00Z' }),
+    ],
+  });
+  const pending = (state: LoopState) =>
+    loopNode(s, state, T(1), 'spw').stepper.map((p) => [p.phase, p.marks]);
+  // Ohne gespeicherte Rückkehr führt `integrate` zum Ziel des Workflows.
+  expect(pending(l)).toEqual([
+    ['build', ['done']],
+    ['review', ['todo']],
+    ['merge', ['todo']],
+  ]);
+  expect(pending({ ...l, integrate_returns: { [T(1)]: 'build' } })).toEqual([
+    ['build', ['done', 'todo']],
+    ['review', ['todo']],
+    ['merge', ['todo']],
+  ]);
+});
+
+test('under an ended shift the start points only at its members', () => {
+  const s = snapshot(testIssue(1), testIssue(2));
+  // Ein neuer Auftrag, den noch kein Tick aufgenommen hat, bringt Issue 2 in den Bereich.
+  const l = loop({ scope: [T(2)], shift: shift({ id: T(1) }) });
+  const starts = (state: LoopState) =>
+    loopGraph(s, state, plain)
+      .edges.filter((e) => e.kind === 'start')
+      .map((e) => e.to);
+  expect(starts({ ...l, shift: { ...shift({ id: T(1) }), ended_at: at(5) } })).toEqual([T(1)]);
+  // Solange die Schicht offen ist, gehört der Start auch dem, den der nächste Tick aufnimmt.
+  expect(starts(l)).toEqual([T(2), T(1)]);
+});
+
+test('a decision row carries the stand of its node and sorts after every status, before the outcomes', () => {
+  const options = [{ key: 'a', title: 'A', consequence: '' }];
+  const s = snapshot(
+    testIssue(1, { props: { 'backstube.status': 'failed' } }),
+    testIssue(2, { assignee: 'spw', type: 'decision', decision: { options } }),
+    testIssue(3, { assignee: 'ann', type: 'decision', decision: { options } }),
+    testIssue(4, { state: 'done' }),
+  );
+  const l = loop({
+    scope: [T(1), T(2), T(3)],
+    shift: shift({ id: T(1) }, { id: T(2) }, { id: T(3) }, { id: T(4), settled_at: at(1) }),
+  });
+  const { rows } = loopRows(s, l, plain);
+  const stand = (id: string) => rows.find((r) => r.id === id)?.decision;
+  expect(stand(T(2))).toMatchObject({ kind: 'decision', stand: 'answer' });
+  expect(stand(T(3))).toMatchObject({ kind: 'decision', stand: 'other', who: 'ann' });
+  expect(stand(T(1))).toBeUndefined();
+  expect(sortLoopRows(rows, 'status', 'asc').map((r) => r.id)).toEqual([T(1), T(2), T(3), T(4)]);
+  expect(sortLoopRows(rows, 'status', 'desc').map((r) => r.id)).toEqual([T(4), T(2), T(3), T(1)]);
+});

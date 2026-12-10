@@ -14,6 +14,7 @@ import {
   CirclePause,
   CircleX,
   Clock,
+  Forward,
   GitMerge,
   Hourglass,
   ListOrdered,
@@ -22,11 +23,20 @@ import {
   MessageCircleQuestion,
   MessageCircleReply,
   OctagonX,
+  RotateCcw,
   ScanSearch,
   ShieldAlert,
   TriangleAlert,
+  User,
 } from 'lucide-react';
-import type { LoopMark, LoopNode, LoopTone, StepperPhase } from '../../app/loop-model.ts';
+import type {
+  DecisionNode,
+  DecisionStand,
+  LoopMark,
+  LoopNode,
+  LoopTone,
+  StepperPhase,
+} from '../../app/loop-model.ts';
 import { formatDate, formatTime } from '../../lib/format.ts';
 import { useReducedMotion } from '../../lib/use-reduced-motion.ts';
 import { cn } from '../../lib/utils.ts';
@@ -154,6 +164,48 @@ export function StatusLabel({ status }: { status: RunStatus | PhaseStatus }) {
   );
 }
 
+// Farben wie die Töne (ui.md §2.13): Lila »die Backstube arbeitet«, Bernstein »du bist dran«, sonst
+// gedämpft; erledigte zusätzlich abgeschwächt wie ein erledigtes Issue.
+const BRAND = 'border-l-brand [--tone:var(--brand)]';
+const YOU = 'border-l-attention [--tone:var(--attention)]';
+const MUTED = 'border-l-muted-foreground [--tone:var(--muted-foreground)]';
+
+/**
+ * Icon, Farbe und Text je Stand einer Entscheidung (ui.md §2.18), für Knoten und Liste; `undefined`
+ * als Icon: das drehende von `StatusIcon`, wie beim laufenden Merge, denn die Backstube arbeitet.
+ */
+export const DECISION_STANDS: Record<
+  DecisionStand,
+  { icon: LucideIcon | undefined; color: string; text: (n: DecisionNode) => string }
+> = {
+  triage: { icon: undefined, color: BRAND, text: (n) => m.decisionTriage(n.who) },
+  vetoed: { icon: RotateCcw, color: MUTED, text: () => m.decisionVetoed },
+  pending: { icon: Hourglass, color: MUTED, text: () => m.decisionPending },
+  escalated: { icon: Forward, color: YOU, text: () => m.decisionEscalated },
+  answer: { icon: MessageCircleReply, color: YOU, text: () => m.toneAnswer },
+  other: { icon: User, color: MUTED, text: (n) => m.toneDecision(n.who) },
+  triaged: { icon: Check, color: MUTED, text: (n) => m.decisionByTriage(n.chosen ?? '') },
+  invalid: { icon: CircleX, color: MUTED, text: () => m.decisionByTriage(m.triageInvalid) },
+  cancelled: { icon: Ban, color: MUTED, text: () => m.outcomeCancelled },
+  answered: { icon: Check, color: MUTED, text: (n) => m.decisionAnswered(n.chosen ?? '', n.who) },
+};
+
+export function StandIcon({ stand }: { stand: DecisionStand }) {
+  const Icon = DECISION_STANDS[stand].icon;
+  if (Icon === undefined) return <StatusIcon status="running" />;
+  return <Icon className="size-3.5 shrink-0" aria-hidden="true" />;
+}
+
+/** Der Stand einer Entscheidung als Icon und Text, wie die Zeile ihres Knotens. */
+export function StandLabel({ node }: { node: DecisionNode }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      <StandIcon stand={node.stand} />
+      {DECISION_STANDS[node.stand].text(node)}
+    </span>
+  );
+}
+
 function markBadge(mark: LoopMark): { icon: LucideIcon; text: string } {
   switch (mark.kind) {
     case 'blocked':
@@ -221,13 +273,18 @@ export function OutcomeMark({ outcome }: { outcome: StepOutcome }) {
   const reduced = useReducedMotion();
   const { mark } = STEP_OUTCOMES[outcome];
   if (outcome !== 'running') return <>{mark}</>;
+  // Der gedrehte Kasten der Glyphe (Breite mal Zeilenhöhe) ragte sonst bis zu 4 px über die Zeile
+  // hinaus und vergrößerte ihren Überlauf; der feste Rahmen mit `overflow: clip` hält ihn, ohne
+  // Tinte abzuschneiden oder die Grundlinie zu verschieben (in Chromium gemessen).
   return (
-    <span
-      data-running-icon=""
-      data-motion={reduced ? 'off' : 'on'}
-      className={cn('inline-block', !reduced && SPIN)}
-    >
-      {mark}
+    <span className="inline-block overflow-clip">
+      <span
+        data-running-icon=""
+        data-motion={reduced ? 'off' : 'on'}
+        className={cn('inline-block', !reduced && SPIN)}
+      >
+        {mark}
+      </span>
     </span>
   );
 }

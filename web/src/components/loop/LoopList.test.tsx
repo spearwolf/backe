@@ -188,3 +188,37 @@ test('the status of a settled row names its outcome like the node', async () => 
   expect(status(6).textContent).toBe(m.outcomeRejected);
   for (const n of [4, 5, 6]) expect(status(n).querySelector('svg')).toBeTruthy();
 });
+
+test('the status of a decision row is its stand, in the words and icon of the decision node', async () => {
+  const at = (n: number) => new Date(Date.UTC(2026, 11, 10, 10, n)).toISOString();
+  const options = [{ key: 'a', title: 'A', consequence: '' }];
+  await showList({
+    issues: [
+      ...scopeIssues(),
+      testIssue(4, { type: 'decision', assignee: 'spw', decision: { options } }),
+      testIssue(5, { type: 'decision', assignee: 'ann', decision: { options } }),
+      testIssue(6, {
+        type: 'decision',
+        state: 'done',
+        decision: { options },
+        answer: { chosen: 'a', by: 'spw', at: at(3) },
+      }),
+    ],
+    state: scopeState({
+      shift: {
+        id: 'u1',
+        started_at: at(0),
+        issues: [
+          { id: tid(4), seen_at: at(0) },
+          { id: tid(5), seen_at: at(0) },
+          { id: tid(6), seen_at: at(0), settled_at: at(3) },
+        ],
+      },
+    }),
+  });
+  const status = (n: number) => cell(tid(n), m.colStatus) as HTMLElement;
+  expect(status(4).textContent).toBe(m.toneAnswer);
+  expect(status(5).textContent).toBe(m.toneDecision('ann'));
+  expect(status(6).textContent).toBe(m.decisionAnswered('a', 'spw'));
+  for (const n of [4, 5, 6]) expect(status(n).querySelector('svg')).toBeTruthy();
+});
