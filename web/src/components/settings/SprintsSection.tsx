@@ -14,7 +14,7 @@ import { Button } from '../ui/button.tsx';
 import { useDialogFocus } from './dialog-focus.ts';
 import { type SectionFrame, SettingsSection, sectionId } from './SettingsSection.tsx';
 import { sprintsOf } from './settings-memos.ts';
-import { AddSprintDialog, CloseSprintDialog } from './sprint-dialogs.tsx';
+import { AddSprintDialog, CloseSprintDialog, EditSprintDialog } from './sprint-dialogs.tsx';
 
 /**
  * Zeitraum roh als `YYYY-MM-DD`, wie er in der Datei steht: beide Daten mit Strich, ein einzelnes
@@ -29,11 +29,15 @@ function dates({ start, end }: SprintJson): string | undefined {
 
 function SprintItem({
   sprint,
+  canEdit,
   canClose,
+  onEdit,
   onClose,
 }: {
   sprint: SprintJson;
+  canEdit: boolean;
   canClose: boolean;
+  onEdit: (slug: string, trigger: HTMLElement) => void;
   onClose: (slug: string, trigger: HTMLElement) => void;
 }) {
   const { backlog } = useWrites();
@@ -55,17 +59,31 @@ function SprintItem({
         </a>
         <code className="font-mono text-xs text-muted-foreground">{slug}</code>
         {span !== undefined && <span className="text-sm text-muted-foreground">{span}</span>}
-        {canClose && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="ml-auto"
-            aria-label={m.closeSprintOf(slug)}
-            onClick={(e) => onClose(slug, e.currentTarget)}
-          >
-            {m.closeSprint}
-          </Button>
+        {(canEdit || canClose) && (
+          <div className="ml-auto flex gap-2">
+            {canEdit && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={m.editSprintOf(slug)}
+                onClick={(e) => onEdit(slug, e.currentTarget)}
+              >
+                {m.editSprint}
+              </Button>
+            )}
+            {canClose && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={m.closeSprintOf(slug)}
+                onClick={(e) => onClose(slug, e.currentTarget)}
+              >
+                {m.closeSprint}
+              </Button>
+            )}
+          </div>
         )}
       </div>
       {sprint.body !== undefined && sprint.body.trim() !== '' && (
@@ -77,7 +95,7 @@ function SprintItem({
 
 /**
  * Abschnitt Sprints (ui.md §2.10): offene zuerst, geschlossene hinter einem Klappknopf (flüchtig,
- * zu Beginn zu); mit Schreibrecht »Hinzufügen« und je offenem Sprint »Schließen«.
+ * zu Beginn zu); mit Schreibrecht »Hinzufügen«, je Sprint »Bearbeiten« und je offenem »Schließen«.
  */
 export function SprintsSection({ id, title, folded, onToggle }: SectionFrame) {
   const store = useStore();
@@ -86,6 +104,7 @@ export function SprintsSection({ id, title, folded, onToggle }: SectionFrame) {
   const openSlugs = open.map((s) => s.slug);
   const [adding, setAdding] = useState(false);
   const [closing, setClosing] = useState<string>();
+  const [editing, setEditing] = useState<string>();
   const [showClosed, setShowClosed] = useState(false);
   const closedId = useId();
   // Ein Sprint, der per Patch schloss oder verschwand und wieder offen ist, öffnet den alten
@@ -94,6 +113,11 @@ export function SprintsSection({ id, title, folded, onToggle }: SectionFrame) {
   useEffect(() => {
     if (closing !== undefined && !closingOpen) setClosing(undefined);
   }, [closing, closingOpen]);
+  // Bearbeitet wird der Stand beim Öffnen; verschwindet der Sprint, schließt sich der Dialog.
+  const edited = [...open, ...closed].find((s) => s.slug === editing);
+  useEffect(() => {
+    if (editing !== undefined && edited === undefined) setEditing(undefined);
+  }, [editing, edited]);
   // Ein abgebrochener Dialog gibt den Fokus an seinen Auslöser zurück; nach dem Schließen
   // verschwindet der mit dem offenen Sprint, dann geht er an »Hinzufügen«.
   const addId = `${sectionId(id)}-add`;
@@ -101,6 +125,10 @@ export function SprintsSection({ id, title, folded, onToggle }: SectionFrame) {
   const openClose = (slug: string, trigger: HTMLElement): void => {
     focus.opened(trigger);
     setClosing(slug);
+  };
+  const openEdit = (slug: string, trigger: HTMLElement): void => {
+    focus.opened(trigger);
+    setEditing(slug);
   };
   const Chevron = showClosed ? ChevronDown : ChevronRight;
 
@@ -121,6 +149,14 @@ export function SprintsSection({ id, title, folded, onToggle }: SectionFrame) {
   const overlays = (
     <>
       {adding && <AddSprintDialog section={id} focus={focus} onOpenChange={setAdding} />}
+      {edited !== undefined && (
+        <EditSprintDialog
+          section={id}
+          sprint={edited}
+          focus={focus}
+          onOpenChange={(o) => !o && setEditing(undefined)}
+        />
+      )}
       {/* Schließt der Sprint per Patch oder verschwindet er, schließt sich sein Dialog mit. */}
       {closing !== undefined && closingOpen && (
         <CloseSprintDialog
@@ -152,7 +188,9 @@ export function SprintsSection({ id, title, folded, onToggle }: SectionFrame) {
                 <SprintItem
                   key={sprint.slug}
                   sprint={sprint}
+                  canEdit={canWrite}
                   canClose={canWrite}
+                  onEdit={openEdit}
                   onClose={openClose}
                 />
               ))}
@@ -177,7 +215,9 @@ export function SprintsSection({ id, title, folded, onToggle }: SectionFrame) {
                   <SprintItem
                     key={sprint.slug}
                     sprint={sprint}
+                    canEdit={canWrite}
                     canClose={false}
+                    onEdit={openEdit}
                     onClose={openClose}
                   />
                 ))}

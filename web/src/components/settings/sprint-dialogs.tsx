@@ -1,6 +1,6 @@
-/** Dialoge des Abschnitts Sprints: Anlegen und Schließen. */
+/** Dialoge des Abschnitts Sprints: Anlegen, Bearbeiten und Schließen. */
 import { isSprintSlug } from '@backe/core/names.ts';
-import type { ToolArgs } from '@backe/ui/api.ts';
+import type { SprintJson, ToolArgs } from '@backe/ui/api.ts';
 import { type FormEvent, useState } from 'react';
 import type { SettingsSection as Section } from '../../app/settings-model.ts';
 import { useWrites } from '../../data/write-context.tsx';
@@ -10,6 +10,60 @@ import { useAction } from '../write/use-action.ts';
 import type { DialogFocus } from './dialog-focus.ts';
 import { Field, SELECT_CLASS, TextAreaField, TextField } from './fields.tsx';
 import { sectionId } from './SettingsSection.tsx';
+
+type SprintForm = { title: string; start: string; end: string; body: string };
+
+/** Wie `SprintSchema`: Das Ende liegt nicht vor dem Start. `YYYY-MM-DD` vergleicht als Text. */
+const endProblem = ({ start, end }: SprintForm): string | undefined =>
+  start !== '' && end !== '' && end < start ? m.endBeforeStart : undefined;
+
+/** Titel, Daten und Ziel: die Felder, die Anlegen und Bearbeiten teilen. */
+function SprintFields({
+  form,
+  onChange,
+  busy,
+}: {
+  form: SprintForm;
+  onChange: (patch: Partial<SprintForm>) => void;
+  busy: boolean;
+}) {
+  return (
+    <>
+      <TextField
+        label={m.fieldTitle}
+        hint={m.sprintTitleHint}
+        value={form.title}
+        onChange={(title) => onChange({ title })}
+        disabled={busy}
+      />
+      <div className="flex flex-wrap gap-3">
+        <TextField
+          label={m.sprintStart}
+          type="date"
+          value={form.start}
+          onChange={(start) => onChange({ start })}
+          disabled={busy}
+          className="w-fit"
+        />
+        <TextField
+          label={m.sprintEnd}
+          type="date"
+          error={endProblem(form)}
+          value={form.end}
+          onChange={(end) => onChange({ end })}
+          disabled={busy}
+          className="w-fit"
+        />
+      </div>
+      <TextAreaField
+        label={m.sprintGoal}
+        value={form.body}
+        onChange={(body) => onChange({ body })}
+        disabled={busy}
+      />
+    </>
+  );
+}
 
 /** Dialog »Hinzufügen«; nur zum Öffnen gemountet, damit jedes Mal leer begonnen wird. */
 export function AddSprintDialog({
@@ -24,19 +78,15 @@ export function AddSprintDialog({
   const { writes } = useWrites();
   const { busy, error, run } = useAction();
   const [slug, setSlug] = useState('');
-  const [title, setTitle] = useState('');
-  const [start, setStart] = useState('');
-  const [end, setEnd] = useState('');
-  const [body, setBody] = useState('');
+  const [form, setForm] = useState<SprintForm>({ title: '', start: '', end: '', body: '' });
   const formId = `${sectionId(section)}-add-form`;
   const slugMessage = slug !== '' && !isSprintSlug(slug) ? m.invalidSprintSlug : undefined;
-  // Wie `SprintSchema`: Das Ende liegt nicht vor dem Start. `YYYY-MM-DD` vergleicht als Text.
-  const endMessage = start !== '' && end !== '' && end < start ? m.endBeforeStart : undefined;
-  const blocked = !isSprintSlug(slug) || endMessage !== undefined;
+  const blocked = !isSprintSlug(slug) || endProblem(form) !== undefined;
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     if (blocked) return;
+    const { title, start, end, body } = form;
     // Leere optionale Felder gehen nicht mit: Ohne Titel gilt der Slug.
     const args: ToolArgs['sprint_create'] = {
       slug,
@@ -72,33 +122,80 @@ export function AddSprintDialog({
           mono
           autoFocus
         />
-        <TextField
-          label={m.fieldTitle}
-          hint={m.sprintTitleHint}
-          value={title}
-          onChange={setTitle}
-          disabled={busy}
+        <SprintFields
+          form={form}
+          onChange={(patch) => setForm({ ...form, ...patch })}
+          busy={busy}
         />
-        <div className="flex flex-wrap gap-3">
-          <TextField
-            label={m.sprintStart}
-            type="date"
-            value={start}
-            onChange={setStart}
-            disabled={busy}
-            className="w-fit"
-          />
-          <TextField
-            label={m.sprintEnd}
-            type="date"
-            error={endMessage}
-            value={end}
-            onChange={setEnd}
-            disabled={busy}
-            className="w-fit"
-          />
-        </div>
-        <TextAreaField label={m.sprintGoal} value={body} onChange={setBody} disabled={busy} />
+      </form>
+    </ConfirmDialog>
+  );
+}
+
+/**
+ * Dialog »Bearbeiten«: das Formular des Anlegens, vorbelegt aus dem Sprint, der Slug gesperrt.
+ * Gesendet wird nur, was sich geändert hat; ein geleertes Datum geht als `null`, ein geleertes
+ * Ziel als leerer Body. Der Titel lässt sich nicht leeren, ein leeres Feld ändert ihn nicht.
+ */
+export function EditSprintDialog({
+  section,
+  sprint,
+  focus,
+  onOpenChange,
+}: {
+  section: Section;
+  sprint: SprintJson;
+  focus: DialogFocus;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { writes } = useWrites();
+  const { busy, error, run } = useAction();
+  // Der Stand beim Öffnen; die Datei endet auf ein Zeilenende, das Feld nicht.
+  const [initial] = useState<SprintForm>(() => ({
+    title: sprint.title,
+    start: sprint.start ?? '',
+    end: sprint.end ?? '',
+    body: (sprint.body ?? '').replace(/\n$/, ''),
+  }));
+  const [form, setForm] = useState(initial);
+  const formId = `${sectionId(section)}-edit-form`;
+  const title = form.title.trim();
+  const args: ToolArgs['sprint_update'] = {
+    slug: sprint.slug,
+    ...(title === '' || title === initial.title ? {} : { title }),
+    ...(form.start === initial.start ? {} : { start: form.start === '' ? null : form.start }),
+    ...(form.end === initial.end ? {} : { end: form.end === '' ? null : form.end }),
+    ...(form.body === initial.body ? {} : { body: form.body }),
+  };
+  const blocked = Object.keys(args).length === 1 || endProblem(form) !== undefined;
+
+  const submit = (event: FormEvent): void => {
+    event.preventDefault();
+    if (blocked) return;
+    void run(() => writes.run('sprint_update', args)).then((ok) => {
+      if (ok) onOpenChange(false);
+    });
+  };
+
+  return (
+    <ConfirmDialog
+      open
+      title={m.editSprintTitle(sprint.slug)}
+      confirmLabel={m.saveSprint}
+      busy={busy}
+      confirmDisabled={blocked}
+      error={error}
+      formId={formId}
+      onOpenChange={onOpenChange}
+      onCloseAutoFocus={focus.onCloseAutoFocus}
+    >
+      <form id={formId} onSubmit={submit} className="space-y-3">
+        <TextField label={m.sprintSlug} value={sprint.slug} onChange={() => {}} disabled mono />
+        <SprintFields
+          form={form}
+          onChange={(patch) => setForm({ ...form, ...patch })}
+          busy={busy}
+        />
       </form>
     </ConfirmDialog>
   );

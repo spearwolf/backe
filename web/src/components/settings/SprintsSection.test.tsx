@@ -225,3 +225,127 @@ test('lists follow patches and the close dialog of a closed sprint closes', asyn
   expect(within(openList()).queryByRole('listitem', { name: 'w47' })).toBeNull();
   expect(within(section()).getByRole('button', { name: m.closedSprints(2) })).toBeTruthy();
 });
+
+const openEdit = async (user: ReturnType<typeof userEvent.setup>, slug: string) => {
+  await user.click(within(item(slug)).getByRole('button', { name: m.editSprintOf(slug) }));
+  return screen.getByRole('dialog', { name: m.editSprintTitle(slug) });
+};
+
+test('editing a sprint is prefilled and sends only what changed', async () => {
+  const user = userEvent.setup();
+  view({ over: { sprints } });
+  call.mockResolvedValue({ commit: 'c1' });
+  const dialog = await openEdit(user, 'w47');
+  const slug = within(dialog).getByLabelText(m.sprintSlug) as HTMLInputElement;
+  expect(slug.value).toBe('w47');
+  expect(slug.disabled).toBe(true);
+  const value = (label: string) =>
+    (within(dialog).getByLabelText(label) as HTMLInputElement | HTMLTextAreaElement).value;
+  expect(value(m.fieldTitle)).toBe('W47');
+  expect(value(m.sprintStart)).toBe('2026-11-16');
+  expect(value(m.sprintEnd)).toBe('2026-11-22');
+  expect(value(m.sprintGoal)).toBe('Das **Ziel**');
+  const goal = within(dialog).getByLabelText(m.sprintGoal);
+  await user.clear(goal);
+  await user.type(goal, 'Login stabil.');
+  await user.click(within(dialog).getByRole('button', { name: m.saveSprint }));
+  expect(call).toHaveBeenCalledWith('sprint_update', { slug: 'w47', body: 'Login stabil.' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  // Der Sprint bleibt stehen; der Fokus geht an seinen Knopf zurück.
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(item('w47')).getByRole('button', { name: m.editSprintOf('w47') }),
+    ),
+  );
+});
+
+test('clearing a date sends null, clearing the goal an empty body', async () => {
+  const user = userEvent.setup();
+  view({ over: { sprints } });
+  call.mockResolvedValue({ commit: 'c1' });
+  const dialog = await openEdit(user, 'w47');
+  await user.clear(within(dialog).getByLabelText(m.sprintEnd));
+  await user.clear(within(dialog).getByLabelText(m.sprintGoal));
+  submitForm(dialog);
+  expect(call).toHaveBeenCalledWith('sprint_update', { slug: 'w47', end: null, body: '' });
+});
+
+test('a changed title and a first date are sent, an emptied title is not', async () => {
+  const user = userEvent.setup();
+  view({ over: { sprints } });
+  call.mockResolvedValue({ commit: 'c1' });
+  const dialog = await openEdit(user, 'backlog');
+  const save = within(dialog).getByRole('button', { name: m.saveSprint }) as HTMLButtonElement;
+  const title = within(dialog).getByLabelText(m.fieldTitle);
+  // Ohne Titel gäbe es nichts zu senden: Der Titel eines Sprints lässt sich nicht leeren.
+  await user.clear(title);
+  expect(save.disabled).toBe(true);
+  await user.type(title, ' Später ');
+  await user.type(within(dialog).getByLabelText(m.sprintStart), '2027-01-04');
+  await user.click(save);
+  expect(call).toHaveBeenCalledWith('sprint_update', {
+    slug: 'backlog',
+    title: 'Später',
+    start: '2027-01-04',
+  });
+});
+
+test('an untouched edit form cannot be saved, an end before the start neither', async () => {
+  const user = userEvent.setup();
+  view({ over: { sprints } });
+  const dialog = await openEdit(user, 'w47');
+  const save = within(dialog).getByRole('button', { name: m.saveSprint }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  const end = within(dialog).getByLabelText(m.sprintEnd);
+  await user.clear(end);
+  await user.type(end, '2026-11-01');
+  expect(end.getAttribute('aria-invalid')).toBe('true');
+  expect(within(dialog).getByText(m.endBeforeStart)).toBeTruthy();
+  expect(save.disabled).toBe(true);
+  submitForm(dialog);
+  expect(call).not.toHaveBeenCalled();
+});
+
+test('closed sprints can be edited too', async () => {
+  const user = userEvent.setup();
+  view({ over: { sprints } });
+  call.mockResolvedValue({ commit: 'c1' });
+  await user.click(within(section()).getByRole('button', { name: m.closedSprints(1) }));
+  const dialog = await openEdit(user, 'w40');
+  await user.type(within(dialog).getByLabelText(m.sprintGoal), 'Nachtrag');
+  submitForm(dialog);
+  expect(call).toHaveBeenCalledWith('sprint_update', { slug: 'w40', body: 'Nachtrag' });
+});
+
+test('the edit dialog closes when its sprint vanishes by a patch', async () => {
+  const user = userEvent.setup();
+  const { store } = view({ over: { sprints } });
+  await openEdit(user, 'w47');
+  act(() => {
+    store.applyPatch(testPatch(2, { remove: { sprints: ['w47'] } }));
+  });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('the edit dialog stays open when its sprint closes by a patch', async () => {
+  const user = userEvent.setup();
+  const { store } = view({ over: { sprints } });
+  await openEdit(user, 'w47');
+  act(() => {
+    store.applyPatch(
+      testPatch(2, { upsert: { sprints: [{ slug: 'w47', title: 'W47', closed: true }] } }),
+    );
+  });
+  expect(screen.getByRole('dialog', { name: m.editSprintTitle('w47') })).toBeTruthy();
+});
+
+test('the goal is prefilled without the line end of the file, and that is no change', async () => {
+  const user = userEvent.setup();
+  view({ over: { sprints: [{ slug: 'auth', title: 'Auth', body: 'Login stabil.\n' }] } });
+  const dialog = await openEdit(user, 'auth');
+  expect((within(dialog).getByLabelText(m.sprintGoal) as HTMLTextAreaElement).value).toBe(
+    'Login stabil.',
+  );
+  const save = within(dialog).getByRole('button', { name: m.saveSprint }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+});
