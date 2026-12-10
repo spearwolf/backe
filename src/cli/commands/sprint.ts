@@ -1,7 +1,15 @@
-/** `backe sprint create | list | show | close` (backe.md §2.10, §2.17, §2.18). */
+/** `backe sprint create | list | show | edit | close` (backe.md §2.10, §2.17, §2.18). */
 import type { Command } from 'commander';
+import { BackeError } from '../../core/errors.ts';
 import { listSort } from '../../services/issue-list.ts';
-import { closeSprint, createSprint, listSprints, showSprint } from '../../services/sprints.ts';
+import {
+  closeSprint,
+  createSprint,
+  editSprint,
+  listSprints,
+  type SprintEditInput,
+  showSprint,
+} from '../../services/sprints.ts';
 import { sprintShowJson } from '../../services/views.ts';
 import {
   action,
@@ -21,6 +29,15 @@ type CreateOpts = {
   title?: string;
   start?: string;
   end?: string;
+  description?: string;
+  file?: string;
+};
+
+/** `--start <datum>` setzt, `--no-start` (false) entfernt; ebenso `end`. */
+type EditOpts = {
+  title?: string;
+  start?: string | false;
+  end?: string | false;
   description?: string;
   file?: string;
 };
@@ -132,6 +149,42 @@ export function sprintCommands(program: Command, rt: Runtime): void {
           env.out(renderSprintShow(slug, r, env.color));
         },
         { read: true },
+      ),
+    );
+
+  // commander legt `--start <datum>` und `--no-start` auf dasselbe Feld, die letzte Angabe gewönne
+  // still. Beide Events zu sehen heißt: widersprüchlicher Aufruf.
+  const seen = new Set<string>();
+  const edit = subcommand(sprint, 'edit <slug>', m.editDescription);
+  for (const flag of ['start', 'no-start', 'end', 'no-end']) {
+    edit.on(`option:${flag}`, () => seen.add(flag));
+  }
+  edit
+    .option(m.titleFlags, m.newTitleOption)
+    .option(m.startFlags, m.startOption)
+    .option('--no-start', m.noStartOption)
+    .option(m.endFlags, m.endOption)
+    .option('--no-end', m.noEndOption)
+    .option('-d, --description <md|->', m.descriptionOption)
+    .option(m.fileFlags, m.fileOption)
+    .action(
+      action(
+        rt,
+        async (env, slug: string, opts: EditOpts) => {
+          for (const field of ['start', 'end']) {
+            if (seen.has(field) && seen.has(`no-${field}`)) {
+              throw new BackeError('usage', m.exclusive(`--${field}`, `--no-${field}`));
+            }
+          }
+          const body = await bodyArg(env, opts);
+          const input: SprintEditInput = {};
+          if (opts.title !== undefined) input.title = opts.title;
+          if (opts.start !== undefined) input.start = opts.start === false ? null : opts.start;
+          if (opts.end !== undefined) input.end = opts.end === false ? null : opts.end;
+          if (body !== undefined) input.body = body;
+          emitOutcome(env, await editSprint(await env.context(), slug, input), 'other');
+        },
+        { write: true },
       ),
     );
 

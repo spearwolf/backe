@@ -2,7 +2,7 @@ import { catalog } from '../../i18n/catalog.ts';
 
 export const m = catalog({
   en: {
-    description: 'Create, list, show and close sprints',
+    description: 'Create, list, show, edit and close sprints',
     closed: '(closed)',
     createDescription: 'Create a sprint',
     titleFlags: '-t, --title <title>',
@@ -21,11 +21,16 @@ export const m = catalog({
     repoOption: 'Only issues with this project repo (repeatable)',
     allOption: 'Ignore the context filter (project, project repo)',
     sortOption: 'Sort order within the groups (default rank)',
+    editDescription: 'Change title, dates and goal of a sprint',
+    newTitleOption: 'New title',
+    noStartOption: 'Remove the start',
+    noEndOption: 'Remove the end',
+    exclusive: (a: string, b: string) => `${a} and ${b} are mutually exclusive`,
     closeDescription: 'Close a sprint; open issues stay assigned',
     carryOverOption: 'Additionally assign open issues to this sprint',
   },
   de: {
-    description: 'Sprints anlegen, listen, zeigen und abschließen',
+    description: 'Sprints anlegen, listen, zeigen, bearbeiten und abschließen',
     closed: '(geschlossen)',
     createDescription: 'Sprint anlegen',
     titleFlags: '-t, --title <titel>',
@@ -44,6 +49,11 @@ export const m = catalog({
     repoOption: 'nur Issues mit diesem Project-Repo (wiederholbar)',
     allOption: 'Kontextfilter (Projekt, Project-Repo) ignorieren',
     sortOption: 'Sortierung in den Gruppen (Default rank)',
+    editDescription: 'Titel, Daten und Ziel eines Sprints ändern',
+    newTitleOption: 'neuer Titel',
+    noStartOption: 'Beginn entfernen',
+    noEndOption: 'Ende entfernen',
+    exclusive: (a: string, b: string) => `${a} und ${b} schließen sich aus`,
     closeDescription: 'Sprint abschließen; offene Issues bleiben zugeordnet',
     carryOverOption: 'offene Issues zusätzlich diesem Sprint zuordnen',
   },

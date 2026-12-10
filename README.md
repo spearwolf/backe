@@ -89,6 +89,7 @@ backe init --name acme --prefix bk --remote git@github.com:acme/backlog.git
 backe project create web -t "Web"
 backe project create web/auth -t "Authentication"
 backe sprint create 2026-w47 -t "Week 47"
+backe sprint edit 2026-w47 -d "Login survives a token refresh"   # the sprint goal
 
 cd ~/code/webapp                # a clone you work in: its project repo is the context
 ID=$(backe new -t "SSO login breaks after token refresh" -p web/auth -s 2026-w47)

@@ -149,6 +149,52 @@ test('project create, list, show, mv, rm', async () => {
   expect(left).toEqual([{ path: 'api', title: 'API', open: 1 }]);
 });
 
+test('sprint edit setzt Titel, Daten und Ziel und leert sie wieder', async () => {
+  const s = await setup();
+  ok(
+    await run(s, ['sprint', 'create', 'auth', '-t', 'Auth', '--start', '2026-11-16', '-d', 'Alt.']),
+  );
+  expect(
+    ok(
+      await run(s, [
+        'sprint',
+        'edit',
+        'auth',
+        '-t',
+        'Auth 2',
+        '--no-start',
+        '--end',
+        '2026-12-01',
+        '-d',
+        'Login stabil.',
+      ]),
+    ),
+  ).toBe('entity edit sprint auth\n');
+  const show = async () =>
+    JSON.parse(ok(await run(s, ['sprint', 'show', 'auth', '--json']))) as Record<string, unknown>;
+  const shown = await show();
+  expect(shown).toMatchObject({ title: 'Auth 2', end: '2026-12-01', body: 'Login stabil.\n' });
+  expect(shown.start).toBeUndefined();
+
+  await writeFile(join(s.cwd, 'ziel.md'), 'Aus der Datei.\n');
+  ok(
+    await run(s, ['sprint', 'edit', 'auth', '--start', '2026-11-20', '--no-end', '-F', 'ziel.md']),
+  );
+  const again = await show();
+  expect(again).toMatchObject({ start: '2026-11-20', body: 'Aus der Datei.\n' });
+  expect(again.end).toBeUndefined();
+
+  ok(await run(s, ['sprint', 'edit', 'auth', '-d', '']));
+  expect((await show()).body).toBeUndefined();
+
+  await fails(s, ['sprint', 'edit', 'auth'], 2, 'usage');
+  await fails(s, ['sprint', 'edit', 'auth', '-d', 'a', '-F', 'ziel.md'], 2, 'usage');
+  await fails(s, ['sprint', 'edit', 'auth', '--start', '2026-11-20', '--no-start'], 2, 'usage');
+  await fails(s, ['sprint', 'edit', 'auth', '--no-end', '--end', '2026-12-01'], 2, 'usage');
+  await fails(s, ['sprint', 'edit', 'nope', '-t', 'x'], 3, 'not_found');
+  await fails(s, ['sprint', 'edit', 'auth', '--end', '2026-11-01'], 2, 'validation');
+});
+
 test('sprint create, list, show grouped, close --carry-over', async () => {
   const s = await setup();
   const ctx = await s.b.context();

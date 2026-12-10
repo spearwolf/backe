@@ -256,6 +256,7 @@ Warte auf Freigabe der Redirect-URIs durch das IdP-Team.
 
 - Slug frei wählbar im Muster `[a-z0-9][a-z0-9-]{0,63}` (`2026-w47`, `auth-hardening`). Datei `sprints/<slug>.md`, Frontmatter `title`, optional `start`, `end` (Datum), `closed: true`; Body = Sprint-Ziel. `title` ist beim Anlegen optional; ohne Angabe gilt der Slug.
 - Sprints sind in erster Linie Filter: `backe issue list --sprint 2026-w47`, `backe sprint show 2026-w47` (Issues gruppiert nach State, innerhalb der Gruppe nach `rank`, dann `created` — §2.18).
+- `backe sprint edit <slug> [-t <titel>] [--start <datum> | --no-start] [--end <datum> | --no-end] [-d <md|-> | -F <datei>]` ändert `title`, `start`, `end` und das Sprint-Ziel. `--no-start` und `--no-end` entfernen ein Datum und schließen sich mit ihrem Gegenstück aus, `-d ''` leert das Ziel; ohne Angabe ist der Aufruf ein Usage-Fehler. Aufgezeichnet wird `entity.edit` wie bei einem Hand-Edit (§2.13); ein geschlossener Sprint bleibt bearbeitbar.
 - `backe sprint close <slug>` setzt `closed: true`; offene Issues bleiben unverändert zugeordnet, `--carry-over <slug>` hängt sie zusätzlich dem Nachfolger an.
 - **Arbeitsauftrag für Agents:** `backe next --sprint <slug> [--claim]` liefert das nächste bearbeitbare Issue. Auswahl und Reihenfolge regelt §2.22.
 
@@ -604,7 +605,7 @@ backe next     [--sprint s] [--project p] [--level leaf|top] [--claim]
 backe comment  add | list | edit | delete
 backe attach   add | list | get | rm
 backe project  create | list | show | mv | rm
-backe sprint   create | list | show | close
+backe sprint   create | list | show | edit | close
 backe repo     add | list | rm | check | where | scan
 backe user     add | create-agent | list | show | revoke-key | rm
 backe sync     [--background] | status | resolve
