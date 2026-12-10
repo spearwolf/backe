@@ -3,11 +3,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import { tempDir } from '../../../test/helpers/backlog.ts';
 import { openStateDb } from './open.ts';
 import {
+  endShift,
   getRun,
   insertFailure,
   insertMergeJob,
   insertOrder,
   insertRun,
+  insertShift,
+  insertShiftIssue,
   insertStepEvent,
   kvDelete,
   kvGet,
@@ -17,7 +20,11 @@ import {
   listMergeJobs,
   listOrders,
   listRuns,
+  listShiftIssues,
+  listShifts,
+  openShift,
   setOrderState,
+  setShiftIssueSettled,
   updateMergeJob,
   updateRun,
 } from './tables.ts';
@@ -306,5 +313,35 @@ describe('kv', () => {
     expect(kvIncr(db, 'tick')).toBe(1);
     expect(kvIncr(db, 'tick')).toBe(2);
     expect(kvGet(db, 'tick')).toBe('2');
+  });
+});
+
+describe('shifts', () => {
+  const t0 = T0.toISOString();
+  const t1 = T1.toISOString();
+
+  test('at most one shift is open', async () => {
+    const db = await open();
+    insertShift(db, 'a', t0);
+    expect(() => insertShift(db, 'b', t1)).toThrow();
+    endShift(db, 'a', t1);
+    insertShift(db, 'b', t1);
+    expect(openShift(db)?.id).toBe('b');
+    expect(listShifts(db).map((s) => s.id)).toEqual(['b', 'a']);
+    db.close();
+  });
+
+  test('a shift issue is inserted once and keeps its first seen_at', async () => {
+    const db = await open();
+    insertShift(db, 'a', t0);
+    expect(insertShiftIssue(db, 'a', 'bk-1', t0)).toBe(true);
+    expect(insertShiftIssue(db, 'a', 'bk-1', t1)).toBe(false);
+    setShiftIssueSettled(db, 'a', 'bk-1', t1);
+    expect(listShiftIssues(db, 'a')).toEqual([
+      { shift_id: 'a', issue_id: 'bk-1', seen_at: t0, settled_at: t1 },
+    ]);
+    setShiftIssueSettled(db, 'a', 'bk-1', null);
+    expect(listShiftIssues(db, 'a')[0]?.settled_at).toBeNull();
+    db.close();
   });
 });

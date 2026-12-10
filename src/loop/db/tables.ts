@@ -448,6 +448,72 @@ export function listFailures(db: DatabaseSync, issue: string): FailureRow[] {
     .all(issue) as FailureRow[];
 }
 
+// --- shifts ---------------------------------------------------------------
+
+export type ShiftRow = { id: string; started_at: string; ended_at: string | null };
+export type ShiftIssueRow = {
+  shift_id: string;
+  issue_id: string;
+  seen_at: string;
+  settled_at: string | null;
+};
+
+/** Legt eine Schicht an; scheitert, solange eine andere offen ist (`backstube.md` §2.9.1). */
+export function insertShift(db: DatabaseSync, id: string, startedAt: string): ShiftRow {
+  db.prepare('INSERT INTO shifts (id, started_at) VALUES (?, ?)').run(id, startedAt);
+  return { id, started_at: startedAt, ended_at: null };
+}
+
+export function openShift(db: DatabaseSync): ShiftRow | undefined {
+  return db.prepare('SELECT * FROM shifts WHERE ended_at IS NULL').get() as ShiftRow | undefined;
+}
+
+export function getShift(db: DatabaseSync, id: string): ShiftRow | undefined {
+  return db.prepare('SELECT * FROM shifts WHERE id = ?').get(id) as ShiftRow | undefined;
+}
+
+/** Alle Schichten, neueste zuerst. */
+export function listShifts(db: DatabaseSync): ShiftRow[] {
+  return db.prepare('SELECT * FROM shifts ORDER BY started_at DESC, id DESC').all() as ShiftRow[];
+}
+
+export function endShift(db: DatabaseSync, id: string, endedAt: string): void {
+  db.prepare('UPDATE shifts SET ended_at = ? WHERE id = ?').run(endedAt, id);
+}
+
+/** Nimmt das Issue in die Schicht auf; `false`, wenn es schon Mitglied war (`seen_at` bleibt). */
+export function insertShiftIssue(
+  db: DatabaseSync,
+  shiftId: string,
+  issueId: string,
+  seenAt: string,
+): boolean {
+  const { changes } = db
+    .prepare('INSERT OR IGNORE INTO shift_issues (shift_id, issue_id, seen_at) VALUES (?, ?, ?)')
+    .run(shiftId, issueId, seenAt);
+  return Number(changes) > 0;
+}
+
+export function setShiftIssueSettled(
+  db: DatabaseSync,
+  shiftId: string,
+  issueId: string,
+  settledAt: string | null,
+): void {
+  db.prepare('UPDATE shift_issues SET settled_at = ? WHERE shift_id = ? AND issue_id = ?').run(
+    settledAt,
+    shiftId,
+    issueId,
+  );
+}
+
+/** Mitglieder einer Schicht nach `seen_at`, dann `issue_id`. */
+export function listShiftIssues(db: DatabaseSync, shiftId: string): ShiftIssueRow[] {
+  return db
+    .prepare('SELECT * FROM shift_issues WHERE shift_id = ? ORDER BY seen_at, issue_id')
+    .all(shiftId) as ShiftIssueRow[];
+}
+
 // --- kv -------------------------------------------------------------------
 
 export function kvGet(db: DatabaseSync, key: string): string | undefined {

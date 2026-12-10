@@ -1,5 +1,5 @@
 /** Aktuelle Schema-Version von `state.db`; steht in `kv` unter `schema_version`. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /**
  * Migrationen in Reihenfolge; Index `n` hebt das Schema von Version `n` auf `n + 1`.
@@ -86,5 +86,22 @@ CREATE TABLE orders (             -- Aufträge aus backe loop start (§2.3.1); R
 ALTER TABLE runs ADD COLUMN acp_session TEXT;   -- ACP-Session-ID des Workers, zum Wiederaufnehmen
 ALTER TABLE runs ADD COLUMN resumed_from TEXT REFERENCES runs(id); -- der geparkte Run, den dieser fortsetzt
 ALTER TABLE runs ADD COLUMN asking_since TEXT;  -- Beginn der offenen Rückfrage, sonst NULL
+`,
+  // Version 3: Schichten und ihre Mitglieder (`backstube.md` §2.9.1)
+  `
+CREATE TABLE shifts (             -- eine Zeile je Schicht (backstube.md §2.9.1); höchstens eine offen
+  id          TEXT PRIMARY KEY,   -- UUID
+  started_at  TEXT NOT NULL,
+  ended_at    TEXT                -- NULL: offen
+);
+CREATE UNIQUE INDEX shifts_open ON shifts ((1)) WHERE ended_at IS NULL;
+
+CREATE TABLE shift_issues (       -- Issues, die in der Schicht offen im Bereich standen
+  shift_id    TEXT NOT NULL REFERENCES shifts(id),
+  issue_id    TEXT NOT NULL,
+  seen_at     TEXT NOT NULL,      -- Tick, in dem das Issue zuerst offen im Bereich stand
+  settled_at  TEXT,               -- Tick, in dem es zuerst erledigt gesehen wurde
+  PRIMARY KEY (shift_id, issue_id)
+);
 `,
 ];

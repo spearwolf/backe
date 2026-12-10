@@ -165,6 +165,15 @@ export function hasKvTable(db: DatabaseSync): boolean {
   );
 }
 
+/** Hat die Datenbank die Schicht-Tabellen (Schema-Version 3)? Eine ältere, nur lesend geöffnete Datei hat sie nicht. */
+export function hasShiftTables(db: DatabaseSync): boolean {
+  return (
+    db
+      .prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'shifts'")
+      .get() !== undefined
+  );
+}
+
 /** 0 für eine Datenbank ohne `kv`-Tabelle (leer), sonst der Wert aus `schema_version`. */
 function readVersion(db: DatabaseSync): number {
   if (!hasKvTable(db)) return 0;

@@ -837,6 +837,25 @@ ALTER TABLE runs ADD COLUMN resumed_from TEXT REFERENCES runs(id); -- der gepark
 ALTER TABLE runs ADD COLUMN asking_since TEXT;  -- Beginn der offenen Rückfrage, sonst NULL
 ```
 
+Version 3 führt die Schicht ein. Eine **Schicht** ist die Zeitspanne, in der die Backstube durchgehend etwas zu tun hat: solange ein Auftrag `active` oder `stuck` ist oder ein Run oder Merge-Job auf `running` steht. Es gibt höchstens eine offene Schicht; ein Neustart des Prozesses setzt sie fort. `shift_issues` hält die Issues, die in der Schicht offen im Bereich der Backstube standen, mit dem Tick, in dem sie zuerst offen (`seen_at`) und zuerst erledigt gesehen wurden (`settled_at`). Zeilen werden nie gelöscht, und die Migration füllt nichts zurück:
+
+```sql
+CREATE TABLE shifts (             -- eine Zeile je Schicht (§2.9.1); höchstens eine offen
+  id          TEXT PRIMARY KEY,   -- UUID
+  started_at  TEXT NOT NULL,
+  ended_at    TEXT                -- NULL: offen
+);
+CREATE UNIQUE INDEX shifts_open ON shifts ((1)) WHERE ended_at IS NULL;
+
+CREATE TABLE shift_issues (       -- Issues, die in der Schicht offen im Bereich standen
+  shift_id    TEXT NOT NULL REFERENCES shifts(id),
+  issue_id    TEXT NOT NULL,
+  seen_at     TEXT NOT NULL,      -- Tick, in dem das Issue zuerst offen im Bereich stand
+  settled_at  TEXT,               -- Tick, in dem es zuerst erledigt gesehen wurde
+  PRIMARY KEY (shift_id, issue_id)
+);
+```
+
 **Eine Instanz je Host:** Beim Start schreibt die Backstube Host, PID und Startzeit in `kv` (`instance`). Als lebend gilt der Eintrag nach derselben Regel wie der Write-Lock von `backe` (BK §2.16.1): derselbe Host, der Prozess lebt, und der Eintrag entstand nach dem letzten Boot. Eine nach einem Reboot wiedervergebene PID hält die Backstube so nicht auf. Lebt die Instanz, bricht der zweite Start mit Hinweis ab. Dieselbe Prüfung liefert `instance.running` im Lesemodell (§2.14).
 
 #### 2.9.2 Journal
