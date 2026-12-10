@@ -31,6 +31,7 @@ function loop(over: Partial<LoopState> = {}): LoopState {
     orders: [],
     triaged: [],
     workflows: { direct: ['spec', 'plan', 'build', 'review', 'integrate'] },
+    integrate_targets: {},
     issue_workflows: {},
     limits: { review_rounds: 3, integrate_rounds: 5 },
     scope: [],

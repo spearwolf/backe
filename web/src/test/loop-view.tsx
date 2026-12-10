@@ -61,6 +61,7 @@ export function loopState(over: Partial<LoopState> = {}): LoopState {
     orders: [],
     triaged: [],
     workflows: { default: ['spec', 'build'] },
+    integrate_targets: {},
     issue_workflows: {},
     limits: { review_rounds: 3, integrate_rounds: 2 },
     scope: [],

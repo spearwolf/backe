@@ -67,6 +67,8 @@ test('the screenshot case: three passes, a continued build, two rejected reviews
   expect(course.map((p) => p.n)).toEqual([1, 2, 3]);
   expect(course[1]?.steps[0]?.runs.map((x) => x.end)).toEqual(['asked', 'done']);
   expect(course[1]?.steps[0]).toMatchObject({ started_at: T(30), ended_at: T(45) });
+  expect(course[2]?.steps[0]?.runs[0]).not.toHaveProperty('ended_at');
+  expect(course[2]?.steps[0]).not.toHaveProperty('ended_at');
   expect(phaseMarks(course, P)).toEqual([
     { phase: 'build', marks: ['done', 'done', 'running'] },
     { phase: 'review', marks: ['rejected', 'rejected', 'todo'] },
@@ -197,25 +199,102 @@ test('a conflict leads to a new pass starting with integrate', () => {
     { phase: 'merge', marks: ['conflict', 'merged'] },
   ]);
 
-  // Hinter einer laufenden `integrate`-Session steht sicher nur `merge` aus; ob ein Review
-  // dazwischen kommt, hängt an der Rolle der Phasen, die der Verlauf nicht kennt.
-  const integrating = issueCourse({
+  // Hinter `integrate` stehen die Phasen ab seinem Ziel aus; ohne Ziel sicher nur `merge`.
+  const integrating = {
     runs: [...runs, r(4, 'integrate', 'running')],
     merges: [m(3, 'verify_failed')],
     phases: P,
     open: true,
-  });
-  expect(shape(integrating)).toEqual([
+  };
+  const first = [
+    ['build', 'done'],
+    ['review', 'done'],
+    ['merge', 'verify_failed'],
+  ];
+  expect(shape(issueCourse({ ...integrating, integrateTo: 'review' }))).toEqual([
+    first,
     [
-      ['build', 'done'],
-      ['review', 'done'],
-      ['merge', 'verify_failed'],
+      ['integrate', 'running'],
+      ['review', 'todo'],
+      ['merge', 'todo'],
     ],
+  ]);
+  expect(shape(issueCourse(integrating))).toEqual([
+    first,
     [
       ['integrate', 'running'],
       ['merge', 'todo'],
     ],
   ]);
+});
+
+test('close before the doc merge stays in its pass', () => {
+  const phases = ['spec', 'plan', 'build', 'review', 'merge'];
+  const course = issueCourse({
+    runs: [r(1, 'spec', 'done'), r(2, 'plan', 'done'), r(4, 'close', 'done')],
+    merges: [
+      { ...m(3, 'merged'), kind: 'docs' },
+      { ...m(5, 'merged'), kind: 'docs' },
+    ],
+    phases,
+    open: false,
+  });
+  expect(shape(course)).toEqual([
+    [
+      ['spec', 'done'],
+      ['plan', 'done'],
+      ['merge', 'merged'],
+      ['close', 'done'],
+      ['merge', 'merged'],
+    ],
+  ]);
+  // Hinter `close` steht nichts aus: Ob ein Doku-Merge folgt, hängt am Proposal-Bezug.
+  const closing = issueCourse({
+    runs: [r(1, 'spec', 'done'), r(2, 'plan', 'done'), r(4, 'close', 'running')],
+    merges: [{ ...m(3, 'merged'), kind: 'docs' }],
+    phases,
+    open: true,
+  });
+  expect(shape(closing).at(-1)?.at(-1)).toEqual(['close', 'running']);
+});
+
+test('a revert job is its own step and opens a new pass', () => {
+  const runs = [r(1, 'build', 'done'), r(2, 'review', 'done')];
+  const reverted = {
+    runs,
+    merges: [m(3, 'merged'), { ...m(4, 'merged'), kind: 'revert' as const }],
+  };
+  const course = issueCourse({
+    ...reverted,
+    runs: [...runs, r(5, 'build', 'running')],
+    phases: P,
+    open: true,
+  });
+  expect(shape(course)).toEqual([
+    [
+      ['build', 'done'],
+      ['review', 'done'],
+      ['merge', 'merged'],
+    ],
+    [
+      ['revert', 'merged'],
+      ['build', 'running'],
+      ['review', 'todo'],
+      ['merge', 'todo'],
+    ],
+  ]);
+  expect(course[1]?.steps[0]?.merges.map((x) => [x.id, x.kind])).toEqual([[4, 'revert']]);
+  // Was nach einem Revert kommt, lässt sich nicht ableiten: Ohne spätere Läufe steht nichts aus.
+  expect(shape(issueCourse({ ...reverted, phases: P, open: true }))[1]).toEqual([
+    ['revert', 'merged'],
+  ]);
+  const queued = issueCourse({
+    runs,
+    merges: [m(3, 'merged'), { ...m(4, 'pending'), kind: 'revert' }],
+    phases: P,
+    open: true,
+  });
+  expect(shape(queued)[1]).toEqual([['revert', 'queued']]);
 });
 
 test('consecutive merge jobs are one merge step with its attempts', () => {
@@ -319,10 +398,24 @@ test('an issue without runs has one pass of todo steps from its phase', () => {
   ]);
   expect(issueCourse({ runs: [], merges: [], phases: P, open: false })).toEqual([]);
   expect(issueCourse({ runs: [], merges: [], phases: [], open: true })).toEqual([]);
-  // Eine Phase außerhalb des Workflows (etwa `integrate`) nennt keine ausstehenden Phasen.
-  expect(issueCourse({ runs: [], merges: [], phases: P, open: true, phase: 'integrate' })).toEqual(
-    [],
-  );
+  // `integrate` und `close` stehen selbst aus, dahinter dasselbe wie nach einem Lauf; eine andere
+  // Phase außerhalb des Workflows nennt nichts.
+  const none = { runs: [], merges: [], phases: P, open: true };
+  expect(shape(issueCourse({ ...none, phase: 'integrate', integrateTo: 'review' }))).toEqual([
+    [
+      ['integrate', 'todo'],
+      ['review', 'todo'],
+      ['merge', 'todo'],
+    ],
+  ]);
+  expect(shape(issueCourse({ ...none, phase: 'integrate' }))).toEqual([
+    [
+      ['integrate', 'todo'],
+      ['merge', 'todo'],
+    ],
+  ]);
+  expect(shape(issueCourse({ ...none, phase: 'close' }))).toEqual([[['close', 'todo']]]);
+  expect(issueCourse({ ...none, phase: 'nope' })).toEqual([]);
 });
 
 test('triage runs are skipped', () => {

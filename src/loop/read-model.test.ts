@@ -1174,6 +1174,33 @@ describe('workflows and limits', () => {
     expect(state?.limits).toEqual({ review_rounds: 5, integrate_rounds: 3 });
   });
 
+  test('integrate_targets names the phase integrate leads to in each workflow with merge', async () => {
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(
+      f.paths.config,
+      JSON.stringify({
+        ...raw,
+        workflows: {
+          plain: {
+            repo: 'required',
+            cwd: 'worktree',
+            phases: [{ name: 'build' }, { name: 'merge', role: 'backstube' }],
+          },
+          draft: { repo: 'none', cwd: 'scratch', phases: [{ name: 'draft' }] },
+        },
+      }),
+    );
+
+    const state = await read();
+
+    // Ohne Reviewer vor `merge` führt `integrate` direkt zu `merge`; ohne `merge` gibt es kein Ziel.
+    expect(state?.integrate_targets).toEqual({
+      superpowers: 'review',
+      direct: 'review',
+      plain: 'merge',
+    });
+  });
+
   test('issue_workflows resolves like the engine: issue, proposal, order, host config', async () => {
     const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
     await writeFile(

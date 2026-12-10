@@ -79,19 +79,43 @@ export function issueCourse(input: {
   open: boolean;
   phase?: string;
   triage?: string;
+  /** Ziel von `integrate` im Workflow des Issues (`integrate_targets`); fehlt, wenn unbekannt. */
+  integrateTo?: string;
 }): CoursePass[] {
-  const { phases } = input;
+  const { phases, integrateTo } = input;
   const rank = (phase: string) => {
     const i = phases.indexOf(phase);
     if (i >= 0) return i;
     if (phase === 'merge') return phases.length;
     return phase === 'close' ? phases.length + 1 : -1;
   };
+  // Ein Revert öffnet immer einen Durchgang, sonst ein Rücksprung oder `integrate`; nie der Schritt
+  // direkt nach `integrate` oder `close`, denn ihnen folgt der Weg zum Merge.
+  const opens = (prev: string, next: string) => {
+    if (phases.length === 0) return false;
+    if (next === 'revert') return true;
+    if (prev === 'integrate' || prev === 'close') return false;
+    return next === 'integrate' || rank(next) <= rank(prev);
+  };
+  // Was hinter einer Phase aussteht: hinter `integrate` die Phasen ab seinem Ziel, ohne Ziel sicher
+  // nur `merge`; hinter `close` (ob ein Doku-Merge folgt, hängt am Proposal-Bezug) und einem Revert
+  // nichts, das sich ableiten ließe.
+  const after = (phase: string): readonly string[] => {
+    if (phase === 'close' || phase === 'revert') return [];
+    if (phase !== 'integrate') return phases.slice(rank(phase) + 1);
+    const target = integrateTo === undefined ? -1 : phases.indexOf(integrateTo);
+    return target < 0 ? phases.filter((p) => p === 'merge') : phases.slice(target);
+  };
   const events: Event[] = [
     ...input.runs
       .filter((run) => run.slot !== input.triage)
       .map((run) => ({ at: run.started_at, id: run.id, phase: run.phase, run })),
-    ...input.merges.map((merge) => ({ at: merge.created_at, id: merge.id, phase: 'merge', merge })),
+    ...input.merges.map((merge) => ({
+      at: merge.created_at,
+      id: merge.id,
+      phase: merge.kind === 'revert' ? 'revert' : 'merge',
+      merge,
+    })),
   ].sort(
     (a, b) =>
       (a.at < b.at ? -1 : a.at > b.at ? 1 : 0) ||
@@ -110,12 +134,7 @@ export function issueCourse(input: {
   };
   for (const e of events) {
     if (step?.phase !== e.phase) {
-      // Rücksprung: `integrate` oder eine Phase, die nicht hinter der vorigen liegt; nie direkt nach `integrate`.
-      const fresh =
-        step === undefined ||
-        (phases.length > 0 &&
-          step.phase !== 'integrate' &&
-          (e.phase === 'integrate' || rank(e.phase) <= rank(step.phase)));
+      const fresh = step === undefined || opens(step.phase, e.phase);
       settle(true, fresh && e.phase !== 'integrate');
       if (fresh) passes.push({ n: passes.length + 1, steps: [] });
       step = { phase: e.phase, outcome: 'todo', started_at: e.at, runs: [], merges: [] };
@@ -123,7 +142,8 @@ export function issueCourse(input: {
     }
     if ('run' in e) {
       const { id, slot, harness, started_at, ended_at } = e.run;
-      step.runs.push({ id, slot, harness, started_at, ended_at, end: runEnd(e.run) });
+      const end = runEnd(e.run);
+      step.runs.push({ id, slot, harness, started_at, ...(ended_at ? { ended_at } : {}), end });
     } else {
       step.merges.push(e.merge);
     }
@@ -132,17 +152,13 @@ export function issueCourse(input: {
   settle(false, false);
 
   if (!input.open || step?.outcome === 'merged') return passes;
-  // Hinter `integrate` steht sicher nur `merge` aus; ob ein Review dazwischen kommt, hängt an der
-  // Rolle der Phasen (`integrateTarget` in `workflows.ts`), die der Verlauf nicht kennt.
-  const from =
-    step === undefined
-      ? input.phase === undefined
-        ? 0
-        : phases.indexOf(input.phase)
-      : step.phase === 'integrate'
-        ? phases.indexOf('merge')
-        : rank(step.phase) + 1;
-  const todo = from < 0 ? [] : phases.slice(from);
+  const start = input.phase ?? phases[0];
+  let todo: readonly string[];
+  if (step !== undefined) todo = after(step.phase);
+  else if (start !== undefined && phases.includes(start))
+    todo = phases.slice(phases.indexOf(start));
+  else if (start === 'integrate' || start === 'close') todo = [start, ...after(start)];
+  else todo = [];
   if (todo.length === 0) return passes;
   if (passes.length === 0) passes.push({ n: 1, steps: [] });
   passes

@@ -68,6 +68,11 @@ export type LoopState = {
   /** Phasennamen je aufgelöstem Workflow (eingebaut und konfiguriert), in Reihenfolge. */
   workflows: Record<string, string[]>;
   /**
+   * Je Workflow mit Phase `merge` die Phase, zu der `integrate` führt (`integrateTarget` in
+   * `workflows.ts`); ein Workflow ohne `merge` fehlt.
+   */
+  integrate_targets: Record<string, string>;
+  /**
    * Workflow je Issue in `scope`, aufgelöst wie in der Engine (Issue, Proposal-Bezug, Auftrag,
    * Host-Config); ein Issue, dessen Workflow nicht in `workflows` steht, fehlt.
    */

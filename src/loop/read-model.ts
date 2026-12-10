@@ -45,7 +45,13 @@ import { m } from './read-model.messages.ts';
 import type { JournalEvent, LoopState } from './read-model-types.ts';
 import { isAsking, roles } from './rules/shared.ts';
 import { orderScope, readPaused } from './snapshot.ts';
-import { backstubeView, pickWorkflow, resolveWorkflows, type WorkflowDef } from './workflows.ts';
+import {
+  backstubeView,
+  integrateTarget,
+  pickWorkflow,
+  resolveWorkflows,
+  type WorkflowDef,
+} from './workflows.ts';
 
 export type {
   AttentionKind,
@@ -371,6 +377,12 @@ export async function readLoopState(input: ReadModelInput): Promise<LoopState | 
       orders,
       workflows: Object.fromEntries(
         [...workflows].map(([name, wf]) => [name, wf.phases.map((p) => p.name)]),
+      ),
+      integrate_targets: Object.fromEntries(
+        [...workflows].flatMap(([name, wf]) => {
+          const target = integrateTarget(wf);
+          return target === undefined ? [] : [[name, target.name]];
+        }),
       ),
       issue_workflows: issueWorkflows(
         shownIds.filter((id) => all.has(id)),
