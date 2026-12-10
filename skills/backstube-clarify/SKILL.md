@@ -41,10 +41,11 @@ The order is a search order, not a precedence rule. When two binding sources (1 
 each other, do not pick one: escalate.
 
 The sprint goal says where the sprint is heading. It grounds a proposal the way the goal of the
-issue does, it is not binding (binding are sources 1 to 3), and it
+issue does, it is not a binding source (those are sources 1 to 3), and it
 never widens the scope of the issue: what the sprint wants beyond the issue is work for another
-issue. When the issue and the sprint goal contradict each other, do not pick one: that is a
-question.
+issue. What follows necessarily from it is still a constraint in phase `spec`. When the issue and
+the sprint goal contradict each other, do not pick one: a worker asks, the triage escalates
+(`backstube-triage`, 5.).
 
 ## 2. Decided in advance
 
@@ -105,7 +106,7 @@ in English, in this order:
 1. **Question** in one sentence, worded so that it is clear without the history; the worker's
    wording below it.
 2. **Background:** the goal of the asking issue, where the worker stands, and what the sources
-   already settle, each with proof (path and section, ADR number, decision ID).
+   already settle, each with proof (path and section, ADR number, decision ID, sprint slug).
 3. **Why it goes to the human:** the rule of the mandatory escalation, or the source that is
    missing.
 4. **Options:** per option the reasons for and against, and the impact: what changes, which

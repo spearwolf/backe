@@ -77,6 +77,7 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
   question a source says the human decides.
 - Binding sources contradict each other, and the responsibilities and the precedence rule of the
   proposal index do not resolve it.
+- The asking issue and the sprint goal contradict each other: neither outranks the other.
 - The answer would contradict an answer the human gave for the asking issue, extend it, or change
   the scope of the asking issue. Only the answer you would give counts: when the grounded answer keeps the scope, answer
   it, and name what it leaves out as follow-up work in your comment.
@@ -101,7 +102,7 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
      - `issue.decide` with `id` and `answer`: `chosen` the key of the chosen option (from
        `decision.options`; a list only when `decision.multi` is set), or `own` when you answer
        freely and `decision.own` allows it; `reason` the answer's reasoning and its evidence
-       (path and section, ADR number, decision ID), naming the harness and the model you run
+       (path and section, ADR number, decision ID, sprint slug), naming the harness and the model you run
        as. The server sets `by` and `at`. The answer is the comment: add no `comment.add` and no
        `issue.move`.
    - `invalid`:

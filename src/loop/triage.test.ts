@@ -141,6 +141,42 @@ describe('start_triage', () => {
     );
   });
 
+  test('the order of the asking issue decides, not that of the question', async () => {
+    await createSprint(await f.b.context(), { slug: 's1', body: 'Login stabil.' });
+    // Das fragende Issue läuft unter einem älteren Issue-Auftrag, nur die Frage liegt im Sprint.
+    const asker = await f.issue({
+      title: 'asker',
+      assignee: 'bs-w1',
+      state: 'in_progress',
+      props: ['backstube.workflow=task'],
+    });
+    const q = await f.issue({
+      title: 'Which storage?',
+      body: 'Which storage?\n',
+      assignee: 'bs-triage',
+      type: 'decision',
+      decision: { options: OPTIONS },
+      sprints: ['s1'],
+      props: [`backstube.asked_by=${asker}`],
+    });
+    f.order('issue', asker);
+    f.order('sprint', 's1');
+    await syncNow(await f.b.context(), noSpawn);
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q,
+      questions: [q],
+      askedBy: asker,
+    };
+
+    expect(await executeAction(a, deps())).toBe(true);
+
+    expect(f.runtime.spawned[0]?.prompt).toBe(
+      `Backstube triage. Questions \`${q}\` asked by \`${asker}\`, human \`${f.cfg.human}\`. Load the skill \`backstube-triage\`.`,
+    );
+  });
+
   test('a question without an asking issue gets the sprint through its own order', async () => {
     const { q } = await sprintQuestion(false);
     const a: Action = { rule: '3.5', kind: 'start_triage', issue: q, questions: [q] };

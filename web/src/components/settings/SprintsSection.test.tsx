@@ -349,3 +349,15 @@ test('the goal is prefilled without the line end of the file, and that is no cha
   const save = within(dialog).getByRole('button', { name: m.saveSprint }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);
 });
+
+test('only the add dialog says that an empty title means the slug', async () => {
+  const user = userEvent.setup();
+  view({ over: { sprints } });
+  const edit = await openEdit(user, 'w47');
+  // Beim Bearbeiten ändert ein geleerter Titel nichts; der Hinweis des Anlegens wäre falsch.
+  expect(within(edit).queryByText(m.sprintTitleHint)).toBeNull();
+  await user.keyboard('{Escape}');
+  await user.click(within(section()).getByRole('button', { name: m.addSprint }));
+  const add = screen.getByRole('dialog', { name: m.addSprintTitle });
+  expect(within(add).getByText(m.sprintTitleHint)).toBeTruthy();
+});

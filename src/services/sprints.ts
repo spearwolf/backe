@@ -7,6 +7,7 @@ import { isSettled, type State } from '../core/state.ts';
 import { compareCreated, hasOpenDeps, matchesFilter } from '../ops/issue-query.ts';
 import type { OpOf } from '../ops/operation.ts';
 import { compareIssues } from '../ops/order.ts';
+import { canonicalBody } from '../store/frontmatter.ts';
 import type { IssueListItem } from './issue-list.ts';
 import { bodyEdit } from './issues.ts';
 import { type WriteOutcome, writeOp } from './outcome.ts';
@@ -138,18 +139,19 @@ export type SprintEditInput = {
 
 /**
  * Titel, Daten und Ziel eines Sprints ändern, als `entity.edit` wie ein Hand-Edit (backe.md §2.10).
- * Ein Feld, das schon den Zielwert trägt, ist ein No-op der Operation; das Schema prüft das
- * Ergebnis (Ende nicht vor Beginn).
+ * Aufgezeichnet wird nur, was sich ändert: Ein Feld, das schon den Zielwert trägt, bliebe in der
+ * Operation als Vorbedingung stehen und schlüge beim Replay nach einer fremden Änderung fehl. Das
+ * Schema prüft das Ergebnis (Ende nicht vor Beginn).
  */
-export function editSprint(
+export async function editSprint(
   ctx: ResolvedContext,
   slug: string,
   input: SprintEditInput,
   deps?: WriteDeps,
 ): Promise<WriteOutcome> {
   const { body, ...fields } = input;
-  const changes = Object.entries(fields).filter(([, to]) => to !== undefined);
-  if (changes.length === 0 && body === undefined) {
+  const given = Object.entries(fields).filter(([, to]) => to !== undefined);
+  if (given.length === 0 && body === undefined) {
     throw new BackeError('usage', m.nothingToChange);
   }
   return writeOp(
@@ -157,15 +159,20 @@ export function editSprint(
     (s) => {
       const current = s.sprints.get(slug);
       if (current === undefined) throw new BackeError('not_found', m.sprintNotFound(slug));
+      const { title, start, end } = current.data;
+      const data: Record<string, string | undefined> = { title, start, end };
+      const changes = given
+        .map(([field, to]) => [field, { from: data[field] ?? null, to }] as const)
+        .filter(([, change]) => change.from !== change.to);
       const op: OpOf<'entity.edit'> = { op: 'entity.edit', kind: 'sprint', key: slug };
-      if (changes.length > 0) {
-        const { title, start, end } = current.data;
-        const data: Record<string, string | undefined> = { title, start, end };
-        op.set = Object.fromEntries(
-          changes.map(([field, to]) => [field, { from: data[field] ?? null, to }]),
-        );
+      if (changes.length > 0) op.set = Object.fromEntries(changes);
+      // Ohne wirksame Änderung trägt die Operation den unveränderten Body, denn `entity.edit`
+      // verlangt `set` oder `body`; `executeWrite` schreibt dann nichts.
+      if (body !== undefined && canonicalBody(body) !== current.body) {
+        op.body = bodyEdit(current.body, body);
+      } else if (changes.length === 0) {
+        op.body = bodyEdit(current.body, current.body);
       }
-      if (body !== undefined) op.body = bodyEdit(current.body, body);
       return op;
     },
     deps,

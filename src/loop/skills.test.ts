@@ -48,6 +48,13 @@ describe('the packaged skills', () => {
     expect(clarify).toContain('never widens the scope of the issue');
   });
 
+  test('the triage escalates an issue that contradicts the sprint goal and proves a sprint answer by slug', async () => {
+    const triage = await readFile(join(pkg, 'backstube-triage', 'SKILL.md'), 'utf8');
+    const escalate = triage.slice(triage.indexOf('## 5. Always escalate'));
+    expect(escalate).toMatch(/asking issue and the sprint goal contradict each other/);
+    expect(triage).toContain('(path and section, ADR number, decision ID, sprint slug)');
+  });
+
   test('the worker contract covers phase integrate and the review after it (backstube.md §2.7.3)', async () => {
     const text = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
     const headings = [...text.matchAll(/^#+ (.+)$/gm)].map((m) => m[1]);

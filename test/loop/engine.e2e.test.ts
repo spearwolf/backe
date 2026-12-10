@@ -965,6 +965,7 @@ describe('questions through the backlog', () => {
       ask?: boolean;
       chain?: boolean;
       config?: Record<string, unknown>;
+      goal?: string;
     } = {},
   ): Promise<string[]> {
     let asked = opts.ask === false;
@@ -988,7 +989,10 @@ describe('questions through the backlog', () => {
     });
     ({ remote } = (await addCodeRepo(f, 'webapp')) as { remote: string });
     const owner = await f.b.context();
-    await createSprint(owner, { slug: 's1' });
+    await createSprint(owner, {
+      slug: 's1',
+      ...(opts.goal === undefined ? {} : { body: opts.goal }),
+    });
     const ids: string[] = [];
     for (let i = 1; i <= count; i++) {
       ids.push(
@@ -1182,6 +1186,20 @@ describe('questions through the backlog', () => {
     expect(await done()).toBe(true);
     return all;
   }
+
+  test('under a sprint order with a goal, worker and triage prompts name the sprint', async () => {
+    triageStep = () => triage(['answered', 'answered']);
+    const [a] = (await directFixture(1, ['bs-w1'], { goal: 'Login stabil.' })) as [string];
+    const engine = await start();
+
+    await roundsUntil(engine, async () => triageSpawns().length > 0);
+    const build = f.runtime.spawned.find((x) => x.issue === a) as SpawnSpec;
+    expect(build.prompt).toContain(`human \`${f.cfg.human}\`${TRIAGE_CLAUSE}, sprint \`s1\``);
+    // Der ganze Weg von der Regel bis zum Start der Triage, mit Fragen, die der Worker anlegt.
+    expect(triageSpawns()[0]?.prompt).toContain(
+      `asked by \`${a}\`, human \`${f.cfg.human}\`, sprint \`s1\`. Load the skill`,
+    );
+  });
 
   test('with triage the questions go to bs-triage; it answers one and escalates the other, only that one reaches the human', async () => {
     triageStep = () => triage(['answered', 'escalated']);

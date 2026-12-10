@@ -136,6 +136,30 @@ describe('sprints', () => {
     expect((await editSprint(ctx, 's1', { title: 'S1', body: 'Ziel.' })).commit).toBeUndefined();
   });
 
+  test('sprint edit records only the fields that change', async () => {
+    await createSprint(ctx, { slug: 's1', title: 'S1', start: '2026-11-16', body: 'Ziel.' });
+    const dates = await editSprint(ctx, 's1', {
+      title: 'S1',
+      start: '2026-11-16',
+      end: '2026-11-22',
+      body: 'Ziel.',
+    });
+    expect(dates.op).toEqual({
+      op: 'entity.edit',
+      kind: 'sprint',
+      key: 's1',
+      set: { end: { from: null, to: '2026-11-22' } },
+    });
+    const goal = await editSprint(ctx, 's1', { title: 'S1', body: 'Neu.' });
+    expect(goal.op).toMatchObject({ body: { to: 'Neu.' } });
+    expect(goal.op).not.toHaveProperty('set');
+  });
+
+  test('nothing to change rejects instead of throwing', async () => {
+    await createSprint(ctx, { slug: 's1', title: 'S1' });
+    await expect(editSprint(ctx, 's1', {})).rejects.toMatchObject({ code: 'usage' });
+  });
+
   test('sprint edit rejects nothing to change, an unknown slug and a start after the end', async () => {
     await createSprint(ctx, { slug: 's1', title: 'S1', end: '2026-11-22' });
     expect(await catchErrAsync(() => editSprint(ctx, 's1', {}))).toMatchObject({ code: 'usage' });

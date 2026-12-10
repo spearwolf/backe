@@ -483,7 +483,7 @@ export async function stdinBody(io: CliIo, stdin: StdinGuard, clear: string): Pr
 }
 
 /**
- * Beschreibung beim Anlegen aus `-d <md|->` oder `-F <pfad>`; beide zusammen passen nicht, ohne
+ * Beschreibung beim Anlegen oder Bearbeiten aus `-d <md|->` oder `-F <pfad>`; beide zusammen passen nicht, ohne
  * Angabe gibt es keine. Leeres stdin ist ein Fehler (`stdinBody`), eine leere Datei nicht.
  */
 export async function bodyArg(

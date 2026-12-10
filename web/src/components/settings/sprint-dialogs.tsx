@@ -22,16 +22,19 @@ function SprintFields({
   form,
   onChange,
   busy,
+  titleHint,
 }: {
   form: SprintForm;
   onChange: (patch: Partial<SprintForm>) => void;
   busy: boolean;
+  /** Nur beim Anlegen: Ohne Titel gilt der Slug. Beim Bearbeiten ändert ein leerer Titel nichts. */
+  titleHint?: string | undefined;
 }) {
   return (
     <>
       <TextField
         label={m.fieldTitle}
-        hint={m.sprintTitleHint}
+        hint={titleHint}
         value={form.title}
         onChange={(title) => onChange({ title })}
         disabled={busy}
@@ -124,8 +127,9 @@ export function AddSprintDialog({
         />
         <SprintFields
           form={form}
-          onChange={(patch) => setForm({ ...form, ...patch })}
+          onChange={(patch) => setForm((f) => ({ ...f, ...patch }))}
           busy={busy}
+          titleHint={m.sprintTitleHint}
         />
       </form>
     </ConfirmDialog>
@@ -193,7 +197,7 @@ export function EditSprintDialog({
         <TextField label={m.sprintSlug} value={sprint.slug} onChange={() => {}} disabled mono />
         <SprintFields
           form={form}
-          onChange={(patch) => setForm({ ...form, ...patch })}
+          onChange={(patch) => setForm((f) => ({ ...f, ...patch }))}
           busy={busy}
         />
       </form>
