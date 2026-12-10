@@ -319,6 +319,12 @@ test('a merge step names target, attempts and commit', async () => {
   expect(step.textContent).toContain('0123456789ab');
   expect(step.textContent).not.toContain('0123456789abc');
   expect(within(step).getByRole('img', { name: m.stepMerged })).toBeTruthy();
+  // Auch der erste Versuch steht da, mit seinem Grund.
+  const attempts = within(step).getAllByRole('listitem');
+  expect(attempts.map((li) => li.textContent)).toEqual([
+    expect.stringContaining(m.kindConflict),
+    expect.stringContaining(m.stepMerged),
+  ]);
 });
 
 test('without runs the section says there is no course yet', async () => {
@@ -349,6 +355,19 @@ test('a past shift shows its own course although the live state has no such runs
               scopeState({
                 shift: past,
                 runs: [ended('p1', 'build', 'bs-old', '08:10', '08:40')],
+                merges: [
+                  {
+                    id: 9,
+                    issue: T1,
+                    kind: 'issue',
+                    repo: 'acme',
+                    target: 'main',
+                    status: 'merged',
+                    new_sha: 'fedcba987654321',
+                    created_at: day('08:41'),
+                    updated_at: day('08:42'),
+                  },
+                ],
               }),
             ),
           )
@@ -362,6 +381,7 @@ test('a past shift shows its own course although the live state has no such runs
   await user.click(button);
   const dialog = screen.getByRole('dialog');
   expect(within(courseOf(dialog)).getByText('bs-old')).toBeTruthy();
+  expect(within(courseOf(dialog)).getByText('fedcba987654')).toBeTruthy();
   expect(within(courseOf(dialog)).queryByText(m.noCourse)).toBeNull();
 });
 
@@ -497,4 +517,138 @@ test('a stalled phase says what the Backstube does next, outside »What you can 
   // Zu tun hat der Mensch nichts: kein Block in der Akzentfarbe (ui.md §2.18).
   expect(within(dialog).queryByRole('region', { name: m.qvTodo })).toBeNull();
   expect(within(dialog).getByText(m.qvStalled)).toBeTruthy();
+});
+
+test('the head precedes the stepper and both precede the decisions block', async () => {
+  const issues = scopeIssues();
+  issues[0] = testIssue(1, {
+    title: 'Build the oven',
+    state: 'blocked',
+    blocked_by: [tid(10)],
+    props: { 'backstube.workflow': 'default', 'backstube.phase': 'build' },
+  });
+  issues.push(
+    testIssue(10, {
+      title: 'Which flour?',
+      assignee: 'spw',
+      props: { kind: 'decision', 'decision.options': options, 'decision.recommended': 'rye' },
+    }),
+  );
+  const { dialog } = await open(T1, { issues });
+  const head = within(dialog).getByText(
+    m.courseHead('build', 1, `bs-w1 ${m.courseSince(formatTime('2026-11-28T09:55:12Z'))}`),
+  );
+  const stepper = within(dialog).getByRole('list', { name: m.stepper });
+  const block = within(dialog).getByRole('region', {
+    name: new RegExp(`^${issueText.answerTitle}`),
+  });
+  const before = (a: Node, b: Node) =>
+    a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(before(head, stepper)).toBeTruthy();
+  expect(before(stepper, block)).toBeTruthy();
+  expect([...dialog.querySelectorAll('dt')].some((dt) => dt.textContent === m.stepper)).toBe(false);
+});
+
+test('the head of an ended step says when it ended, not since when', async () => {
+  const issues = scopeIssues();
+  issues[0] = testIssue(1, { title: 'Build the oven', state: 'done' });
+  const { dialog } = await open(T1, {
+    issues,
+    state: scopeState({ ...OVEN, runs: [ended('b1', 'build', 'bs-w2', '09:50', '10:17')] }),
+  });
+  expect(
+    within(dialog).getByText(
+      m.courseHead('build', 1, `bs-w2 ${m.courseEnded(formatTime(day('10:17')))}`),
+    ),
+  ).toBeTruthy();
+});
+
+test('a parked run reads "geparkt" and the resumed one "fortgesetzt, erledigt"', async () => {
+  const { dialog } = await open(T1, {
+    state: scopeState({
+      ...OVEN,
+      runs: [
+        ended('b1', 'build', 'bs-w2', '09:50', '10:17', { status: 'parked' }),
+        ended('b2', 'build', 'bs-w2', '10:20', '10:30'),
+      ],
+    }),
+  });
+  const build = stepOf(dialog, 1, 'build');
+  expect(within(build).getByText(m.runParked)).toBeTruthy();
+  expect(within(build).getByText(m.runResumed)).toBeTruthy();
+});
+
+test('a questionnaire links every question of the run', async () => {
+  const ask = (field: string) => ({ 'backstube.ask': { run: 'b2', field } });
+  const issues = [
+    ...scopeIssues(),
+    testIssue(7, { props: ask('question_0') }),
+    testIssue(8, { props: ask('question_1') }),
+  ];
+  const { dialog } = await open(T1, { state: screenshot(), issues });
+  const build = stepOf(dialog, 2, 'build');
+  expect(
+    within(build)
+      .getAllByRole('link')
+      .map((l) => l.textContent),
+  ).toEqual([tid(7), tid(8)]);
+});
+
+describe('with a past shift shown', () => {
+  const PAST = '7b2d4e6f-1a3c-4b5d-8e6f-1a3c4b5d8e6f';
+  const past = {
+    id: PAST,
+    started_at: day('08:00'),
+    ended_at: day('17:00'),
+    issues: [{ id: T1, seen_at: day('08:00') }],
+  };
+  const liveState = (over = {}) =>
+    scopeState({
+      shift: {
+        id: 'live',
+        started_at: '2026-11-28T09:00:00Z',
+        issues: [{ id: T2, seen_at: '2026-11-28T09:00:00Z' }],
+      },
+      runs: [
+        run('r2', T2, { harness: 'codex', status: 'failed', ended_at: '2026-11-28T10:00:00Z' }),
+      ],
+      attention: [{ issue: T2, kind: 'allowlist', reason: 'x', commands: ['npm test'] }],
+      ...over,
+    });
+  const show = async (answer: () => Promise<Response>) => {
+    const user = userEvent.setup();
+    view({
+      state: liveState(),
+      issues: scopeIssues(),
+      shift: PAST,
+      fetch: async (url) =>
+        url === `/api/b/acme/loop?shift=${PAST}`
+          ? answer()
+          : new Response(JSON.stringify({ events: [] })),
+    });
+    await settle();
+    const box = screen.getByRole('region', { name: m.attention });
+    await user.click(within(box).getByRole('link', { name: T2 }));
+    return screen.getByRole('dialog');
+  };
+
+  test('a live issue outside that shift keeps its live course and the harness it needs', async () => {
+    const dialog = await show(
+      async () =>
+        new Response(
+          JSON.stringify(
+            scopeState({ shift: past, runs: [ended('p1', 'build', 'bs-old', '08:10', '08:40')] }),
+          ),
+        ),
+    );
+    expect(within(courseOf(dialog)).getByText('bs-w1')).toBeTruthy();
+    const todo = within(dialog).getByRole('region', { name: m.qvTodo });
+    expect(within(todo).getByText(m.qvAllowlist('npm test', 'codex'))).toBeTruthy();
+  });
+
+  test('while the shift loads, »What you can do« is there', async () => {
+    const dialog = await show(() => new Promise<Response>(() => {}));
+    const todo = within(dialog).getByRole('region', { name: m.qvTodo });
+    expect(within(todo).getByText(m.qvAllowlist('npm test', 'codex'))).toBeTruthy();
+  });
 });

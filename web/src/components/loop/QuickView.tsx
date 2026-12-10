@@ -4,18 +4,18 @@
  * (`backstube.choices`) und Links auf Session und Feedback-Anhänge (backstube.md §2.7.1).
  */
 import { isSettled } from '@backe/core/state.ts';
+import { backstubeView } from '@backe/loop/issue-view.ts';
 import type { FailureKind } from '@backe/loop/read-model-types.ts';
 import type { LoopJson } from '@backe/ui/api.ts';
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { prerequisitesOf } from '../../app/dep-graph.ts';
-import { loopNode } from '../../app/loop-model.ts';
+import { loopCourse, loopNode } from '../../app/loop-model.ts';
 import { useLinkClick } from '../../app/router.ts';
 import { routeHref } from '../../app/routes.ts';
 import { attachmentUrl, fetchIssue } from '../../data/issue-api.ts';
 import { useStore } from '../../data/store-context.tsx';
 import { useSignal } from '../../data/use-signal.ts';
 import { useWrites } from '../../data/write-context.tsx';
-import type { Clock } from '../../lib/use-now.ts';
 import { cn } from '../../lib/utils.ts';
 import { Markdown } from '../../markdown/index.tsx';
 import { m } from '../../views/loop.messages.ts';
@@ -26,7 +26,7 @@ import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog.tsx';
 import { ActionError } from '../write/ActionError.tsx';
 import { useAction } from '../write/use-action.ts';
-import { Course } from './Course.tsx';
+import { Course, CourseHead } from './Course.tsx';
 import { IssueLink } from './IssueLink.tsx';
 import { MarkList, Stepper, TONES } from './loop-badges.tsx';
 import { SessionRef } from './SlotsPanel.tsx';
@@ -55,8 +55,9 @@ function Empty({ children }: { children: ReactNode }) {
   return <p className="text-sm text-muted-foreground">{children}</p>;
 }
 
-function Rounds({ backlog, state, issue }: { backlog: string; state: LoopJson; issue: string }) {
-  const rounds = state.rounds.filter((r) => r.issue === issue);
+function Rounds(props: { backlog: string; state: LoopJson | undefined; issue: string }) {
+  const { backlog, state, issue } = props;
+  const rounds = state?.rounds.filter((r) => r.issue === issue) ?? [];
   if (rounds.length === 0) return <Empty>{m.noRounds}</Empty>;
   return (
     <div className="overflow-x-auto">
@@ -214,11 +215,13 @@ export function QuickView(props: {
   backlog: string;
   /** Der Stand, den der Tab zeigt: bei einer vergangenen Schicht ihr eigener, sonst der Live-Zustand. */
   state: LoopJson | undefined;
-  clock: Clock;
+  /** Der Live-Zustand: »Was du tun kannst« liest immer ihn (ui.md §2.18). */
+  live: LoopJson | undefined;
+  now: number;
   id: string | undefined;
   onClose: () => void;
 }) {
-  const { backlog, state, clock, id, onClose } = props;
+  const { backlog, state, live, now, id, onClose } = props;
   return (
     <Dialog
       open={id !== undefined}
@@ -226,7 +229,9 @@ export function QuickView(props: {
         if (!open) onClose();
       }}
     >
-      {id !== undefined && <QuickContent backlog={backlog} state={state} clock={clock} id={id} />}
+      {id !== undefined && (
+        <QuickContent backlog={backlog} state={state} live={live} now={now} id={id} />
+      )}
     </Dialog>
   );
 }
@@ -234,14 +239,26 @@ export function QuickView(props: {
 function QuickContent(props: {
   backlog: string;
   state: LoopJson | undefined;
-  clock: Clock;
+  live: LoopJson | undefined;
+  now: number;
   id: string;
 }) {
-  const { backlog, state, clock, id } = props;
+  const { backlog, live, now, id } = props;
+  // Knoten und Verlauf stehen auf dem gezeigten Stand, solange das Issue dessen Schicht angehört;
+  // sonst, und solange die Schicht lädt, auf dem Live-Zustand.
+  const state =
+    props.state !== undefined &&
+    (props.state === live || props.state.shift?.issues.some((i) => i.id === id))
+      ? props.state
+      : live;
   const store = useStore();
   const issue = useSignal(store.issues.get(id));
   const snapshot = useSignal(store.toSnapshot);
   const { me } = useWrites();
+  const course = useMemo(
+    () => (state === undefined ? [] : loopCourse(state, id, issue).course),
+    [state, id, issue],
+  );
   const node = useMemo(
     () =>
       snapshot === undefined || state === undefined ? undefined : loopNode(snapshot, state, id, me),
@@ -297,20 +314,19 @@ function QuickContent(props: {
           {tone.label(node)}
         </p>
       )}
+      <div className="space-y-1">
+        <CourseHead
+          course={course}
+          {...(issue === undefined ? {} : { phase: backstubeView(issue).phase })}
+        />
+        {node !== undefined && <Stepper phases={node.stepper} />}
+      </div>
       <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
         {issue !== undefined && (
           <>
             <dt className="text-xs text-muted-foreground">{m.qvState}</dt>
             <dd>
               <StateIcon state={issue.state} />
-            </dd>
-          </>
-        )}
-        {node !== undefined && node.stepper.length > 0 && (
-          <>
-            <dt className="text-xs text-muted-foreground">{m.stepper}</dt>
-            <dd className="min-w-0">
-              <Stepper phases={node.stepper} />
             </dd>
           </>
         )}
@@ -347,12 +363,12 @@ function QuickContent(props: {
           </>
         )}
       </dl>
-      {state !== undefined && <NeedsYou backlog={backlog} id={id} loop={state} />}
+      {live !== undefined && <NeedsYou backlog={backlog} id={id} loop={live} />}
       <a href={href} onClick={go(href)} className="text-sm underline underline-offset-2">
         {m.openIssue}
       </a>
       <DecisionsFor ids={[id, ...blockers]} backlog={backlog} />
-      {state !== undefined && <Course backlog={backlog} state={state} issue={id} clock={clock} />}
+      <Course backlog={backlog} course={course} snapshot={snapshot} now={now} />
       <details>
         <summary className="cursor-pointer text-sm font-medium">{m.moreDetails}</summary>
         <div className="mt-2 space-y-3">
@@ -362,7 +378,7 @@ function QuickContent(props: {
             </p>
           )}
           <Part title={m.rounds}>
-            {state !== undefined && <Rounds backlog={backlog} state={state} issue={id} />}
+            <Rounds backlog={backlog} state={state} issue={id} />
           </Part>
           <Part title={m.choices}>
             <Choices value={issue?.props?.['backstube.choices']} />

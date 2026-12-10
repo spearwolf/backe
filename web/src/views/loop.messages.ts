@@ -147,7 +147,7 @@ export const m = catalog({
       `The allowlist rejected: ${commands}. Allow them in harnesses.${harness}.allow of the loop config and restart the Backstube; the phase then starts again.`,
     qvStalled:
       'The phase stalled. The Backstube restarts it while attempts are left; otherwise it escalates to you.',
-    moreDetails: 'Runs, rounds and process questions',
+    moreDetails: 'Rounds and process questions',
     // Von der Triage entschieden
     triageDecided: 'Decided by the triage',
     nothingTriaged: 'Nothing in the last 7 days',
@@ -162,6 +162,7 @@ export const m = catalog({
       [phase, `pass ${pass}`, ...(since === undefined ? [] : [since])].join(' · '),
     coursePass: (n: number) => `Pass ${n}`,
     courseSince: (time: string) => `since ${time}`,
+    courseEnded: (time: string) => `ended ${time}`,
     courseRuns: (n: number) => `${n} runs`,
     runAsked: 'question asked',
     runParked: 'parked',
@@ -319,7 +320,7 @@ export const m = catalog({
       `Die Allowlist hat abgelehnt: ${commands}. Erlaube die Kommandos in harnesses.${harness}.allow der Loop-Config und starte die Backstube neu; dann startet die Phase wieder.`,
     qvStalled:
       'Die Phase hing. Solange Versuche übrig sind, startet die Backstube sie neu; sonst eskaliert sie an dich.',
-    moreDetails: 'Läufe, Runden und Prozessfragen',
+    moreDetails: 'Runden und Prozessfragen',
     triageDecided: 'Von der Triage entschieden',
     nothingTriaged: 'Nichts in den letzten 7 Tagen',
     triageChose: (option: string) => `gewählt: ${option}`,
@@ -333,6 +334,7 @@ export const m = catalog({
       [phase, `Durchgang ${pass}`, ...(since === undefined ? [] : [since])].join(' · '),
     coursePass: (n: number) => `Durchgang ${n}`,
     courseSince: (time: string) => `seit ${time}`,
+    courseEnded: (time: string) => `beendet ${time}`,
     courseRuns: (n: number) => `${n} Läufe`,
     runAsked: 'Rückfrage gestellt',
     runParked: 'geparkt',

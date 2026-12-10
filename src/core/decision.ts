@@ -92,7 +92,7 @@ export function decisionAnswerOp(
 }
 
 /** Lauf aus `backstube.ask.run` eines Issues, wenn es einen trägt. */
-const askRun = (issue: Issue): unknown => {
+export const askRun = (issue: Issue): unknown => {
   const ask = issue.props?.['backstube.ask'];
   return typeof ask === 'object' && ask !== null && !Array.isArray(ask) ? ask.run : undefined;
 };

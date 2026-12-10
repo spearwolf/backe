@@ -174,7 +174,7 @@ type ShiftAnswer = { id: string; json?: LoopJson; error?: ApiError };
 /**
  * Der Stand, den der Tab zeigt, und die Antwort auf eine geholte Schicht. Ist die per Route gewählte
  * Schicht die des Live-Zustands, bleibt er live; sonst holt der Hook ihn einmal je ID, und aus der
- * Antwort stammen nur Schicht, Läufe, Runden und Workflows, alles andere bleibt live.
+ * Antwort stammen nur Schicht, Läufe, Merge-Jobs, Runden und Workflows, alles andere bleibt live.
  */
 function useShownLoop(loop: LoopStore, shift: string | undefined) {
   const live = useSignal(loop.toJson);
@@ -199,10 +199,10 @@ function useShownLoop(loop: LoopStore, shift: string | undefined) {
   const state = useMemo((): LoopJson | undefined => {
     if (remote === undefined) return live;
     if (live === undefined || answer?.json === undefined) return undefined;
-    const { shift: chosen, runs, rounds, issue_workflows } = answer.json;
-    return { ...live, shift: chosen, runs, rounds, issue_workflows };
+    const { shift: chosen, runs, rounds, issue_workflows, merges } = answer.json;
+    return { ...live, shift: chosen, runs, rounds, issue_workflows, merges };
   }, [remote, live, answer]);
-  return { state, answer };
+  return { state, live, answer };
 }
 
 /**
@@ -333,7 +333,7 @@ function LoopMain(props: {
 export default function LoopView({ backlog, loop, shift, clock = systemClock }: Props) {
   const now = useNow(clock);
   // Die Schnellansicht liest denselben Stand wie Graph und Liste, auch bei einer vergangenen Schicht.
-  const { state, answer } = useShownLoop(loop, shift);
+  const { state, live, answer } = useShownLoop(loop, shift);
   const [issue, setIssue] = useState<string | undefined>(undefined);
   const [quick, setQuick] = useState<string | undefined>(undefined);
   // Stabil: Der Graph baut sonst bei jedem Render alle Knotenobjekte neu.
@@ -370,7 +370,8 @@ export default function LoopView({ backlog, loop, shift, clock = systemClock }: 
         <QuickView
           backlog={backlog}
           state={state}
-          clock={clock}
+          live={live}
+          now={now}
           id={quick}
           onClose={() => setQuick(undefined)}
         />

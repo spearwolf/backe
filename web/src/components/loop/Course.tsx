@@ -4,21 +4,18 @@
  * hat ein Schritt mehrere Läufe, stehen sie eingerückt darunter, jeder mit dem Grund seines Endes.
  * Gerechnet wird auf dem Stand, den der Tab zeigt, nicht auf dem Live-Zustand.
  */
+
+import { askRun } from '@backe/core/decision.ts';
 import {
   type CoursePass,
   type CourseRun,
   type CourseStep,
   currentStep,
 } from '@backe/loop/course.ts';
-import { backstubeView } from '@backe/loop/issue-view.ts';
-import type { LoopJson } from '@backe/ui/api.ts';
+import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
 import { useId, useMemo } from 'react';
 import { ageSince, formatAge } from '../../app/loop-format.ts';
-import { loopCourse } from '../../app/loop-model.ts';
-import { useStore } from '../../data/store-context.tsx';
-import { useSignal } from '../../data/use-signal.ts';
 import { formatTime } from '../../lib/format.ts';
-import { type Clock, useNow } from '../../lib/use-now.ts';
 import { m } from '../../views/loop.messages.ts';
 import { IssueLink } from './IssueLink.tsx';
 import { OutcomeMark, STATUSES, STEP_OUTCOMES } from './loop-badges.tsx';
@@ -36,11 +33,10 @@ function Span({ from, to }: { from: string; to: string | undefined }) {
   );
 }
 
-type Shared = { questions: ReadonlyMap<string, string>; backlog: string; now: number };
+type Shared = { questions: ReadonlyMap<string, string[]>; backlog: string; now: number };
 
 function RunItem(props: { run: CourseRun; resumed: boolean } & Shared) {
   const { run, resumed, questions, backlog } = props;
-  const question = questions.get(run.id);
   const text =
     run.end === 'asked'
       ? m.runAsked
@@ -55,7 +51,9 @@ function RunItem(props: { run: CourseRun; resumed: boolean } & Shared) {
         <Span from={run.started_at} to={run.ended_at} />
       </span>
       <span>{text}</span>
-      {question !== undefined && <IssueLink backlog={backlog} id={question} />}
+      {(questions.get(run.id) ?? []).map((id) => (
+        <IssueLink key={id} backlog={backlog} id={id} />
+      ))}
     </li>
   );
 }
@@ -102,6 +100,25 @@ function StepItem({ step, ...shared }: { step: CourseStep } & Shared) {
         {sha !== undefined && <span className="font-mono text-xs">{sha.slice(0, 12)}</span>}
         {!MARK_ONLY.includes(step.outcome) && <span>{label()}</span>}
       </div>
+      {step.merges.length > 1 && (
+        <ol className="ml-8 space-y-0.5 text-xs text-muted-foreground">
+          {step.merges.map((job) => (
+            <li key={job.id} className="flex flex-wrap gap-x-3">
+              <span>{STEP_OUTCOMES[job.status === 'pending' ? 'queued' : job.status].label()}</span>
+              <span className="whitespace-nowrap">
+                <Span
+                  from={job.created_at}
+                  to={
+                    job.status === 'pending' || job.status === 'running'
+                      ? undefined
+                      : job.updated_at
+                  }
+                />
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
       {step.runs.length > 1 && (
         <ol className="ml-8 space-y-0.5 text-xs">
           {step.runs.map((run, i) => (
@@ -136,53 +153,54 @@ function PassItem({ pass, ...shared }: { pass: CoursePass } & Shared) {
   );
 }
 
-export function Course(props: { backlog: string; state: LoopJson; issue: string; clock: Clock }) {
-  const { backlog, state, issue } = props;
+/** Der Stand im Klartext: Phase, Durchgang und Worker mit Beginn bzw., nach dem Ende, Ende des Schritts. */
+export function CourseHead({ course, phase }: { course: readonly CoursePass[]; phase?: string }) {
+  const at = currentStep(course, phase);
+  if (at === undefined) return null;
+  const { started_at: from, ended_at: to } = at.step;
+  const time =
+    from === undefined
+      ? undefined
+      : to === undefined
+        ? m.courseSince(formatTime(from))
+        : m.courseEnded(formatTime(to));
+  const worker = at.step.runs.at(-1)?.slot;
+  const since =
+    time === undefined ? undefined : [worker, time].filter((x) => x !== undefined).join(' ');
+  return <p className="text-sm font-medium">{m.courseHead(at.step.phase, at.pass, since)}</p>;
+}
+
+export function Course(props: {
+  backlog: string;
+  course: readonly CoursePass[];
+  snapshot: BacklogSnapshot | undefined;
+  now: number;
+}) {
+  const { backlog, course, snapshot, now } = props;
   const headingId = useId();
-  const now = useNow(props.clock);
-  const snapshot = useSignal(useStore().toSnapshot);
-  const data = snapshot?.issues.get(issue)?.data;
-  const { course } = useMemo(() => loopCourse(state, issue, data), [state, issue, data]);
-  // Die Rückfrage eines Laufs ist das Issue mit `backstube.ask.run` auf ihn, offen oder erledigt.
+  // Die Rückfragen eines Laufs sind die Issues mit `backstube.ask.run` auf ihn, offen oder erledigt;
+  // ein Fragebogen hat mehrere an einem Lauf.
   const questions = useMemo(() => {
-    const out = new Map<string, string>();
-    for (const { data: d } of snapshot?.issues.values() ?? []) {
-      const ask = d.props?.['backstube.ask'];
-      const run =
-        typeof ask === 'object' && ask !== null && !Array.isArray(ask) ? ask.run : undefined;
-      if (typeof run === 'string') out.set(run, d.id);
+    const out = new Map<string, string[]>();
+    for (const { data } of snapshot?.issues.values() ?? []) {
+      const run = askRun(data);
+      if (typeof run === 'string') out.set(run, [...(out.get(run) ?? []), data.id]);
     }
     return out;
   }, [snapshot]);
-  const at = currentStep(course, data === undefined ? undefined : backstubeView(data).phase);
-  const since = at?.step.started_at;
-  const worker = at?.step.runs.at(-1)?.slot;
-  const stand =
-    at === undefined
-      ? undefined
-      : m.courseHead(
-          at.step.phase,
-          at.pass,
-          since === undefined
-            ? undefined
-            : [worker, m.courseSince(formatTime(since))].filter((x) => x !== undefined).join(' '),
-        );
   const started = course.some((p) => p.steps.some((s) => s.outcome !== 'todo'));
   return (
-    <>
-      {stand !== undefined && <p className="text-sm font-medium">{stand}</p>}
-      <section aria-labelledby={headingId} className="space-y-1">
-        <h3 id={headingId} className="text-xs font-semibold text-muted-foreground">
-          {m.course}
-        </h3>
-        {started ? (
-          course.map((pass) => (
-            <PassItem key={pass.n} pass={pass} questions={questions} backlog={backlog} now={now} />
-          ))
-        ) : (
-          <p className="text-sm text-muted-foreground">{m.noCourse}</p>
-        )}
-      </section>
-    </>
+    <section aria-labelledby={headingId} className="space-y-1">
+      <h3 id={headingId} className="text-xs font-semibold text-muted-foreground">
+        {m.course}
+      </h3>
+      {started ? (
+        course.map((pass) => (
+          <PassItem key={pass.n} pass={pass} questions={questions} backlog={backlog} now={now} />
+        ))
+      ) : (
+        <p className="text-sm text-muted-foreground">{m.noCourse}</p>
+      )}
+    </section>
   );
 }
