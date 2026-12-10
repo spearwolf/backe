@@ -115,3 +115,30 @@ test('the collector sits below the first dependents, under the centre', () => {
   expect(more.y).toBeGreaterThanOrEqual(Math.max(...firstRow) + DEP_NODE_HEIGHT);
   expect(more.x).toBe(pos(m, tid(1)).x);
 });
+
+test('layoutDeps with sizes per node keeps nodes of one rank from overlapping', () => {
+  type Size = { width: number; height: number };
+  const sizes: Record<string, Size> = {
+    root: { width: 96, height: 96 },
+    card: { width: 320, height: 124 },
+    circle: { width: 96, height: 96 },
+  };
+  const edges = [
+    { from: 'root', to: 'card', kind: 'start' },
+    { from: 'root', to: 'circle', kind: 'start' },
+  ] as const;
+  const m = layoutDeps(
+    { nodes: [{ id: 'root' }, { id: 'card' }, { id: 'circle' }], edges, more: 0 },
+    (id) => sizes[id] as Size,
+  );
+  const rect = (id: string) => {
+    const p = pos(m, id);
+    const s = sizes[id] as Size;
+    return { l: p.x, r: p.x + s.width, t: p.y, b: p.y + s.height };
+  };
+  const a = rect('card');
+  const b = rect('circle');
+  expect(a.r <= b.l || b.r <= a.l || a.b <= b.t || b.b <= a.t).toBe(true);
+  // Eine Ebene: Die Mitten liegen auf einer Höhe, nicht die Oberkanten.
+  expect((a.t + a.b) / 2).toBeCloseTo((b.t + b.b) / 2, 5);
+});

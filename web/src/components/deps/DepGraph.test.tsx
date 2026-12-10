@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLayoutEffect, useState } from 'react';
 import { depGraph, type DepGraph as Graph } from '../../app/dep-graph.ts';
 import { Router, RouterContext } from '../../app/router.ts';
 import { Store } from '../../data/store.ts';
@@ -735,4 +736,93 @@ test('controls are labelled from the catalogue and offer no interactivity toggle
   expect(screen.getByRole('button', { name: m.fitView })).toBeTruthy();
   expect(screen.getByLabelText(m.controls)).toBeTruthy();
   expect(screen.getAllByRole('button')).toHaveLength(4); // 3 Controls + Aufklappen von d2
+});
+
+type KindData = { label: string };
+type FlowN = { id: string; kind?: string };
+type KindRenderer = Parameters<typeof FlowGraph<FlowN, KindData>>[0]['renderer'];
+const KIND_CIRCLE = { width: 96, height: 96 };
+function PlainRenderer({ data }: { data: KindData }) {
+  return <div data-dep-node="plain">{data.label}</div>;
+}
+function CircleRenderer({ data }: { data: KindData }) {
+  return <div data-dep-node="circle">{data.label}</div>;
+}
+const KINDS = {
+  circle: { size: KIND_CIRCLE, renderer: CircleRenderer as unknown as KindRenderer },
+};
+
+function kindGraph(edgeKinds: Array<'start' | 'merge' | 'depends_on'>) {
+  const nodes: FlowN[] = [{ id: 's', kind: 'circle' }, { id: 'a' }];
+  const edges = edgeKinds.map((kind) => ({ from: 's', to: 'a', kind }));
+  return { key: edgeKinds.join(), nodes, edges, more: 0 };
+}
+
+function kindTree(graph: ReturnType<typeof kindGraph>, viewKey = 'k') {
+  return (
+    <FlowGraph<FlowN, KindData>
+      graph={graph}
+      label="flow"
+      centre="a"
+      size={DEP_NODE_SIZE}
+      renderer={PlainRenderer as unknown as KindRenderer}
+      kinds={KINDS}
+      dataOf={(n) => ({ label: n.id })}
+      same={() => false}
+      viewKey={viewKey}
+    />
+  );
+}
+
+test('FlowGraph renders a node of a kind with its renderer and its measures', async () => {
+  const { container } = render(kindTree(kindGraph(['start'])));
+  await settle();
+  expect(container.querySelector('[data-dep-node="circle"]')).not.toBeNull();
+  expect(container.querySelector('[data-dep-node="plain"]')).not.toBeNull();
+  const wrapper = (id: string) =>
+    container.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement;
+  expect([wrapper('s').style.width, wrapper('s').style.height]).toEqual(['96px', '96px']);
+  expect([wrapper('a').style.width, wrapper('a').style.height]).toEqual([
+    `${DEP_NODE_WIDTH}px`,
+    `${DEP_NODE_HEIGHT}px`,
+  ]);
+  // Das Layout rechnet mit dem Maß des Knotens: Die Mitte des Kreises liegt über der des Issues.
+  const s = parseTransform(placed(container, 's'));
+  const a = parseTransform(placed(container, 'a'));
+  expect(s.x + KIND_CIRCLE.width / 2).toBeCloseTo(a.x + DEP_NODE_WIDTH / 2, 5);
+  expect(a.y).toBeGreaterThanOrEqual(s.y + KIND_CIRCLE.height);
+});
+
+test('the legend lists start and merge edges only when present', async () => {
+  const { rerender } = render(kindTree(kindGraph(['depends_on'])));
+  await settle();
+  const legend = () => screen.getByRole('list', { name: m.legend });
+  expect(within(legend()).queryByText(m.kind('start'))).toBeNull();
+  expect(within(legend()).queryByText(m.kind('merge'))).toBeNull();
+  rerender(kindTree(kindGraph(['depends_on', 'start', 'merge'])));
+  await settle();
+  expect(within(legend()).getByText(m.kind('start'))).toBeTruthy();
+  expect(within(legend()).getByText(m.kind('merge'))).toBeTruthy();
+});
+
+type KindEdges = Array<'start' | 'merge' | 'depends_on'>;
+/** Gibt `FlowGraph` im Einhängen noch ein zweites Layout, bevor die Startansicht steht. */
+function EarlyRelayout({ setter }: { setter: { current: (edges: KindEdges) => void } }) {
+  const [edges, set] = useState<KindEdges>(['start']);
+  setter.current = set;
+  useLayoutEffect(() => set(['start', 'merge']), []);
+  return kindTree(kindGraph(edges));
+}
+
+test('FlowGraph sets data-relayout only after the first placement of the view', async () => {
+  const setter = { current: (_: KindEdges) => {} };
+  const { container } = render(<EarlyRelayout setter={setter} />);
+  await settle();
+  const frame = container.querySelector('.react-flow')?.parentElement as HTMLElement;
+  expect(frame.dataset.relayout).toBeUndefined();
+
+  // Nach der Startansicht markiert ein neues Layout wieder.
+  await act(async () => setter.current(['start', 'depends_on']));
+  await settle();
+  expect(frame.dataset.relayout).toBeDefined();
 });

@@ -14,7 +14,7 @@ export const DEP_DEPTH = 2;
 /** Höchstzahl gezeigter Knoten bzw. Zeilen; der Rest geht in den Sammelknoten. */
 export const DEP_NODE_LIMIT = 150;
 
-export type DepEdgeKind = 'depends_on' | 'blocked_by' | 'parent';
+export type DepEdgeKind = 'depends_on' | 'blocked_by' | 'parent' | 'start' | 'merge';
 /** Kante von der Voraussetzung `from` zum Abhängigen `to`; `parent` vom Sub-Issue zum Parent. */
 export type DepEdge = { from: string; to: string; kind: DepEdgeKind };
 export type DepNeighbour = { id: string; kind: DepEdgeKind };

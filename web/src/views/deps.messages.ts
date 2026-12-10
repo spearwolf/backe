@@ -24,6 +24,8 @@ export const m = catalog({
     showTree: (id: string) => `Show the dependencies of ${id}`,
     hideTree: (id: string) => `Hide the dependencies of ${id}`,
     edge: (from: string, kind: string, to: string) => `${from} → ${to} (${kind})`,
+    kind: (kind: string) =>
+      kind === 'start' ? 'shift start' : kind === 'merge' ? 'merge job' : kind,
     legend: 'Legend',
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
@@ -52,6 +54,8 @@ export const m = catalog({
     showTree: (id: string) => `Abhängigkeiten von ${id} zeigen`,
     hideTree: (id: string) => `Abhängigkeiten von ${id} ausblenden`,
     edge: (from: string, kind: string, to: string) => `${from} → ${to} (${kind})`,
+    kind: (kind: string) =>
+      kind === 'start' ? 'Start der Schicht' : kind === 'merge' ? 'Merge-Job' : kind,
     legend: 'Legende',
     zoomIn: 'Vergrößern',
     zoomOut: 'Verkleinern',

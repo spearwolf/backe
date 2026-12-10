@@ -26,6 +26,7 @@ import {
 import {
   type ComponentType,
   type CSSProperties,
+  type MutableRefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -37,7 +38,14 @@ import { useResolvedTheme } from '../../lib/use-resolved-theme.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/deps.messages.ts';
 import { DepIssueNode, DepMoreNode, type IssueNodeData, type MoreFlowNode } from './DepNode.tsx';
-import { DEP_MORE_ID, DEP_NODE_SIZE, layoutDeps, type NodeSize } from './dep-layout.ts';
+import {
+  DEP_MORE_ID,
+  DEP_NODE_SIZE,
+  layoutDeps,
+  type NodeSize,
+  type SizeOf,
+  sizeFn,
+} from './dep-layout.ts';
 
 const STROKE = 'var(--muted-foreground)';
 /** Linienmuster je Kantenart; `depends_on` durchgezogen. */
@@ -45,6 +53,8 @@ const DASH: Record<DepEdgeKind, string | undefined> = {
   depends_on: undefined,
   blocked_by: '6 4',
   parent: '2 4',
+  start: '1 6',
+  merge: '10 3 2 3',
 };
 const MARKER: EdgeMarker = { type: MarkerType.ArrowClosed, color: STROKE };
 
@@ -130,27 +140,29 @@ type Positions = ReadonlyMap<string, { x: number; y: number }>;
 function startViewport(
   positions: Positions,
   centre: string,
-  size: NodeSize,
+  size: SizeOf,
   width: number,
   height: number,
 ) {
-  const all = [...positions.values()];
+  const sizeOf = sizeFn(size);
+  const all = [...positions];
   if (all.length === 0) return { x: 0, y: 0, zoom: 1 };
-  const x = Math.min(...all.map((p) => p.x));
-  const y = Math.min(...all.map((p) => p.y));
+  const x = Math.min(...all.map(([, p]) => p.x));
+  const y = Math.min(...all.map(([, p]) => p.y));
   const bounds = {
     x,
     y,
-    width: Math.max(...all.map((p) => p.x)) + size.width - x,
-    height: Math.max(...all.map((p) => p.y)) + size.height - y,
+    width: Math.max(...all.map(([id, p]) => p.x + sizeOf(id).width)) - x,
+    height: Math.max(...all.map(([id, p]) => p.y + sizeOf(id).height)) - y,
   };
   const fit = getViewportForBounds(bounds, width, height, MIN_ZOOM, FIT.maxZoom, FIT.padding);
   const c = positions.get(centre);
   if (fit.zoom >= READABLE_ZOOM || c === undefined) return fit;
   const zoom = READABLE_ZOOM;
+  const cs = sizeOf(centre);
   return {
-    x: width / 2 - (c.x + size.width / 2) * zoom,
-    y: height / 2 - (c.y + size.height / 2) * zoom,
+    x: width / 2 - (c.x + cs.width / 2) * zoom,
+    y: height / 2 - (c.y + cs.height / 2) * zoom,
     zoom,
   } satisfies Viewport;
 }
@@ -165,20 +177,22 @@ export function anchoredViewport(
   before: Positions,
   after: Positions,
   viewport: Viewport,
-  size: NodeSize,
+  size: SizeOf,
   width: number,
   height: number,
 ): Viewport {
   const { x, y, zoom } = viewport;
+  const sizeOf = sizeFn(size);
   // Bildmitte in Flusskoordinaten, verglichen mit den Knotenmitten.
-  const cx = (width / 2 - x) / zoom - size.width / 2;
-  const cy = (height / 2 - y) / zoom - size.height / 2;
+  const cx = (width / 2 - x) / zoom;
+  const cy = (height / 2 - y) / zoom;
   let best = Number.POSITIVE_INFINITY;
   let shift = { x: 0, y: 0 };
   for (const [id, b] of before) {
     const a = after.get(id);
     if (a === undefined) continue;
-    const d = (b.x - cx) ** 2 + (b.y - cy) ** 2;
+    const s = sizeOf(id);
+    const d = (b.x + s.width / 2 - cx) ** 2 + (b.y + s.height / 2 - cy) ** 2;
     if (d < best) {
       best = d;
       shift = { x: a.x - b.x, y: a.y - b.y };
@@ -203,14 +217,15 @@ function StartView(props: {
   onGlide: (on: boolean) => void;
   positions: Positions;
   centre: string;
-  size: NodeSize;
+  size: SizeOf;
+  /** Hält die zuletzt gesetzte Ansicht; `FlowGraph` liest daran, ob schon eine steht. */
+  placed: MutableRefObject<{ viewKey: string; positions: Positions } | null>;
 }) {
-  const { viewKey, anchor, onGlide, positions, centre, size } = props;
+  const { viewKey, anchor, onGlide, positions, centre, size, placed } = props;
   const { getViewport, setViewport } = useReactFlow();
   const ready = useOptionsStore((s) => s.panZoom !== null);
   const width = useViewportStore((s) => s.width);
   const height = useViewportStore((s) => s.height);
-  const placed = useRef<{ viewKey: string; positions: Positions } | null>(null);
   useEffect(() => {
     if (!ready || width === 0 || height === 0) return;
     const last = placed.current;
@@ -237,6 +252,7 @@ function StartView(props: {
     positions,
     centre,
     size,
+    placed,
     getViewport,
     setViewport,
   ]);
@@ -267,10 +283,11 @@ function sameDepNode(d: IssueNodeData, next: IssueNodeData): boolean {
   );
 }
 
-function Legend({ parents }: { parents: boolean }) {
-  const kinds: DepEdgeKind[] = parents
-    ? ['depends_on', 'blocked_by', 'parent']
-    : ['depends_on', 'blocked_by'];
+/** Die Arten im Bild: die beiden festen, dazu die, die der Graph hat; Reihenfolge der Legende. */
+function Legend({ present }: { present: ReadonlySet<DepEdgeKind> }) {
+  const kinds = (['depends_on', 'blocked_by', 'parent', 'start', 'merge'] as const).filter(
+    (kind) => kind === 'depends_on' || kind === 'blocked_by' || present.has(kind),
+  );
   return (
     <ul
       aria-label={m.legend}
@@ -289,7 +306,7 @@ function Legend({ parents }: { parents: boolean }) {
               strokeDasharray={DASH[kind]}
             />
           </svg>
-          <span className="font-mono">{kind}</span>
+          <span className="font-mono">{m.kind(kind)}</span>
         </li>
       ))}
     </ul>
@@ -297,7 +314,7 @@ function Legend({ parents }: { parents: boolean }) {
 }
 
 /** Was die Fläche vom Graphen braucht; `key` ändert sich nur mit Knoten und Kanten. */
-export type FlowGraphData<N extends { id: string }> = {
+export type FlowGraphData<N extends { id: string; kind?: string }> = {
   readonly key: string;
   readonly nodes: readonly N[];
   readonly edges: readonly DepEdge[];
@@ -308,7 +325,10 @@ export type FlowGraphData<N extends { id: string }> = {
  * Die Graph-Fläche beider Ansichten: Layout von oben nach unten, Schwenken, Zoomen, Sammelknoten
  * und Legende. Der Aufrufer gibt Renderer und Größe seiner Issue-Knoten hinein.
  */
-export function FlowGraph<N extends { id: string }, D extends Record<string, unknown>>(props: {
+export function FlowGraph<
+  N extends { id: string; kind?: string },
+  D extends Record<string, unknown>,
+>(props: {
   graph: FlowGraphData<N>;
   /** Beschriftung der Fläche für Screenreader. */
   label: string;
@@ -318,10 +338,15 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
   centre: string;
   /** Höhe der Fläche als Tailwind-Klasse; im Abschnitt Abhängigkeiten fest `h-96`. */
   frameClassName?: string;
-  /** Feste Größe aller Knoten; stabil (Modulebene), sonst rechnet das Layout bei jedem Render. */
+  /** Größe der Knoten ohne Art (und des Sammelknotens); stabil (Modulebene), sonst rechnet das Layout bei jedem Render. */
   size: NodeSize;
   /** Renderer der Issue-Knoten; stabil (Modulebene), sonst baut xyflow alle Knoten neu ein. */
   renderer: ComponentType<NodeProps<FlowIssueNode<D>>>;
+  /**
+   * Renderer und Größe je Knotenart (`kind` am Knoten); ohne Eintrag gelten `renderer` und
+   * `size`. Stabil (Modulebene) wie `renderer`.
+   */
+  kinds?: Record<string, { size: NodeSize; renderer: ComponentType<NodeProps<FlowIssueNode<D>>> }>;
   /** Daten je Knoten; ein neuer Callback prüft alle Knoten neu, `same` hält die gleichen. */
   dataOf: (node: N) => D;
   /** Gleiche Daten: Das Knotenobjekt der letzten Runde bleibt, xyflow rendert es nicht neu. */
@@ -338,7 +363,17 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
    */
   anchor?: boolean;
 }) {
-  const { graph, label, centre, frameClassName = 'h-96', size, renderer, dataOf, same } = props;
+  const {
+    graph,
+    label,
+    centre,
+    frameClassName = 'h-96',
+    size,
+    renderer,
+    kinds,
+    dataOf,
+    same,
+  } = props;
   const { viewKey = graph.key, anchor = false } = props;
   const theme = useResolvedTheme();
   const [gliding, setGliding] = useState(false);
@@ -360,25 +395,43 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
   // Knoten gesetzt, nicht aus einem Effekt: So gilt der Übergang, den der Aufrufer daran hängt,
   // schon für den Schritt, in dem die Knoten ihren Platz wechseln, und eine Startansicht schaltet
   // ihn ab, bevor sich ein Knoten bewegt. Ein Wert, kein Ereignis: nichts kann hängen bleiben.
+  // Die Ansicht, die `StartView` zuletzt gesetzt hat. Davor gibt es keine Marke: Die Startansicht
+  // käme erst nach dem neuen Layout und ließe die Kanten einmal einblenden.
+  const placed = useRef<{ viewKey: string; positions: Positions } | null>(null);
   const [relayout, setRelayout] = useState({
     viewKey,
     key: graph.key,
     mark: undefined as 'a' | 'b' | undefined,
   });
   if (relayout.viewKey !== viewKey || relayout.key !== graph.key) {
-    const mark = relayout.viewKey !== viewKey ? undefined : relayout.mark === 'a' ? 'b' : 'a';
+    const mark =
+      relayout.viewKey !== viewKey || placed.current === null
+        ? undefined
+        : relayout.mark === 'a'
+          ? 'b'
+          : 'a';
     setRelayout({ viewKey, key: graph.key, mark });
   }
   // xyflow warnt, wenn sich `nodeTypes` je Render ändert; der Renderer ist stabil.
   const nodeTypes = useMemo(
-    () => ({ issue: renderer, more: DepMoreNode }) as NodeTypes,
-    [renderer],
+    () =>
+      ({
+        ...Object.fromEntries(Object.entries(kinds ?? {}).map(([k, v]) => [k, v.renderer])),
+        issue: renderer,
+        more: DepMoreNode,
+      }) as NodeTypes,
+    [renderer, kinds],
   );
 
   // Layout nur bei neuer Struktur; `key` fasst Knoten und Kanten zusammen, Titel und States
   // ändern ihn nicht.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `graph.key` ist der Auslöser, nicht `graph`.
-  const positions = useMemo(() => layoutDeps(graph, size), [graph.key, size]);
+  const sizeOf = useMemo(() => {
+    const kindOf = new Map(graph.nodes.map((n) => [n.id, n.kind]));
+    return (id: string): NodeSize => kinds?.[kindOf.get(id) ?? '']?.size ?? size;
+  }, [graph.key, size, kinds]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `sizeOf` ändert sich mit `graph.key`.
+  const positions = useMemo(() => layoutDeps(graph, sizeOf), [sizeOf]);
 
   // Knotenobjekte der letzten Runde je ID: Die Modelle bauen bei jedem Patch alle Knoten neu,
   // auch für Issues, die der Patch nicht berührt. Ein unverändertes Knotenobjekt bleibt, sonst
@@ -392,15 +445,18 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
       const position = at(node.id);
       const old = last.get(node.id);
       const data = dataOf(node);
-      if (old?.type === 'issue' && old.position === position && same(old.data as D, data)) {
+      // Eine Art ohne Eintrag in `kinds` ist ein Issue-Knoten.
+      const kind = node.kind !== undefined && kinds?.[node.kind] ? node.kind : 'issue';
+      const nodeFixed = fixedOf(sizeOf(node.id));
+      if (old?.type === kind && old.position === position && same(old.data as D, data)) {
         return old;
       }
       return {
         id: node.id,
-        type: 'issue',
+        type: kind as 'issue',
         position,
-        ...fixed.size,
-        handles: fixed.handles,
+        ...nodeFixed.size,
+        handles: nodeFixed.handles,
         domAttributes: NO_ROLE_DESCRIPTION,
         data,
       };
@@ -423,7 +479,7 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
     }
     previous.current = new Map(out.map((n) => [n.id, n]));
     return out;
-  }, [graph, positions, size, dataOf, same]);
+  }, [graph, positions, size, sizeOf, kinds, dataOf, same]);
 
   // Die Modelle bauen die Kanten bei jedem Aufruf neu; `key` ändert sich nur mit ihnen.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `graph.key` ist der Auslöser, nicht `graph.edges`.
@@ -436,7 +492,7 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
         type: 'smoothstep',
         markerEnd: MARKER,
         style: { stroke: STROKE, strokeWidth: 1.5, strokeDasharray: DASH[kind] },
-        ariaLabel: m.edge(from, kind, to),
+        ariaLabel: m.edge(from, m.kind(kind), to),
         domAttributes: NO_ROLE_DESCRIPTION,
       })),
     [graph.key],
@@ -485,12 +541,13 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
             onGlide={glide}
             positions={positions}
             centre={centre}
-            size={size}
+            size={sizeOf}
+            placed={placed}
           />
           <Controls showInteractive={false} fitViewOptions={FIT} />
         </ReactFlow>
       </div>
-      <Legend parents={graph.edges.some((e) => e.kind === 'parent')} />
+      <Legend present={new Set(graph.edges.map((e) => e.kind))} />
     </div>
   );
 }
