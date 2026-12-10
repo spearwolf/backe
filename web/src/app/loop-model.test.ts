@@ -761,3 +761,59 @@ test('rows carry settledAt and seq; sorting by settled puts open rows last', () 
   expect(sortLoopRows(rows, 'settled', 'asc').map((r) => r.id)).toEqual([T(2), T(1), T(3)]);
   expect(sortLoopRows(rows, 'settled', 'desc').map((r) => r.id)).toEqual([T(1), T(2), T(3)]);
 });
+
+test('a settled legacy decision member in a version 1 backlog has a time but no number', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done', props: { kind: 'decision' } }),
+    testIssue(2, { state: 'done' }),
+  );
+  const l = loop({
+    shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2), settled_at: at(2) }),
+  });
+  const g = loopGraph(s, l, plain);
+  expect(g.nodes.map((n) => [n.id, n.settled])).toEqual([
+    [T(2), { state: 'done', at: at(2), seq: 1 }],
+    [T(1), { state: 'done', at: at(1) }],
+  ]);
+});
+
+test('under an order filter a settled member outside the order is context of a node in view', () => {
+  const s = snapshot(testIssue(1, { state: 'done' }), testIssue(2, { depends_on: [T(1)] }));
+  const l = loop({
+    scope: [T(2)],
+    shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2) }),
+    orders: [
+      { id: 7, kind: 'issue', ref: T(2), state: 'active', open: 1, done: 0, issues: [T(2)] },
+    ],
+  });
+  const g = loopGraph(s, l, { ...plain, order: 7 });
+  expect(g.nodes.map((n) => [n.id, n.context, n.settled])).toEqual([
+    [T(2), false, undefined],
+    [T(1), true, { state: 'done' }],
+  ]);
+  expect(g.edges).toEqual([{ from: T(1), to: T(2), kind: 'depends_on' }]);
+});
+
+test('active only with a shift keeps settled members only as neighbours of an active node', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { depends_on: [T(1)] }),
+    testIssue(3, { state: 'done' }),
+    testIssue(4),
+  );
+  const l = loop({
+    scope: [T(2), T(4)],
+    shift: shift(
+      { id: T(1), settled_at: at(1) },
+      { id: T(2) },
+      { id: T(3), settled_at: at(2) },
+      { id: T(4) },
+    ),
+    runs: [run(T(2))],
+  });
+  const g = loopGraph(s, l, { ...plain, activeOnly: true });
+  expect(seqs(g)).toEqual([
+    [T(2), undefined],
+    [T(1), 1],
+  ]);
+});

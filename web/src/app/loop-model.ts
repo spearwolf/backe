@@ -68,7 +68,10 @@ export type LoopNode = {
   title?: string;
   /** Erledigt laut Store. */
   faded: boolean;
-  /** Kein Mitglied: erledigte direkte Voraussetzung eines Mitglieds. */
+  /**
+   * Nicht selbst im Bild (kein Mitglied oder ein Mitglied außerhalb des Auftragsfilters):
+   * erledigte direkte Voraussetzung eines Knotens im Bild.
+   */
   context: boolean;
   /** Erledigt: State aus dem Store, Zeit und Nummer aus der Mitgliedschaft. */
   settled?: { state: string; at?: string; seq?: number };
@@ -106,37 +109,53 @@ const isOpen = (s: BacklogSnapshot, id: string): boolean => {
   return issue === undefined || !isSettled(issue.state);
 };
 
+/** Eine Entscheidung mit Typ oder, in Formatversion 1, über `props.kind` (backe.md §2.25). */
+const isDecision = (s: BacklogSnapshot, issue: Issue): boolean =>
+  issue.type === 'decision' || isLegacyDecision(issue, s.config.version);
+
+/** `settled_at` je Mitglied von `loop.shift` und die laufende Nummer je Issue. */
+type ShiftLookup = { members: Map<string, string | undefined>; seqs: Map<string, number> };
+
 /**
  * Laufende Nummer der erledigten Mitglieder mit `settled_at` (ui.md §2.18): Rang nach `settled_at`
  * über die ganze Schicht, Gleichstand nach ID, ab 1. Eine Entscheidung zählt nicht, eine
  * beantwortete Frage ist kein Bauschritt.
  */
-function settledSeq(s: BacklogSnapshot, loop: LoopJson): Map<string, number> {
-  const numbered = (loop.shift?.issues ?? []).flatMap((m) => {
+function shiftLookup(s: BacklogSnapshot, loop: LoopJson): ShiftLookup {
+  const issues = loop.shift?.issues ?? [];
+  const numbered = issues.flatMap((m) => {
     const issue = s.issues.get(m.id)?.data;
     return m.settled_at === undefined ||
       issue === undefined ||
       !isSettled(issue.state) ||
-      issue.type === 'decision'
+      isDecision(s, issue)
       ? []
       : [{ id: m.id, at: m.settled_at }];
   });
   numbered.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  return new Map(numbered.map((m, i) => [m.id, i + 1]));
+  return {
+    members: new Map(issues.map((m) => [m.id, m.settled_at])),
+    seqs: new Map(numbered.map((m, i) => [m.id, i + 1])),
+  };
 }
 
 /**
  * Die IDs im Bild, in der Reihenfolge, in der die Knotengrenze sie behält: offene, erledigte
  * Mitglieder von neu nach alt (ohne `settled_at` zuletzt), abgeschwächte Voraussetzungen hinten.
  * Ohne Schicht die offenen aus dem Bereich; mit Schicht ihre Mitglieder, ohne `pinned` dazu die
- * offenen aus `scope`, die noch kein Tick aufgenommen hat (ui.md §2.18).
+ * offenen aus `scope`, die noch kein Tick aufgenommen hat (ui.md §2.18). `context` sind die
+ * abgeschwächten Voraussetzungen, auch Mitglieder außerhalb des Auftragsfilters.
  */
-function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): string[] {
+function scopeIds(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  opts: LoopScopeOpts,
+  { members }: ShiftLookup,
+): { ids: string[]; context: Set<string> } {
   const order =
     opts.order === undefined
       ? undefined
       : (loop.orders.find((o) => o.id === opts.order)?.issues ?? []);
-  const members = new Map((loop.shift?.issues ?? []).map((m) => [m.id, m.settled_at]));
   const base =
     loop.shift === undefined
       ? (order ?? loop.scope)
@@ -153,13 +172,14 @@ function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): stri
   const faded: string[] = [];
   for (const id of [...open, ...settled]) {
     for (const { id: pre } of prerequisitesOf(s, id, false)) {
-      if (shown.has(pre) || members.has(pre) || !s.issues.has(pre) || isOpen(s, pre)) continue;
+      if (shown.has(pre) || !s.issues.has(pre) || isOpen(s, pre)) continue;
       shown.add(pre);
       faded.push(pre);
     }
   }
   const ids = [...open, ...settled, ...faded];
-  if (!opts.activeOnly) return ids;
+  const context = new Set(faded);
+  if (!opts.activeOnly) return { ids, context };
 
   // Laufend ist eine Phase mit Session wie ein Merge-Job (backstube.md §2.6.3).
   const active = new Set([
@@ -172,7 +192,7 @@ function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): stri
     keep.add(id);
     for (const n of [...prerequisitesOf(s, id, true), ...dependentsOf(s, id, true)]) keep.add(n.id);
   }
-  return ids.filter((id) => keep.has(id));
+  return { ids: ids.filter((id) => keep.has(id)), context };
 }
 
 /** Die Triage-Identität: der Slot mit Rolle `triage`; ohne ihn ist die Triage aus (backstube.md §2.10.3). */
@@ -191,13 +211,17 @@ function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | unde
   });
 }
 
-/** Ein Knoten wie im Graphen, auch für die Schnellansicht (ui.md §2.18). */
+/**
+ * Ein Knoten wie im Graphen, auch für die Schnellansicht (ui.md §2.18). `context`: nicht selbst im
+ * Bild; ohne Angabe ist es jedes erledigte Issue, das kein Mitglied ist.
+ */
 export function loopNode(
   s: BacklogSnapshot,
   loop: LoopJson,
   id: string,
   me: string | null,
-  seqs: Map<string, number> = settledSeq(s, loop),
+  shift: ShiftLookup = shiftLookup(s, loop),
+  context: boolean = !shift.members.has(id),
 ): LoopNode {
   const issue: Issue | undefined = s.issues.get(id)?.data;
   const view = issue === undefined ? undefined : backstubeView(issue);
@@ -211,18 +235,19 @@ export function loopNode(
   };
   if (issue !== undefined) node.title = issue.title;
   if (node.faded && issue !== undefined) {
-    const member = loop.shift?.issues.find((m) => m.id === id);
-    const seq = seqs.get(id);
-    node.context = member === undefined;
+    node.context = context;
     node.settled = { state: issue.state };
-    if (member?.settled_at !== undefined) node.settled.at = member.settled_at;
+    // Ein Kontextknoten trägt weder Zeit noch Nummer, auch als Mitglied außerhalb des Auftrags.
+    const at = context ? undefined : shift.members.get(id);
+    const seq = context ? undefined : shift.seqs.get(id);
+    if (at !== undefined) node.settled.at = at;
     if (seq !== undefined) node.settled.seq = seq;
   }
   // Eine Entscheidung gehört dem Menschen und durchläuft keinen Workflow (backstube.md §2.10.1).
   // Eine Frage an die Triage gehört nicht dem Menschen und bleibt hier keine Entscheidung.
   const decision =
     issue !== undefined &&
-    (issue.type === 'decision' || isLegacyDecision(issue, s.config.version)) &&
+    isDecision(s, issue) &&
     (issue.assignee === undefined || issue.assignee !== triageHandle(loop));
 
   // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
@@ -311,10 +336,10 @@ export function loopNode(
 
 /** Knoten im Bild und die Zahl im Sammelknoten; Graph und Liste teilen sich diese Auswahl. */
 function pick(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts) {
-  const ids = scopeIds(s, loop, opts);
+  const shift = shiftLookup(s, loop);
+  const { ids, context } = scopeIds(s, loop, opts, shift);
   const kept = ids.slice(0, DEP_NODE_LIMIT);
-  const seqs = settledSeq(s, loop);
-  const nodes = kept.map((id) => loopNode(s, loop, id, opts.me, seqs));
+  const nodes = kept.map((id) => loopNode(s, loop, id, opts.me, shift, context.has(id)));
   return { nodes, kept, more: ids.length - kept.length };
 }
 
