@@ -233,6 +233,24 @@ test('renders one mark per pass', async () => {
   expect(marksOf(T1)).toEqual(['●●◐', `${back}${back}○`, '○']);
 });
 
+test('a phase cut for room ends in an ellipsis, the current one is never cut', async () => {
+  view({ issues: scopeIssues(), state: passesState(3) });
+  await settle();
+  // Ohne Auslassungszeichen läse sich `build ●●✕` abgeschnitten als `build ●●`.
+  for (const li of phaseItems(T1)) {
+    const shown = li.querySelector('[data-marks]')?.closest('[aria-hidden="true"]');
+    if (li.dataset.state === 'current') expect(li.className).toContain('shrink-0');
+    else expect(shown?.className).toMatch(/(^|\s)truncate(\s|$)/);
+  }
+});
+
+test('without a course a phase cut for room ends in an ellipsis too', async () => {
+  view({ issues: scopeIssues(), state: scopeState({ runs: [] }) });
+  await settle();
+  const spec = phaseItems(T1).find((li) => li.dataset.phase === 'spec');
+  expect(within(spec as HTMLElement).getByText('spec').className).toMatch(/(^|\s)truncate(\s|$)/);
+});
+
 test('from the fifth pass on a count', async () => {
   view({ issues: scopeIssues(), state: passesState(5) });
   await settle();

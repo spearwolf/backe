@@ -273,8 +273,8 @@ function phaseText(phase: StepperPhase): string | undefined {
 
 /**
  * Je Phase ihr Name und ein Zeichen je Durchgang; ohne Verlauf erledigte Phasen mit Haken, die
- * aktuelle mit dem Icon ihres Status, offene gedämpft. Wird es eng, kürzen die anderen Phasen, die
- * aktuelle nie (ui.md §2.18).
+ * aktuelle mit dem Icon ihres Status, offene gedämpft. Wird es eng, kürzen die anderen Phasen mit
+ * Auslassungszeichen, die aktuelle nie (ui.md §2.18).
  */
 export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
   if (phases.length === 0) return null;
@@ -292,16 +292,16 @@ export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
             data-state={phase.state}
             className={cn(
               'inline-flex items-center gap-0.5',
-              phase.state === 'current' ? 'shrink-0 font-semibold' : 'min-w-0 overflow-hidden',
+              // Gekürzt wird mit Auslassungszeichen im Inneren, sonst verschwände ein `✕` stumm.
+              phase.state === 'current' ? 'shrink-0 font-semibold' : 'min-w-0',
               phase.state === 'todo' && 'text-muted-foreground',
             )}
           >
             {phase.marks.length > 0 ? (
               <>
                 {/* Der Satz nennt Phase und Ausgänge; sichtbar Name und Zeichen. */}
-                <span aria-hidden="true" className="inline-flex items-center gap-1">
-                  <span>{phase.phase}</span>
-                  <Marks marks={phase.marks} />
+                <span aria-hidden="true" className="min-w-0 truncate">
+                  <span>{phase.phase}</span> <Marks marks={phase.marks} />
                 </span>
                 <span className="sr-only">
                   {m.stepperMarks(
@@ -313,7 +313,7 @@ export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
             ) : (
               <>
                 <PhaseIcon phase={phase} />
-                {phase.phase}
+                <span className="min-w-0 truncate">{phase.phase}</span>
                 {text !== undefined && <span className="sr-only">{text}</span>}
               </>
             )}

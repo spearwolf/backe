@@ -256,18 +256,18 @@ export function loopNode(
     if (at !== undefined) node.settled.at = at;
     if (seq !== undefined) node.settled.seq = seq;
   }
+  const triageSlot = triageHandle(loop);
   // Eine Entscheidung gehört dem Menschen und durchläuft keinen Workflow (backstube.md §2.10.1).
   // Eine Frage an die Triage gehört nicht dem Menschen und bleibt hier keine Entscheidung.
   const decision =
     issue !== undefined &&
     isDecision(s, issue) &&
-    (issue.assignee === undefined || issue.assignee !== triageHandle(loop));
+    (issue.assignee === undefined || issue.assignee !== triageSlot);
 
   // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
   const workflow = loop.issue_workflows[id] ?? view?.workflow;
   const phases = workflow === undefined ? undefined : loop.workflows[workflow];
   const integrateTo = workflow === undefined ? undefined : loop.integrate_targets[workflow];
-  const triageSlot = triageHandle(loop);
   // Verlauf aus Läufen und Merge-Jobs (backstube.md §2.14); ohne beides zählt allein der Stand.
   const course = issueCourse({
     runs: loop.runs.filter((r) => r.issue === id),
@@ -278,7 +278,7 @@ export function loopNode(
     ...(triageSlot === undefined ? {} : { triage: triageSlot }),
     ...(integrateTo === undefined ? {} : { integrateTo }),
   });
-  const at = currentStep(course);
+  const at = currentStep(course, view?.phase);
   if (at !== undefined) node.pass = { n: at.pass, phase: at.step.phase };
   if (view !== undefined && phases !== undefined && !decision) {
     const current = view.phase === undefined ? -1 : phases.indexOf(view.phase);
@@ -431,10 +431,12 @@ export function loopRows(
     };
     if (n.title !== undefined) row.title = n.title;
     if (view?.phase !== undefined) row.phase = view.phase;
-    if (view?.status !== undefined) row.status = view.status;
+    // Ein erledigtes Issue zeigt seinen Ausgang; ein übrig gebliebener Status gilt nicht mehr.
+    if (view?.status !== undefined && n.settled === undefined) row.status = view.status;
     if (n.holder !== undefined) row.slot = n.holder.handle;
     if (n.round !== undefined) row.round = n.round;
-    if (n.pass !== undefined) row.pass = n.pass.n;
+    // `build 3` nur, wo der Durchgang zur Phase der Zeile gehört.
+    if (n.pass !== undefined && n.pass.phase === row.phase) row.pass = n.pass.n;
     if (n.settled !== undefined) row.outcome = n.settled.state;
     if (n.settled?.at !== undefined) row.settledAt = n.settled.at;
     if (n.settled?.seq !== undefined) row.seq = n.settled.seq;
@@ -457,6 +459,8 @@ function sortValue(key: LoopSortKey, r: LoopRow): string | number | undefined {
     case 'phase':
       return r.phase;
     case 'status':
+      // Erledigte Zeilen zeigen ihren Ausgang: hinter jedem Status, untereinander nach ID.
+      if (r.outcome !== undefined) return STATUS_ORDER.length;
       return r.status === undefined ? undefined : STATUS_ORDER.indexOf(r.status);
     case 'slot':
       return r.slot;

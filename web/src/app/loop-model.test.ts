@@ -850,6 +850,60 @@ test('rows carry settledAt and seq; sorting by settled puts open rows last', () 
   expect(sortLoopRows(rows, 'settled', 'desc').map((r) => r.id)).toEqual([T(1), T(2), T(3)]);
 });
 
+test('a settled row carries its outcome instead of a leftover status and sorts by it', () => {
+  const status = (value: string) => ({ props: { 'backstube.status': value } });
+  const s = snapshot(
+    testIssue(1, { state: 'cancelled', ...status('running') }),
+    testIssue(2, status('failed')),
+    testIssue(3, status('running')),
+    testIssue(4),
+  );
+  const l = loop({
+    scope: [T(2), T(3), T(4)],
+    shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2) }, { id: T(3) }, { id: T(4) }),
+  });
+  const { rows } = loopRows(s, l, plain);
+  const settled = rows.find((r) => r.id === T(1));
+  expect(settled).toMatchObject({ outcome: 'cancelled' });
+  expect(settled).not.toHaveProperty('status');
+  // Die Liste zeigt »abgebrochen«, nicht »läuft«: erledigte Zeilen stehen hinter jedem Status.
+  expect(sortLoopRows(rows, 'status', 'asc').map((r) => r.id)).toEqual([T(3), T(2), T(1), T(4)]);
+  expect(sortLoopRows(rows, 'status', 'desc').map((r) => r.id)).toEqual([T(1), T(2), T(3), T(4)]);
+});
+
+test('a row names the pass only where its phase is the phase of that pass', () => {
+  const props = (phase: string) => ({
+    props: { 'backstube.workflow': 'flow', 'backstube.phase': phase, 'backstube.status': 'done' },
+  });
+  const s = snapshot(testIssue(1, props('build')), testIssue(2, props('review')));
+  const ended = (issue: string, n: number, phase: string) =>
+    run(issue, {
+      id: `${issue}-${n}`,
+      phase,
+      status: 'done',
+      started_at: `2026-11-28T09:0${n}:00Z`,
+      ended_at: `2026-11-28T09:0${n}:30Z`,
+    });
+  const l = loop({
+    scope: [T(1), T(2)],
+    workflows: { flow: ['build', 'review', 'merge'] },
+    runs: [
+      // Das Review hat zurückgewiesen, der nächste Build wartet auf einen Slot.
+      ended(T(1), 1, 'build'),
+      ended(T(1), 2, 'review'),
+      // Die Phase steht auf `review`, der Build läuft aber noch.
+      run(T(2), { id: 'live', started_at: '2026-11-28T09:05:00Z' }),
+    ],
+  });
+  expect(loopNode(s, l, T(1), 'spw').pass).toEqual({ n: 2, phase: 'build' });
+  expect(loopNode(s, l, T(2), 'spw').pass).toEqual({ n: 1, phase: 'build' });
+  const { rows } = loopRows(s, l, plain);
+  expect(rows.map((r) => [r.id, r.phase, r.pass])).toEqual([
+    [T(1), 'build', 2],
+    [T(2), 'review', undefined],
+  ]);
+});
+
 test('a settled legacy decision member in a version 1 backlog has a time but no number', () => {
   const s = snapshot(
     testIssue(1, { state: 'done', props: { kind: 'decision' } }),

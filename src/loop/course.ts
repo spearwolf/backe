@@ -51,6 +51,9 @@ export type CoursePass = { n: number; steps: CourseStep[] };
 
 type Event = { at: string; id: string | number; phase: string } & ({ run: Run } | { merge: Merge });
 
+/** Ausgänge eines Schritts, der noch nicht geendet hat: Er läuft, fragt oder wartet in der Queue. */
+const UNENDED: readonly StepOutcome[] = ['running', 'asking', 'queued'];
+
 /** `waiting` ist ein Ende: Die Session hat gefragt (Regel 2.2), ein Folgelauf setzt die Phase fort. */
 function runEnd(r: Run): RunEnd {
   if (r.status === 'running') return r.asking_until !== undefined ? 'asking' : 'running';
@@ -149,7 +152,27 @@ export function issueCourse(input: {
     }
     last = e;
   }
-  settle(false, false);
+  // Hat der letzte Schritt geendet und steht `backstube.phase` schon woanders, hat die Session sie
+  // beim Abschluss weitergesetzt (nach »changes« auf den Rücksprung): Diese Phase steht als nächster
+  // Schritt aus, als folgte sie wirklich. Eine unbekannte Phase zählt nicht.
+  const next = input.phase;
+  if (
+    input.open &&
+    step !== undefined &&
+    last !== undefined &&
+    next !== undefined &&
+    next !== step.phase &&
+    (rank(next) >= 0 || next === 'integrate') &&
+    !UNENDED.includes(outcome(last, false, false))
+  ) {
+    const fresh = opens(step.phase, next);
+    settle(true, fresh && next !== 'integrate');
+    if (fresh) passes.push({ n: passes.length + 1, steps: [] });
+    step = { phase: next, outcome: 'todo', runs: [], merges: [] };
+    passes.at(-1)?.steps.push(step);
+  } else {
+    settle(false, false);
+  }
 
   if (!input.open || step?.outcome === 'merged') return passes;
   const start = input.phase ?? phases[0];
@@ -180,13 +203,24 @@ export function phaseMarks(
   }));
 }
 
-/** Laufender bzw. letzter Schritt und sein Durchgang. */
+/**
+ * Laufender bzw. letzter Schritt und sein Durchgang. Mit `phase` (`backstube.phase`) ist es nach
+ * einem beendeten Schritt der ausstehende dahinter, sofern das Issue schon auf dessen Phase steht.
+ */
 export function currentStep(
   course: readonly CoursePass[],
+  phase?: string,
 ): { pass: number; step: CourseStep } | undefined {
-  for (const pass of course.toReversed()) {
-    const step = pass.steps.findLast((s) => s.outcome !== 'todo');
-    if (step !== undefined) return { pass: pass.n, step };
-  }
-  return undefined;
+  const steps = course.flatMap((p) => p.steps.map((step) => ({ pass: p.n, step })));
+  const i = steps.findLastIndex((x) => x.step.outcome !== 'todo');
+  const at = steps[i];
+  if (at === undefined) return undefined;
+  const next = steps[i + 1];
+  return next !== undefined &&
+    phase !== undefined &&
+    next.step.phase === phase &&
+    at.step.phase !== phase &&
+    !UNENDED.includes(at.step.outcome)
+    ? next
+    : at;
 }

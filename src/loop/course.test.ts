@@ -485,3 +485,105 @@ test('with unknown phases every step stays in one pass', () => {
     step: { phase: 'build', outcome: 'running' },
   });
 });
+
+test('a phase the property already moved to is pending behind the ended last step', () => {
+  const runs = [r(1, 'build', 'done'), r(2, 'review', 'done')];
+  // Das Review hat zurückgewiesen, der nächste Build wartet auf einen Slot.
+  const back = issueCourse({ runs, merges: [], phases: P, open: true, phase: 'build' });
+  expect(shape(back)).toEqual([
+    [
+      ['build', 'done'],
+      ['review', 'rejected'],
+    ],
+    [
+      ['build', 'todo'],
+      ['review', 'todo'],
+      ['merge', 'todo'],
+    ],
+  ]);
+  expect(back[0]?.steps[1]).toMatchObject({ ended_at: T(25) });
+  expect(currentStep(back, 'build')).toMatchObject({ pass: 2, step: { phase: 'build' } });
+  // Ohne die Phase bleibt es der letzte Schritt.
+  expect(currentStep(back)).toMatchObject({ pass: 1, step: { phase: 'review' } });
+
+  // Nach `integrate` beginnt der nächste Schritt keinen Durchgang, auch als ausstehender nicht.
+  const integrated = issueCourse({
+    runs: [r(1, 'build', 'done'), r(4, 'integrate', 'done')],
+    merges: [m(3, 'conflict')],
+    phases: P,
+    open: true,
+    phase: 'build',
+  });
+  expect(shape(integrated).at(-1)).toEqual([
+    ['integrate', 'done'],
+    ['build', 'todo'],
+    ['review', 'todo'],
+    ['merge', 'todo'],
+  ]);
+});
+
+test('the next phase forward stays in the pass', () => {
+  const course = issueCourse({
+    runs: [r(1, 'build', 'done')],
+    merges: [],
+    phases: P,
+    open: true,
+    phase: 'review',
+  });
+  expect(shape(course)).toEqual([
+    [
+      ['build', 'done'],
+      ['review', 'todo'],
+      ['merge', 'todo'],
+    ],
+  ]);
+  expect(currentStep(course, 'review')).toMatchObject({ pass: 1, step: { phase: 'review' } });
+});
+
+test('the property counts only once the last step has ended, and only while open', () => {
+  const running = issueCourse({
+    runs: [r(1, 'build', 'done'), r(2, 'review', 'running')],
+    merges: [],
+    phases: P,
+    open: true,
+    phase: 'build',
+  });
+  expect(shape(running)).toEqual([
+    [
+      ['build', 'done'],
+      ['review', 'running'],
+      ['merge', 'todo'],
+    ],
+  ]);
+  expect(currentStep(running, 'build')).toMatchObject({ pass: 1, step: { phase: 'review' } });
+
+  // Ein Merge-Job in der Queue arbeitet noch: Die Phase dahinter zählt nicht.
+  const queued = issueCourse({
+    runs: [r(1, 'build', 'done'), r(2, 'review', 'done')],
+    merges: [m(3, 'pending')],
+    phases: P,
+    open: true,
+    phase: 'integrate',
+  });
+  expect(shape(queued)).toEqual([
+    [
+      ['build', 'done'],
+      ['review', 'done'],
+      ['merge', 'queued'],
+    ],
+  ]);
+
+  const settled = issueCourse({
+    runs: [r(1, 'build', 'done'), r(2, 'review', 'done')],
+    merges: [],
+    phases: P,
+    open: false,
+    phase: 'build',
+  });
+  expect(shape(settled)).toEqual([
+    [
+      ['build', 'done'],
+      ['review', 'done'],
+    ],
+  ]);
+});

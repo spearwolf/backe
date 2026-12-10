@@ -111,14 +111,13 @@ function Row({
         )}
       </td>
       <td className="px-2 py-1 whitespace-nowrap">
-        {/* Ein erledigtes Issue nennt seinen Ausgang, ein übrig gebliebener Status gilt nicht mehr. */}
-        {outcome !== undefined ? (
+        {/* Ein erledigtes Issue hat keinen Status, nur seinen Ausgang wie am Knoten. */}
+        {row.status !== undefined && <StatusLabel status={row.status} />}
+        {outcome !== undefined && (
           <span className="inline-flex items-center gap-1 text-muted-foreground">
             <outcome.icon className="size-3.5 shrink-0" aria-hidden="true" />
             {outcome.label()}
           </span>
-        ) : (
-          row.status !== undefined && <StatusLabel status={row.status} />
         )}
       </td>
       <td className="px-2 py-1 font-mono text-xs">{row.slot}</td>
