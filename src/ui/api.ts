@@ -242,6 +242,13 @@ export type ToolArgs = {
   project_mv: { from: string; to: string };
   project_rm: { path: string; reassign?: string; detach?: boolean };
   sprint_create: { slug: string; title?: string; start?: string; end?: string; body?: string };
+  sprint_update: {
+    slug: string;
+    title?: string;
+    start?: string | null;
+    end?: string | null;
+    body?: string;
+  };
   sprint_close: { slug: string; carry_over?: string };
   repo_add: {
     path?: string;

@@ -25,6 +25,7 @@ test('ui surface lists the spec tools plus the admin tools', () => {
     'project_mv',
     'project_rm',
     'sprint_create',
+    'sprint_update',
     'sprint_close',
     'repo_add',
     'repo_rm',

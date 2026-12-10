@@ -14,7 +14,12 @@ import { linkIssue, unlinkIssue } from '../services/issues.ts';
 import { createProject, moveProject, removeProject } from '../services/projects.ts';
 import { checkRepoResult } from '../services/repo-check.ts';
 import { addRepoAt, removeRepo } from '../services/repos.ts';
-import { closeSprint, createSprint } from '../services/sprints.ts';
+import {
+  closeSprint,
+  createSprint,
+  editSprint,
+  type SprintEditInput,
+} from '../services/sprints.ts';
 import { addUser, removeUser, revokeKey } from '../services/users.ts';
 import { outcomeJson, repoAddJson, repoCheckJson } from '../services/views.ts';
 import { type ToolDef, tool } from './define.ts';
@@ -133,6 +138,28 @@ export const ADMIN_TOOLS: readonly ToolDef[] = [
       if (a.end !== undefined) input.end = a.end;
       if (a.body !== undefined) input.body = a.body;
       return outcomeJson(await createSprint(ctx, input, env.deps?.write));
+    },
+  }),
+  tool({
+    name: 'sprint_update',
+    description:
+      'Edit a sprint (like backe sprint edit): title, start and end as dates or null to remove them, body is the sprint goal',
+    input: z.strictObject({
+      slug: z.string(),
+      title: z.string().optional(),
+      start: z.string().nullable().optional(),
+      end: z.string().nullable().optional(),
+      body: z.string().optional(),
+    }),
+    kind: 'write',
+    surfaces: UI_ONLY,
+    run: async (ctx, a, env) => {
+      const input: SprintEditInput = {};
+      if (a.title !== undefined) input.title = a.title;
+      if (a.start !== undefined) input.start = a.start;
+      if (a.end !== undefined) input.end = a.end;
+      if (a.body !== undefined) input.body = a.body;
+      return outcomeJson(await editSprint(ctx, a.slug, input, env.deps?.write));
     },
   }),
   tool({

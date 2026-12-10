@@ -106,7 +106,7 @@ Alle Endpunkte liegen unter `/api` und verlangen das Sitzungs-Cookie (§2.15). J
 | `comment_edit`, `comment_delete` | `comment edit`, `comment delete` |
 | `attachment_rm` | `attach rm` |
 | `project_create`, `project_mv`, `project_rm` | `project create`, `mv`, `rm` |
-| `sprint_create`, `sprint_close` | `sprint create`, `sprint close` |
+| `sprint_create`, `sprint_update`, `sprint_close` | `sprint create`, `sprint edit`, `sprint close`; `sprint_update` nimmt `slug`, `title?`, `start?` und `end?` (Datum oder `null`, das entfernt) und `body?` (das Sprint-Ziel) |
 | `repo_add`, `repo_rm`, `repo_check` | `repo add`, `rm`, `check` |
 | `user_add`, `user_create_agent`, `user_revoke_key`, `user_rm` | die gleichnamigen `user`-Befehle |
 | `loop_pause`, `loop_resume` | `backe loop pause`, `backe loop resume` mit `repo?` (BS §2.6.5); Ergebnis `{paused}` wie `--format json`, ohne `commit`, denn der Pause-Zustand liegt in der Datenbank der Backstube, nicht im Backlog. Sie verlangen Schreibrecht wie jedes Tool, laufen aber neben der Write-Warteschlange: Die Notbremse wartet nie hinter Writes ins Backlog |

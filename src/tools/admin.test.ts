@@ -15,7 +15,7 @@ import { createIssue, linkIssue, unlinkIssue } from '../services/issues.ts';
 import { createProject, moveProject, removeProject } from '../services/projects.ts';
 import { checkRepoResult } from '../services/repo-check.ts';
 import { addRepo, addRepoAt, removeRepo } from '../services/repos.ts';
-import { closeSprint, createSprint } from '../services/sprints.ts';
+import { closeSprint, createSprint, editSprint } from '../services/sprints.ts';
 import { addUser, removeUser, revokeKey, showUser } from '../services/users.ts';
 import { outcomeJson, repoAddJson, repoCheckJson } from '../services/views.ts';
 import { ADMIN_TOOLS } from './admin.ts';
@@ -178,12 +178,16 @@ test('project_rm refuses reassign with detach', async () => {
   expect(err.code).toBe('usage');
 });
 
-test('sprint_create and sprint_close match the cli', async () => {
+test('sprint_create, sprint_update and sprint_close match the cli', async () => {
   const t = await twin();
   const create = { slug: '2026-w47', title: 'W47', start: '2026-11-16', end: '2026-11-22' };
   await parity(t, 'sprint_create', create, () => createSprint(t.ctx, create));
   const withBody = { slug: '2026-w48', body: 'Ziel' };
   await parity(t, 'sprint_create', withBody, () => createSprint(t.ctx, withBody));
+  const update = { slug: '2026-w47', title: 'KW 47', end: null, body: 'Ziel.' };
+  await parity(t, 'sprint_update', update, () =>
+    editSprint(t.ctx, '2026-w47', { title: 'KW 47', end: null, body: 'Ziel.' }),
+  );
   await parity(t, 'sprint_close', { slug: '2026-w47', carry_over: '2026-w48' }, () =>
     closeSprint(t.ctx, '2026-w47', { carryOver: '2026-w48' }),
   );
@@ -200,6 +204,7 @@ const VALID: Record<string, unknown> = {
   project_mv: { from: 'a', to: 'b' },
   project_rm: { path: 'a' },
   sprint_create: { slug: 'a' },
+  sprint_update: { slug: 'a', title: 'A' },
   sprint_close: { slug: 'a' },
   repo_add: { url: 'https://example.com/a/b.git' },
   repo_rm: { name: 'a' },

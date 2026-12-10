@@ -53,6 +53,13 @@ const FULL: { [K in UiToolName]: Required<ToolArgs[K]> } = {
     end: '2026-11-22',
     body: 'b',
   },
+  sprint_update: {
+    slug: '2026-w47',
+    title: 'KW 47',
+    start: null,
+    end: '2026-11-22',
+    body: 'Ziel.',
+  },
   sprint_close: { slug: '2026-w47', carry_over: '2026-w48' },
   repo_add: {
     path: '/work/w',
