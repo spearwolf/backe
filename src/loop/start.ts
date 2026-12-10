@@ -353,7 +353,11 @@ async function loop(
     ...(input.watch === undefined ? {} : { watch: input.watch }),
     until: (result) => {
       input.ui.showTick(result);
-      return done(engine.deps.db);
+      // Zwischen Tick und dieser Prüfung kann ein Merge-Job enden oder ein `stop` wirken; endet die
+      // Schleife deshalb, schließt sie die Schicht selbst, die der Tick noch offen sah.
+      const end = done(engine.deps.db);
+      if (end) closeShiftIfIdle(engine.deps.db, engine.deps.now());
+      return end;
     },
   });
 }

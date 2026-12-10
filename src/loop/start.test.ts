@@ -1130,6 +1130,21 @@ describe('startOrder: instance', () => {
     expect(listShifts(f.db)[0]?.ended_at).not.toBeNull();
   });
 
+  test('a foreground start that ends on a change after its last tick closes the shift', async () => {
+    const held = await f.issue({ title: 'held back', state: 'todo', sprints: ['w47'] });
+    await moveIssue(owner, held, { to: 'on_hold' });
+    await syncNow(owner, noSpawn);
+    // Zwischen Tick und Endprüfung zieht ein `stop` aus einem zweiten Prozess den Auftrag zurück;
+    // bei laufender Instanz schließt er die Schicht nicht, und der Tick hat das Ende nicht gesehen.
+    const ui = fakeUi({ onTick: () => withdrawOrder(f.db, SPRINT) });
+
+    await startOrder(await input({ ui }));
+
+    expect(ui.ticks.map((t) => t.tick)).toEqual([1]);
+    expect(listShifts(f.db)).toHaveLength(1);
+    expect(openShift(f.db)).toBeUndefined();
+  });
+
   test('a pending merge job the queue never starts does not keep the foreground loop', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     // Der Mensch brach das Issue während seines Merges ab: Der Job steht wieder auf `pending`,
@@ -1358,6 +1373,9 @@ describe('backlog format 1 (rueckfragen.md §2.11.6)', () => {
 });
 
 describe('stopOrder', () => {
+  /** Beginn der Schicht in den Tests zu `stop`: gesetzte Uhr statt Wanduhr. */
+  const OPENED = new Date('2026-06-01T10:00:00.000Z');
+
   test('without a target it withdraws the order of the context sprint; running phases stay', async () => {
     await issue();
     f.order('sprint', 'w47');
@@ -1390,7 +1408,7 @@ describe('stopOrder', () => {
 
   test('stop without a running instance closes the shift when nothing is left', async () => {
     f.order('sprint', 'w47');
-    recordShift(f.db, new Map(), new Date());
+    recordShift(f.db, new Map(), OPENED);
     expect(openShift(f.db)).toBeDefined();
 
     await stopOrder({ homes: f.b.homes, backlog: 'acme', ctx: owner, args: { ref: 'w47' } });
@@ -1401,7 +1419,7 @@ describe('stopOrder', () => {
   test('stop with a running instance leaves the shift to the next tick of the instance', async () => {
     runningInstance();
     f.order('sprint', 'w47');
-    recordShift(f.db, new Map(), new Date());
+    recordShift(f.db, new Map(), OPENED);
 
     await stopOrder({ homes: f.b.homes, backlog: 'acme', ctx: owner, args: { ref: 'w47' } });
 
