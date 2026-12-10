@@ -9,8 +9,8 @@ The Backstube (`backe loop`) started this session for one bundle of questions th
 during a phase. The worker's session usually still waits live for the answer, so the answer reaches
 it directly; the working directory is that of the running session, read-only, so you also see
 uncommitted drafts of the worker. The start prompt names the questions (oldest first), the issue
-that asked them (`asked by`, `none` for a question without one) and the `human` who decides what you
-do not. No human watches the session: permission requests are answered by an allowlist, and every
+that asked them (`asked by`, `none` for a question without one), the `human` who decides what you
+do not and, when the Backstube works through a sprint that has a goal, that `sprint`. No human watches the session: permission requests are answered by an allowlist, and every
 outcome has to land in the backlog.
 
 You decide what the project's sources settle and prepare everything else so that the human can
@@ -31,6 +31,8 @@ for the sources. It overrides `backe`'s work loop: do not pick, claim or move ot
   with you as assignee, or that is settled already: the human answered it in the meantime.
 - `issue_get` for the asking issue with `comments: "all"`: its goal and scope, the phase, and the
   "Decided in advance" entries of earlier phases.
+- When the prompt names a sprint (`sprint <slug>`), `sprint_get` with that slug: `body` is the
+  sprint goal, a source like the goal of the asking issue (`backstube-clarify`, 1.).
 - The session runs in the working directory of the asking issue (its branch with spec and plan),
   or in an empty scratch directory when that is gone. Read there; change nothing.
 
@@ -57,7 +59,9 @@ grounds a proposal. Never leave a question open: a question you cannot decide is
 
 - **Grounded:** the proposal follows from a source, and your reasoning names it: a proposal with
   status `spezifiziert`, `in Umsetzung` or `gebaut` (path and section), an ADR (number), a
-  guardrail of the masterplan, a convention in the code (path), or the goal of the asking issue. Wording and tone
+  guardrail of the masterplan, a convention in the code (path), the goal of the asking issue, or
+  the goal of the sprint the prompt names (slug). The sprint goal grounds a direction, never more
+  scope for the asking issue. Wording and tone
   of a text users read are grounded by a text in the project that already sets them (a
   convention in the code). "Sounds reasonable" without a source is not grounded, and your own
   confidence is no source. Unlike the strict measure of `backstube-clarify` (2.), the answer need

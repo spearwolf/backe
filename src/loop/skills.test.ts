@@ -37,6 +37,17 @@ describe('the packaged skills', () => {
     expect(named.filter((s) => !tools.has(s))).toEqual([]);
   });
 
+  test('the sprint goal is a source the three contracts load (backstube.md §2.10.4)', async () => {
+    const read = (name: string) => readFile(join(pkg, name, 'SKILL.md'), 'utf8');
+    const clarify = await read('backstube-clarify');
+    expect(clarify).toMatch(/^6\. The goal of the sprint/m);
+    for (const name of ['backstube-clarify', 'backstube-triage', 'backstube-worker']) {
+      expect(await read(name)).toContain('`sprint_get`');
+    }
+    // Richtung, kein Auftrag.
+    expect(clarify).toContain('never widens the scope of the issue');
+  });
+
   test('the worker contract covers phase integrate and the review after it (backstube.md §2.7.3)', async () => {
     const text = await readFile(join(pkg, 'backstube-worker', 'SKILL.md'), 'utf8');
     const headings = [...text.matchAll(/^#+ (.+)$/gm)].map((m) => m[1]);

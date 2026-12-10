@@ -9,7 +9,8 @@ The Backstube (`backe loop`) started this session for one phase of one issue. Th
 names the issue, the workflow, the mode of the working directory (`worktree`, `repo` or
 `scratch`), the phase, where the issue goes when the phase is done (next phase, state after,
 and for a review the way back on changes), the skills for this phase, the `human` who decides
-and, when it is active, the `triage` that gets your questions first, and, depending on the
+and, when it is active, the `triage` that gets your questions first, the `sprint` the Backstube
+works through when that sprint has a goal, and, depending on the
 phase, the split limits, an active gate and the process choices of the workflow. No human
 watches the session: permission requests are answered by an allowlist, and the result has to
 land in the backlog.
@@ -24,6 +25,9 @@ skills, and so does this contract.
 
 - `issue_get` for the issue with `comments: "all"`. The `backstube.*` properties tell you the
   current state of the phase.
+- When the prompt names a sprint (`sprint <slug>`), `sprint_get` with that slug: `body` is the
+  sprint goal. It is context in every phase: it says where the sprint is heading, the issue sets
+  the scope. Work the sprint wants beyond the issue is not yours to add.
 - Artifacts of earlier phases in the working directory. If `backstube.plan` is set, that file is
   the plan to follow.
 - In phase `integrate`, the newest `integrate-<round>.json` attachment (`attachment_get`): what
@@ -131,7 +135,9 @@ A missing human decision is not a failure: it is a question (6.).
 
 This section overrides every place where a skill would ask the human in a dialog
 (`brainstorming` and the like). You do not decide open questions yourself: what the project has
-already decided, the triage finds; the rest goes to the human.
+already decided, the triage finds; the rest goes to the human. The sprint goal changes nothing
+about that: what follows necessarily from it is a constraint (Workflow superpowers), what it
+leaves open is still a question.
 
 1. **Ask with `AskUserQuestion`** wherever a skill would ask the human. Collect what blocks the
    phase right now into one call with up to four questions; do not ask one at a time. With more
@@ -258,7 +264,7 @@ These rules come before the superpowers skills.
 - **Phase `spec`.** Before `brainstorming` asks its first question, collect the binding
   constraints for the issue from the sources of `backstube-clarify` and put them at the start of
   the spec as a section "Constraints", with a reference per item (file and section, ADR number,
-  decision ID). `brainstorming` then asks only what the constraints do not decide; what a source
+  decision ID, or the sprint slug for what follows necessarily from the sprint goal). `brainstorming` then asks only what the constraints do not decide; what a source
   expressly leaves open becomes a question (6.), not a constraint. Commit the spec under
   `docs/superpowers/specs/` in the branch and put a short summary in the result comment.
 - **Phase `plan`.** `writing-plans` writes one plan or a plan set under `docs/superpowers/plans/`

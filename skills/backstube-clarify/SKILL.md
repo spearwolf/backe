@@ -25,6 +25,9 @@ stays open and prepares what stays open. Writing the outcome is the job of `back
 3. Goals, non-goals and guardrails of the masterplan.
 4. Spec and plan in the branch, context files and README, conventions in the code.
 5. The issue itself with its comments (`issue_get` with `comments: "all"`).
+6. The goal of the sprint the start prompt names (`sprint <slug>`): `sprint_get` with that slug,
+   the goal is `body`. Without a sprint in the prompt there is no such source, whatever sprints
+   the issue belongs to.
 
 Answered decisions of other issues are no source, whoever answered them: an answer settles its
 own question, not later ones. What holds in the project stands in proposals and ADRs.
@@ -32,15 +35,22 @@ own question, not later ones. What holds in the project stands in proposals and 
 The layout follows the project harness: `docs/proposals/` with an index, `docs/adr/`,
 `docs/masterplan/`, `ROADMAP.md`. A repo with another layout says so in its context files
 (`CLAUDE.md`, `AGENTS.md`) or README: look there for where proposals, ADRs and the masterplan
-live; if they name nothing, only sources 4 and 5 remain.
+live; if they name nothing, only sources 4 to 6 remain.
 
 The order is a search order, not a precedence rule. When two binding sources (1 to 3) contradict
 each other, do not pick one: escalate.
 
+The sprint goal says where the sprint is heading. It grounds a proposal the way the goal of the
+issue does, it is not binding (binding are sources 1 to 3), and it
+never widens the scope of the issue: what the sprint wants beyond the issue is work for another
+issue. When the issue and the sprint goal contradict each other, do not pick one: that is a
+question.
+
 ## 2. Decided in advance
 
 A question is decided in advance only if the answer follows necessarily from a source and you
-can prove it: file and section, ADR number or decision ID. This is the strict measure of the
+can prove it: file and section, ADR number, decision ID, or the sprint slug for what follows
+from the sprint goal. This is the strict measure of the
 constraints in phase `spec`; the triage answers by the wider measure of `backstube-triage` (4.).
 "Obvious" or "the code mostly does it
 this way" is not enough. Your own confidence is no threshold; the rules here carry the load, and
