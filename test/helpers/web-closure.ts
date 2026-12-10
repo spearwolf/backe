@@ -9,6 +9,7 @@ const ROOT = join(import.meta.dirname, '..', '..');
 
 /** Einstiegspunkte des Web-Bundles in `src/`. */
 export const WEB_ENTRIES: readonly string[] = [
+  'src/loop/course.ts',
   'src/loop/issue-view.ts',
   'src/ops/admin.ts',
   'src/ops/delete-scope.ts',

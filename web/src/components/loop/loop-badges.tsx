@@ -2,6 +2,7 @@
  * Icon und Text für Status und Marken im Tab Loop (ui.md §2.18, §2.13): Graph, Liste, Details und
  * »Braucht dich« zeigen dieselben Zeichen. Nie nur Farbe.
  */
+import type { StepOutcome } from '@backe/loop/course.ts';
 import type { PhaseStatus } from '@backe/loop/issue-view.ts';
 import type { AttentionKind, RunStatus } from '@backe/loop/read-model-types.ts';
 import {
@@ -114,6 +115,9 @@ export const STATUSES: Record<RunStatus | PhaseStatus, Badge> = {
   killed: { icon: OctagonX, label: () => m.statusKilled },
 };
 
+/** Langsames Drehen dessen, was läuft; nie bei `prefers-reduced-motion`. */
+const SPIN = 'animate-spin [animation-duration:2.5s] motion-reduce:animate-none';
+
 /**
  * Das Icon eines Status. Das einer laufenden Phase dreht sich langsam, außer bei
  * `prefers-reduced-motion`; `data-motion` trägt dasselbe für Tests und Hilfsmittel.
@@ -135,11 +139,7 @@ export function StatusIcon({
     <Icon
       data-running-icon=""
       data-motion={moving ? 'on' : 'off'}
-      className={cn(
-        'size-3.5 shrink-0',
-        moving && 'animate-spin [animation-duration:2.5s] motion-reduce:animate-none',
-        className,
-      )}
+      className={cn('size-3.5 shrink-0', moving && SPIN, className)}
       aria-hidden="true"
     />
   );
@@ -192,6 +192,68 @@ export function MarkList({ marks, className }: { marks: readonly LoopMark[]; cla
   );
 }
 
+/**
+ * Zeichen und Text je Ausgang eines Schritts (ui.md §2.18): Die Merge-Ausgänge lesen sich wie
+ * erledigt, gescheitert und läuft. Text, kein Icon: Mehrere Zeichen stehen hintereinander. `↩`
+ * trägt den Textselektor U+FE0E, sonst malt Chromium es als farbiges Emoji.
+ */
+export const STEP_OUTCOMES: Record<StepOutcome, { mark: string; label: () => string }> = {
+  done: { mark: '●', label: () => m.statusDone },
+  rejected: { mark: '↩\uFE0E', label: () => m.stepRejected },
+  failed: { mark: '✕', label: () => m.statusFailed },
+  stalled: { mark: '✕', label: () => m.statusStalled },
+  killed: { mark: '✕', label: () => m.statusKilled },
+  asking: { mark: '?', label: () => m.stepAsking },
+  running: { mark: '◐', label: () => m.statusRunning },
+  todo: { mark: '○', label: () => m.phaseTodo },
+  queued: { mark: '◐', label: () => m.stepQueued },
+  merged: { mark: '●', label: () => m.stepMerged },
+  conflict: { mark: '✕', label: () => m.kindConflict },
+  verify_failed: { mark: '✕', label: () => m.kindVerifyFailed },
+  push_rejected: { mark: '✕', label: () => m.stepPushRejected },
+};
+
+/** Ab so vielen Zeichen stehen die Zahl und das letzte (`5×◐`). */
+const COUNTED_FROM = 5;
+
+/** Das Zeichen eines Ausgangs; das eines laufenden Schritts dreht sich wie `StatusIcon`. */
+function OutcomeMark({ outcome }: { outcome: StepOutcome }) {
+  const reduced = useReducedMotion();
+  const { mark } = STEP_OUTCOMES[outcome];
+  if (outcome !== 'running') return <>{mark}</>;
+  return (
+    <span
+      data-running-icon=""
+      data-motion={reduced ? 'off' : 'on'}
+      className={cn('inline-block', !reduced && SPIN)}
+    >
+      {mark}
+    </span>
+  );
+}
+
+/**
+ * Ein Zeichen je Durchgang, ab dem fünften die Zahl und das letzte. Laufen kann nur das letzte:
+ * Der laufende Schritt ist der jüngste seiner Phase.
+ */
+function Marks({ marks }: { marks: readonly StepOutcome[] }) {
+  const last = marks.at(-1);
+  if (last === undefined) return null;
+  const head =
+    marks.length >= COUNTED_FROM
+      ? `${marks.length}×`
+      : marks
+          .slice(0, -1)
+          .map((o) => STEP_OUTCOMES[o].mark)
+          .join('');
+  return (
+    <span data-marks="">
+      {head}
+      <OutcomeMark outcome={last} />
+    </span>
+  );
+}
+
 function PhaseIcon({ phase }: { phase: StepperPhase }) {
   if (phase.state === 'done') return <Check className="size-3.5 shrink-0" aria-hidden="true" />;
   if (phase.state === 'todo') {
@@ -209,7 +271,11 @@ function phaseText(phase: StepperPhase): string | undefined {
   return phase.status === undefined ? undefined : STATUSES[phase.status].label();
 }
 
-/** Erledigte Phasen mit Haken, die aktuelle mit dem Icon ihres Status, offene gedämpft. */
+/**
+ * Je Phase ihr Name und ein Zeichen je Durchgang; ohne Verlauf erledigte Phasen mit Haken, die
+ * aktuelle mit dem Icon ihres Status, offene gedämpft. Wird es eng, kürzen die anderen Phasen, die
+ * aktuelle nie (ui.md §2.18).
+ */
 export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
   if (phases.length === 0) return null;
   return (
@@ -226,13 +292,31 @@ export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
             data-state={phase.state}
             className={cn(
               'inline-flex items-center gap-0.5',
-              phase.state === 'current' && 'font-semibold',
+              phase.state === 'current' ? 'shrink-0 font-semibold' : 'min-w-0 overflow-hidden',
               phase.state === 'todo' && 'text-muted-foreground',
             )}
           >
-            <PhaseIcon phase={phase} />
-            {phase.phase}
-            {text !== undefined && <span className="sr-only">{text}</span>}
+            {phase.marks.length > 0 ? (
+              <>
+                {/* Der Satz nennt Phase und Ausgänge; sichtbar Name und Zeichen. */}
+                <span aria-hidden="true" className="inline-flex items-center gap-1">
+                  <span>{phase.phase}</span>
+                  <Marks marks={phase.marks} />
+                </span>
+                <span className="sr-only">
+                  {m.stepperMarks(
+                    phase.phase,
+                    phase.marks.map((o) => STEP_OUTCOMES[o].label()),
+                  )}
+                </span>
+              </>
+            ) : (
+              <>
+                <PhaseIcon phase={phase} />
+                {phase.phase}
+                {text !== undefined && <span className="sr-only">{text}</span>}
+              </>
+            )}
           </li>
         );
       })}
@@ -244,7 +328,7 @@ export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
 export function outcomeBadge(state: string): Badge {
   if (state === 'cancelled') return { icon: Ban, label: () => m.outcomeCancelled };
   if (state === 'rejected') return { icon: CircleX, label: () => m.outcomeRejected };
-  return { icon: Check, label: () => m.outcomeDone };
+  return { icon: Check, label: () => m.statusDone };
 }
 
 /** `#2 · 10:02:07`; die volle Zeit steht im `title`. Leer, wenn weder Nummer noch Zeit da sind. */

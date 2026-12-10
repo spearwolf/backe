@@ -16,8 +16,11 @@ import type { NodeSize } from '../deps/dep-layout.ts';
 import { MarkList, outcomeBadge, Stepper, settledStamp, TONES } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
-/** Größer als im Abschnitt Abhängigkeiten: Stepper, Slot, Laufzeit und Marken brauchen Zeilen. */
-export const LOOP_NODE_SIZE: NodeSize = { width: 288, height: 124 };
+/**
+ * Größer als im Abschnitt Abhängigkeiten: Stepper, Slot, Laufzeit und Marken brauchen Zeilen, der
+ * Stepper mit seinen Zeichen je Durchgang die Breite.
+ */
+export const LOOP_NODE_SIZE: NodeSize = { width: 320, height: 124 };
 
 export type LoopNodeData = {
   node: LoopNode;
@@ -42,16 +45,23 @@ function Runtime({ since, clock }: { since: string; clock: Clock }) {
   return age === undefined ? null : <span>{m.runtime(age)}</span>;
 }
 
-/** Ausgang, Nummer und Zeit; Kontext-Voraussetzungen haben nur den Ausgang. */
+/**
+ * Ausgang, Nummer und Zeit; Kontext-Voraussetzungen haben nur den Ausgang. Wird die Kopfzeile eng,
+ * kürzt der Ausgang, Nummer und Zeit brechen nie um.
+ */
 function Settled({ settled }: { settled: NonNullable<LoopNode['settled']> }) {
   const { icon: Icon, label } = outcomeBadge(settled.state);
   const stamp = settledStamp(settled.seq, settled.at);
   return (
     <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
       <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-      {label()}
+      <span className="min-w-0 truncate">{label()}</span>
       {stamp.text !== '' && (
-        <span data-settled-stamp="" title={stamp.title} className="font-mono">
+        <span
+          data-settled-stamp=""
+          title={stamp.title}
+          className="shrink-0 font-mono whitespace-nowrap"
+        >
           {stamp.text}
         </span>
       )}
@@ -101,10 +111,10 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
         onFocus={reveal}
         className="nopan flex min-w-0 flex-col items-stretch gap-0.5 rounded-sm text-left outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
       >
-        <span className="flex min-w-0 items-center gap-2">
-          <span className={cn('font-mono', dim)}>{node.id}</span>
+        <span className="flex min-w-0 items-center gap-2 whitespace-nowrap">
+          <span className={cn('shrink-0 font-mono', dim)}>{node.id}</span>
           {node.progress !== undefined && (
-            <span title={m.progress(node.progress.done, node.progress.total)}>
+            <span className="shrink-0" title={m.progress(node.progress.done, node.progress.total)}>
               <span aria-hidden="true">
                 {node.progress.done}/{node.progress.total}
               </span>
@@ -127,7 +137,9 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
           className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-(--tone)"
         >
           <tone.icon className="size-3.5 shrink-0" aria-hidden="true" />
-          {tone.label(node)}
+          {node.pass === undefined
+            ? tone.label(node)
+            : `${tone.label(node)} · ${m.phasePass(node.pass.phase, node.pass.n)}`}
         </span>
       )}
       <Stepper phases={node.stepper} />

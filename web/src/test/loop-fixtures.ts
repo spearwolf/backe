@@ -24,6 +24,24 @@ export const run = (
   ...over,
 });
 
+/**
+ * Läufe über `builds` Durchgänge (backstube.md §2.14): je ein erledigter Build und ein Review, auf
+ * das der nächste Build als Rücksprung folgt; der letzte Build läuft. Für den Workflow
+ * `build → review → merge`.
+ */
+export function passRuns(issue: string, builds: number): LoopState['runs'][number][] {
+  const at = (n: number) => new Date(Date.UTC(2026, 10, 28, 9, n * 5)).toISOString();
+  return Array.from({ length: builds }, (_, i) => {
+    const build = run(`b${i}`, issue, { started_at: at(2 * i) });
+    if (i === builds - 1) return [build];
+    const ended = { status: 'done' as const, ended_at: at(2 * i + 1) };
+    return [
+      { ...build, ...ended },
+      run(`v${i}`, issue, { phase: 'review', slot: 'bs-rv', started_at: at(2 * i + 1), ...ended }),
+    ];
+  }).flat();
+}
+
 export function scopeState(over: Partial<LoopState> = {}): LoopState {
   return loopState({
     scope: [T1, T2, T3],

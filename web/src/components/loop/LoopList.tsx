@@ -3,12 +3,12 @@
  * Spaltenköpfe, als zugängliche Alternative zum Graphen. Ein Klick auf die ID filtert das Journal
  * und öffnet die Details.
  */
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronRight } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { type LoopRow, type LoopSortKey, sortLoopRows } from '../../app/loop-model.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
-import { MarkList, StatusLabel, settledStamp } from './loop-badges.tsx';
+import { MarkList, outcomeBadge, StatusLabel, settledStamp } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
 type Sort = { key: LoopSortKey; dir: 'asc' | 'desc' } | undefined;
@@ -67,6 +67,7 @@ function Row({
   const flash = useFlashOnChange(JSON.stringify(row));
   const stamp = settledStamp(row.seq, row.settledAt);
   const dim = row.faded ? 'text-muted-foreground' : undefined;
+  const outcome = row.outcome === undefined ? undefined : outcomeBadge(row.outcome);
   return (
     <tr
       data-loop-row={row.id}
@@ -98,17 +99,26 @@ function Row({
       <td className={cn('max-w-64 truncate px-2 py-1', dim)} title={row.title}>
         {row.title ?? <span className="italic text-muted-foreground">{m.missing}</span>}
       </td>
-      <td className="px-2 py-1">{row.phase}</td>
       <td className="px-2 py-1 whitespace-nowrap">
-        {row.status !== undefined ? (
-          <StatusLabel status={row.status} />
+        {row.phase !== undefined && row.pass !== undefined ? (
+          <>
+            {/* Sichtbar `build 3`, für Hilfsmittel, was die Zahl ist. */}
+            <span aria-hidden="true">{`${row.phase} ${row.pass}`}</span>
+            <span className="sr-only">{m.phasePass(row.phase, row.pass)}</span>
+          </>
         ) : (
-          row.faded && (
-            <span className="inline-flex items-center gap-1 text-muted-foreground">
-              <Check className="size-3.5 shrink-0" aria-hidden="true" />
-              {m.settled}
-            </span>
-          )
+          row.phase
+        )}
+      </td>
+      <td className="px-2 py-1 whitespace-nowrap">
+        {/* Ein erledigtes Issue nennt seinen Ausgang, ein übrig gebliebener Status gilt nicht mehr. */}
+        {outcome !== undefined ? (
+          <span className="inline-flex items-center gap-1 text-muted-foreground">
+            <outcome.icon className="size-3.5 shrink-0" aria-hidden="true" />
+            {outcome.label()}
+          </span>
+        ) : (
+          row.status !== undefined && <StatusLabel status={row.status} />
         )}
       </td>
       <td className="px-2 py-1 font-mono text-xs">{row.slot}</td>

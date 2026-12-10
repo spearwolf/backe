@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { formatTime } from '../../lib/format.ts';
-import { scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
+import { passRuns, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { entry, registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
 import { testIssue, tid } from '../../test/state.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -11,6 +11,12 @@ registerLoopViewHarness();
 const rowIds = () =>
   [...document.querySelectorAll('[data-loop-row]')].map((el) => el.getAttribute('data-loop-row'));
 const header = (name: string) => screen.getByRole('columnheader', { name });
+/** Die Zelle einer Zeile unter der Spalte mit diesem Kopf; eine verschobene Spalte zieht mit. */
+const cell = (id: string, column: string) => {
+  const at = screen.getAllByRole('columnheader').findIndex((h) => h.textContent === column);
+  if (at < 0) throw new Error(`no column ${column}`);
+  return document.querySelectorAll<HTMLElement>(`[data-loop-row="${id}"] > td`)[at];
+};
 
 async function showList(opts: Parameters<typeof view>[0] = {}) {
   localStorage.setItem('backe-ui:acme:loop-view', 'list');
@@ -54,7 +60,7 @@ test('the list has id, title, phase, status, slot, round and marks', async () =>
   expect(cells.slice(0, 7)).toEqual([
     T1,
     'Build the oven',
-    'build',
+    `build 1${m.phasePass('build', 1)}`,
     m.statusRunning,
     'bs-w1',
     'r2/3',
@@ -137,11 +143,48 @@ test('the list has a sortable column for settled', async () => {
       },
     }),
   });
-  const cell = (id: string) =>
-    document.querySelector(`[data-loop-row="${id}"] td:nth-child(7)`)?.textContent;
-  expect(cell(tid(5))).toBe(`#1 · ${formatTime(at(2))}`);
-  expect(cell(tid(4))).toBe(`#2 · ${formatTime(at(5))}`);
+  expect(cell(tid(5), m.colSettled)?.textContent).toBe(`#1 · ${formatTime(at(2))}`);
+  expect(cell(tid(4), m.colSettled)?.textContent).toBe(`#2 · ${formatTime(at(5))}`);
   await user.click(within(header(m.colSettled)).getByRole('button'));
   expect(header(m.colSettled).getAttribute('aria-sort')).toBe('ascending');
   expect(rowIds().slice(0, 2)).toEqual([tid(5), tid(4)]);
+});
+
+test('the phase column names the pass', async () => {
+  await showList({
+    state: scopeState({
+      workflows: { default: ['build', 'review', 'merge'] },
+      runs: passRuns(T1, 3),
+    }),
+  });
+  const phase = cell(T1, m.colPhase) as HTMLElement;
+  // Sichtbar `build 3`; Hilfsmittel lesen, was die Zahl ist.
+  expect(within(phase).getByText('build 3').getAttribute('aria-hidden')).toBe('true');
+  expect(within(phase).getByText(m.phasePass('build', 3)).className).toContain('sr-only');
+  // Ohne Lauf nur die Phase, ohne Phase nichts.
+  expect(cell(T2, m.colPhase)?.textContent).toBe('');
+});
+
+test('the status of a settled row names its outcome like the node', async () => {
+  const at = (n: number) => new Date(Date.UTC(2026, 11, 10, 10, n)).toISOString();
+  await showList({
+    issues: [
+      ...scopeIssues(),
+      testIssue(4, { state: 'done' }),
+      testIssue(5, { state: 'cancelled' }),
+      testIssue(6, { state: 'rejected' }),
+    ],
+    state: scopeState({
+      shift: {
+        id: 'u1',
+        started_at: at(0),
+        issues: [4, 5, 6].map((n) => ({ id: tid(n), seen_at: at(0), settled_at: at(n) })),
+      },
+    }),
+  });
+  const status = (n: number) => cell(tid(n), m.colStatus) as HTMLElement;
+  expect(status(4).textContent).toBe(m.statusDone);
+  expect(status(5).textContent).toBe(m.outcomeCancelled);
+  expect(status(6).textContent).toBe(m.outcomeRejected);
+  for (const n of [4, 5, 6]) expect(status(n).querySelector('svg')).toBeTruthy();
 });

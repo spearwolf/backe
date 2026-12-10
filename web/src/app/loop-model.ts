@@ -7,6 +7,7 @@
 import { isLegacyDecision, triagedQuestions } from '@backe/core/decision.ts';
 import type { Issue } from '@backe/core/schemas.ts';
 import { isSettled } from '@backe/core/state.ts';
+import { currentStep, issueCourse, phaseMarks, type StepOutcome } from '@backe/loop/course.ts';
 import { backstubeView, type PhaseStatus } from '@backe/loop/issue-view.ts';
 import { graphOf } from '@backe/ops/graph.ts';
 import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
@@ -35,6 +36,8 @@ export type StepperPhase = {
   state: 'done' | 'current' | 'todo';
   /** Nur an der aktuellen Phase. */
   status?: PhaseStatus;
+  /** Ausgang je Durchgang; leer ohne Verlauf (dann zählt `state` wie bisher). */
+  marks: StepOutcome[];
 };
 
 /**
@@ -80,6 +83,8 @@ export type LoopNode = {
    * leer ohne beides oder bei einem Workflow, den das Lesemodell nicht kennt.
    */
   stepper: StepperPhase[];
+  /** Laufender Durchgang und seine Phase; fehlt ohne Läufe. */
+  pass?: { n: number; phase: string };
   holder?: { handle: string; role: 'slot' | 'reviewer' | 'triage' };
   /** Start des laufenden Phasenlaufs. */
   phaseStartedAt?: string;
@@ -261,14 +266,30 @@ export function loopNode(
   // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
   const workflow = loop.issue_workflows[id] ?? view?.workflow;
   const phases = workflow === undefined ? undefined : loop.workflows[workflow];
+  const integrateTo = workflow === undefined ? undefined : loop.integrate_targets[workflow];
+  const triageSlot = triageHandle(loop);
+  // Verlauf aus Läufen und Merge-Jobs (backstube.md §2.14); ohne beides zählt allein der Stand.
+  const course = issueCourse({
+    runs: loop.runs.filter((r) => r.issue === id),
+    merges: loop.merges.filter((j) => j.issue === id),
+    phases: phases ?? [],
+    open: !node.faded,
+    ...(view?.phase === undefined ? {} : { phase: view.phase }),
+    ...(triageSlot === undefined ? {} : { triage: triageSlot }),
+    ...(integrateTo === undefined ? {} : { integrateTo }),
+  });
+  const at = currentStep(course);
+  if (at !== undefined) node.pass = { n: at.pass, phase: at.step.phase };
   if (view !== undefined && phases !== undefined && !decision) {
     const current = view.phase === undefined ? -1 : phases.indexOf(view.phase);
+    const marks = at === undefined ? [] : phaseMarks(course, phases);
     node.stepper = phases.map((phase, i): StepperPhase => {
-      if (i < current) return { phase, state: 'done' };
-      if (i > current) return { phase, state: 'todo' };
+      const own = marks[i]?.marks ?? [];
+      if (i < current) return { phase, state: 'done', marks: own };
+      if (i > current) return { phase, state: 'todo', marks: own };
       return view.status === undefined
-        ? { phase, state: 'current' }
-        : { phase, state: 'current', status: view.status };
+        ? { phase, state: 'current', marks: own }
+        : { phase, state: 'current', status: view.status, marks: own };
     });
   }
 
@@ -382,7 +403,11 @@ export type LoopRow = {
   roundNumber: number;
   /** `r1/3` wie am Knoten. */
   round?: string;
+  /** Laufender Durchgang wie `LoopNode.pass`. */
+  pass?: number;
   marks: LoopMark[];
+  /** State eines erledigten Issues, sein Ausgang wie am Knoten. */
+  outcome?: string;
   /** Zeit und Nummer wie `LoopNode.settled`. */
   settledAt?: string;
   seq?: number;
@@ -409,6 +434,8 @@ export function loopRows(
     if (view?.status !== undefined) row.status = view.status;
     if (n.holder !== undefined) row.slot = n.holder.handle;
     if (n.round !== undefined) row.round = n.round;
+    if (n.pass !== undefined) row.pass = n.pass.n;
+    if (n.settled !== undefined) row.outcome = n.settled.state;
     if (n.settled?.at !== undefined) row.settledAt = n.settled.at;
     if (n.settled?.seq !== undefined) row.seq = n.settled.seq;
     return row;

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { within } from '@testing-library/react';
 import { formatTime } from '../../lib/format.ts';
-import { run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
+import { passRuns, run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
 import { testIssue, tid } from '../../test/state.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -71,7 +71,9 @@ test('a node shows id, title, stepper, slot, runtime, round and marks as icon an
   expect(phases[0]?.getAttribute('data-state')).toBe('done');
   expect(within(phases[0] as HTMLElement).getByText(m.phaseDone)).toBeTruthy();
   expect(phases[1]?.getAttribute('data-state')).toBe('current');
-  expect(within(phases[1] as HTMLElement).getByText(m.statusRunning)).toBeTruthy();
+  expect(
+    within(phases[1] as HTMLElement).getByText(m.stepperMarks('build', [m.statusRunning])),
+  ).toBeTruthy();
 
   expect(within(n).getByText('bs-w1')).toBeTruthy();
   // Lauf seit 09:55:12, die Uhr steht auf 10:00:12.
@@ -105,7 +107,7 @@ test('a node names its tone in icon and text and carries it for the colour', asy
   await settle();
   const tone = (id: string) => node(id).querySelector('[data-tone-label]');
   expect(node(T1).getAttribute('data-tone')).toBe('working');
-  expect(tone(T1)?.textContent).toBe(m.toneWorking);
+  expect(tone(T1)?.textContent).toBe(`${m.toneWorking} · ${m.phasePass('build', 1)}`);
   expect(node(T2).getAttribute('data-tone')).toBe('answer');
   expect(tone(T2)?.textContent).toBe(m.toneAnswer);
   expect(node(T3).getAttribute('data-tone')).toBe('waiting');
@@ -211,7 +213,55 @@ test('a waiting phase has no moving icon', async () => {
   view({ issues, state: scopeState({ runs: [run('r1', T1, { status: 'waiting' })] }) });
   await settle();
   expect(runningIcon(T1)).toBeNull();
-  expect(within(node(T1)).getByText(m.statusWaiting)).toBeTruthy();
+  expect(within(node(T1)).getByText(m.stepperMarks('build', [m.stepAsking]))).toBeTruthy();
+});
+
+/** Der Workflow des Screenshots, `build → review → merge`, mit `builds` Durchgängen. */
+const passesState = (builds: number) =>
+  scopeState({ workflows: { default: ['build', 'review', 'merge'] }, runs: passRuns(T1, builds) });
+const phaseItems = (id: string) =>
+  within(within(node(id)).getByRole('list', { name: m.stepper })).getAllByRole('listitem');
+const marksOf = (id: string) =>
+  phaseItems(id).map((li) => li.querySelector('[data-marks]')?.textContent);
+
+test('renders one mark per pass', async () => {
+  view({ issues: scopeIssues(), state: passesState(3) });
+  await settle();
+  // Zwei Builds fertig, der dritte läuft; zwei Reviews zurückgewiesen, das dritte steht aus.
+  // `↩` mit Textselektor, sonst malt Chromium ein farbiges Emoji.
+  const back = '↩\uFE0E';
+  expect(marksOf(T1)).toEqual(['●●◐', `${back}${back}○`, '○']);
+});
+
+test('from the fifth pass on a count', async () => {
+  view({ issues: scopeIssues(), state: passesState(5) });
+  await settle();
+  expect(marksOf(T1)).toEqual(['5×◐', '5×○', '○']);
+  // Auch gezählt bewegt sich das Zeichen der laufenden Phase.
+  expect(runningIcon(T1)?.textContent).toBe('◐');
+});
+
+test('the tone line names phase and pass', async () => {
+  view({ issues: scopeIssues(), state: passesState(3) });
+  await settle();
+  expect(node(T1).querySelector('[data-tone-label]')?.textContent).toBe(
+    `${m.toneWorking} · ${m.phasePass('build', 3)}`,
+  );
+});
+
+test('each phase has a sentence for screen readers', async () => {
+  view({ issues: scopeIssues(), state: passesState(3) });
+  await settle();
+  const sentences = phaseItems(T1).map((li) => li.querySelector('.sr-only')?.textContent);
+  expect(sentences).toEqual([
+    m.stepperMarks('build', [m.statusDone, m.statusDone, m.statusRunning]),
+    m.stepperMarks('review', [m.stepRejected, m.stepRejected, m.phaseTodo]),
+    m.stepperMarks('merge', [m.phaseTodo]),
+  ]);
+  // Name und Zeichen sind für Hilfsmittel verborgen, sonst stünde die Phase doppelt da.
+  for (const li of phaseItems(T1)) {
+    expect(li.querySelector('[data-marks]')?.closest('[aria-hidden="true"]')).toBeTruthy();
+  }
 });
 
 test('a settled prerequisite is faded with a dashed border', async () => {
@@ -225,7 +275,7 @@ test('a settled prerequisite is faded with a dashed border', async () => {
   const faded = node(tid(4));
   expect(faded.getAttribute('data-faded')).toBe('true');
   expect(faded.className).toContain('border-dashed');
-  expect(within(faded).getByText(m.outcomeDone)).toBeTruthy();
+  expect(within(faded).getByText(m.statusDone)).toBeTruthy();
 });
 
 const settledAt = (minute: number) => new Date(Date.UTC(2026, 11, 10, 10, minute)).toISOString();
@@ -253,7 +303,7 @@ test('a settled member shows outcome, number and time', async () => {
   });
   await settle();
   const done = node(tid(4));
-  expect(within(done).getByText(m.outcomeDone)).toBeTruthy();
+  expect(within(done).getByText(m.statusDone)).toBeTruthy();
   expect(within(done).getByText(`#1 · ${formatTime(settledAt(2))}`)).toBeTruthy();
   expect(within(node(tid(5))).getByText(m.outcomeCancelled)).toBeTruthy();
   expect(within(node(tid(5))).getByText(`#2 · ${formatTime(settledAt(3))}`)).toBeTruthy();
@@ -269,7 +319,7 @@ test('a context prerequisite shows neither number nor time', async () => {
   });
   await settle();
   const context = node(tid(7));
-  expect(within(context).getByText(m.outcomeDone)).toBeTruthy();
+  expect(within(context).getByText(m.statusDone)).toBeTruthy();
   expect(context.querySelector('[data-settled-stamp]')).toBeNull();
 });
 

@@ -141,11 +141,11 @@ test('the stepper marks done phases, the current one with its status, and the re
   );
   const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3)] }), plain);
   expect(g.nodes[0]?.stepper).toEqual([
-    { phase: 'spec', state: 'done' },
-    { phase: 'plan', state: 'done' },
-    { phase: 'build', state: 'current', status: 'running' },
-    { phase: 'review', state: 'todo' },
-    { phase: 'integrate', state: 'todo' },
+    { phase: 'spec', state: 'done', marks: [] },
+    { phase: 'plan', state: 'done', marks: [] },
+    { phase: 'build', state: 'current', status: 'running', marks: [] },
+    { phase: 'review', state: 'todo', marks: [] },
+    { phase: 'integrate', state: 'todo', marks: [] },
   ]);
   expect(g.nodes[1]?.stepper).toEqual([]);
   expect(g.nodes[2]?.stepper).toEqual([]);
@@ -164,12 +164,83 @@ test('the stepper takes the workflow the read model resolved, the property only 
   });
   const g = loopGraph(s, l, plain);
   expect(g.nodes[0]?.stepper).toEqual([
-    { phase: 'spec', state: 'done' },
-    { phase: 'plan', state: 'current', status: 'waiting' },
-    { phase: 'build', state: 'todo' },
+    { phase: 'spec', state: 'done', marks: [] },
+    { phase: 'plan', state: 'current', status: 'waiting', marks: [] },
+    { phase: 'build', state: 'todo', marks: [] },
   ]);
   expect(g.nodes[1]?.stepper.map((p) => p.state)).toEqual(['done', 'done', 'current']);
-  expect(g.nodes[2]?.stepper).toEqual([{ phase: 'run', state: 'todo' }]);
+  expect(g.nodes[2]?.stepper).toEqual([{ phase: 'run', state: 'todo', marks: [] }]);
+});
+
+/** Läufe wie im Screenshot (backstube.md §2.14): zwei Builds und zwei zurückgewiesene Reviews. */
+const screenshotRuns = (issue: string) => {
+  const at = (n: number) => new Date(Date.UTC(2026, 10, 28, 9, n * 10)).toISOString();
+  const r = (n: number, phase: string, status: 'done' | 'waiting' | 'running') =>
+    run(issue, {
+      id: `r${n}`,
+      phase,
+      slot: phase === 'review' ? 'bs-rv' : 'bs-w1',
+      status,
+      started_at: at(n),
+      ...(status === 'running' ? {} : { ended_at: at(n) }),
+    });
+  return [
+    r(1, 'build', 'done'),
+    r(2, 'review', 'done'),
+    r(3, 'build', 'waiting'),
+    r(4, 'build', 'done'),
+    r(5, 'review', 'done'),
+    r(6, 'build', 'running'),
+  ];
+};
+
+test('the node of the screenshot case carries the marks per phase and pass 3', () => {
+  const s = snapshot(
+    testIssue(1, {
+      props: {
+        'backstube.workflow': 'flow',
+        'backstube.phase': 'build',
+        'backstube.status': 'running',
+      },
+    }),
+    testIssue(2),
+  );
+  const l = loop({
+    scope: [T(1), T(2)],
+    workflows: { flow: ['build', 'review', 'merge'] },
+    runs: [...screenshotRuns(T(1)), run(T(2), { id: 'other', started_at: '2026-11-28T09:59:00Z' })],
+  });
+  const node = loopNode(s, l, T(1), 'spw');
+  expect(node.stepper).toEqual([
+    { phase: 'build', state: 'current', status: 'running', marks: ['done', 'done', 'running'] },
+    { phase: 'review', state: 'todo', marks: ['rejected', 'rejected', 'todo'] },
+    { phase: 'merge', state: 'todo', marks: ['todo'] },
+  ]);
+  expect(node.pass).toEqual({ n: 3, phase: 'build' });
+
+  const [row] = loopRows(s, l, plain).rows;
+  expect(row?.pass).toBe(3);
+});
+
+test('without runs the stepper falls back to state and has no marks', () => {
+  const s = snapshot(
+    testIssue(1, {
+      props: {
+        'backstube.workflow': 'flow',
+        'backstube.phase': 'review',
+        'backstube.status': 'waiting',
+      },
+    }),
+  );
+  const l = loop({ scope: [T(1)], workflows: { flow: ['build', 'review', 'merge'] } });
+  const node = loopNode(s, l, T(1), 'spw');
+  expect(node.stepper).toEqual([
+    { phase: 'build', state: 'done', marks: [] },
+    { phase: 'review', state: 'current', status: 'waiting', marks: [] },
+    { phase: 'merge', state: 'todo', marks: [] },
+  ]);
+  expect(node).not.toHaveProperty('pass');
+  expect(loopRows(s, l, plain).rows[0]).not.toHaveProperty('pass');
 });
 
 test('the round uses review_rounds, in integrate integrate_rounds, and starts at 1', () => {
