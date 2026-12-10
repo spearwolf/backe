@@ -42,7 +42,7 @@ function inTransaction(db: DatabaseSync, body: () => void): void {
  */
 export function recordShift(
   db: DatabaseSync,
-  issues: ReadonlyMap<string, { state: string }>,
+  issues: ReadonlyMap<string, { state: State }>,
   now: Date,
   newId: () => string = randomUUID,
 ): void {
@@ -55,7 +55,7 @@ export function recordShift(
     }
     const members = new Map(listShiftIssues(db, shift.id).map((r) => [r.issue_id, r]));
     for (const [id, { state }] of issues) {
-      const settled = isSettled(state as State);
+      const settled = isSettled(state);
       const member = members.get(id);
       if (member === undefined) {
         if (!settled) insertShiftIssue(db, shift.id, id, stamp);
@@ -70,6 +70,8 @@ export function recordShift(
 
 /** Tick-Ende und `stop`: Die offene Schicht endet, sobald keine Arbeit mehr da ist. */
 export function closeShiftIfIdle(db: DatabaseSync, now: Date): void {
+  // Ohne offene Schicht keine Schreibsperre; in der Transaktion wird erneut geprüft.
+  if (openShift(db) === undefined) return;
   inTransaction(db, () => {
     const shift = openShift(db);
     if (shift !== undefined && !hasWork(db)) endShift(db, shift.id, now.toISOString());

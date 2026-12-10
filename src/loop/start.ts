@@ -28,15 +28,7 @@ import {
   openStateDb,
   openStateDbReadOnly,
 } from './db/open.ts';
-import {
-  kvSet,
-  LIVE_ORDER,
-  listMergeJobs,
-  listOrders,
-  listRuns,
-  type OrderRow,
-  RECONSTRUCT_KEY,
-} from './db/tables.ts';
+import { kvSet, listRuns, type OrderRow, RECONSTRUCT_KEY } from './db/tables.ts';
 import { DECISION_FORMAT } from './decision-read.ts';
 import {
   type Engine,
@@ -71,6 +63,7 @@ import {
   type SetupStep,
   setupPending,
 } from './setup.ts';
+import { closeShiftIfIdle, hasWork } from './shift.ts';
 import { readPaused } from './snapshot.ts';
 import { m } from './start.messages.ts';
 import { type HoldReason, resolveWorkflows } from './workflows.ts';
@@ -341,11 +334,7 @@ async function linkContextRepo(
  * abgebrochenen Issue startet die Queue ohnehin nie.
  */
 function foregroundDone(db: DatabaseSync): boolean {
-  return (
-    listOrders(db, { state: [...LIVE_ORDER] }).length === 0 &&
-    listRuns(db, { status: ['running'] }).length === 0 &&
-    listMergeJobs(db, { status: ['running'] }).length === 0
-  );
+  return !hasWork(db);
 }
 
 /**
@@ -581,7 +570,11 @@ export async function stopOrder(input: {
   const file = loopPaths(input.homes, input.backlog).stateDb;
   const db = existsSync(file) ? openStateDb(file).db : openMemoryStateDb();
   try {
-    return withdrawOrder(db, target);
+    const order = withdrawOrder(db, target);
+    // Ohne Instanz kommt kein Tick, der die Schicht schließt (`backstube.md §2.3.1`). Mit Instanz
+    // schließt sie deren Tick: Ein Tick, der gerade einen Run startet, bekäme sonst eine zweite Schicht.
+    if (!instanceStatus(db).running) closeShiftIfIdle(db, new Date());
+    return order;
   } finally {
     db.close();
   }

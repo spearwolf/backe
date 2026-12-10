@@ -35,6 +35,8 @@ import {
   kvGet,
   listOrders,
   listRuns,
+  listShifts,
+  openShift,
   RECONSTRUCT_KEY,
 } from './db/tables.ts';
 import { type Engine, startEngine, type TickResult } from './engine.ts';
@@ -48,6 +50,7 @@ import { AcpRuntime } from './runtime/acp.ts';
 import type { SpawnSpec } from './runtime/types.ts';
 import { engineRuntimes } from './runtimes.ts';
 import type { SetupStep } from './setup.ts';
+import { recordShift } from './shift.ts';
 import { runService, type StartInput, type StartUi, startOrder, stopOrder } from './start.ts';
 
 const noSpawn = { sleep: async () => {}, spawn: () => {} };
@@ -1116,6 +1119,17 @@ describe('startOrder: instance', () => {
     expect(orders()).toEqual([['sprint', 'w47', 'done']]);
   });
 
+  test('foreground start ends with the shift closed', async () => {
+    await f.issue({ title: 'already done', state: 'done', sprints: ['w47'] });
+    await syncNow(owner, noSpawn);
+
+    await startOrder(await input());
+
+    expect(openShift(f.db)).toBeUndefined();
+    expect(listShifts(f.db)).toHaveLength(1);
+    expect(listShifts(f.db)[0]?.ended_at).not.toBeNull();
+  });
+
   test('a pending merge job the queue never starts does not keep the foreground loop', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     // Der Mensch brach das Issue während seines Merges ab: Der Job steht wieder auf `pending`,
@@ -1372,6 +1386,26 @@ describe('stopOrder', () => {
     expect(journal.filter((e) => e.action === 'kill')).toEqual([]);
     expect(f.runtime.killed).toEqual([]);
     expect(listRuns(f.db).map((r) => r.status)).toEqual(['running']);
+  });
+
+  test('stop without a running instance closes the shift when nothing is left', async () => {
+    f.order('sprint', 'w47');
+    recordShift(f.db, new Map(), new Date());
+    expect(openShift(f.db)).toBeDefined();
+
+    await stopOrder({ homes: f.b.homes, backlog: 'acme', ctx: owner, args: { ref: 'w47' } });
+
+    expect(openShift(f.db)).toBeUndefined();
+  });
+
+  test('stop with a running instance leaves the shift to the next tick of the instance', async () => {
+    runningInstance();
+    f.order('sprint', 'w47');
+    recordShift(f.db, new Map(), new Date());
+
+    await stopOrder({ homes: f.b.homes, backlog: 'acme', ctx: owner, args: { ref: 'w47' } });
+
+    expect(openShift(f.db)).toBeDefined();
   });
 
   test('without a live order it is not_found', async () => {

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { State } from '../core/state.ts';
 import { openMemoryStateDb } from './db/open.ts';
 import {
   getShift,
@@ -29,10 +30,10 @@ const order = (kind: 'sprint' | 'issue' | 'project', ref: string): OrderRow =>
   insertOrder(db, { kind, ref });
 const changes = (d: DatabaseSync): number =>
   Number((d.prepare('SELECT total_changes() AS n').get() as { n: number }).n);
-const issues = (o: Record<string, string>) =>
+const issues = (o: Record<string, State>) =>
   new Map(Object.entries(o).map(([id, state]) => [id, { state }]));
 
-describe('recordShift (backstube.md §2.9.1)', () => {
+describe('recordShift (backstube.md §2.9.3)', () => {
   test('without work no shift opens', () => {
     recordShift(db, issues({ 'bk-1': 'todo' }), at(0), () => 'u1');
     expect(openShift(db)).toBeUndefined();
@@ -85,6 +86,12 @@ describe('closeShiftIfIdle', () => {
     setOrderState(db, o.id, 'done', iso(3), LIVE_ORDER);
     closeShiftIfIdle(db, at(3));
     expect(getShift(db, 'u1')?.ended_at).toBe(iso(3));
+  });
+
+  test('without an open shift it takes no write lock', () => {
+    const exec = vi.spyOn(db, 'exec');
+    closeShiftIfIdle(db, at(0));
+    expect(exec).not.toHaveBeenCalled();
   });
 
   test('a running run keeps the shift open without an order', () => {

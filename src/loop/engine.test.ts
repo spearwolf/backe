@@ -23,7 +23,10 @@ import {
   kvSet,
   listMergeJobs,
   listRuns,
+  listShiftIssues,
+  listShifts,
   type MergeJobPatch,
+  openShift,
   updateMergeJob,
 } from './db/tables.ts';
 import { type Engine, planOnce, startEngine, type TickResult } from './engine.ts';
@@ -996,6 +999,42 @@ describe('tick', () => {
     });
     await start();
     expect(f.runtime.killed).toEqual([orphan]);
+  });
+});
+
+describe('shift (backstube.md §2.9.3)', () => {
+  test('the first tick with a live order opens a shift and records the open issue', async () => {
+    const id = await heldIssue();
+    f.order('issue', id);
+    const engine = await start();
+    await engine.tick();
+    const shift = openShift(engine.deps.db);
+    expect(shift?.started_at).toBe(now().toISOString());
+    expect(listShiftIssues(engine.deps.db, shift?.id ?? '').map((r) => r.issue_id)).toContain(id);
+  });
+
+  test('a restart of the engine continues the open shift', async () => {
+    const id = await heldIssue();
+    f.order('issue', id);
+    const first = await start();
+    await first.tick();
+    await stop(first);
+    advance(60_000);
+    const second = await start();
+    await second.tick();
+    expect(listShifts(second.deps.db)).toHaveLength(1);
+    expect(openShift(second.deps.db)).toBeDefined();
+  });
+
+  test('the tick that finishes the last order closes the shift', async () => {
+    const id = await f.issue({ title: 'finished', state: 'done', props: [TASK] });
+    await syncNow(await f.b.context(), noSpawn);
+    f.order('issue', id);
+    const engine = await start();
+    await engine.tick();
+    expect(openShift(engine.deps.db)).toBeUndefined();
+    expect(listShifts(engine.deps.db)).toHaveLength(1);
+    expect(listShifts(engine.deps.db)[0]?.ended_at).toBe(now().toISOString());
   });
 });
 
