@@ -545,11 +545,15 @@ export function listShiftIssues(db: DatabaseSync, shiftId: string): ShiftIssueRo
     .all(shiftId) as ShiftIssueRow[];
 }
 
-/** Die Zahl der Mitglieder je Schicht-ID; eine Schicht ohne Mitglieder fehlt. */
-export function countShiftIssues(db: DatabaseSync): Map<string, number> {
+/**
+ * Die Zahl der Mitglieder je Schicht aus `ids`, in einer Abfrage; eine Schicht ohne Mitglieder
+ * fehlt. Die Liste ist kurz (die gelisteten Schichten, `backstube.md §2.14`), ohne Stücke.
+ */
+export function countShiftIssues(db: DatabaseSync, ids: readonly string[]): Map<string, number> {
+  const { sql, params } = where([['shift_id', ids]]);
   const rows = db
-    .prepare('SELECT shift_id, COUNT(*) AS n FROM shift_issues GROUP BY shift_id')
-    .all() as { shift_id: string; n: number }[];
+    .prepare(`SELECT shift_id, COUNT(*) AS n FROM shift_issues${sql} GROUP BY shift_id`)
+    .all(...params) as { shift_id: string; n: number }[];
   return new Map(rows.map((r) => [r.shift_id, r.n]));
 }
 

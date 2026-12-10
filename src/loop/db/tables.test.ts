@@ -346,7 +346,7 @@ describe('shifts', () => {
     db.close();
   });
 
-  test('countShiftIssues counts the members per shift in one query', async () => {
+  test('countShiftIssues counts the members of the given shifts in one query', async () => {
     const db = await open();
     insertShift(db, 'a', t0);
     endShift(db, 'a', t1);
@@ -356,12 +356,15 @@ describe('shifts', () => {
     insertShiftIssue(db, 'a', 'bk-1', t0);
     insertShiftIssue(db, 'a', 'bk-2', t0);
     insertShiftIssue(db, 'b', 'bk-1', t1);
-    expect(countShiftIssues(db)).toEqual(
+    expect(countShiftIssues(db, ['a', 'b', 'c'])).toEqual(
       new Map([
         ['a', 2],
         ['b', 1],
       ]),
     );
+    // Eine Schicht, nach der niemand fragt, wird nicht gezählt.
+    expect(countShiftIssues(db, ['b'])).toEqual(new Map([['b', 1]]));
+    expect(countShiftIssues(db, [])).toEqual(new Map());
     db.close();
   });
 

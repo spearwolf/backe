@@ -269,7 +269,12 @@ function shiftEntries(
     pick === undefined || newest.some((s) => s.id === pick.id) ? newest : [...newest, pick];
   const ended = (s: ShiftRow) => (s.ended_at === null ? {} : { ended_at: s.ended_at });
   const counts =
-    db === undefined || all.length === 0 ? new Map<string, number>() : countShiftIssues(db);
+    db === undefined || all.length === 0
+      ? new Map<string, number>()
+      : countShiftIssues(
+          db,
+          all.map((s) => s.id),
+        );
   const members = db === undefined || pick === undefined ? [] : listShiftIssues(db, pick.id);
   return {
     ...(pick === undefined
