@@ -24,7 +24,7 @@ import { OutcomeMark, STATUSES, STEP_OUTCOMES } from './loop-badges.tsx';
 const MARK_ONLY = ['done', 'running', 'todo', 'merged'];
 
 /** `10:27:00–10:32:00`, ohne Ende `seit 10:27:00`. */
-function Span({ from, to }: { from: string; to: string | undefined }) {
+export function Span({ from, to }: { from: string; to: string | undefined }) {
   if (to === undefined) return <time dateTime={from}>{m.courseSince(formatTime(from))}</time>;
   return (
     <>

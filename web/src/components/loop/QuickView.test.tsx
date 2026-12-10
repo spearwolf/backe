@@ -658,3 +658,127 @@ describe('with a past shift shown', () => {
     expect(within(todo).getByText(m.qvAllowlist('npm test', 'codex'))).toBeTruthy();
   });
 });
+
+describe('the course of a decision', () => {
+  const D = tid(10);
+  const END = '2026-11-28T10:01:30Z';
+  const TRIAGE = { handle: 'bs-triage', role: 'triage' as const };
+  const triageRun = (over: Parameters<typeof run>[2] = {}) =>
+    run('t1', D, {
+      slot: 'bs-triage',
+      phase: 'triage',
+      status: 'done',
+      started_at: '2026-11-28T10:00:00Z',
+      ended_at: END,
+      ...over,
+    });
+  const question = (over: Parameters<typeof testIssue>[1] = {}) => {
+    const { props, ...rest } = over;
+    return testIssue(10, {
+      type: 'decision',
+      title: 'Which flour?',
+      assignee: 'bs-triage',
+      props: {
+        'backstube.asked_by': T1,
+        'backstube.ask': { run: 'r1', field: 'question_0' },
+        ...props,
+      },
+      ...rest,
+    });
+  };
+  const show = async (issue: ReturnType<typeof testIssue>, runs: ReturnType<typeof run>[]) => {
+    const { dialog } = await open(D, {
+      issues: [...scopeIssues(), issue],
+      state: scopeState({
+        scope: [T1, T2, T3, D],
+        slots: [{ handle: 'bs-w1', role: 'slot', issue: T1, phase: 'build', run: 'r1' }, TRIAGE],
+        runs: [run('r1', T1), ...runs],
+        shift: {
+          id: 'live',
+          started_at: '2026-11-28T09:00:00Z',
+          issues: [{ id: D, seen_at: '2026-11-28T09:00:00Z', settled_at: END }],
+        },
+      }),
+    });
+    const course = within(dialog).getByRole('region', { name: m.decisionCourse });
+    return within(course)
+      .getAllByRole('listitem')
+      .map((li) => li.textContent ?? '');
+  };
+  const asked = (items: string[]) => {
+    expect(items[0]).toContain(m.decisionAsked);
+    expect(items[0]).toContain(formatTime(question().created));
+    expect(items[0]).toContain(T1);
+    // Gestellt im Schritt und Durchgang, in dem der Lauf `r1` des fragenden Issues steht.
+    expect(items[0]).toContain(m.courseHead('build', 1));
+  };
+
+  test('a question decided by the triage lists asked, triage run and its answer', async () => {
+    const items = await show(
+      question({
+        state: 'done',
+        answer: { chosen: 'rye', by: 'bs-triage', at: END },
+        props: { 'backstube.route': 'answered' },
+      }),
+      [triageRun()],
+    );
+    asked(items);
+    expect(items[1]).toContain('bs-triage');
+    expect(items[1]).toContain(`${formatTime('2026-11-28T10:00:00Z')}–${formatTime(END)}`);
+    expect(items[2]).toContain(m.decisionByTriage('rye'));
+    expect(items[2]).toContain(formatTime(END));
+    expect(items).toHaveLength(3);
+  });
+
+  test('an escalated question lists the hand-over to you', async () => {
+    const items = await show(
+      question({ assignee: 'spw', props: { 'backstube.route': 'escalated' } }),
+      [triageRun()],
+    );
+    asked(items);
+    expect(items[1]).toContain('bs-triage');
+    expect(items[2]).toContain(m.decisionEscalated);
+    expect(items).toHaveLength(3);
+  });
+
+  test('a vetoed question lists the veto', async () => {
+    const items = await show(
+      question({ props: { 'backstube.route': 'answered', 'backstube.vetoed': true } }),
+      [triageRun()],
+    );
+    asked(items);
+    expect(items.some((i) => i.includes(m.decisionVetoed))).toBe(true);
+    expect(items.some((i) => i.includes(m.decisionByTriage('rye')))).toBe(false);
+  });
+
+  test('a decision without triage lists asked and answered only', async () => {
+    const items = await show(
+      question({
+        assignee: 'spw',
+        state: 'done',
+        answer: { chosen: 'wheat', by: 'spw', at: END },
+      }),
+      [],
+    );
+    asked(items);
+    expect(items[1]).toContain(m.decisionAnswered('wheat', 'spw'));
+    expect(items[1]).toContain(formatTime(END));
+    expect(items).toHaveLength(2);
+  });
+
+  test('a question waiting for the triage lists asked and the wait', async () => {
+    const items = await show(question(), []);
+    asked(items);
+    expect(items[1]).toContain(m.decisionPending);
+    expect(items).toHaveLength(2);
+  });
+
+  test('a cancelled question lists asked, the triage run and the cancellation with its time', async () => {
+    const items = await show(question({ state: 'rejected' }), [triageRun()]);
+    asked(items);
+    expect(items[1]).toContain('bs-triage');
+    expect(items[2]).toContain(m.outcomeCancelled);
+    expect(items[2]).toContain(formatTime(END));
+    expect(items).toHaveLength(3);
+  });
+});

@@ -473,6 +473,37 @@ export type IssueNode = LoopNode & { kind: 'issue' };
 export type LoopGraphNode = IssueNode | DecisionNode | StartNode | MergeNode;
 
 /**
+ * Die Läufe der Triage an einer Entscheidung: an ihr oder an der ersten Frage ihres Bündels (die
+ * Fragen mit demselben `backstube.asked_by`, backstube.md §2.10.3).
+ */
+function triageRuns(s: BacklogSnapshot, loop: LoopJson, issue: Issue): LoopJson['runs'] {
+  const triage = triageHandle(loop);
+  const asked = issue.props?.['backstube.asked_by'];
+  return loop.runs.filter(
+    (r) =>
+      r.slot === triage &&
+      (r.issue === issue.id ||
+        (asked !== undefined &&
+          s.issues.get(r.issue)?.data.props?.['backstube.asked_by'] === asked)),
+  );
+}
+
+/**
+ * Der jüngste Lauf der Triage, der diese Entscheidung prüfte: gestartet nach ihrer Anlage und, wenn
+ * sie erledigt ist, vor ihrem Ende; ein späteres Bündel desselben Issues gilt ihr nicht.
+ */
+export function triageRunOf(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  issue: Issue,
+  settledAt: string | undefined,
+): LoopJson['runs'][number] | undefined {
+  return triageRuns(s, loop, issue).findLast(
+    (r) => r.started_at >= issue.created && (settledAt === undefined || r.started_at <= settledAt),
+  );
+}
+
+/**
  * Stand einer Entscheidung, die erste zutreffende Regel gilt (ui.md §2.18). Offen an der Triage
  * ist sie wie in `openAtTriage` (backstube.md §2.10.3): ihr zugewiesen und von ihr nicht schon
  * entschieden. Ein Lauf der Triage steht an der ersten Frage seines Bündels und gilt allen offenen
@@ -500,11 +531,8 @@ function decisionNode(
   if (!node.faded) {
     const triage = triageHandle(loop);
     const atTriage = triage !== undefined && issue.assignee === triage && !decided;
-    const bundle = (first: string) =>
-      first === issue.id ||
-      (asked !== undefined && s.issues.get(first)?.data.props?.['backstube.asked_by'] === asked);
     const run = atTriage
-      ? loop.runs.find((r) => r.status === 'running' && r.slot === triage && bundle(r.issue))
+      ? triageRuns(s, loop, issue).find((r) => r.status === 'running')
       : undefined;
     if (run !== undefined) {
       node.stand = 'triage';
@@ -536,6 +564,20 @@ function decisionNode(
   if (chosen !== undefined) node.chosen = chosen;
   if (at !== undefined) node.at = at;
   return node;
+}
+
+/** Der Knoten einer Entscheidung wie im Graphen, auch für die Schnellansicht; sonst `undefined`. */
+export function loopDecision(
+  s: BacklogSnapshot,
+  loop: LoopJson,
+  id: string,
+  me: string | null,
+  shift: ShiftLookup = shiftLookup(s, loop),
+): DecisionNode | undefined {
+  const issue = s.issues.get(id)?.data;
+  return issue !== undefined && isDecision(s, issue)
+    ? decisionNode(s, loop, issue, me, shift.members.get(id))
+    : undefined;
 }
 
 /**

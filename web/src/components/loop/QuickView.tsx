@@ -9,7 +9,7 @@ import type { FailureKind } from '@backe/loop/read-model-types.ts';
 import type { LoopJson } from '@backe/ui/api.ts';
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { prerequisitesOf } from '../../app/dep-graph.ts';
-import { loopCourse, loopNode } from '../../app/loop-model.ts';
+import { loopCourse, loopDecision, loopNode } from '../../app/loop-model.ts';
 import { useLinkClick } from '../../app/router.ts';
 import { routeHref } from '../../app/routes.ts';
 import { attachmentUrl, fetchIssue } from '../../data/issue-api.ts';
@@ -27,6 +27,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog.t
 import { ActionError } from '../write/ActionError.tsx';
 import { useAction } from '../write/use-action.ts';
 import { Course, CourseHead } from './Course.tsx';
+import { DecisionCourse } from './DecisionCourse.tsx';
 import { IssueLink } from './IssueLink.tsx';
 import { MarkList, Stepper, TONES } from './loop-badges.tsx';
 import { SessionRef } from './SlotsPanel.tsx';
@@ -264,6 +265,13 @@ function QuickContent(props: {
       snapshot === undefined || state === undefined ? undefined : loopNode(snapshot, state, id, me),
     [snapshot, state, id, me],
   );
+  const decision = useMemo(
+    () =>
+      snapshot === undefined || state === undefined
+        ? undefined
+        : loopDecision(snapshot, state, id, me),
+    [snapshot, state, id, me],
+  );
   const go = useLinkClick();
   const href = routeHref({ kind: 'issue', backlog, id });
   const session = issue?.props?.['backstube.session'];
@@ -367,8 +375,22 @@ function QuickContent(props: {
       <a href={href} onClick={go(href)} className="text-sm underline underline-offset-2">
         {m.openIssue}
       </a>
+      {decision !== undefined &&
+        issue !== undefined &&
+        state !== undefined &&
+        snapshot !== undefined && (
+          <DecisionCourse
+            backlog={backlog}
+            node={decision}
+            issue={issue}
+            state={state}
+            snapshot={snapshot}
+          />
+        )}
       <DecisionsFor ids={[id, ...blockers]} backlog={backlog} />
-      <Course backlog={backlog} course={course} snapshot={snapshot} now={now} />
+      {decision === undefined && (
+        <Course backlog={backlog} course={course} snapshot={snapshot} now={now} />
+      )}
       <details>
         <summary className="cursor-pointer text-sm font-medium">{m.moreDetails}</summary>
         <div className="mt-2 space-y-3">
