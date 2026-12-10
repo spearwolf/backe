@@ -59,15 +59,43 @@ test.each<[MergeNode['state'], Partial<MergeNode>, () => string, () => string]>(
 ])('a merge %s shows its state as icon and text', async (state, over, de, en) => {
   await showGraph([merge({ state, ...over })]);
   expect(mergeNode().dataset.state).toBe(state);
-  expect(within(mergeNode()).getByText(de())).toBeTruthy();
+  // Der Knopf nennt Issue und Stand; die Zahl der Versuche steht nur einmal darin.
+  expect(
+    within(mergeNode()).getByRole('button', { name: `Merge von ${T1}: ${de()}` }),
+  ).toBeTruthy();
+  expect(mergeNode().querySelector('[data-merge-label]')?.getAttribute('title')).toBe(de());
   // Das Icon steht verborgen neben dem Text, nie allein.
   expect(mergeNode().querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
   cleanup();
 
   setLocale('en');
   await showGraph([merge({ state, ...over })]);
-  expect(within(mergeNode()).getByText(en())).toBeTruthy();
+  expect(within(mergeNode()).getByRole('button', { name: `merge of ${T1}: ${en()}` })).toBeTruthy();
+  expect(mergeNode().querySelector('[data-merge-label]')?.getAttribute('title')).toBe(en());
 });
+
+test.each<[MergeNode['state'], () => string]>([
+  ['merged', () => `release/2026-12-winter-hotfix-candidate · 3e1f9a2 · ${formatTime(AT)}`],
+  [
+    'reverted',
+    () => `zurückgenommen · release/2026-12-winter-hotfix-candidate · 3e1f9a2 · ${formatTime(AT)}`,
+  ],
+])(
+  'a %s merge with a long branch gives way in the branch, never in sha and time',
+  async (state, full) => {
+    const target = 'release/2026-12-winter-hotfix-candidate';
+    await showGraph([merge({ state, target, sha: SHA, at: AT })]);
+    const label = mergeNode().querySelector('[data-merge-label]') as HTMLElement;
+    expect(label.getAttribute('title')).toBe(full());
+    // Nur der Branch kürzt; Commit und Zeit stehen in einem Teil, der nie kürzt.
+    expect(within(label).getByText(target).className).toMatch(/(^|\s)truncate(\s|$)/);
+    const kept = within(label).getByText(`· 3e1f9a2 · ${formatTime(AT)}`, {
+      normalizer: (s) => s.trim(),
+    });
+    expect(kept.className).toContain('shrink-0');
+    expect(label.className).not.toContain('line-clamp');
+  },
+);
 
 test('a reverted merge does not look like a merged one', async () => {
   await showGraph([merge({ state: 'merged', sha: SHA, at: AT })]);
@@ -82,18 +110,19 @@ test('a reverted merge does not look like a merged one', async () => {
 
 test('several attempts are one circle with a counter', async () => {
   await showGraph([merge({ state: 'merged', sha: SHA, at: AT, attempts: 2 })]);
-  const button = within(mergeNode()).getByRole('button');
-  expect(button.textContent).toContain('Merge von');
   expect(within(mergeNode()).getByText('2').getAttribute('aria-hidden')).toBe('true');
-  expect(within(mergeNode()).getByText(`Merge von ${T1}, 2 Versuche:`)).toBeTruthy();
+  expect(
+    within(mergeNode()).getByRole('button', {
+      name: `Merge von ${T1}, 2 Versuche: main · 3e1f9a2 · ${formatTime(AT)}`,
+    }),
+  ).toBeTruthy();
 });
 
 test('a click selects the issue', async () => {
   const user = userEvent.setup();
   const { onSelect } = await showGraph([merge({ state: 'running', step: '3/5 verify' })]);
-  const button = within(mergeNode()).getByRole('button');
   // Der Knopf nennt, wessen Merge es ist.
-  expect(button.textContent).toBe(`Merge von ${T1}: 3/5 verify`);
+  const button = within(mergeNode()).getByRole('button', { name: `Merge von ${T1}: 3/5 verify` });
   await user.click(button);
   expect(onSelect).toHaveBeenCalledExactlyOnceWith(T1);
 });

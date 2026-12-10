@@ -6,6 +6,7 @@ import { testConfig, testIssue, testState, tid } from '../test/state.ts';
 import { DEP_NODE_LIMIT } from './dep-graph.ts';
 import {
   type DecisionNode,
+  type DecisionStand,
   type IssueNode,
   type LoopRow,
   loopGraph,
@@ -1220,12 +1221,13 @@ const options = [
 const triageRun = (issue: string) =>
   run(issue, { id: `triage-${issue}`, phase: 'triage', slot: 'bs-triage', started_at: at(3) });
 
-test.each<{
+type StandCase = {
   name: string;
   issue: Partial<ReturnType<typeof testIssue>>;
   runs?: LoopState['runs'];
   node: Partial<DecisionNode>;
-}>([
+};
+const STAND_CASES: StandCase[] = [
   {
     name: 'the triage works on it',
     issue: { assignee: 'bs-triage' },
@@ -1348,7 +1350,10 @@ test.each<{
     },
     node: { stand: 'answered', chosen: 'b', at: at(6), faded: true },
   },
-])('decision stands ($name)', ({ issue, runs = [], node }) => {
+];
+
+/** Der Entscheidungsknoten eines Falls aus `STAND_CASES`. */
+function standNode({ issue, runs = [] }: StandCase) {
   const asked = { 'backstube.asked_by': T(1) };
   const s = snapshot(
     testIssue(1, { state: 'blocked', blocked_by: [T(2)] }),
@@ -1368,14 +1373,47 @@ test.each<{
     slots: [{ handle: 'bs-triage', role: 'triage' }],
     runs,
   });
-  expect(loopGraph(s, l, plain).nodes.find((n) => n.id === T(2))).toEqual({
+  return loopGraph(s, l, plain).nodes.find((n) => n.id === T(2));
+}
+
+test.each(STAND_CASES)('decision stands ($name)', (c) => {
+  expect(standNode(c)).toEqual({
     kind: 'decision',
     id: T(2),
     title: 'Issue 2',
     question: true,
     faded: false,
-    ...node,
+    ...c.node,
   });
+});
+
+test('a decision is faded exactly when its stand is settled', () => {
+  // Der Renderer hängt Strichelung und Dämpfung an `faded`, nicht am Stand (ui.md §2.18).
+  const settled = new Set<DecisionStand>(['triaged', 'invalid', 'cancelled', 'answered']);
+  const seen = new Set<DecisionStand>();
+  for (const c of STAND_CASES) {
+    const n = standNode(c);
+    if (n?.kind !== 'decision') throw new Error(`no decision node for ${c.name}`);
+    seen.add(n.stand);
+    expect(n.faded, c.name).toBe(settled.has(n.stand));
+  }
+  // Jeder Stand kommt in den Fällen vor, auch ein neuer.
+  expect(seen).toEqual(
+    new Set(
+      Object.keys({
+        triage: 1,
+        vetoed: 1,
+        pending: 1,
+        escalated: 1,
+        answer: 1,
+        other: 1,
+        triaged: 1,
+        invalid: 1,
+        cancelled: 1,
+        answered: 1,
+      } satisfies Record<DecisionStand, 1>),
+    ),
+  );
 });
 
 test('a question to the triage is a decision node, not an issue node', () => {

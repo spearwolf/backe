@@ -106,6 +106,40 @@ test('a question is labelled Rückfrage, any other decision Entscheidung', async
   expect(within(node(T3)).getByText('decision')).toBeTruthy();
 });
 
+test('the button of a decision is described by its stand and shows its focus ring inside', async () => {
+  await showGraph([decision({ stand: 'answer' })]);
+  const button = within(node()).getByRole('button', {
+    name: new RegExp(`${T2}.*Which flour\\?`),
+    description: m.toneAnswer,
+  });
+  // Der Knoten schneidet über `overflow-hidden` ab, was außen liegt: Der Ring liegt innen.
+  expect(button.className).toContain('focus-visible:after:ring-inset');
+});
+
+test('while the triage reviews, its icon moves; reduced motion stops it', async () => {
+  const triage = decision({ stand: 'triage', who: 'bs-triage', since: '2026-11-28T09:58:12Z' });
+  const icon = () => standLine()?.querySelector('[data-running-icon]');
+  await showGraph([triage]);
+  expect(icon()?.getAttribute('data-motion')).toBe('on');
+  expect(icon()?.getAttribute('aria-hidden')).toBe('true');
+  cleanup();
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })),
+  );
+  try {
+    await showGraph([triage]);
+    expect(icon()?.getAttribute('data-motion')).toBe('off');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 test('a decision to you is its own node in the loop graph and needs your answer', async () => {
   const issues = scopeIssues();
   issues[1] = testIssue(2, { title: 'Which flour?', assignee: 'spw', props: { kind: 'decision' } });
@@ -115,5 +149,5 @@ test('a decision to you is its own node in the loop graph and needs your answer'
   expect(within(standLine() as HTMLElement).getByText(m.toneAnswer)).toBeTruthy();
   expect(standLine()?.querySelector('svg')).toBeTruthy();
   // Ein Knopf: Er öffnet die Schnellansicht der Entscheidung.
-  expect(within(node()).getByRole('button')).toBeTruthy();
+  expect(within(node()).getByRole('button', { description: m.toneAnswer })).toBeTruthy();
 });

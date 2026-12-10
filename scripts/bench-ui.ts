@@ -863,11 +863,27 @@ function runRow(issue: string, now: string, cwd: string): Parameters<typeof inse
 }
 
 /**
+ * Merkt sich die Wanduhr (`Date.now()`), sobald der Knoten des Issues aus `__benchWant` im Graphen
+ * den Slot `LOOP_SLOT` nennt. Gemessen wird so am Graphen selbst, nicht an der Seitenleiste.
+ */
+const GRAPH_WATCH = `(() => {
+  window.__benchWant = null;
+  window.__benchSeen = {};
+  new MutationObserver(() => {
+    const want = window.__benchWant;
+    if (want === null || window.__benchSeen[want] !== undefined) return;
+    const node = document.querySelector('[data-loop-node="' + want + '"]');
+    if (node !== null && node.textContent.includes(${JSON.stringify(LOOP_SLOT)})) {
+      window.__benchSeen[want] = Date.now();
+    }
+  }).observe(document, { subtree: true, childList: true, characterData: true });
+})();`;
+
+/**
  * Je Lauf ein Wechsel in `LOOP_SLOT` auf das nächste Issue aus `next`, wie ihn die Engine bucht:
  * alter Lauf endet, neuer beginnt, in einer Transaktion. Gemessen wird vom Ende des `COMMIT` bis
- * zu dem Moment, in dem die ID des neuen Issues im Tab Loop steht (`TITLE_WATCH`). Im Graphen steht
- * sie als Mitglied der Schicht schon; neu eingefügt wird sie mit dem Eintrag des Slots in der
- * Seitenleiste.
+ * zu dem Moment, in dem der Knoten des neuen Issues im Graphen den Slot nennt (`GRAPH_WATCH`); der
+ * Knoten steht als Mitglied der Schicht schon im Graphen, ohne den Slot.
  */
 async function loopCommits(
   browser: Browser,
@@ -881,7 +897,7 @@ async function loopCommits(
   try {
     const page = await newPage(ctx, s, errors);
     await throttle(page, rate);
-    await page.addInitScript(TITLE_WATCH);
+    await page.addInitScript(GRAPH_WATCH);
     await page.goto(`${s.origin}/b/${BACKLOG}/loop`);
     await page
       .locator('section[aria-labelledby="loop-slots"] li a')
@@ -897,6 +913,12 @@ async function loopCommits(
     const times: number[] = [];
     for (let r = 0; r < RUNS; r++) {
       const issue = next();
+      const before = await page.evaluate(
+        `document.querySelector('[data-loop-node="${issue}"]')?.textContent ?? null`,
+      );
+      if (typeof before !== 'string' || before.includes(LOOP_SLOT)) {
+        throw new Error(`${issue} steht nicht ohne ${LOOP_SLOT} im Graphen`);
+      }
       await page.evaluate(`window.__benchWant = ${JSON.stringify(issue)}`);
       const now = new Date().toISOString();
       db.exec('BEGIN IMMEDIATE');

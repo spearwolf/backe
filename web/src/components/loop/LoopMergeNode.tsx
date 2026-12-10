@@ -32,10 +32,18 @@ const failed = (n: MergeNode, reason: string) =>
 const MUTED = '[--tone:var(--muted-foreground)]';
 const FAILED = '[--tone:var(--destructive)]';
 
-/** Icon, Farbe und Text je Stand; `undefined` als Icon: das drehende von `StatusIcon`. */
+/**
+ * Icon, Farbe und Text je Stand; `undefined` als Icon: das drehende von `StatusIcon`. `counted`:
+ * Der Text nennt den Versuch schon, der Knopf zählt die Versuche nicht noch einmal.
+ */
 const STATES: Record<
   MergeNode['state'],
-  { icon: LucideIcon | undefined; color: string; text: (n: MergeNode) => string }
+  {
+    icon: LucideIcon | undefined;
+    color: string;
+    text: (n: MergeNode) => string;
+    counted?: true;
+  }
 > = {
   queued: { icon: ListOrdered, color: MUTED, text: (n) => m.mergeQueue(n.position) },
   running: {
@@ -44,9 +52,24 @@ const STATES: Record<
     text: (n) => n.step ?? m.statusRunning,
   },
   merged: { icon: GitMerge, color: '[--tone:var(--foreground)]', text: landed },
-  conflict: { icon: CircleX, color: FAILED, text: (n) => failed(n, m.kindConflict) },
-  verify_failed: { icon: CircleX, color: FAILED, text: (n) => failed(n, m.kindVerifyFailed) },
-  push_rejected: { icon: CircleX, color: FAILED, text: (n) => failed(n, m.stepPushRejected) },
+  conflict: {
+    icon: CircleX,
+    color: FAILED,
+    text: (n) => failed(n, m.kindConflict),
+    counted: true,
+  },
+  verify_failed: {
+    icon: CircleX,
+    color: FAILED,
+    text: (n) => failed(n, m.kindVerifyFailed),
+    counted: true,
+  },
+  push_rejected: {
+    icon: CircleX,
+    color: FAILED,
+    text: (n) => failed(n, m.stepPushRejected),
+    counted: true,
+  },
   // Gestrichelt und gedämpft wie Erledigtes, mit eigenem Icon: Es sieht nie nach einem Merge aus.
   reverted: { icon: Undo2, color: MUTED, text: (n) => `${m.mergeReverted} · ${landed(n)}` },
 };
@@ -62,8 +85,10 @@ export function LoopMergeNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
   );
   const flash = useFlashOnChange(sig);
   if (node.kind !== 'merge') return null;
-  const { icon: Icon, color, text } = STATES[node.state];
+  const { icon: Icon, color, text, counted } = STATES[node.state];
   const label = text(node);
+  const landing = node.state === 'merged' || node.state === 'reverted';
+  const tail = [shortSha(node.sha), time(node)].filter((part) => part !== undefined).join(' · ');
   return (
     <div
       data-loop-merge={node.issue}
@@ -100,9 +125,30 @@ export function LoopMergeNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
             </span>
           )}
         </span>
-        <span className="sr-only">{`${m.mergeOf(node.issue, node.attempts)} `}</span>
-        <span className="line-clamp-2 min-w-0 font-medium break-words text-(--tone)" title={label}>
-          {label}
+        <span className="sr-only">
+          {`${m.mergeOf(node.issue, counted ? undefined : node.attempts)} ${label}`}
+        </span>
+        <span
+          data-merge-label=""
+          title={label}
+          aria-hidden="true"
+          className={cn(
+            'min-w-0 font-medium text-(--tone)',
+            landing ? 'flex flex-col' : 'line-clamp-2 break-words',
+          )}
+        >
+          {landing ? (
+            <>
+              {node.state === 'reverted' && <span>{m.mergeReverted}</span>}
+              {/* Wird es eng, kürzt der Branch; Commit und Zeit bleiben stehen, der Titel trägt alles. */}
+              <span className="flex min-w-0 whitespace-nowrap">
+                <span className="truncate">{node.target}</span>
+                {tail !== '' && <span className="shrink-0 whitespace-pre">{` · ${tail}`}</span>}
+              </span>
+            </>
+          ) : (
+            label
+          )}
         </span>
       </button>
     </div>

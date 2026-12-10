@@ -136,8 +136,10 @@ export const m = catalog({
       step === undefined ? `merging (${repo})` : `merging ${step} (${repo})`,
     // Start, Merge und Entscheidung im Graphen (ui.md §2.18)
     startAt: (time: string) => `Start ${time}`,
-    mergeOf: (issue: string, attempts: number) =>
-      attempts > 1 ? `merge of ${issue}, ${attempts} attempts:` : `merge of ${issue}:`,
+    mergeOf: (issue: string, attempts?: number) =>
+      attempts !== undefined && attempts > 1
+        ? `merge of ${issue}, ${attempts} attempts:`
+        : `merge of ${issue}:`,
     mergeQueue: (position?: number) =>
       position === undefined ? 'in the merge queue' : `queue ${position}`,
     mergeAttempt: (outcome: string, n: number) => `${outcome}, attempt ${n}`,
@@ -326,8 +328,10 @@ export const m = catalog({
     markMerging: (repo: string, step?: string) =>
       step === undefined ? `im Merge (${repo})` : `im Merge ${step} (${repo})`,
     startAt: (time: string) => `Start ${time}`,
-    mergeOf: (issue: string, attempts: number) =>
-      attempts > 1 ? `Merge von ${issue}, ${attempts} Versuche:` : `Merge von ${issue}:`,
+    mergeOf: (issue: string, attempts?: number) =>
+      attempts !== undefined && attempts > 1
+        ? `Merge von ${issue}, ${attempts} Versuche:`
+        : `Merge von ${issue}:`,
     mergeQueue: (position?: number) =>
       position === undefined ? 'in der Merge-Queue' : `Queue ${position}`,
     mergeAttempt: (outcome: string, n: number) => `${outcome}, Versuch ${n}`,

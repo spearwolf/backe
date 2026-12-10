@@ -476,6 +476,41 @@ test('a merge circle takes the depends_on edge of its issue', async () => {
   expect(edge(`${T1}>${T2}:depends_on`)).toBeNull();
 });
 
+const onScreen = (id: string) => {
+  const v = viewport();
+  const p = placed(id);
+  return { x: v.x + p.x * v.zoom, y: v.y + p.y * v.zoom };
+};
+
+test.each<[string, string, LoopState]>([
+  ['a merge circle', mergeNodeId(T1), scopeState({ merges: [job({})] })],
+  ['a decision', T4, scopeState({ scope: [T1, T2, T3, T4] })],
+])('%s appearing lays out again and keeps the anchor in place', async (_, id, next) => {
+  const issues = [
+    ...scopeIssues(),
+    testIssue(4, { title: 'Rye?', type: 'decision' as const, decision: { options: [] } }),
+  ];
+  const { apply } = await show({ issues, state: scopeState() });
+  const ids = [T1, T2, T3];
+  const before = ids.map(onScreen);
+  const frame = document.querySelector('.react-flow')?.parentElement as HTMLElement;
+  expect(frame.dataset.relayout).toBeUndefined();
+  vi.mocked(layoutDeps).mockClear();
+
+  apply(next);
+  await settle();
+  expect(flowNode(id)).not.toBeNull();
+  expect(layoutDeps).toHaveBeenCalledTimes(1);
+  expect(frame.dataset.relayout).toBe('a');
+  // Der Anker, der Knoten nahe der Bildmitte, steht auf dem Bildschirm still.
+  const held = ids.filter((x, i) => {
+    const now = onScreen(x);
+    const was = before[i] as { x: number; y: number };
+    return Math.abs(now.x - was.x) < 1e-6 && Math.abs(now.y - was.y) < 1e-6;
+  });
+  expect(held.length).toBeGreaterThan(0);
+});
+
 test('a merge changing its state moves nothing: no new layout, no glide', async () => {
   const { issues, state } = allKinds('pending');
   const { apply } = await show({ issues, state });

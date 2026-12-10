@@ -5,6 +5,7 @@
  * braucht die Andockpunkte von xyflow.
  */
 import type { NodeProps } from '@xyflow/react';
+import { useId } from 'react';
 import { ageSince } from '../../app/loop-format.ts';
 import type { LoopGraphNode, LoopNode } from '../../app/loop-model.ts';
 import { type Clock, useNow } from '../../lib/use-now.ts';
@@ -80,6 +81,7 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
     props.height ?? LOOP_NODE_SIZE.height,
   );
   const flash = useFlashOnChange(sig);
+  const toneId = useId();
   if (node.kind !== 'issue') return null;
   const dim = node.faded ? 'text-muted-foreground' : undefined;
   const meta = [node.holder?.handle, node.phaseStartedAt, node.round].some((v) => v !== undefined);
@@ -109,12 +111,15 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
       )}
     >
       <Handles />
-      {/* Der Knopf deckt mit `after:` den ganzen Knoten ab: Ein Klick irgendwo wählt ihn aus. */}
+      {/* Der Knopf deckt mit `after:` den ganzen Knoten ab: Ein Klick irgendwo wählt ihn aus. Der
+          Fokusring liegt innen, `overflow-hidden` schnitte einen äußeren ab; die Tonzeile beschreibt
+          den Knopf, so hört sie auch, wer per Tab durch den Graphen geht. */}
       <button
         type="button"
         onClick={() => onSelect(node.id)}
         onFocus={reveal}
-        className="nopan flex min-w-0 flex-col items-stretch gap-0.5 rounded-sm text-left outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
+        aria-describedby={tone === undefined ? undefined : toneId}
+        className="nopan flex min-w-0 flex-col items-stretch gap-0.5 rounded-sm text-left outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
       >
         <span className="flex min-w-0 items-center gap-2 whitespace-nowrap">
           <span className={cn('shrink-0 font-mono', dim)}>{node.id}</span>
@@ -138,6 +143,7 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
       </button>
       {tone !== undefined && (
         <span
+          id={toneId}
           data-tone-label=""
           className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-(--tone)"
         >

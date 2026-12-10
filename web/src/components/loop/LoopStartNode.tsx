@@ -11,7 +11,11 @@ import { Handles } from '../deps/DepNode.tsx';
 import type { NodeSize } from '../deps/dep-layout.ts';
 import type { LoopNodeData } from './LoopNode.tsx';
 
-export const LOOP_START_SIZE: NodeSize = { width: 160, height: 56 };
+/**
+ * Breit genug für die längste Uhrzeit der Locale: `Start 10:14:00 AM` braucht in Chromium 94 px, bei
+ * 160 px Breite blieben genau 94 px, ohne jeden Rand für eine andere Schrift.
+ */
+export const LOOP_START_SIZE: NodeSize = { width: 176, height: 56 };
 
 export function LoopStartNode({ data }: NodeProps<FlowIssueNode<LoopNodeData>>) {
   const { node } = data;

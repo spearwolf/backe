@@ -124,6 +124,19 @@ test('a node names its tone in icon and text and carries it for the colour', asy
   for (const id of [T1, T3]) expect(tone(id)?.querySelector('svg')).toBeTruthy();
 });
 
+test('the button of a node is described by its tone line and shows its focus ring inside', async () => {
+  view({ issues: scopeIssues(), state: scopeState() });
+  await settle();
+  // Wer per Tab durch den Graphen geht, hört mit dem Namen auch den Ton.
+  const button = within(node(T1)).getByRole('button', {
+    description: `${m.toneWorking} · ${m.phasePass('build', 1)}`,
+  });
+  // Der Knoten schneidet über `overflow-hidden` ab, was außen liegt: Der Ring liegt innen.
+  expect(button.className).toContain('focus-visible:after:ring-inset');
+  // Ohne Ton keine Beschreibung.
+  expect(within(node(T2)).getByRole('button').hasAttribute('aria-describedby')).toBe(false);
+});
+
 test('a node waiting on the triage says so in lilac, with the questions', async () => {
   const issues = scopeIssues();
   issues[1] = testIssue(2, {

@@ -166,7 +166,13 @@ test('a decision opens its own quick view with its block', async () => {
   ];
   const { user } = await open(T2, { issues, state: scopeState({ scope: [T1, T2, T3, tid(10)] }) });
   await user.click(screen.getByRole('button', { name: m.closeQuickView }));
-  await user.click(document.querySelector(`[data-loop-node="${tid(10)}"] button`) as HTMLElement);
+  // Über die Rolle: Name und Beschreibung des Knopfs gehören zum Knoten (ui.md §2.18).
+  await user.click(
+    screen.getByRole('button', {
+      name: new RegExp(`${tid(10)}.*Which flour\\?`),
+      description: m.toneAnswer,
+    }),
+  );
   const dialog = screen.getByRole('dialog');
   expect(within(dialog).getByText(m.toneAnswer)).toBeTruthy();
   expect(

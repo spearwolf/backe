@@ -14,9 +14,9 @@ import {
   MessageCircleQuestion,
   MessageCircleReply,
   RotateCcw,
-  ScanSearch,
   User,
 } from 'lucide-react';
+import { useId } from 'react';
 import { ageSince } from '../../app/loop-format.ts';
 import type { DecisionNode, DecisionStand } from '../../app/loop-model.ts';
 import { type Clock, useNow } from '../../lib/use-now.ts';
@@ -26,7 +26,7 @@ import type { FlowIssueNode } from '../deps/DepGraph.tsx';
 import { Handles, POINTER, useReveal } from '../deps/DepNode.tsx';
 import type { NodeSize } from '../deps/dep-layout.ts';
 import type { LoopNodeData } from './LoopNode.tsx';
-import { settledStamp } from './loop-badges.tsx';
+import { StatusIcon, settledStamp } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
 export const LOOP_DECISION_SIZE: NodeSize = { width: 288, height: 84 };
@@ -37,11 +37,15 @@ const BRAND = 'border-l-brand [--tone:var(--brand)]';
 const YOU = 'border-l-attention [--tone:var(--attention)]';
 const MUTED = 'border-l-muted-foreground [--tone:var(--muted-foreground)]';
 
+/**
+ * Icon, Farbe und Text je Stand; `undefined` als Icon: das drehende von `StatusIcon`, wie beim
+ * laufenden Merge, denn die Backstube arbeitet.
+ */
 const STANDS: Record<
   DecisionStand,
-  { icon: LucideIcon; color: string; text: (n: DecisionNode) => string }
+  { icon: LucideIcon | undefined; color: string; text: (n: DecisionNode) => string }
 > = {
-  triage: { icon: ScanSearch, color: BRAND, text: (n) => m.decisionTriage(n.who) },
+  triage: { icon: undefined, color: BRAND, text: (n) => m.decisionTriage(n.who) },
   vetoed: { icon: RotateCcw, color: MUTED, text: () => m.decisionVetoed },
   pending: { icon: Hourglass, color: MUTED, text: () => m.decisionPending },
   escalated: { icon: Forward, color: YOU, text: () => m.decisionEscalated },
@@ -69,6 +73,7 @@ export function LoopDecisionNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) 
     props.height ?? LOOP_DECISION_SIZE.height,
   );
   const flash = useFlashOnChange(sig);
+  const standId = useId();
   if (node.kind !== 'decision') return null;
   const { icon: Icon, color, text } = STANDS[node.stand];
   const stamp = node.at === undefined ? undefined : settledStamp(undefined, node.at);
@@ -90,12 +95,15 @@ export function LoopDecisionNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) 
       )}
     >
       <Handles />
-      {/* Der Knopf deckt mit `after:` den ganzen Knoten ab: Ein Klick irgendwo wählt ihn aus. */}
+      {/* Der Knopf deckt mit `after:` den ganzen Knoten ab: Ein Klick irgendwo wählt ihn aus. Der
+          Fokusring liegt innen, `overflow-hidden` schnitte einen äußeren ab; die Zeile des Stands
+          beschreibt den Knopf, so hört auch, wer per Tab durch den Graphen geht, wer dran ist. */}
       <button
         type="button"
         onClick={() => onSelect(node.id)}
         onFocus={reveal}
-        className="nopan flex min-w-0 flex-col items-stretch gap-0.5 rounded-sm text-left outline-none after:absolute after:inset-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-ring"
+        aria-describedby={standId}
+        className="nopan flex min-w-0 flex-col items-stretch gap-0.5 rounded-sm text-left outline-none after:absolute after:inset-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
       >
         <span className={cn('flex min-w-0 items-center gap-1.5 whitespace-nowrap', dim)}>
           <MessageCircleQuestion className="size-3.5 shrink-0" aria-hidden="true" />
@@ -113,11 +121,16 @@ export function LoopDecisionNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) 
         )}
       </button>
       <span
+        id={standId}
         data-stand-line=""
         title={stamp?.title}
         className="inline-flex min-w-0 items-center gap-1 font-medium text-(--tone)"
       >
-        <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+        {Icon === undefined ? (
+          <StatusIcon status="running" />
+        ) : (
+          <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+        )}
         <span className="min-w-0 truncate">
           {text(node)}
           {node.stand === 'triage' && node.since !== undefined && (
