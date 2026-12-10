@@ -66,8 +66,12 @@ export type LoopNode = {
   assignee?: string;
   /** `undefined`: das Issue fehlt im Store (Knoten nur mit ID). */
   title?: string;
-  /** Erledigte direkte Voraussetzung eines offenen Knotens. */
+  /** Erledigt laut Store. */
   faded: boolean;
+  /** Kein Mitglied: erledigte direkte Voraussetzung eines Mitglieds. */
+  context: boolean;
+  /** Erledigt: State aus dem Store, Zeit und Nummer aus der Mitgliedschaft. */
+  settled?: { state: string; at?: string; seq?: number };
   /**
    * Phasen des Workflows aus `issue_workflows` des Lesemodells, sonst aus `backstube.workflow`;
    * leer ohne beides oder bei einem Workflow, den das Lesemodell nicht kennt.
@@ -90,6 +94,8 @@ export type LoopScopeOpts = {
   activeOnly: boolean;
   /** Eigenes Handle: »deine« Entscheidungen sind die ihm zugewiesenen; `null` ohne Handle. */
   me: string | null;
+  /** Nur die Mitglieder von `loop.shift` (eine per UUID gewählte Schicht). */
+  pinned?: boolean;
 };
 
 const ATTENTION_MARKS = ['escalated', 'stalled', 'decision', 'on_hold', 'allowlist'] as const;
@@ -100,23 +106,59 @@ const isOpen = (s: BacklogSnapshot, id: string): boolean => {
   return issue === undefined || !isSettled(issue.state);
 };
 
-/** Die IDs im Bild: offene aus dem Bereich in dessen Reihenfolge, abgeschwächte Voraussetzungen hinten. */
+/**
+ * Laufende Nummer der erledigten Mitglieder mit `settled_at` (ui.md §2.18): Rang nach `settled_at`
+ * über die ganze Schicht, Gleichstand nach ID, ab 1. Eine Entscheidung zählt nicht, eine
+ * beantwortete Frage ist kein Bauschritt.
+ */
+function settledSeq(s: BacklogSnapshot, loop: LoopJson): Map<string, number> {
+  const numbered = (loop.shift?.issues ?? []).flatMap((m) => {
+    const issue = s.issues.get(m.id)?.data;
+    return m.settled_at === undefined ||
+      issue === undefined ||
+      !isSettled(issue.state) ||
+      issue.type === 'decision'
+      ? []
+      : [{ id: m.id, at: m.settled_at }];
+  });
+  numbered.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+  return new Map(numbered.map((m, i) => [m.id, i + 1]));
+}
+
+/**
+ * Die IDs im Bild, in der Reihenfolge, in der die Knotengrenze sie behält: offene, erledigte
+ * Mitglieder von neu nach alt (ohne `settled_at` zuletzt), abgeschwächte Voraussetzungen hinten.
+ * Ohne Schicht die offenen aus dem Bereich; mit Schicht ihre Mitglieder, ohne `pinned` dazu die
+ * offenen aus `scope`, die noch kein Tick aufgenommen hat (ui.md §2.18).
+ */
 function scopeIds(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts): string[] {
-  const base =
+  const order =
     opts.order === undefined
-      ? loop.scope
+      ? undefined
       : (loop.orders.find((o) => o.id === opts.order)?.issues ?? []);
+  const members = new Map((loop.shift?.issues ?? []).map((m) => [m.id, m.settled_at]));
+  const base =
+    loop.shift === undefined
+      ? (order ?? loop.scope)
+      : [...new Set([...loop.scope, ...members.keys()])].filter(
+          (id) => (order === undefined || order.includes(id)) && (members.has(id) || !opts.pinned),
+        );
   const open = base.filter((id) => isOpen(s, id));
-  const shown = new Set(open);
+  const settled = base
+    .filter((id) => members.has(id) && !isOpen(s, id))
+    .sort(
+      (a, b) => (members.get(b) ?? '').localeCompare(members.get(a) ?? '') || a.localeCompare(b),
+    );
+  const shown = new Set([...open, ...settled]);
   const faded: string[] = [];
-  for (const id of open) {
+  for (const id of [...open, ...settled]) {
     for (const { id: pre } of prerequisitesOf(s, id, false)) {
-      if (shown.has(pre) || !s.issues.has(pre) || isOpen(s, pre)) continue;
+      if (shown.has(pre) || members.has(pre) || !s.issues.has(pre) || isOpen(s, pre)) continue;
       shown.add(pre);
       faded.push(pre);
     }
   }
-  const ids = [...open, ...faded];
+  const ids = [...open, ...settled, ...faded];
   if (!opts.activeOnly) return ids;
 
   // Laufend ist eine Phase mit Session wie ein Merge-Job (backstube.md §2.6.3).
@@ -155,6 +197,7 @@ export function loopNode(
   loop: LoopJson,
   id: string,
   me: string | null,
+  seqs: Map<string, number> = settledSeq(s, loop),
 ): LoopNode {
   const issue: Issue | undefined = s.issues.get(id)?.data;
   const view = issue === undefined ? undefined : backstubeView(issue);
@@ -162,10 +205,19 @@ export function loopNode(
     id,
     tone: 'idle',
     faded: issue !== undefined && isSettled(issue.state),
+    context: false,
     stepper: [],
     marks: [],
   };
   if (issue !== undefined) node.title = issue.title;
+  if (node.faded && issue !== undefined) {
+    const member = loop.shift?.issues.find((m) => m.id === id);
+    const seq = seqs.get(id);
+    node.context = member === undefined;
+    node.settled = { state: issue.state };
+    if (member?.settled_at !== undefined) node.settled.at = member.settled_at;
+    if (seq !== undefined) node.settled.seq = seq;
+  }
   // Eine Entscheidung gehört dem Menschen und durchläuft keinen Workflow (backstube.md §2.10.1).
   // Eine Frage an die Triage gehört nicht dem Menschen und bleibt hier keine Entscheidung.
   const decision =
@@ -261,7 +313,8 @@ export function loopNode(
 function pick(s: BacklogSnapshot, loop: LoopJson, opts: LoopScopeOpts) {
   const ids = scopeIds(s, loop, opts);
   const kept = ids.slice(0, DEP_NODE_LIMIT);
-  const nodes = kept.map((id) => loopNode(s, loop, id, opts.me));
+  const seqs = settledSeq(s, loop);
+  const nodes = kept.map((id) => loopNode(s, loop, id, opts.me, seqs));
   return { nodes, kept, more: ids.length - kept.length };
 }
 
@@ -297,6 +350,9 @@ export type LoopRow = {
   /** `r1/3` wie am Knoten. */
   round?: string;
   marks: LoopMark[];
+  /** Zeit und Nummer wie `LoopNode.settled`. */
+  settledAt?: string;
+  seq?: number;
 };
 
 /** Dieselben Issues wie `loopGraph` bei gleichen `opts`, ohne Kanten. */
@@ -320,12 +376,14 @@ export function loopRows(
     if (view?.status !== undefined) row.status = view.status;
     if (n.holder !== undefined) row.slot = n.holder.handle;
     if (n.round !== undefined) row.round = n.round;
+    if (n.settled?.at !== undefined) row.settledAt = n.settled.at;
+    if (n.settled?.seq !== undefined) row.seq = n.settled.seq;
     return row;
   });
   return { rows, more };
 }
 
-export type LoopSortKey = 'id' | 'title' | 'phase' | 'status' | 'slot' | 'round';
+export type LoopSortKey = 'id' | 'title' | 'phase' | 'status' | 'slot' | 'round' | 'settled';
 
 const STATUS_ORDER: readonly string[] = ['running', 'waiting', 'stalled', 'failed', 'done'];
 
@@ -344,6 +402,8 @@ function sortValue(key: LoopSortKey, r: LoopRow): string | number | undefined {
       return r.slot;
     case 'round':
       return r.roundNumber === 0 ? undefined : r.roundNumber;
+    case 'settled':
+      return r.settledAt;
   }
 }
 

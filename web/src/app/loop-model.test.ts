@@ -463,7 +463,14 @@ test('a split issue carries the progress of its children', () => {
 test('a scope id missing from the store becomes a node with just its id', () => {
   const s = snapshot(testIssue(1));
   const g = loopGraph(s, loop({ scope: [T(99), T(1)] }), plain);
-  expect(g.nodes[0]).toEqual({ id: T(99), tone: 'idle', faded: false, stepper: [], marks: [] });
+  expect(g.nodes[0]).toEqual({
+    id: T(99),
+    tone: 'idle',
+    faded: false,
+    context: false,
+    stepper: [],
+    marks: [],
+  });
 });
 
 test('beyond the node limit the rest goes into the collector', () => {
@@ -564,4 +571,193 @@ test('typed decisions count as decisions, typed questions to the triage wait on 
   expect(loopNode(s, l, T(2), 'spw')).toMatchObject({ tone: 'decision', assignee: 'alice' });
   expect(loopNode(s, l, T(3), 'spw')).toMatchObject({ tone: 'triage', waitsOn: [T(4)] });
   expect(loopNode(s, l, T(4), 'spw').tone).toBe('idle');
+});
+
+/** Zeitpunkt `n` Minuten nach dem Start der Schicht. */
+const at = (n: number) => new Date(Date.UTC(2026, 11, 10, 10, n)).toISOString();
+const shift = (...issues: { id: string; settled_at?: string }[]) => ({
+  id: 'u1',
+  started_at: at(0),
+  issues: issues.map((i) => ({ seen_at: at(0), ...i })),
+});
+const seqs = (g: ReturnType<typeof loopGraph>) => g.nodes.map((n) => [n.id, n.settled?.seq]);
+
+test('a settled member stays in the graph, numbered by settled_at', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { state: 'done' }),
+    testIssue(3),
+  );
+  const l = loop({
+    scope: [T(3)],
+    shift: shift({ id: T(1), settled_at: at(2) }, { id: T(2), settled_at: at(1) }, { id: T(3) }),
+  });
+  const g = loopGraph(s, l, plain);
+  expect(seqs(g)).toEqual([
+    [T(3), undefined],
+    [T(1), 2],
+    [T(2), 1],
+  ]);
+  expect(g.nodes[1]).toMatchObject({
+    faded: true,
+    context: false,
+    tone: 'settled',
+    settled: { state: 'done', at: at(2), seq: 2 },
+  });
+  expect(g.nodes[0]?.settled).toBeUndefined();
+});
+
+test('equal settled_at breaks the tie by id', () => {
+  const s = snapshot(testIssue(1, { state: 'done' }), testIssue(2, { state: 'done' }));
+  const l = loop({
+    shift: shift({ id: T(2), settled_at: at(1) }, { id: T(1), settled_at: at(1) }),
+  });
+  expect(seqs(loopGraph(s, l, plain))).toEqual([
+    [T(1), 1],
+    [T(2), 2],
+  ]);
+});
+
+test('a settled decision member has a time but no number', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done', type: 'decision', decision: { options: [] } }),
+    testIssue(2, { state: 'done' }),
+  );
+  const l = loop({
+    shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2), settled_at: at(2) }),
+  });
+  const g = loopGraph(s, l, plain);
+  expect(g.nodes.map((n) => [n.id, n.settled])).toEqual([
+    [T(2), { state: 'done', at: at(2), seq: 1 }],
+    [T(1), { state: 'done', at: at(1) }],
+  ]);
+});
+
+test('a settled member without settled_at is settled without number and time', () => {
+  const s = snapshot(testIssue(1, { state: 'cancelled' }), testIssue(2, { state: 'done' }));
+  const l = loop({ shift: shift({ id: T(1) }, { id: T(2), settled_at: at(1) }) });
+  const g = loopGraph(s, l, plain);
+  // Ohne Zeit steht es hinter den erledigten mit Zeit.
+  expect(g.nodes.map((n) => [n.id, n.settled, n.context])).toEqual([
+    [T(2), { state: 'done', at: at(1), seq: 1 }, false],
+    [T(1), { state: 'cancelled' }, false],
+  ]);
+});
+
+test('a member missing from the store is a node with only its id', () => {
+  const s = snapshot(testIssue(1));
+  // Ohne State im Store ist es nicht erledigt, auch wenn die Mitgliedschaft eine Zeit trägt.
+  const l = loop({ shift: shift({ id: T(99), settled_at: at(1) }, { id: T(1) }) });
+  const g = loopGraph(s, l, plain);
+  expect(ids(g)).toEqual([T(99), T(1)]);
+  expect(g.nodes[0]).toEqual({
+    id: T(99),
+    tone: 'idle',
+    faded: false,
+    context: false,
+    stepper: [],
+    marks: [],
+  });
+});
+
+test('a settled prerequisite of a settled member stays as context without number', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { state: 'done', depends_on: [T(1)] }),
+    testIssue(3),
+  );
+  const l = loop({ scope: [T(3)], shift: shift({ id: T(2), settled_at: at(1) }, { id: T(3) }) });
+  const g = loopGraph(s, l, plain);
+  expect(g.nodes.map((n) => [n.id, n.context, n.settled])).toEqual([
+    [T(3), false, undefined],
+    [T(2), false, { state: 'done', at: at(1), seq: 1 }],
+    [T(1), true, { state: 'done' }],
+  ]);
+  expect(g.edges).toEqual([{ from: T(1), to: T(2), kind: 'depends_on' }]);
+});
+
+test('default view adds open scope issues that are not members yet; pinned shows members only', () => {
+  const s = snapshot(testIssue(1), testIssue(2), testIssue(3, { state: 'done' }));
+  const l = loop({ scope: [T(1), T(2), T(3)], shift: shift({ id: T(1) }) });
+  // Erledigt und kein Mitglied: Issue 3 bleibt draußen.
+  expect(ids(loopGraph(s, l, plain))).toEqual([T(1), T(2)]);
+  expect(ids(loopGraph(s, l, { ...plain, pinned: true }))).toEqual([T(1)]);
+  expect(loopRows(s, l, { ...plain, pinned: true }).rows.map((r) => r.id)).toEqual([T(1)]);
+});
+
+test('without a shift the graph is the open scope as before', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { depends_on: [T(1)] }),
+    testIssue(3, { state: 'done' }),
+  );
+  const g = loopGraph(s, loop({ scope: [T(1), T(2), T(3)] }), plain);
+  expect(g.nodes.map((n) => [n.id, n.faded, n.context, n.settled])).toEqual([
+    [T(2), false, false, undefined],
+    [T(1), true, true, { state: 'done' }],
+  ]);
+});
+
+test('over the limit the oldest settled members go to the collective node', () => {
+  const total = DEP_NODE_LIMIT + 5;
+  const issues = Array.from({ length: total }, (_, i) =>
+    testIssue(i + 1, i < 10 ? {} : { state: 'done' }),
+  );
+  const s = snapshot(...issues);
+  const members = issues.map((issue, i) =>
+    i < 10 ? { id: issue.id } : { id: issue.id, settled_at: at(i) },
+  );
+  const l = loop({ scope: issues.slice(0, 10).map((i) => i.id), shift: shift(...members) });
+  const g = loopGraph(s, l, plain);
+  expect(g.nodes).toHaveLength(DEP_NODE_LIMIT);
+  expect(g.more).toBe(5);
+  expect(ids(g).slice(0, 11)).toEqual([...issues.slice(0, 10).map((i) => i.id), T(total)]);
+  // Die fünf ältesten erledigten (Issues 11 bis 15) fehlen.
+  const shown = new Set(ids(g));
+  expect(issues.filter((i) => !shown.has(i.id)).map((i) => i.id)).toEqual(
+    [11, 12, 13, 14, 15].map(T),
+  );
+  expect(loopRows(s, l, plain).more).toBe(5);
+});
+
+test('the order filter intersects with the members', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { state: 'done' }),
+    testIssue(3),
+    testIssue(4),
+  );
+  const l = loop({
+    scope: [T(3), T(4)],
+    shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2), settled_at: at(2) }, { id: T(3) }),
+    orders: [
+      { id: 7, kind: 'sprint', ref: 's', state: 'active', open: 1, done: 1, issues: [T(2), T(4)] },
+    ],
+  });
+  const g = loopGraph(s, l, { ...plain, order: 7 });
+  // Die Nummer zählt über die ganze Schicht, nicht nur über den Auftrag.
+  expect(seqs(g)).toEqual([
+    [T(4), undefined],
+    [T(2), 2],
+  ]);
+});
+
+test('rows carry settledAt and seq; sorting by settled puts open rows last', () => {
+  const s = snapshot(
+    testIssue(1, { state: 'done' }),
+    testIssue(2, { state: 'done' }),
+    testIssue(3),
+  );
+  const l = loop({
+    scope: [T(3)],
+    shift: shift({ id: T(1), settled_at: at(2) }, { id: T(2), settled_at: at(1) }, { id: T(3) }),
+  });
+  const { rows } = loopRows(s, l, plain);
+  expect(rows.map((r) => [r.id, r.settledAt, r.seq])).toEqual([
+    [T(3), undefined, undefined],
+    [T(1), at(2), 2],
+    [T(2), at(1), 1],
+  ]);
+  expect(sortLoopRows(rows, 'settled', 'asc').map((r) => r.id)).toEqual([T(2), T(1), T(3)]);
+  expect(sortLoopRows(rows, 'settled', 'desc').map((r) => r.id)).toEqual([T(1), T(2), T(3)]);
 });

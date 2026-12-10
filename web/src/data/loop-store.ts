@@ -42,6 +42,8 @@ export class LoopStore {
   readonly instance = createSignal<LoopState['instance'] | undefined>(undefined, { attach: this });
   readonly paused = createSignal<LoopState['paused'] | undefined>(undefined, { attach: this });
   readonly orders = createSignal<LoopState['orders']>([], { attach: this });
+  readonly shift = createSignal<LoopState['shift']>(undefined, { attach: this });
+  readonly shifts = createSignal<LoopState['shifts']>([], { attach: this });
   readonly scope = createSignal<LoopState['scope']>([], { attach: this });
   readonly workflows = createSignal<LoopState['workflows']>({}, { attach: this });
   readonly issueWorkflows = createSignal<LoopState['issue_workflows']>({}, { attach: this });
@@ -65,8 +67,10 @@ export class LoopStore {
       const instance = this.instance.get();
       const paused = this.paused.get();
       const limits = this.limits.get();
+      const shift = this.shift.get();
       const state = {
-        shifts: [],
+        ...(shift === undefined ? {} : { shift }),
+        shifts: this.shifts.get(),
         orders: this.orders.get(),
         scope: this.scope.get(),
         workflows: this.workflows.get(),
@@ -242,6 +246,8 @@ export class LoopStore {
       this.#setIfChanged(this.instance, 'instance', state.instance);
       this.#setIfChanged(this.paused, 'paused', state.paused);
       this.#setIfChanged(this.orders, 'orders', state.orders);
+      this.#setIfChanged(this.shift, 'shift', state.shift);
+      this.#setIfChanged(this.shifts, 'shifts', state.shifts);
       this.#setIfChanged(this.scope, 'scope', state.scope);
       this.#setIfChanged(this.workflows, 'workflows', state.workflows);
       this.#setIfChanged(this.issueWorkflows, 'issue_workflows', state.issue_workflows);

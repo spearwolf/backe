@@ -466,6 +466,27 @@ describe('LoopStore.toJson', () => {
     s.dispose();
   });
 
+  it('apply keeps shift and shifts; toJson carries them', () => {
+    const s = new LoopStore();
+    const shift = {
+      id: 'u1',
+      started_at: 't0',
+      issues: [{ id: 'bk-1', seen_at: 't0', settled_at: 't1' }],
+    };
+    const shifts = [{ id: 'u1', started_at: 't0', issues: 1, orders: [3] }];
+    const next = state({ shift, shifts });
+    s.apply(next);
+    expect(s.shift.value).toEqual(shift);
+    expect(s.shifts.value).toEqual(shifts);
+    expect(s.toJson()).toEqual(next);
+    // Ohne Schicht fehlt das Feld wieder.
+    s.apply(state());
+    expect(s.shift.value).toBeUndefined();
+    expect(s.toJson()).toEqual(state());
+    expect(s.toJson()).not.toHaveProperty('shift');
+    s.dispose();
+  });
+
   it('follows a new state', () => {
     const s = new LoopStore();
     s.apply(state());
