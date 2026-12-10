@@ -1,8 +1,8 @@
 import { m as decisionText } from '@backe/core/decision.messages.ts';
 import type { IssueDetailJson } from '@backe/ui/api.ts';
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { formatDate } from '../../lib/format.ts';
+import { formatTime } from '../../lib/format.ts';
 import { run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { call, registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
 import { testIssue, testPatch, tid } from '../../test/state.ts';
@@ -212,49 +212,157 @@ test('the close button ends the quick view and focus returns to the node', async
   );
 });
 
-test('collapsed below: the phase runs with start, end, slot, harness and result', async () => {
-  const { dialog, user } = await open(T1, {
+const day = (hm: string) => `2026-11-27T${hm}:00Z`;
+const OVEN = {
+  workflows: { default: ['build', 'review', 'merge'] },
+  issue_workflows: { [T1]: 'default' },
+};
+const ended = (id: string, phase: string, slot: string, from: string, to: string, over = {}) =>
+  run(id, T1, { phase, slot, status: 'done', started_at: day(from), ended_at: day(to), ...over });
+/** Der Fall aus dem Screenshot: drei Durchgänge, der Build im zweiten in zwei Läufen. */
+const screenshot = () =>
+  scopeState({
+    ...OVEN,
+    runs: [
+      ended('b1', 'build', 'bs-w2', '09:50', '10:17'),
+      ended('v1', 'review', 'bs-review', '10:21', '10:26'),
+      ended('b2', 'build', 'bs-w2', '10:27', '10:32', { status: 'waiting' }),
+      ended('b3', 'build', 'bs-w2', '10:56', '10:58'),
+      ended('v2', 'review', 'bs-review', '10:58', '11:04'),
+      run('b4', T1, { slot: 'bs-w2', started_at: '2026-11-28T09:55:12Z' }),
+    ],
+  });
+const courseOf = (dialog: HTMLElement) => sectionOf(dialog, m.course);
+const stepOf = (dialog: HTMLElement, pass: number, phase: string) => {
+  const heading = within(courseOf(dialog)).getByRole('heading', { name: m.coursePass(pass) });
+  return within(heading.nextElementSibling as HTMLElement)
+    .getAllByRole('listitem')
+    .find((li) => li.getAttribute('data-step') === phase) as HTMLElement;
+};
+
+test('the course of the screenshot case reads as three passes', async () => {
+  const { dialog } = await open(T1, { state: screenshot() });
+  const course = courseOf(dialog);
+  expect(
+    within(course)
+      .getAllByRole('heading', { level: 4 })
+      .map((h) => h.textContent),
+  ).toEqual([m.coursePass(1), m.coursePass(2), m.coursePass(3)]);
+  const build = stepOf(dialog, 2, 'build');
+  expect(build.textContent).toContain('bs-w2');
+  expect(build.textContent).toContain(m.courseRuns(2));
+  expect(within(build).getAllByRole('listitem')).toHaveLength(2);
+  expect(stepOf(dialog, 1, 'review').textContent).toContain(m.stepRejected);
+  expect(
+    within(stepOf(dialog, 1, 'build'))
+      .getByText('bs-w2')
+      .getAttribute('title'),
+  ).toBe('claude');
+  expect(
+    within(stepOf(dialog, 3, 'build')).getByRole('img', { name: m.statusRunning }),
+  ).toBeTruthy();
+});
+
+test('an ended run on waiting reads "Rückfrage gestellt", never "wartet"', async () => {
+  const issues = scopeIssues();
+  issues.push(testIssue(7, { props: { 'backstube.ask': { run: 'b2', field: 'question_0' } } }));
+  const { dialog } = await open(T1, { state: screenshot(), issues });
+  const build = stepOf(dialog, 2, 'build');
+  expect(within(build).getByText(m.runAsked)).toBeTruthy();
+  expect(within(build).getByText(m.runResumed)).toBeTruthy();
+  expect(within(courseOf(dialog)).queryByText(m.statusWaiting)).toBeNull();
+  expect(within(build).getByRole('link', { name: tid(7) })).toBeTruthy();
+});
+
+test('the head names phase, pass and worker', async () => {
+  const { dialog } = await open(T1, { state: screenshot() });
+  expect(
+    within(dialog).getByText(
+      m.courseHead('build', 3, `bs-w2 ${m.courseSince(formatTime('2026-11-28T09:55:12Z'))}`),
+    ),
+  ).toBeTruthy();
+});
+
+test('pending steps of the running pass are listed without times', async () => {
+  const { dialog } = await open(T1, { state: screenshot() });
+  for (const phase of ['review', 'merge']) {
+    const step = stepOf(dialog, 3, phase);
+    expect(within(step).getByRole('img', { name: m.phaseTodo })).toBeTruthy();
+    expect(step.querySelector('time')).toBeNull();
+  }
+});
+
+test('a merge step names target, attempts and commit', async () => {
+  const merge = (id: number, status: 'conflict' | 'merged') => ({
+    id,
+    issue: T1,
+    kind: 'issue' as const,
+    repo: 'acme',
+    target: 'main',
+    status,
+    ...(status === 'merged' ? { new_sha: '0123456789abcdef0123' } : {}),
+    created_at: day(`11:0${id}`),
+    updated_at: day(`11:1${id}`),
+  });
+  const { dialog } = await open(T1, {
     state: scopeState({
+      ...OVEN,
       runs: [
-        run('r0', T1, {
-          phase: 'spec',
-          slot: 'bs-w2',
-          harness: 'codex',
-          status: 'done',
-          started_at: '2026-11-28T08:00:00Z',
-          ended_at: '2026-11-28T08:30:00Z',
-        }),
-        run('r1', T1),
-        run('r9', T2),
+        ended('b1', 'build', 'bs-w2', '09:50', '10:17'),
+        ended('v1', 'review', 'bs-rv', '10:21', '10:26'),
       ],
+      merges: [merge(1, 'conflict'), merge(2, 'merged')],
     }),
   });
-  const details = within(dialog).getByText(m.moreDetails).closest('details') as HTMLDetailsElement;
-  expect(details.open).toBe(false);
-  await more(user, dialog);
-  const runs = sectionOf(dialog, m.runs);
-  const rows = within(runs).getAllByRole('row').slice(1);
-  expect(rows).toHaveLength(2);
-  const cells = (row: HTMLElement) =>
-    within(row)
-      .getAllByRole('cell')
-      .map((c) => c.textContent);
-  expect(cells(rows[0] as HTMLElement)).toEqual([
-    'spec',
-    formatDate('2026-11-28T08:00:00Z'),
-    formatDate('2026-11-28T08:30:00Z'),
-    'bs-w2',
-    'codex',
-    m.statusDone,
-  ]);
-  expect(cells(rows[1] as HTMLElement)).toEqual([
-    'build',
-    formatDate('2026-11-28T09:55:12Z'),
-    '',
-    'bs-w1',
-    'claude',
-    m.statusRunning,
-  ]);
+  const step = stepOf(dialog, 1, 'merge');
+  expect(step.textContent).toContain(m.mergeAttempts('main', 2));
+  expect(step.textContent).toContain('0123456789ab');
+  expect(step.textContent).not.toContain('0123456789abc');
+  expect(within(step).getByRole('img', { name: m.stepMerged })).toBeTruthy();
+});
+
+test('without runs the section says there is no course yet', async () => {
+  const { dialog } = await open(T2);
+  expect(within(courseOf(dialog)).getByText(m.noCourse)).toBeTruthy();
+});
+
+test('a past shift shows its own course although the live state has no such runs', async () => {
+  const PAST = '7b2d4e6f-1a3c-4b5d-8e6f-1a3c4b5d8e6f';
+  const past = {
+    id: PAST,
+    started_at: day('08:00'),
+    ended_at: day('17:00'),
+    issues: [{ id: T1, seen_at: day('08:00') }],
+  };
+  const live = scopeState({
+    shift: { id: 'live', started_at: '2026-11-28T09:00:00Z', issues: [] },
+  });
+  const user = userEvent.setup();
+  view({
+    state: live,
+    issues: scopeIssues(),
+    shift: PAST,
+    fetch: async (url) =>
+      url === `/api/b/acme/loop?shift=${PAST}`
+        ? new Response(
+            JSON.stringify(
+              scopeState({
+                shift: past,
+                runs: [ended('p1', 'build', 'bs-old', '08:10', '08:40')],
+              }),
+            ),
+          )
+        : new Response(JSON.stringify({ events: [] })),
+  });
+  const button = await waitFor(() => {
+    const el = document.querySelector(`[data-loop-node="${T1}"] button`);
+    if (el === null) throw new Error('no node yet');
+    return el as HTMLElement;
+  });
+  await user.click(button);
+  const dialog = screen.getByRole('dialog');
+  expect(within(courseOf(dialog)).getByText('bs-old')).toBeTruthy();
+  expect(within(courseOf(dialog)).queryByText(m.noCourse)).toBeNull();
 });
 
 test('collapsed below: rounds with kind and fingerprint and the feedback attachment', async () => {
@@ -312,23 +420,20 @@ test('collapsed below: the process questions and the session', async () => {
   ).toBe('https://example.org/s/7');
 });
 
-test('without runs, rounds and answers the collapsed part says so', async () => {
+test('without rounds and answers the collapsed part says so', async () => {
   const { dialog, user } = await open(T2);
   await more(user, dialog);
-  expect(within(dialog).getByText(m.noRuns)).toBeTruthy();
   expect(within(dialog).getByText(m.noRounds)).toBeTruthy();
   expect(within(dialog).getByText(m.noChoices)).toBeTruthy();
 });
 
 test('the quick view follows a new loop state live', async () => {
-  const { dialog, user, apply } = await open(T1);
-  await more(user, dialog);
+  const { dialog, apply } = await open(T1);
   apply(
     scopeState({ runs: [run('r1', T1, { status: 'failed', ended_at: '2026-11-28T10:00:00Z' })] }),
   );
   await settle();
-  const runs = sectionOf(dialog, m.runs);
-  expect(within(runs).getByText(m.statusFailed)).toBeTruthy();
+  expect(within(courseOf(dialog)).getByRole('img', { name: m.statusFailed })).toBeTruthy();
 });
 
 test('an issue on hold says why and resumes from the quick view', async () => {

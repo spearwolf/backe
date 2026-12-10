@@ -1,7 +1,6 @@
 /**
  * Schnellansicht im Tab Loop (ui.md §2.18): Stand eines Issues und die Entscheidungen, um die es
- * geht, zum Beantworten an Ort und Stelle; dazu eingeklappt die Phasenläufe mit Start, Ende, Slot,
- * Harness und Ergebnis, die Runden mit Art und Fingerprint, die Prozessfragen
+ * geht, zum Beantworten an Ort und Stelle; dazu der Verlauf nach Durchgängen (`Course`) und eingeklappt die Runden mit Art und Fingerprint, die Prozessfragen
  * (`backstube.choices`) und Links auf Session und Feedback-Anhänge (backstube.md §2.7.1).
  */
 import { isSettled } from '@backe/core/state.ts';
@@ -13,11 +12,10 @@ import { loopNode } from '../../app/loop-model.ts';
 import { useLinkClick } from '../../app/router.ts';
 import { routeHref } from '../../app/routes.ts';
 import { attachmentUrl, fetchIssue } from '../../data/issue-api.ts';
-import type { LoopStore } from '../../data/loop-store.ts';
 import { useStore } from '../../data/store-context.tsx';
 import { useSignal } from '../../data/use-signal.ts';
 import { useWrites } from '../../data/write-context.tsx';
-import { formatDate } from '../../lib/format.ts';
+import type { Clock } from '../../lib/use-now.ts';
 import { cn } from '../../lib/utils.ts';
 import { Markdown } from '../../markdown/index.tsx';
 import { m } from '../../views/loop.messages.ts';
@@ -28,8 +26,9 @@ import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog.tsx';
 import { ActionError } from '../write/ActionError.tsx';
 import { useAction } from '../write/use-action.ts';
+import { Course } from './Course.tsx';
 import { IssueLink } from './IssueLink.tsx';
-import { MarkList, StatusLabel, Stepper, TONES } from './loop-badges.tsx';
+import { MarkList, Stepper, TONES } from './loop-badges.tsx';
 import { SessionRef } from './SlotsPanel.tsx';
 
 const KINDS: Record<FailureKind, () => string> = {
@@ -56,72 +55,8 @@ function Empty({ children }: { children: ReactNode }) {
   return <p className="text-sm text-muted-foreground">{children}</p>;
 }
 
-function RunRow({ loop, id }: { loop: LoopStore; id: string }) {
-  const run = useSignal(loop.runs.get(id));
-  if (run === undefined) return null;
-  return (
-    <tr className="border-b">
-      <td className={TD}>{run.phase}</td>
-      <td className={`${TD} whitespace-nowrap`}>
-        <time dateTime={run.started_at}>{formatDate(run.started_at)}</time>
-      </td>
-      <td className={`${TD} whitespace-nowrap`}>
-        {run.ended_at !== undefined && (
-          <time dateTime={run.ended_at}>{formatDate(run.ended_at)}</time>
-        )}
-      </td>
-      <td className={`${TD} font-mono text-xs`}>{run.slot}</td>
-      <td className={TD}>{run.harness}</td>
-      <td className={`${TD} whitespace-nowrap`}>
-        <StatusLabel status={run.status} />
-      </td>
-    </tr>
-  );
-}
-
-function Runs({ loop, issue }: { loop: LoopStore; issue: string }) {
-  // Die Schlüsselliste ändert sich mit neuen Läufen; Status und Ende liest jede Zeile live.
-  const keys = useSignal(loop.runs.keys);
-  const runs = keys
-    .map((k) => loop.runs.server(k))
-    .filter((r) => r?.issue === issue)
-    .sort((a, b) => (a?.started_at ?? '').localeCompare(b?.started_at ?? ''));
-  if (runs.length === 0) return <Empty>{m.noRuns}</Empty>;
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
-        <thead className="text-xs text-muted-foreground">
-          <tr className="border-b">
-            <th scope="col" className={TH}>
-              {m.colPhase}
-            </th>
-            <th scope="col" className={TH}>
-              {m.colStart}
-            </th>
-            <th scope="col" className={TH}>
-              {m.colEnd}
-            </th>
-            <th scope="col" className={TH}>
-              {m.colSlot}
-            </th>
-            <th scope="col" className={TH}>
-              {m.harness}
-            </th>
-            <th scope="col" className={TH}>
-              {m.colResult}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((r) => r !== undefined && <RunRow key={r.id} loop={loop} id={r.id} />)}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function Rounds({ backlog, loop, issue }: { backlog: string; loop: LoopStore; issue: string }) {
-  const rounds = useSignal(loop.rounds.get(issue))?.rounds ?? [];
+function Rounds({ backlog, state, issue }: { backlog: string; state: LoopJson; issue: string }) {
+  const rounds = state.rounds.filter((r) => r.issue === issue);
   if (rounds.length === 0) return <Empty>{m.noRounds}</Empty>;
   return (
     <div className="overflow-x-auto">
@@ -272,16 +207,18 @@ function NeedsYou({ backlog, id, loop }: { backlog: string; id: string; loop: Lo
  * Schnellansicht eines Issues im Tab Loop (ui.md §2.18), als Dialog: ID, Titel, State, Ton,
  * Phasen-Stepper, Slot und Assignee, worauf es wartet, »Im Issue-Tab öffnen« und für jede offene
  * Entscheidung, um die es geht (das Issue selbst oder die in `blocked_by`), der Block aus
- * ui.md §2.9.6. Nach einer Antwort bleibt sie offen und zeigt live den neuen Stand. Eingeklappt
- * darunter Phasenläufe, Runden, Prozessfragen und Session.
+ * ui.md §2.9.6. Nach einer Antwort bleibt sie offen und zeigt live den neuen Stand. Der Verlauf steht
+ * aufgeklappt darunter, eingeklappt Runden, Prozessfragen und Session.
  */
 export function QuickView(props: {
   backlog: string;
-  loop: LoopStore;
+  /** Der Stand, den der Tab zeigt: bei einer vergangenen Schicht ihr eigener, sonst der Live-Zustand. */
+  state: LoopJson | undefined;
+  clock: Clock;
   id: string | undefined;
   onClose: () => void;
 }) {
-  const { backlog, loop, id, onClose } = props;
+  const { backlog, state, clock, id, onClose } = props;
   return (
     <Dialog
       open={id !== undefined}
@@ -289,16 +226,21 @@ export function QuickView(props: {
         if (!open) onClose();
       }}
     >
-      {id !== undefined && <QuickContent backlog={backlog} loop={loop} id={id} />}
+      {id !== undefined && <QuickContent backlog={backlog} state={state} clock={clock} id={id} />}
     </Dialog>
   );
 }
 
-function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore; id: string }) {
+function QuickContent(props: {
+  backlog: string;
+  state: LoopJson | undefined;
+  clock: Clock;
+  id: string;
+}) {
+  const { backlog, state, clock, id } = props;
   const store = useStore();
   const issue = useSignal(store.issues.get(id));
   const snapshot = useSignal(store.toSnapshot);
-  const state = useSignal(loop.toJson);
   const { me } = useWrites();
   const node = useMemo(
     () =>
@@ -410,6 +352,7 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
         {m.openIssue}
       </a>
       <DecisionsFor ids={[id, ...blockers]} backlog={backlog} />
+      {state !== undefined && <Course backlog={backlog} state={state} issue={id} clock={clock} />}
       <details>
         <summary className="cursor-pointer text-sm font-medium">{m.moreDetails}</summary>
         <div className="mt-2 space-y-3">
@@ -418,11 +361,8 @@ function QuickContent({ backlog, loop, id }: { backlog: string; loop: LoopStore;
               <SessionRef value={session} />
             </p>
           )}
-          <Part title={m.runs}>
-            <Runs loop={loop} issue={id} />
-          </Part>
           <Part title={m.rounds}>
-            <Rounds backlog={backlog} loop={loop} issue={id} />
+            {state !== undefined && <Rounds backlog={backlog} state={state} issue={id} />}
           </Part>
           <Part title={m.choices}>
             <Choices value={issue?.props?.['backstube.choices']} />

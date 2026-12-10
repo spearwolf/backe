@@ -7,7 +7,13 @@
 import { isLegacyDecision, triagedQuestions } from '@backe/core/decision.ts';
 import type { Issue } from '@backe/core/schemas.ts';
 import { isSettled } from '@backe/core/state.ts';
-import { currentStep, issueCourse, phaseMarks, type StepOutcome } from '@backe/loop/course.ts';
+import {
+  type CoursePass,
+  currentStep,
+  issueCourse,
+  phaseMarks,
+  type StepOutcome,
+} from '@backe/loop/course.ts';
 import { backstubeView, type PhaseStatus } from '@backe/loop/issue-view.ts';
 import { graphOf } from '@backe/ops/graph.ts';
 import type { BacklogSnapshot } from '@backe/store/snapshot.ts';
@@ -225,6 +231,34 @@ function triageQuestions(s: BacklogSnapshot, loop: LoopJson, issue: Issue | unde
 }
 
 /**
+ * Verlauf eines Issues aus Läufen und Merge-Jobs des Lesemodells (backstube.md §2.14); ohne beides
+ * zählt allein der Stand. Knoten, Liste und Schnellansicht rechnen ihn hier, damit sie nicht
+ * auseinanderlaufen. `phases`: die Phasen seines Workflows, wenn der bekannt ist.
+ */
+export function loopCourse(
+  loop: LoopJson,
+  id: string,
+  issue: Issue | undefined,
+): { course: CoursePass[]; phases: string[] | undefined } {
+  const view = issue === undefined ? undefined : backstubeView(issue);
+  // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
+  const workflow = loop.issue_workflows[id] ?? view?.workflow;
+  const phases = workflow === undefined ? undefined : loop.workflows[workflow];
+  const integrateTo = workflow === undefined ? undefined : loop.integrate_targets[workflow];
+  const triage = triageHandle(loop);
+  const course = issueCourse({
+    runs: loop.runs.filter((r) => r.issue === id),
+    merges: loop.merges.filter((j) => j.issue === id),
+    phases: phases ?? [],
+    open: issue === undefined || !isSettled(issue.state),
+    ...(view?.phase === undefined ? {} : { phase: view.phase }),
+    ...(triage === undefined ? {} : { triage }),
+    ...(integrateTo === undefined ? {} : { integrateTo }),
+  });
+  return { course, phases };
+}
+
+/**
  * Ein Knoten wie im Graphen, auch für die Schnellansicht (ui.md §2.18). `context`: nicht selbst im
  * Bild; ohne Angabe ist es jedes erledigte Issue, das kein Mitglied ist.
  */
@@ -264,20 +298,7 @@ export function loopNode(
     isDecision(s, issue) &&
     (issue.assignee === undefined || issue.assignee !== triageSlot);
 
-  // Aufgelöst wird im Lesemodell nach der Regel der Engine; die Property bleibt der Rückfall.
-  const workflow = loop.issue_workflows[id] ?? view?.workflow;
-  const phases = workflow === undefined ? undefined : loop.workflows[workflow];
-  const integrateTo = workflow === undefined ? undefined : loop.integrate_targets[workflow];
-  // Verlauf aus Läufen und Merge-Jobs (backstube.md §2.14); ohne beides zählt allein der Stand.
-  const course = issueCourse({
-    runs: loop.runs.filter((r) => r.issue === id),
-    merges: loop.merges.filter((j) => j.issue === id),
-    phases: phases ?? [],
-    open: !node.faded,
-    ...(view?.phase === undefined ? {} : { phase: view.phase }),
-    ...(triageSlot === undefined ? {} : { triage: triageSlot }),
-    ...(integrateTo === undefined ? {} : { integrateTo }),
-  });
+  const { course, phases } = loopCourse(loop, id, issue);
   const at = currentStep(course, view?.phase);
   if (at !== undefined) node.pass = { n: at.pass, phase: at.step.phase };
   if (view !== undefined && phases !== undefined && !decision) {

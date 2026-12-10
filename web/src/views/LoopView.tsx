@@ -172,23 +172,11 @@ function Toolbar(props: {
 type ShiftAnswer = { id: string; json?: LoopJson; error?: ApiError };
 
 /**
- * Hauptfläche: Graph oder Liste der Issues im Bereich (ui.md §2.18). Beide rechnen auf dem
- * Store-Snapshot und dem Stand des Loops und aktualisieren sich live. Eine per Route gewählte
- * Schicht zeigt nur ihre Mitglieder. Ist sie die Schicht des Live-Zustands, bleibt die Ansicht live;
- * sonst holt sie die Ansicht einmal je ID, und aus der Antwort stammen nur Schicht, Läufe, Runden
- * und Workflows, alles andere bleibt live.
+ * Der Stand, den der Tab zeigt, und die Antwort auf eine geholte Schicht. Ist die per Route gewählte
+ * Schicht die des Live-Zustands, bleibt er live; sonst holt der Hook ihn einmal je ID, und aus der
+ * Antwort stammen nur Schicht, Läufe, Runden und Workflows, alles andere bleibt live.
  */
-function LoopMain(props: {
-  backlog: string;
-  loop: LoopStore;
-  shift: string | undefined;
-  clock: Clock;
-  selected: string | undefined;
-  onSelect: (id: string) => void;
-}) {
-  const { backlog, loop, shift, clock, selected, onSelect } = props;
-  const store = useStore();
-  const snapshot = useSignal(store.toSnapshot);
+function useShownLoop(loop: LoopStore, shift: string | undefined) {
   const live = useSignal(loop.toJson);
   // Nur eine andere als die Schicht des Live-Zustands wird geholt, und erst, wenn er da ist: Davor
   // ist nicht zu sagen, ob die Route nicht gerade auf seine Schicht zeigt.
@@ -214,6 +202,27 @@ function LoopMain(props: {
     const { shift: chosen, runs, rounds, issue_workflows } = answer.json;
     return { ...live, shift: chosen, runs, rounds, issue_workflows };
   }, [remote, live, answer]);
+  return { state, answer };
+}
+
+/**
+ * Hauptfläche: Graph oder Liste der Issues im Bereich (ui.md §2.18). Beide rechnen auf dem
+ * Store-Snapshot und dem Stand des Loops und aktualisieren sich live. Eine per Route gewählte
+ * Schicht zeigt nur ihre Mitglieder.
+ */
+function LoopMain(props: {
+  backlog: string;
+  loop: LoopStore;
+  shift: string | undefined;
+  state: LoopJson | undefined;
+  answer: ShiftAnswer | undefined;
+  clock: Clock;
+  selected: string | undefined;
+  onSelect: (id: string) => void;
+}) {
+  const { backlog, loop, shift, state, answer, clock, selected, onSelect } = props;
+  const store = useStore();
+  const snapshot = useSignal(store.toSnapshot);
   const [stored, setStored] = useState(() => ({ backlog, view: readView(backlog) }));
   const view = stored.backlog === backlog ? stored.view : readView(backlog);
   const [chosen, setChosen] = useState<number | undefined>(undefined);
@@ -323,6 +332,8 @@ function LoopMain(props: {
  */
 export default function LoopView({ backlog, loop, shift, clock = systemClock }: Props) {
   const now = useNow(clock);
+  // Die Schnellansicht liest denselben Stand wie Graph und Liste, auch bei einer vergangenen Schicht.
+  const { state, answer } = useShownLoop(loop, shift);
   const [issue, setIssue] = useState<string | undefined>(undefined);
   const [quick, setQuick] = useState<string | undefined>(undefined);
   // Stabil: Der Graph baut sonst bei jedem Render alle Knotenobjekte neu.
@@ -346,6 +357,8 @@ export default function LoopView({ backlog, loop, shift, clock = systemClock }: 
               backlog={backlog}
               loop={loop}
               shift={shift}
+              state={state}
+              answer={answer}
               clock={clock}
               selected={quick}
               onSelect={select}
@@ -354,7 +367,13 @@ export default function LoopView({ backlog, loop, shift, clock = systemClock }: 
           </div>
         </div>
         <StatusLine loop={loop} now={now} />
-        <QuickView backlog={backlog} loop={loop} id={quick} onClose={() => setQuick(undefined)} />
+        <QuickView
+          backlog={backlog}
+          state={state}
+          clock={clock}
+          id={quick}
+          onClose={() => setQuick(undefined)}
+        />
       </div>
     </QuickViewContext>
   );

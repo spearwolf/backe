@@ -217,7 +217,7 @@ export const STEP_OUTCOMES: Record<StepOutcome, { mark: string; label: () => str
 const COUNTED_FROM = 5;
 
 /** Das Zeichen eines Ausgangs; das eines laufenden Schritts dreht sich wie `StatusIcon`. */
-function OutcomeMark({ outcome }: { outcome: StepOutcome }) {
+export function OutcomeMark({ outcome }: { outcome: StepOutcome }) {
   const reduced = useReducedMotion();
   const { mark } = STEP_OUTCOMES[outcome];
   if (outcome !== 'running') return <>{mark}</>;
