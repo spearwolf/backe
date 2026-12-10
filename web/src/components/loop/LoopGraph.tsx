@@ -34,7 +34,19 @@ export function LoopGraph(props: {
   viewKey: string;
 }) {
   const { graph, selected, onSelect, clock, viewKey } = props;
-  const flow = useMemo(() => ({ ...graph, key: structureKey(graph) }), [graph]);
+  // Layout und DOM bekommen Knoten und Kanten in fester Reihenfolge, nicht in der des Modells
+  // (offen, erledigt nach Zeit, Kontext): Wird ein Issue erledigt, wechselte es dort den Platz,
+  // dagre rechnete neu, obwohl Knoten und Kanten dieselben sind, und React hängte sein Element um,
+  // das dann ohne Übergang springt. Die Reihenfolge des Modells gilt nur für die Knotengrenze.
+  const flow = useMemo(() => {
+    const nodes = [...graph.nodes].sort((a, b) => a.id.localeCompare(b.id));
+    const edges = [...graph.edges].sort(
+      (a, b) =>
+        a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.kind.localeCompare(b.kind),
+    );
+    const sorted = { nodes, edges, more: graph.more };
+    return { ...sorted, key: structureKey(sorted) };
+  }, [graph]);
   const dataOf = useCallback(
     (node: LoopNode): LoopNodeData => ({
       node,

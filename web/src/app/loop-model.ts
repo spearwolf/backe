@@ -141,7 +141,7 @@ function shiftLookup(s: BacklogSnapshot, loop: LoopJson): ShiftLookup {
 
 /**
  * Die IDs im Bild, in der Reihenfolge, in der die Knotengrenze sie behält: offene, erledigte
- * Mitglieder von neu nach alt (ohne `settled_at` zuletzt), abgeschwächte Voraussetzungen hinten.
+ * Mitglieder von neu nach alt (ohne `settled_at` zuerst), abgeschwächte Voraussetzungen hinten.
  * Ohne Schicht die offenen aus dem Bereich; mit Schicht ihre Mitglieder, ohne `pinned` dazu die
  * offenen aus `scope`, die noch kein Tick aufgenommen hat (ui.md §2.18). `context` sind die
  * abgeschwächten Voraussetzungen, auch Mitglieder außerhalb des Auftragsfilters.
@@ -163,11 +163,12 @@ function scopeIds(
           (id) => (order === undefined || order.includes(id)) && (members.has(id) || !opts.pinned),
         );
   const open = base.filter((id) => isOpen(s, id));
+  // Ohne `settled_at` ist ein Mitglied eben erst erledigt, die Zeit kommt mit dem nächsten Tick:
+  // Es zählt als neuestes, sonst fiele es über der Knotengrenze kurz heraus und käme wieder.
+  const settledAt = (id: string) => members.get(id) ?? '￿';
   const settled = base
     .filter((id) => members.has(id) && !isOpen(s, id))
-    .sort(
-      (a, b) => (members.get(b) ?? '').localeCompare(members.get(a) ?? '') || a.localeCompare(b),
-    );
+    .sort((a, b) => settledAt(b).localeCompare(settledAt(a)) || a.localeCompare(b));
   const shown = new Set([...open, ...settled]);
   const faded: string[] = [];
   for (const id of [...open, ...settled]) {

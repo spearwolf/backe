@@ -633,14 +633,14 @@ test('a settled decision member has a time but no number', () => {
   ]);
 });
 
-test('a settled member without settled_at is settled without number and time', () => {
-  const s = snapshot(testIssue(1, { state: 'cancelled' }), testIssue(2, { state: 'done' }));
-  const l = loop({ shift: shift({ id: T(1) }, { id: T(2), settled_at: at(1) }) });
+test('a settled member without settled_at counts as the newest settled, without number and time', () => {
+  const s = snapshot(testIssue(1, { state: 'done' }), testIssue(2, { state: 'cancelled' }));
+  const l = loop({ shift: shift({ id: T(1), settled_at: at(1) }, { id: T(2) }) });
   const g = loopGraph(s, l, plain);
-  // Ohne Zeit steht es hinter den erledigten mit Zeit.
+  // Gerade erst erledigt, die Zeit kommt mit dem nächsten Tick: Es steht vor den erledigten mit Zeit.
   expect(g.nodes.map((n) => [n.id, n.settled, n.context])).toEqual([
-    [T(2), { state: 'done', at: at(1), seq: 1 }, false],
-    [T(1), { state: 'cancelled' }, false],
+    [T(2), { state: 'cancelled' }, false],
+    [T(1), { state: 'done', at: at(1), seq: 1 }, false],
   ]);
 });
 
@@ -704,18 +704,20 @@ test('over the limit the oldest settled members go to the collective node', () =
     testIssue(i + 1, i < 10 ? {} : { state: 'done' }),
   );
   const s = snapshot(...issues);
+  // Issue 11 ist eben erledigt und hat noch kein `settled_at`: Es zählt als neuestes, nicht als
+  // ältestes, und fällt darum nicht in den Sammelknoten.
   const members = issues.map((issue, i) =>
-    i < 10 ? { id: issue.id } : { id: issue.id, settled_at: at(i) },
+    i <= 10 ? { id: issue.id } : { id: issue.id, settled_at: at(i) },
   );
   const l = loop({ scope: issues.slice(0, 10).map((i) => i.id), shift: shift(...members) });
   const g = loopGraph(s, l, plain);
   expect(g.nodes).toHaveLength(DEP_NODE_LIMIT);
   expect(g.more).toBe(5);
-  expect(ids(g).slice(0, 11)).toEqual([...issues.slice(0, 10).map((i) => i.id), T(total)]);
-  // Die fünf ältesten erledigten (Issues 11 bis 15) fehlen.
+  expect(ids(g).slice(0, 12)).toEqual([...issues.slice(0, 10).map((i) => i.id), T(11), T(total)]);
+  // Die fünf ältesten erledigten mit Zeit (Issues 12 bis 16) fehlen.
   const shown = new Set(ids(g));
   expect(issues.filter((i) => !shown.has(i.id)).map((i) => i.id)).toEqual(
-    [11, 12, 13, 14, 15].map(T),
+    [12, 13, 14, 15, 16].map(T),
   );
   expect(loopRows(s, l, plain).more).toBe(5);
 });

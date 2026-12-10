@@ -507,14 +507,36 @@ test('FlowGraph resets the viewport when viewKey changes', async () => {
   expect(parseTransform(viewport(container)).zoom).toBe(1);
   await rerender(graphOf(fan(60), tid(1)), 'a');
   expect(parseTransform(viewport(container)).zoom).toBe(1);
+  const frame = container.querySelector('.react-flow')?.parentElement as HTMLElement;
+  expect(frame.dataset.gliding).toBe('true');
 
+  // Ein neuer `viewKey` mitten im Gleiten: Die Startansicht springt, die Marke fällt sofort, ohne
+  // auf das Ende des Übergangs zu warten.
   await rerender(graphOf(fan(60), tid(1)), 'b');
   expect(parseTransform(viewport(container)).zoom).toBe(READABLE_ZOOM);
-  const frame = container.querySelector('.react-flow')?.parentElement as HTMLElement;
-  // Eine Startansicht springt; gleiten soll nur die Ansicht, die einem Anker folgt.
-  fireEvent.transitionEnd(container.querySelector('.react-flow__viewport') as HTMLElement);
-  await rerender(graphOf(fan(2), tid(1)), 'c');
   expect(frame.dataset.gliding).toBeUndefined();
+});
+
+test('FlowGraph holds the anchor without marking a glide when motion is reduced', async () => {
+  // Ohne Übergang kommt kein `transitionend`; eine gesetzte Marke bliebe für immer stehen.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(prefers-reduced-motion: reduce)',
+  }));
+  try {
+    const { container, rerender } = await showFlow(graphOf(fan(1), tid(1)), 'k', true);
+    const before = onScreen(container, tid(1));
+    await rerender(
+      graphOf([testIssue(1, { depends_on: [tid(9)] }), ...fan(1).slice(1), testIssue(9)], tid(1)),
+      'k',
+    );
+    const held = onScreen(container, tid(1));
+    expect(held.x).toBeCloseTo(before.x, 5);
+    expect(held.y).toBeCloseTo(before.y, 5);
+    const frame = container.querySelector('.react-flow')?.parentElement as HTMLElement;
+    expect(frame.dataset.gliding).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test('DepGraph still resets on every new structure', async () => {

@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from '@testing-library/react';
+import { act, cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { entry, registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
@@ -6,7 +6,13 @@ import { testIssue, tid } from '../../test/state.ts';
 import { m as deps } from '../../views/deps.messages.ts';
 import { m } from '../../views/loop.messages.ts';
 import { READABLE_ZOOM } from '../deps/DepGraph.tsx';
+import { layoutDeps } from '../deps/dep-layout.ts';
 import { LOOP_NODE_SIZE } from './LoopNode.tsx';
+
+vi.mock('../deps/dep-layout.ts', async (original) => {
+  const mod = await original<typeof import('../deps/dep-layout.ts')>();
+  return { ...mod, layoutDeps: vi.fn(mod.layoutDeps) };
+});
 
 registerLoopViewHarness();
 
@@ -218,7 +224,8 @@ test('a growing loop graph keeps its view, a filter change sets the start view a
   expect(fitted).toBeLessThan(READABLE_ZOOM);
 
   // Neue Struktur mit laufender Phase: Eine Startansicht stellte tid(6) bei READABLE_ZOOM in die
-  // Mitte; die Ansicht bleibt aber beim Zoom des Menschen.
+  // Mitte; die Ansicht bleibt aber beim Zoom des Menschen. Gerechnet wird neu.
+  vi.mocked(layoutDeps).mockClear();
   apply(
     scopeState({
       scope: wide.slice(0, 7).map((i) => i.id),
@@ -228,6 +235,7 @@ test('a growing loop graph keeps its view, a filter change sets the start view a
   );
   await settle();
   expect(nodeIds()).toHaveLength(7);
+  expect(layoutDeps).toHaveBeenCalledTimes(1);
   expect(viewport().zoom).toBe(fitted);
 
   // »Nur aktiv« ist ein neuer Filter: Startansicht für den einen Knoten.
@@ -235,4 +243,80 @@ test('a growing loop graph keeps its view, a filter change sets the start view a
   await settle();
   expect(nodeIds()).toEqual([tid(6)]);
   expect(viewport().zoom).toBeGreaterThanOrEqual(READABLE_ZOOM);
+});
+
+const SEEN = '2026-11-28T09:00:00Z';
+const shiftOf = (id: string, members: { id: string; settled_at?: string }[]) => ({
+  id,
+  started_at: SEEN,
+  issues: members.map((member) => ({ seen_at: SEEN, ...member })),
+});
+
+test('another order sets the start view again', async () => {
+  const user = userEvent.setup();
+  await show({
+    issues: wide,
+    state: scopeState({ scope: wide.map((i) => i.id), slots: [], runs: [] }),
+  });
+  const fitted = viewport().zoom;
+  expect(fitted).toBeLessThan(READABLE_ZOOM);
+  await user.selectOptions(screen.getByRole('combobox', { name: m.order }), '1');
+  await settle();
+  expect(nodeIds()).toEqual([tid(2)]);
+  expect(viewport().zoom).toBeGreaterThanOrEqual(READABLE_ZOOM);
+});
+
+test('another shown shift sets the start view again', async () => {
+  const all = wide.map((i) => ({ id: i.id }));
+  const { apply } = await show({
+    issues: wide,
+    state: scopeState({ scope: [], slots: [], runs: [], shift: shiftOf('s1', all) }),
+  });
+  const fitted = viewport().zoom;
+  expect(fitted).toBeLessThan(READABLE_ZOOM);
+  // Der Live-Zustand öffnet eine neue Schicht mit zwei Mitgliedern: Startansicht für sie, nicht
+  // der Zoom der alten.
+  apply(scopeState({ scope: [], slots: [], runs: [], shift: shiftOf('s2', all.slice(0, 2)) }));
+  await settle();
+  expect(nodeIds()).toHaveLength(2);
+  expect(viewport().zoom).toBeGreaterThan(fitted);
+});
+
+test('settling a member moves no node: same order, same places, no new layout, no glide', async () => {
+  const T4 = tid(4);
+  const members = (t2?: string) => [
+    { id: T1 },
+    { id: T2, ...(t2 === undefined ? {} : { settled_at: t2 }) },
+    { id: T3 },
+    { id: T4, settled_at: '2026-11-28T09:30:00Z' },
+  ];
+  const { apply, store } = await show({
+    issues: [...scopeIssues(), testIssue(4, { state: 'done' })],
+    state: scopeState({ shift: shiftOf('s1', members()) }),
+  });
+  const elements = () => [...document.querySelectorAll<HTMLElement>('.react-flow__node')];
+  const before = elements();
+  const places = before.map((el) => el.style.transform);
+  const view = viewport();
+  const frame = document.querySelector('.react-flow')?.parentElement as HTMLElement;
+  const unchanged = () => {
+    const now = elements();
+    expect(now).toHaveLength(before.length);
+    expect(now.every((el, i) => el === before[i])).toBe(true);
+    expect(now.map((el) => el.style.transform)).toEqual(places);
+    expect(viewport()).toEqual(view);
+    expect(frame.dataset.gliding).toBeUndefined();
+  };
+  vi.mocked(layoutDeps).mockClear();
+
+  // Erst meldet das Backlog »erledigt«, die Zeit kommt danach mit dem Zustand des Loops.
+  act(() => store.issues.upsert([testIssue(2, { title: 'Knead the dough', state: 'done' })]));
+  await settle();
+  unchanged();
+  apply(scopeState({ shift: shiftOf('s1', members('2026-11-28T09:59:00Z')) }));
+  await settle();
+  unchanged();
+  expect(layoutDeps).not.toHaveBeenCalled();
+  // Nur das Aussehen des Knotens ändert sich: Er trägt jetzt Nummer und Zeit.
+  expect(nodeEl(T2).querySelector('[data-settled-stamp]')?.textContent).toContain('#2');
 });

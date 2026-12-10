@@ -191,7 +191,8 @@ export function anchoredViewport(
 /**
  * Setzt die Startansicht beim Einhängen und bei jedem neuen `viewKey`; Titel und States lassen
  * sie stehen. Eine neue Struktur bei gleichem `viewKey` lässt sie stehen oder hält sie mit
- * `anchor` am Anker (`anchoredViewport`) und meldet das über `onGlide`. Erst mit `panZoom` und
+ * `anchor` am Anker (`anchoredViewport`) und meldet das über `onGlide(true)`; eine Startansicht
+ * springt und meldet `onGlide(false)`, auch mitten in einem Gleiten. Erst mit `panZoom` und
  * gemessener Fläche: davor verwirft xyflow die Ansicht, und beim Einhängen soll nicht die
  * Reihenfolge der Effekte entscheiden. »Graph einpassen« in der Steuerung passt dagegen immer
  * alles ein; das ist ausdrücklich gewollt.
@@ -199,7 +200,7 @@ export function anchoredViewport(
 function StartView(props: {
   viewKey: string;
   anchor: boolean;
-  onGlide: () => void;
+  onGlide: (on: boolean) => void;
   positions: Positions;
   centre: string;
   size: NodeSize;
@@ -216,6 +217,7 @@ function StartView(props: {
     if (last?.viewKey === viewKey && last.positions === positions) return;
     placed.current = { viewKey, positions };
     if (last?.viewKey !== viewKey) {
+      onGlide(false);
       void setViewport(startViewport(positions, centre, size, width, height));
       return;
     }
@@ -223,7 +225,7 @@ function StartView(props: {
     const current = getViewport();
     const next = anchoredViewport(last.positions, positions, current, size, width, height);
     if (next === current) return;
-    onGlide();
+    onGlide(true);
     void setViewport(next);
   }, [
     ready,
@@ -337,7 +339,19 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
   const { viewKey = graph.key, anchor = false } = props;
   const theme = useResolvedTheme();
   const [gliding, setGliding] = useState(false);
-  const glide = useCallback(() => setGliding(true), []);
+  // Bei `prefers-reduced-motion` gleitet nichts, kein `transitionend` nähme die Marke wieder ab.
+  // Ohne `matchMedia` (jsdom) gilt Bewegung als erlaubt.
+  const glide = useCallback(
+    (on: boolean) =>
+      setGliding(
+        on &&
+          !(
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ),
+      ),
+    [],
+  );
   // xyflow warnt, wenn sich `nodeTypes` je Render ändert; der Renderer ist stabil.
   const nodeTypes = useMemo(
     () => ({ issue: renderer, more: DepMoreNode }) as NodeTypes,
