@@ -4,7 +4,14 @@ import userEvent from '@testing-library/user-event';
 import { HIGHLIGHT_MS } from '../app/backlog-list.ts';
 import { m as w } from '../components/write/write.messages.ts';
 import { formatDate, formatTime } from '../lib/format.ts';
-import { call, entry, loopState, registerLoopViewHarness, view } from '../test/loop-view.tsx';
+import {
+  call,
+  entry,
+  loopState,
+  registerLoopViewHarness,
+  settle,
+  view,
+} from '../test/loop-view.tsx';
 import { testIssue, testPatch, tid } from '../test/state.ts';
 import { m } from './loop.messages.ts';
 
@@ -623,7 +630,7 @@ describe('shift', () => {
       orders: [],
     },
   ];
-  const live = () =>
+  const live = (over: Parameters<typeof loopState>[0] = {}) =>
     loopState({
       orders: [
         { id: 1, kind: 'sprint', ref: 'w50', state: 'active', open: 1, done: 0, issues: [tid(2)] },
@@ -632,7 +639,26 @@ describe('shift', () => {
       shift: openShift,
       shifts,
       slots: [{ handle: 'bs-w1', role: 'slot', issue: tid(2), phase: 'build' }],
+      ...over,
     });
+  const rowIds = () =>
+    [...document.querySelectorAll('[data-loop-row]')].map((el) => el.getAttribute('data-loop-row'));
+  const nodeIds = () =>
+    [...document.querySelectorAll('[data-loop-node]')].map((el) =>
+      el.getAttribute('data-loop-node'),
+    );
+  const shiftUrls = (urls: string[]) => urls.filter((u) => u.includes('?shift='));
+  const events = () => new Response(JSON.stringify({ events: [] }));
+  const running = (issue: string) => ({
+    id: `r-${issue}`,
+    issue,
+    phase: 'build',
+    slot: 'bs-w1',
+    harness: 'claude',
+    status: 'running' as const,
+    started_at: '2026-11-28T09:55:12Z',
+    heartbeat_at: '2026-11-28T10:00:07Z',
+  });
   const marker = () =>
     m.shiftEnded(formatDate(endedShift.started_at), formatDate(endedShift.ended_at));
   const notFound = () =>
@@ -666,6 +692,112 @@ describe('shift', () => {
     expect(select.value).toBe(OPEN);
     await user.selectOptions(select, ENDED);
     expect(window.location.pathname).toBe(`/b/acme/loop/${ENDED}`);
+    cleanup();
+    // Die gewählte Schicht steht schon beim Laden in der Auswahl; die neueste führt auf die
+    // Standardansicht, nicht auf ihre UUID.
+    view({ state: live(), shift: ENDED, fetch: fetchEnded([]) });
+    const chosen = screen.getByRole('combobox', { name: m.shift }) as HTMLSelectElement;
+    expect(chosen.value).toBe(ENDED);
+    await user.selectOptions(chosen, OPEN);
+    expect(window.location.pathname).toBe('/b/acme/loop');
+  });
+
+  test('a route to the live shift asks nothing and follows its members live', async () => {
+    localStorage.setItem('backe-ui:acme:loop-view', 'list');
+    const urls: string[] = [];
+    const t = view({
+      state: live({ scope: [tid(2), tid(5)] }),
+      shift: OPEN,
+      issues: [testIssue(2), testIssue(4), testIssue(5)],
+      fetch: async (url) => {
+        urls.push(url);
+        return events();
+      },
+    });
+    // Nur Mitglieder: das offene Issue aus `scope`, das noch kein Tick aufgenommen hat, fehlt.
+    await waitFor(() => expect(rowIds()).toEqual([tid(2)]));
+    t.apply(
+      live({
+        scope: [tid(2), tid(5)],
+        shift: {
+          ...openShift,
+          issues: [...openShift.issues, { id: tid(4), seen_at: '2026-11-28T09:30:00Z' }],
+        },
+      }),
+    );
+    expect([...rowIds()].sort()).toEqual([tid(2), tid(4)]);
+    expect(shiftUrls(urls)).toEqual([]);
+  });
+
+  test('a chosen shift takes runs and workflows from its answer, not from the live state', async () => {
+    const user = userEvent.setup();
+    const past = {
+      ...endedShift,
+      issues: [
+        { id: tid(1), seen_at: '2026-11-27T08:00:00Z' },
+        { id: tid(3), seen_at: '2026-11-27T08:00:00Z' },
+      ],
+    };
+    view({
+      state: live({
+        workflows: { default: ['spec', 'build'], other: ['plan', 'ship'] },
+        issue_workflows: { [tid(1)]: 'default' },
+        runs: [running(tid(3))],
+      }),
+      shift: ENDED,
+      issues: [testIssue(1), testIssue(3)],
+      fetch: async (url) =>
+        url === `/api/b/acme/loop?shift=${ENDED}`
+          ? new Response(
+              JSON.stringify(
+                loopState({
+                  shift: past,
+                  shifts,
+                  issue_workflows: { [tid(1)]: 'other' },
+                  runs: [running(tid(1))],
+                }),
+              ),
+            )
+          : events(),
+    });
+    await waitFor(() => expect(nodeIds()).toContain(tid(1)));
+    await settle();
+    const phases = [...document.querySelectorAll(`[data-loop-node="${tid(1)}"] [data-phase]`)].map(
+      (el) => el.getAttribute('data-phase'),
+    );
+    expect(phases).toEqual(['plan', 'ship']);
+    // »Nur aktiv« folgt den Läufen der Antwort: tid(1) läuft dort, tid(3) nur im Ist-Zustand.
+    await user.click(screen.getByRole('checkbox', { name: m.activeOnly }));
+    await settle();
+    expect(nodeIds()).toEqual([tid(1)]);
+  });
+
+  test('another shift id fetches again', async () => {
+    const urls: string[] = [];
+    const t = view({ state: live(), shift: ENDED, fetch: fetchEnded(urls) });
+    expect(await screen.findByText(marker())).toBeTruthy();
+    t.showShift('nope');
+    expect(await screen.findByText(m.shiftUnknown)).toBeTruthy();
+    expect(shiftUrls(urls)).toEqual([
+      `/api/b/acme/loop?shift=${ENDED}`,
+      '/api/b/acme/loop?shift=nope',
+    ]);
+  });
+
+  test('a failing shift request says so with its own title', async () => {
+    view({
+      state: live(),
+      shift: ENDED,
+      fetch: async (url) =>
+        url.includes('?shift=')
+          ? new Response(JSON.stringify({ error: { code: 'internal', message: 'boom' } }), {
+              status: 500,
+            })
+          : events(),
+    });
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText(m.shiftLoadFailed)).toBeTruthy();
+    expect(within(alert).getByText('boom')).toBeTruthy();
   });
 
   test('an ended shift shows the marker; the link to the current one only when a newer exists', async () => {
@@ -694,20 +826,20 @@ describe('shift', () => {
       issues: [testIssue(1, { state: 'done' }), testIssue(2), testIssue(3)],
       fetch: fetchEnded(urls),
     });
-    const rowIds = () =>
-      [...document.querySelectorAll('[data-loop-row]')].map((el) =>
-        el.getAttribute('data-loop-row'),
-      );
     await waitFor(() => expect(rowIds()).toEqual([tid(1)]));
     // Die Seitenleiste zeigt weiter den Ist-Zustand: Slot mit dem Issue der offenen Schicht.
     expect(within(region(m.slots)).getByText(tid(2))).toBeTruthy();
-    expect(urls.filter((u) => u.includes('?shift='))).toEqual([`/api/b/acme/loop?shift=${ENDED}`]);
+    expect(shiftUrls(urls)).toEqual([`/api/b/acme/loop?shift=${ENDED}`]);
   });
 
   test('an unknown shift shows a hint with a link to the current shift', async () => {
     const user = userEvent.setup();
     view({ state: live(), shift: 'nope', fetch: fetchEnded([]) });
     expect(await screen.findByText(m.shiftUnknown)).toBeTruthy();
+    // Die Auswahl zeigt keine echte Schicht als gewählt, sondern einen gesperrten Platzhalter.
+    const select = screen.getByRole('combobox', { name: m.shift }) as HTMLSelectElement;
+    expect(select.value).toBe('nope');
+    expect(select.selectedOptions[0]?.disabled).toBe(true);
     const link = screen.getByRole('link', { name: m.shiftCurrent });
     expect(link.getAttribute('href')).toBe('/b/acme/loop');
     await user.click(link);
@@ -728,6 +860,7 @@ describe('shift', () => {
     );
     expect(m.shiftLabel('09:14', '', '3f9a1c2e')).toBe('09:14 · 3f9a1c2e');
     expect(m.shiftEnded('08:00', '17:30')).toBe('Ended shift, 08:00 – 17:30');
+    expect(m.shiftLoadFailed).toBe('Could not load the shift');
     setLocale('de');
     expect(m.shift).toBe('Schicht');
     expect(m.shiftLabel(m.shiftRunningSince('09:14'), 'sprint w50', '3f9a1c2e')).toBe(
@@ -735,6 +868,7 @@ describe('shift', () => {
     );
     expect(m.shiftEnded('08:00', '17:30')).toBe('Abgeschlossene Schicht, 08:00 – 17:30');
     expect(m.shiftCurrent).toBe('Zur aktuellen Schicht');
+    expect(m.shiftLoadFailed).toBe('Schicht konnte nicht geladen werden');
   });
 });
 

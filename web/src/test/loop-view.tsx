@@ -118,14 +118,23 @@ export function view(
   if (opts.state !== undefined) loop.apply(opts.state);
   if (opts.journal !== undefined) loop.appendJournal(opts.journal);
   const access = { backlog, canWrite: opts.canWrite ?? true, me: 'spw', writes };
-  const result = render(
+  const tree = (shift: string | undefined) => (
     <RouterContext.Provider value={router}>
       <StoreContext.Provider value={store}>
         <WriteContext.Provider value={access}>
-          <LoopView backlog={backlog} loop={loop} shift={opts.shift} clock={clock} />
+          <LoopView backlog={backlog} loop={loop} shift={shift} clock={clock} />
         </WriteContext.Provider>
       </StoreContext.Provider>
-    </RouterContext.Provider>,
+    </RouterContext.Provider>
   );
-  return { loop, store, router, apply: (s: LoopState) => act(() => loop.apply(s)), ...result };
+  const result = render(tree(opts.shift));
+  return {
+    loop,
+    store,
+    router,
+    apply: (s: LoopState) => act(() => loop.apply(s)),
+    /** Eine andere Schicht per Route, wie sie die App bei einem Routenwechsel hereinreicht. */
+    showShift: (shift: string | undefined) => result.rerender(tree(shift)),
+    ...result,
+  };
 }
