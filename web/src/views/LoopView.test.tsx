@@ -784,6 +784,16 @@ describe('shift', () => {
     ]);
   });
 
+  test('a route shift asks nothing before the live state, then exactly once for another shift', async () => {
+    const urls: string[] = [];
+    const t = view({ shift: ENDED, fetch: fetchEnded(urls) });
+    await settle();
+    expect(shiftUrls(urls)).toEqual([]);
+    t.apply(live());
+    expect(await screen.findByText(marker())).toBeTruthy();
+    expect(shiftUrls(urls)).toEqual([`/api/b/acme/loop?shift=${ENDED}`]);
+  });
+
   test('a failing shift request says so with its own title', async () => {
     view({
       state: live(),

@@ -190,8 +190,10 @@ function LoopMain(props: {
   const store = useStore();
   const snapshot = useSignal(store.toSnapshot);
   const live = useSignal(loop.toJson);
-  // Nur eine andere als die Schicht des Live-Zustands wird geholt.
-  const remote = shift !== undefined && shift !== live?.shift?.id ? shift : undefined;
+  // Nur eine andere als die Schicht des Live-Zustands wird geholt, und erst, wenn er da ist: Davor
+  // ist nicht zu sagen, ob die Route nicht gerade auf seine Schicht zeigt.
+  const remote =
+    shift !== undefined && live !== undefined && shift !== live.shift?.id ? shift : undefined;
   const [fetched, setFetched] = useState<ShiftAnswer | undefined>(undefined);
   useEffect(() => {
     if (remote === undefined) return;
@@ -294,7 +296,14 @@ function LoopMain(props: {
               </p>
             }
           >
-            <LoopGraph graph={graph} selected={selected} onSelect={onSelect} clock={clock} />
+            <LoopGraph
+              graph={graph}
+              selected={selected}
+              onSelect={onSelect}
+              clock={clock}
+              // Startansicht nur bei neuer Schicht oder neuem Filter (ui.md §2.18).
+              viewKey={`${shown?.id ?? ''}|${order ?? ''}|${activeOnly}`}
+            />
           </Suspense>
         </ChunkBoundary>
       ) : (

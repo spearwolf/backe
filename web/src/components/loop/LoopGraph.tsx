@@ -27,8 +27,13 @@ export function LoopGraph(props: {
   /** Stabil (etwa per `useCallback`), sonst baut der Graph alle Knotenobjekte neu. */
   onSelect: (id: string) => void;
   clock: Clock;
+  /**
+   * Schicht und Filter: Nur ein neuer Wert setzt die Startansicht. Wächst der Graph, bleibt die
+   * Ansicht, wo der Mensch sie hingestellt hat, und hält den Knoten nahe der Bildmitte fest.
+   */
+  viewKey: string;
 }) {
-  const { graph, selected, onSelect, clock } = props;
+  const { graph, selected, onSelect, clock, viewKey } = props;
   const flow = useMemo(() => ({ ...graph, key: structureKey(graph) }), [graph]);
   const dataOf = useCallback(
     (node: LoopNode): LoopNodeData => ({
@@ -50,12 +55,18 @@ export function LoopGraph(props: {
       label={m.graphLabel}
       centre={centre}
       // Hauptansicht des Tabs (ui.md §2.18): so hoch wie lesbar, nicht die feste Höhe des
-      // Abschnitts Abhängigkeiten.
-      frameClassName="h-[min(70vh,48rem)] min-h-80"
+      // Abschnitts Abhängigkeiten. Nach neuem Layout gleiten die Knoten an ihren Platz und die
+      // Ansicht, solange sie dem Anker folgt, im selben Takt mit: So steht der Anker still. Immer
+      // gleiten darf die Ansicht nicht, sonst hinkte sie jedem Schwenken und Zoomen nach. Die
+      // Ansicht mit `motion-safe:`: Mit `[data-gliding]` wöge ihre Regel mehr als ein
+      // `motion-reduce:` dagegen.
+      frameClassName="h-[min(70vh,48rem)] min-h-80 [&_.react-flow\_\_node]:[transition:transform_200ms] motion-reduce:[&_.react-flow\_\_node]:[transition:none] motion-safe:data-gliding:[&_.react-flow\_\_viewport]:[transition:transform_200ms]"
       size={LOOP_NODE_SIZE}
       renderer={LoopIssueNode}
       dataOf={dataOf}
       same={sameLoopNode}
+      viewKey={viewKey}
+      anchor
     />
   );
 }

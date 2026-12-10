@@ -6,9 +6,9 @@ import { Store } from '../../data/store.ts';
 import { testIssue, testState, tid } from '../../test/state.ts';
 import { flushFrames, installXyflowStubs } from '../../test/xyflow.ts';
 import { m } from '../../views/deps.messages.ts';
-import { DepGraph, READABLE_ZOOM } from './DepGraph.tsx';
-import { HANDLE_STYLE } from './DepNode.tsx';
-import { DEP_NODE_HEIGHT, DEP_NODE_WIDTH, layoutDeps } from './dep-layout.ts';
+import { anchoredViewport, DepGraph, FlowGraph, READABLE_ZOOM } from './DepGraph.tsx';
+import { DepIssueNode, HANDLE_STYLE, type IssueNodeData } from './DepNode.tsx';
+import { DEP_NODE_HEIGHT, DEP_NODE_SIZE, DEP_NODE_WIDTH, layoutDeps } from './dep-layout.ts';
 
 vi.mock('./dep-layout.ts', async (original) => {
   const mod = await original<typeof import('./dep-layout.ts')>();
@@ -381,6 +381,151 @@ test('a growing collector updates its count and keeps layout and view', async ()
   expect(nodeEl(container, 'more').textContent).toBe(m.more(3));
   expect(layoutDeps).toHaveBeenCalledTimes(1);
   expect(viewport(container)).toBe(view);
+});
+
+const SIZE = DEP_NODE_SIZE;
+
+test('anchoredViewport keeps the node nearest the centre at its screen position', () => {
+  const before = new Map([
+    ['a', { x: 0, y: 0 }],
+    ['b', { x: 400, y: 0 }],
+  ]);
+  const after = new Map([
+    ['a', { x: 0, y: 180 }],
+    ['b', { x: 400, y: 180 }],
+    ['c', { x: 0, y: 0 }],
+  ]);
+  const vp = { x: 100, y: 50, zoom: 0.5 };
+  expect(anchoredViewport(before, after, vp, SIZE, 800, 600)).toEqual({
+    x: 100,
+    y: 50 - 180 * 0.5,
+    zoom: 0.5,
+  });
+  // Nur der Anker zählt: b liegt der Mitte (600, 500) näher als a und bestimmt den Versatz.
+  const shifted = new Map([
+    ['a', { x: 0, y: 0 }],
+    ['b', { x: 300, y: 40 }],
+  ]);
+  expect(anchoredViewport(before, shifted, vp, SIZE, 800, 600)).toEqual({
+    x: 100 + 100 * 0.5,
+    y: 50 - 40 * 0.5,
+    zoom: 0.5,
+  });
+});
+
+test('anchoredViewport leaves the viewport alone without a common node', () => {
+  const before = new Map([['a', { x: 0, y: 0 }]]);
+  const after = new Map([['c', { x: 200, y: 180 }]]);
+  const vp = { x: 100, y: 50, zoom: 0.5 };
+  expect(anchoredViewport(before, after, vp, SIZE, 800, 600)).toEqual(vp);
+});
+
+const flowData = (node: Graph['nodes'][number]): IssueNodeData => ({
+  node,
+  backlog: 'acme',
+  more: 0,
+  onToggle: () => {},
+});
+
+/** Die Fläche selbst, mit `viewKey` und `anchor` wie im Tab Loop. */
+async function showFlow(graph: Graph, viewKey: string, anchor = false) {
+  const tree = (g: Graph, key: string) => (
+    <RouterContext.Provider value={router}>
+      <FlowGraph
+        graph={g}
+        label="flow"
+        centre={g.nodes[0]?.id ?? ''}
+        size={DEP_NODE_SIZE}
+        renderer={DepIssueNode}
+        dataOf={flowData}
+        same={() => false}
+        viewKey={key}
+        anchor={anchor}
+      />
+    </RouterContext.Provider>
+  );
+  const view = render(tree(graph, viewKey));
+  await settle();
+  const rerender = async (next: Graph, key: string) => {
+    view.rerender(tree(next, key));
+    await settle();
+  };
+  return { ...view, rerender };
+}
+
+/** Linke obere Ecke eines Knotens auf dem Bildschirm. */
+function onScreen(container: HTMLElement, id: string) {
+  const v = parseTransform(viewport(container));
+  const p = parseTransform(placed(container, id));
+  return { x: v.x + p.x * v.zoom, y: v.y + p.y * v.zoom };
+}
+
+test('FlowGraph with a stable viewKey does not reset the viewport on a new structure', async () => {
+  const { container, rerender } = await showFlow(graphOf(fan(1), tid(1)), 'k');
+  const first = viewport(container);
+  expect(parseTransform(first).zoom).toBe(1);
+
+  // Neu eingehängt stünde fan(60) bei READABLE_ZOOM; ohne Anker bleibt die Ansicht, wie sie ist.
+  await rerender(graphOf(fan(60), tid(1)), 'k');
+  expect(layoutDeps).toHaveBeenCalledTimes(2);
+  expect(viewport(container)).toBe(first);
+});
+
+test('FlowGraph with an anchor holds the node nearest the centre and lets the view glide', async () => {
+  const { container, rerender } = await showFlow(graphOf(fan(1), tid(1)), 'k', true);
+  const zoom = parseTransform(viewport(container)).zoom;
+  const ids = [tid(1), tid(2)];
+  const before = ids.map((id) => onScreen(container, id));
+  const canvas = ids.map((id) => placed(container, id));
+  const frame = container.querySelector('.react-flow')?.parentElement as HTMLElement;
+  expect(frame.dataset.gliding).toBeUndefined();
+
+  // Eine neue Voraussetzung über der Mitte schiebt beide Knoten um denselben Versatz nach unten;
+  // welcher von beiden der Anker ist, sie bleiben beide stehen.
+  await rerender(
+    graphOf([testIssue(1, { depends_on: [tid(9)] }), ...fan(1).slice(1), testIssue(9)], tid(1)),
+    'k',
+  );
+  expect(ids.map((id) => placed(container, id))).not.toEqual(canvas);
+  expect(parseTransform(viewport(container)).zoom).toBe(zoom);
+  for (const [i, id] of ids.entries()) {
+    const held = onScreen(container, id);
+    expect(held.x).toBeCloseTo(before[i]?.x ?? Number.NaN, 5);
+    expect(held.y).toBeCloseTo(before[i]?.y ?? Number.NaN, 5);
+  }
+
+  // Die Ansicht gleitet mit den Knoten, bis ihr eigener Übergang endet; der eines Knotens zählt nicht.
+  expect(frame.dataset.gliding).toBe('true');
+  fireEvent.transitionEnd(container.querySelector('.react-flow__node') as HTMLElement);
+  expect(frame.dataset.gliding).toBe('true');
+  fireEvent.transitionEnd(container.querySelector('.react-flow__viewport') as HTMLElement);
+  expect(frame.dataset.gliding).toBeUndefined();
+});
+
+test('FlowGraph resets the viewport when viewKey changes', async () => {
+  const { container, rerender } = await showFlow(graphOf(fan(1), tid(1)), 'a', true);
+  expect(parseTransform(viewport(container)).zoom).toBe(1);
+  await rerender(graphOf(fan(60), tid(1)), 'a');
+  expect(parseTransform(viewport(container)).zoom).toBe(1);
+
+  await rerender(graphOf(fan(60), tid(1)), 'b');
+  expect(parseTransform(viewport(container)).zoom).toBe(READABLE_ZOOM);
+  const frame = container.querySelector('.react-flow')?.parentElement as HTMLElement;
+  // Eine Startansicht springt; gleiten soll nur die Ansicht, die einem Anker folgt.
+  fireEvent.transitionEnd(container.querySelector('.react-flow__viewport') as HTMLElement);
+  await rerender(graphOf(fan(2), tid(1)), 'c');
+  expect(frame.dataset.gliding).toBeUndefined();
+});
+
+test('DepGraph still resets on every new structure', async () => {
+  const { container, rerender } = await show(graphOf(fan(1), tid(1)));
+  await rerender(graphOf(fan(60), tid(1)));
+  const after = viewport(container);
+  cleanup();
+  // Dieselbe Ansicht wie frisch eingehängt: die Startansicht der neuen Struktur.
+  const fresh = await show(graphOf(fan(60), tid(1)));
+  expect(viewport(fresh.container)).toBe(after);
+  expect(parseTransform(after).zoom).toBe(READABLE_ZOOM);
 });
 
 test('a patch re-renders only the nodes whose issue changed', async () => {

@@ -195,3 +195,44 @@ test('without a running phase the graph is fitted, whatever comes first in the s
   });
   expect(viewport().zoom).toBeLessThan(READABLE_ZOOM);
 });
+
+test('LoopGraph marks its frame for gliding nodes unless motion is reduced', async () => {
+  await show();
+  const frame = document.querySelector('.react-flow')?.parentElement;
+  const classes = frame?.className.split(' ') ?? [];
+  expect(classes).toContain('[&_.react-flow\\_\\_node]:[transition:transform_200ms]');
+  expect(classes).toContain('motion-reduce:[&_.react-flow\\_\\_node]:[transition:none]');
+  // Die Ansicht gleitet nur, solange sie einem Anker folgt, sonst hinkte sie dem Schwenken nach.
+  expect(classes).toContain(
+    'motion-safe:data-gliding:[&_.react-flow\\_\\_viewport]:[transition:transform_200ms]',
+  );
+});
+
+test('a growing loop graph keeps its view, a filter change sets the start view again', async () => {
+  const user = userEvent.setup();
+  const { apply } = await show({
+    issues: wide,
+    state: scopeState({ scope: wide.map((i) => i.id), slots: [], runs: [] }),
+  });
+  const fitted = viewport().zoom;
+  expect(fitted).toBeLessThan(READABLE_ZOOM);
+
+  // Neue Struktur mit laufender Phase: Eine Startansicht stellte tid(6) bei READABLE_ZOOM in die
+  // Mitte; die Ansicht bleibt aber beim Zoom des Menschen.
+  apply(
+    scopeState({
+      scope: wide.slice(0, 7).map((i) => i.id),
+      slots: [{ handle: 'bs-w1', role: 'slot', issue: tid(6), phase: 'build', run: 'r6' }],
+      runs: [run('r6', tid(6))],
+    }),
+  );
+  await settle();
+  expect(nodeIds()).toHaveLength(7);
+  expect(viewport().zoom).toBe(fitted);
+
+  // »Nur aktiv« ist ein neuer Filter: Startansicht für den einen Knoten.
+  await user.click(screen.getByRole('checkbox', { name: m.activeOnly }));
+  await settle();
+  expect(nodeIds()).toEqual([tid(6)]);
+  expect(viewport().zoom).toBeGreaterThanOrEqual(READABLE_ZOOM);
+});

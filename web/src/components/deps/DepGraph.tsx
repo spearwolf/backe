@@ -30,6 +30,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 import type { DepEdge, DepEdgeKind, DepNode, DepGraph as Graph } from '../../app/dep-graph.ts';
 import { useResolvedTheme } from '../../lib/use-resolved-theme.ts';
@@ -155,28 +156,88 @@ function startViewport(
 }
 
 /**
- * Setzt die Startansicht beim Einhängen und nach jeder neuen Struktur; Titel und States lassen
- * sie stehen. Erst mit `panZoom` und gemessener Fläche: davor verwirft xyflow die Ansicht, und
- * beim Einhängen soll nicht die Reihenfolge der Effekte entscheiden. »Graph einpassen« in der
- * Steuerung passt dagegen immer alles ein; das ist ausdrücklich gewollt.
+ * Ansicht nach neuem Layout: Anker ist der Knoten aus `before`, der auch in `after` steht und
+ * dessen Mitte der Bildmitte am nächsten liegt. Die Ansicht verschiebt sich um seinen Versatz
+ * mal Zoom, so bleibt er an seiner Bildschirmposition; der Zoom bleibt. Ohne gemeinsamen Knoten
+ * bleibt die Ansicht, wie sie ist.
+ */
+export function anchoredViewport(
+  before: Positions,
+  after: Positions,
+  viewport: Viewport,
+  size: NodeSize,
+  width: number,
+  height: number,
+): Viewport {
+  const { x, y, zoom } = viewport;
+  // Bildmitte in Flusskoordinaten, verglichen mit den Knotenmitten.
+  const cx = (width / 2 - x) / zoom - size.width / 2;
+  const cy = (height / 2 - y) / zoom - size.height / 2;
+  let best = Number.POSITIVE_INFINITY;
+  let shift = { x: 0, y: 0 };
+  for (const [id, b] of before) {
+    const a = after.get(id);
+    if (a === undefined) continue;
+    const d = (b.x - cx) ** 2 + (b.y - cy) ** 2;
+    if (d < best) {
+      best = d;
+      shift = { x: a.x - b.x, y: a.y - b.y };
+    }
+  }
+  if (shift.x === 0 && shift.y === 0) return viewport;
+  return { x: x - shift.x * zoom, y: y - shift.y * zoom, zoom };
+}
+
+/**
+ * Setzt die Startansicht beim Einhängen und bei jedem neuen `viewKey`; Titel und States lassen
+ * sie stehen. Eine neue Struktur bei gleichem `viewKey` lässt sie stehen oder hält sie mit
+ * `anchor` am Anker (`anchoredViewport`) und meldet das über `onGlide`. Erst mit `panZoom` und
+ * gemessener Fläche: davor verwirft xyflow die Ansicht, und beim Einhängen soll nicht die
+ * Reihenfolge der Effekte entscheiden. »Graph einpassen« in der Steuerung passt dagegen immer
+ * alles ein; das ist ausdrücklich gewollt.
  */
 function StartView(props: {
-  graphKey: string;
+  viewKey: string;
+  anchor: boolean;
+  onGlide: () => void;
   positions: Positions;
   centre: string;
   size: NodeSize;
 }) {
-  const { graphKey, positions, centre, size } = props;
-  const { setViewport } = useReactFlow();
+  const { viewKey, anchor, onGlide, positions, centre, size } = props;
+  const { getViewport, setViewport } = useReactFlow();
   const ready = useOptionsStore((s) => s.panZoom !== null);
   const width = useViewportStore((s) => s.width);
   const height = useViewportStore((s) => s.height);
-  const placed = useRef<string | null>(null);
+  const placed = useRef<{ viewKey: string; positions: Positions } | null>(null);
   useEffect(() => {
-    if (!ready || width === 0 || height === 0 || placed.current === graphKey) return;
-    placed.current = graphKey;
-    void setViewport(startViewport(positions, centre, size, width, height));
-  }, [ready, width, height, graphKey, positions, centre, size, setViewport]);
+    if (!ready || width === 0 || height === 0) return;
+    const last = placed.current;
+    if (last?.viewKey === viewKey && last.positions === positions) return;
+    placed.current = { viewKey, positions };
+    if (last?.viewKey !== viewKey) {
+      void setViewport(startViewport(positions, centre, size, width, height));
+      return;
+    }
+    if (!anchor) return;
+    const current = getViewport();
+    const next = anchoredViewport(last.positions, positions, current, size, width, height);
+    if (next === current) return;
+    onGlide();
+    void setViewport(next);
+  }, [
+    ready,
+    width,
+    height,
+    viewKey,
+    anchor,
+    onGlide,
+    positions,
+    centre,
+    size,
+    getViewport,
+    setViewport,
+  ]);
   return null;
 }
 
@@ -263,9 +324,20 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
   dataOf: (node: N) => D;
   /** Gleiche Daten: Das Knotenobjekt der letzten Runde bleibt, xyflow rendert es nicht neu. */
   same: (old: D, next: D) => boolean;
+  /** Startansicht nur bei neuem Wert; Default `graph.key` (heutiges Verhalten). */
+  viewKey?: string;
+  /**
+   * Bei neuer Struktur und gleichem `viewKey` die Ansicht am Anker halten. Solange sie dahin
+   * gleitet, trägt der Rahmen `data-gliding`; der Aufrufer gibt dazu den Übergang in
+   * `frameClassName`, das Ende des Übergangs der Ansicht nimmt die Marke wieder ab.
+   */
+  anchor?: boolean;
 }) {
   const { graph, label, centre, frameClassName = 'h-96', size, renderer, dataOf, same } = props;
+  const { viewKey = graph.key, anchor = false } = props;
   const theme = useResolvedTheme();
+  const [gliding, setGliding] = useState(false);
+  const glide = useCallback(() => setGliding(true), []);
   // xyflow warnt, wenn sich `nodeTypes` je Render ändert; der Renderer ist stabil.
   const nodeTypes = useMemo(
     () => ({ issue: renderer, more: DepMoreNode }) as NodeTypes,
@@ -341,7 +413,13 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
 
   return (
     <div className="flex flex-col gap-2">
-      <div className={cn(frameClassName, 'overflow-hidden rounded-md border')}>
+      <div
+        className={cn(frameClassName, 'overflow-hidden rounded-md border')}
+        data-gliding={gliding || undefined}
+        onTransitionEnd={(e) => {
+          if ((e.target as Element).classList.contains('react-flow__viewport')) setGliding(false);
+        }}
+      >
         <ReactFlow
           aria-label={label}
           nodes={nodes}
@@ -369,7 +447,14 @@ export function FlowGraph<N extends { id: string }, D extends Record<string, unk
           // denselben Text sieht wie der Browser (`\_` hält den Unterstrich wörtlich).
           className="[&_.react-flow\_\_attribution_a]:text-muted-foreground!"
         >
-          <StartView graphKey={graph.key} positions={positions} centre={centre} size={size} />
+          <StartView
+            viewKey={viewKey}
+            anchor={anchor}
+            onGlide={glide}
+            positions={positions}
+            centre={centre}
+            size={size}
+          />
           <Controls showInteractive={false} fitViewOptions={FIT} />
         </ReactFlow>
       </div>
