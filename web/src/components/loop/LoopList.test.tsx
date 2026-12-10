@@ -1,8 +1,9 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { formatTime } from '../../lib/format.ts';
 import { scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { entry, registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
-import { testIssue } from '../../test/state.ts';
+import { testIssue, tid } from '../../test/state.ts';
 import { m } from '../../views/loop.messages.ts';
 
 registerLoopViewHarness();
@@ -36,20 +37,30 @@ test('the list has id, title, phase, status, slot, round and marks', async () =>
     within(table)
       .getAllByRole('columnheader')
       .map((h) => h.textContent),
-  ).toEqual([m.colId, m.colTitle, m.colPhase, m.colStatus, m.colSlot, m.colRound, m.colMarks]);
+  ).toEqual([
+    m.colId,
+    m.colTitle,
+    m.colPhase,
+    m.colStatus,
+    m.colSlot,
+    m.colRound,
+    m.colSettled,
+    m.colMarks,
+  ]);
   const row = document.querySelector(`[data-loop-row="${T1}"]`) as HTMLElement;
   const cells = within(row)
     .getAllByRole('cell')
     .map((c) => c.textContent);
-  expect(cells.slice(0, 6)).toEqual([
+  expect(cells.slice(0, 7)).toEqual([
     T1,
     'Build the oven',
     'build',
     m.statusRunning,
     'bs-w1',
     'r2/3',
+    '',
   ]);
-  expect(cells[6]).toContain(m.markBlocked);
+  expect(cells[7]).toContain(m.markBlocked);
 });
 
 test('a column header sorts the list, a second click reverses it', async () => {
@@ -108,4 +119,29 @@ test('the list names how many issues it leaves out', async () => {
   });
   expect(rowIds()).toHaveLength(150);
   expect(screen.getByText(m.moreIssues(2))).toBeTruthy();
+});
+
+test('the list has a sortable column for settled', async () => {
+  const user = userEvent.setup();
+  const at = (n: number) => new Date(Date.UTC(2026, 11, 10, 10, n)).toISOString();
+  await showList({
+    issues: [...scopeIssues(), testIssue(4, { state: 'done' }), testIssue(5, { state: 'done' })],
+    state: scopeState({
+      shift: {
+        id: 'u1',
+        started_at: at(0),
+        issues: [
+          { id: tid(4), seen_at: at(0), settled_at: at(5) },
+          { id: tid(5), seen_at: at(0), settled_at: at(2) },
+        ],
+      },
+    }),
+  });
+  const cell = (id: string) =>
+    document.querySelector(`[data-loop-row="${id}"] td:nth-child(7)`)?.textContent;
+  expect(cell(tid(5))).toBe(`#1 · ${formatTime(at(2))}`);
+  expect(cell(tid(4))).toBe(`#2 · ${formatTime(at(5))}`);
+  await user.click(within(header(m.colSettled)).getByRole('button'));
+  expect(header(m.colSettled).getAttribute('aria-sort')).toBe('ascending');
+  expect(rowIds().slice(0, 2)).toEqual([tid(5), tid(4)]);
 });

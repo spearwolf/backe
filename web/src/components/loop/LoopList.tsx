@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { type LoopRow, type LoopSortKey, sortLoopRows } from '../../app/loop-model.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
-import { MarkList, StatusLabel } from './loop-badges.tsx';
+import { MarkList, StatusLabel, settledStamp } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
 type Sort = { key: LoopSortKey; dir: 'asc' | 'desc' } | undefined;
@@ -20,6 +20,7 @@ const COLUMNS: { key: LoopSortKey; label: () => string }[] = [
   { key: 'status', label: () => m.colStatus },
   { key: 'slot', label: () => m.colSlot },
   { key: 'round', label: () => m.colRound },
+  { key: 'settled', label: () => m.colSettled },
 ];
 
 function SortHeader({
@@ -64,6 +65,7 @@ function Row({
   onSelect: (id: string) => void;
 }) {
   const flash = useFlashOnChange(JSON.stringify(row));
+  const stamp = settledStamp(row.seq, row.settledAt);
   const dim = row.faded ? 'text-muted-foreground' : undefined;
   return (
     <tr
@@ -111,6 +113,9 @@ function Row({
       </td>
       <td className="px-2 py-1 font-mono text-xs">{row.slot}</td>
       <td className="px-2 py-1 font-mono text-xs">{row.round}</td>
+      <td className="px-2 py-1 font-mono text-xs whitespace-nowrap">
+        <span title={stamp.title}>{stamp.text}</span>
+      </td>
       <td className="px-2 py-1 text-xs">
         <MarkList marks={row.marks} />
       </td>

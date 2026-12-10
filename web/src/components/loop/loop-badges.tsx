@@ -26,6 +26,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import type { LoopMark, LoopNode, LoopTone, StepperPhase } from '../../app/loop-model.ts';
+import { formatDate, formatTime } from '../../lib/format.ts';
 import { useReducedMotion } from '../../lib/use-reduced-motion.ts';
 import { cn } from '../../lib/utils.ts';
 import { m } from '../../views/loop.messages.ts';
@@ -237,4 +238,22 @@ export function Stepper({ phases }: { phases: readonly StepperPhase[] }) {
       })}
     </ol>
   );
+}
+
+/** Ausgang eines erledigten Issues aus seinem State: Icon und Text, nie nur Farbe (ui.md §2.13). */
+export function outcomeBadge(state: string): Badge {
+  if (state === 'cancelled') return { icon: Ban, label: () => m.outcomeCancelled };
+  if (state === 'rejected') return { icon: CircleX, label: () => m.outcomeRejected };
+  return { icon: Check, label: () => m.outcomeDone };
+}
+
+/** `#2 · 10:02:07`; die volle Zeit steht im `title`. Leer, wenn weder Nummer noch Zeit da sind. */
+export function settledStamp(seq?: number, at?: string): { text: string; title?: string } {
+  const text = [
+    seq === undefined ? undefined : `#${seq}`,
+    at === undefined ? undefined : formatTime(at),
+  ]
+    .filter((part) => part !== undefined)
+    .join(' · ');
+  return at === undefined ? { text } : { text, title: formatDate(at) };
 }

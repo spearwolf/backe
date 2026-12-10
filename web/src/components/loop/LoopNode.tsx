@@ -5,7 +5,6 @@
  * braucht die Andockpunkte von xyflow.
  */
 import type { NodeProps } from '@xyflow/react';
-import { Check } from 'lucide-react';
 import { ageSince } from '../../app/loop-format.ts';
 import type { LoopNode } from '../../app/loop-model.ts';
 import { type Clock, useNow } from '../../lib/use-now.ts';
@@ -14,7 +13,7 @@ import { m } from '../../views/loop.messages.ts';
 import type { FlowIssueNode } from '../deps/DepGraph.tsx';
 import { Handles, POINTER, useReveal } from '../deps/DepNode.tsx';
 import type { NodeSize } from '../deps/dep-layout.ts';
-import { MarkList, Stepper, TONES } from './loop-badges.tsx';
+import { MarkList, outcomeBadge, Stepper, settledStamp, TONES } from './loop-badges.tsx';
 import { FLASH_CLASS, useFlashOnChange } from './use-flash.ts';
 
 /** Größer als im Abschnitt Abhängigkeiten: Stepper, Slot, Laufzeit und Marken brauchen Zeilen. */
@@ -41,6 +40,23 @@ function Runtime({ since, clock }: { since: string; clock: Clock }) {
   const now = useNow(clock);
   const age = ageSince(since, now);
   return age === undefined ? null : <span>{m.runtime(age)}</span>;
+}
+
+/** Ausgang, Nummer und Zeit; Kontext-Voraussetzungen haben nur den Ausgang. */
+function Settled({ settled }: { settled: NonNullable<LoopNode['settled']> }) {
+  const { icon: Icon, label } = outcomeBadge(settled.state);
+  const stamp = settledStamp(settled.seq, settled.at);
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
+      <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+      {label()}
+      {stamp.text !== '' && (
+        <span data-settled-stamp="" title={stamp.title} className="font-mono">
+          {stamp.text}
+        </span>
+      )}
+    </span>
+  );
 }
 
 export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
@@ -95,12 +111,7 @@ export function LoopIssueNode(props: NodeProps<FlowIssueNode<LoopNodeData>>) {
               <span className="sr-only">{m.progress(node.progress.done, node.progress.total)}</span>
             </span>
           )}
-          {node.faded && (
-            <span className="inline-flex items-center gap-0.5 text-muted-foreground">
-              <Check className="size-3.5 shrink-0" aria-hidden="true" />
-              {m.settled}
-            </span>
-          )}
+          {node.settled !== undefined && <Settled settled={node.settled} />}
         </span>
         {node.title === undefined ? (
           <span className="text-sm italic text-muted-foreground">{m.missing}</span>

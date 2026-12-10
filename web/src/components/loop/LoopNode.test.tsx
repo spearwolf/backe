@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { screen, within } from '@testing-library/react';
+import { within } from '@testing-library/react';
+import { formatTime } from '../../lib/format.ts';
 import { run, scopeIssues, scopeState, T1, T2, T3 } from '../../test/loop-fixtures.ts';
 import { registerLoopViewHarness, settle, view } from '../../test/loop-view.tsx';
 import { testIssue, tid } from '../../test/state.ts';
@@ -224,7 +225,52 @@ test('a settled prerequisite is faded with a dashed border', async () => {
   const faded = node(tid(4));
   expect(faded.getAttribute('data-faded')).toBe('true');
   expect(faded.className).toContain('border-dashed');
-  expect(screen.getAllByText(m.settled).length).toBeGreaterThan(0);
+  expect(within(faded).getByText(m.outcomeDone)).toBeTruthy();
+});
+
+const settledAt = (minute: number) => new Date(Date.UTC(2026, 11, 10, 10, minute)).toISOString();
+const shiftOf = (...issues: { id: string; settled_at?: string }[]) => ({
+  id: 'u1',
+  started_at: settledAt(0),
+  issues: issues.map((i) => ({ seen_at: settledAt(0), ...i })),
+});
+
+test('a settled member shows outcome, number and time', async () => {
+  view({
+    issues: [
+      ...scopeIssues(),
+      testIssue(4, { state: 'done' }),
+      testIssue(5, { state: 'cancelled' }),
+      testIssue(6, { state: 'rejected' }),
+    ],
+    state: scopeState({
+      shift: shiftOf(
+        { id: tid(4), settled_at: settledAt(2) },
+        { id: tid(5), settled_at: settledAt(3) },
+        { id: tid(6), settled_at: settledAt(4) },
+      ),
+    }),
+  });
+  await settle();
+  const done = node(tid(4));
+  expect(within(done).getByText(m.outcomeDone)).toBeTruthy();
+  expect(within(done).getByText(`#1 · ${formatTime(settledAt(2))}`)).toBeTruthy();
+  expect(within(node(tid(5))).getByText(m.outcomeCancelled)).toBeTruthy();
+  expect(within(node(tid(5))).getByText(`#2 · ${formatTime(settledAt(3))}`)).toBeTruthy();
+  expect(within(node(tid(6))).getByText(m.outcomeRejected)).toBeTruthy();
+});
+
+test('a context prerequisite shows neither number nor time', async () => {
+  view({
+    issues: [...scopeIssues(), testIssue(7, { state: 'done' })].map((i) =>
+      i.id === T3 ? { ...i, depends_on: [T1, tid(7)] } : i,
+    ),
+    state: scopeState({ shift: shiftOf({ id: T1 }, { id: T2 }, { id: T3 }) }),
+  });
+  await settle();
+  const context = node(tid(7));
+  expect(within(context).getByText(m.outcomeDone)).toBeTruthy();
+  expect(context.querySelector('[data-settled-stamp]')).toBeNull();
 });
 
 // --- Kontrast der Töne (ui.md §2.13: WCAG AA in beiden Themes) --------------------------------
