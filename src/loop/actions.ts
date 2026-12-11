@@ -31,6 +31,7 @@ export type RuleId =
   | '3.5'
   | 'recovery'
   | 'reaper'
+  | 'doctor'
   | 'runtime';
 
 /**

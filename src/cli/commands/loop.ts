@@ -5,6 +5,7 @@
  * eigenen Chunk bleibt (backstube.md §2.14); Typen kommen per `import type`.
  */
 import type { Command } from 'commander';
+import type { ResolvedContext } from '../../context/resolve.ts';
 import { BackeError } from '../../core/errors.ts';
 import type {
   Action,
@@ -15,6 +16,8 @@ import type {
   PlanResult,
   Preview,
   PreviewItem,
+  ResetIssue,
+  ResetPlan,
   SetupAsk,
   SetupStep,
   StartOutcome,
@@ -376,6 +379,82 @@ async function engineInput(env: CommandEnv) {
   return { ctx, input: { homes: env.homes, env: env.io.env, backlog: ctx.backlog.value } };
 }
 
+type DoctorOpts = {
+  fix?: boolean;
+  reset?: string;
+  clear?: boolean;
+  discard?: boolean;
+  yes?: boolean;
+};
+
+/** Ein Issue eines Resets als Zeile: Wechsel des States, Rolle, Reste in `state.db`, Entscheidungen. */
+function resetColumns(i: ResetIssue): string[] {
+  return [
+    i.id,
+    i.to === i.from ? i.from : `${i.from} → ${i.to}`,
+    i.assignee ?? '-',
+    m.resetResidue(i.residue),
+    i.cancelled.length === 0 ? '' : m.resetCancels(i.cancelled.join(', ')),
+  ];
+}
+
+/** Die Vorschau von `doctor --reset` und `--clear` (`backstube.md §2.15`, »Schutz«). */
+export function resetPlanLines(plan: ResetPlan): string[] {
+  const { runs, jobs } = plan.loose;
+  return [
+    ...(plan.orders.length === 0 ? [] : [m.resetOrders(plan.orders.join(', '))]),
+    ...columns(plan.issues.map(resetColumns)),
+    ...(runs + jobs === 0 ? [] : [m.resetLoose(runs, jobs)]),
+    ...(plan.issues.length === 0 ? [] : [plan.discard ? m.resetDiscard : m.resetKeep]),
+  ];
+}
+
+/**
+ * `doctor --reset <ziel>` und `--clear`: Vorschau und Frage nur im Terminal und im Text-Modus; mit
+ * `--format json` fragt der Befehl nie, wie `start`, und braucht dann `--yes`.
+ */
+async function doctorReset(
+  env: CommandEnv,
+  ctx: ResolvedContext,
+  opts: DoctorOpts,
+  tty: boolean,
+): Promise<void> {
+  const { runReset } = await loadLoop();
+  const ask = opts.yes !== true && tty && env.format === 'text';
+  const result = await runReset({
+    ctx,
+    homes: env.homes,
+    env: env.io.env,
+    ...(opts.reset === undefined ? {} : { ref: opts.reset }),
+    ...(opts.clear === true ? { clear: true } : {}),
+    ...(opts.discard === true ? { discard: true } : {}),
+    ...(opts.yes === true ? { yes: true } : {}),
+    ...(ask
+      ? {
+          confirm: async (plan: ResetPlan) => {
+            env.out(lines(resetPlanLines(plan)));
+            return setupAsk(env.io).confirm(m.resetConfirm);
+          },
+        }
+      : {}),
+  });
+  emit(env, result, () => {
+    if (!result.applied) {
+      return lines([
+        result.issues.length + result.orders.length === 0 ? m.resetNothing : m.resetAborted,
+      ]);
+    }
+    return lines([
+      // Mit Frage stand die Vorschau schon da.
+      ...(ask ? [] : columns(result.issues.map(resetColumns))),
+      ...result.issues.flatMap((i) =>
+        (i.branches ?? []).map((b) => m.resetBranch(b.repo, b.branch, b.sha)),
+      ),
+      m.resetDone(result.issues.length, result.orders.length),
+    ]);
+  });
+}
+
 const section = (title: string, rows: string[]): string[] => [
   title,
   ...(rows.length === 0 ? ['  -'] : rows.map((r) => `  ${r}`)),
@@ -679,14 +758,29 @@ export function loopCommands(program: Command, rt: Runtime): void {
 
   subcommand(loop, 'doctor', m.doctorDescription)
     .option('--fix', m.doctorFixOption)
+    .option('--reset <target>', m.doctorResetOption)
+    .option('--clear', m.doctorClearOption)
+    .option('--discard', m.doctorDiscardOption)
+    .option('--yes', m.doctorYesOption)
     .action(
       action(
         rt,
-        async (env, opts: { fix?: boolean }) => {
-          const { runLoopDoctor } = await loadLoop();
+        async (env, opts: DoctorOpts) => {
+          const resetting = opts.reset !== undefined || opts.clear === true;
+          if (resetting && opts.fix === true) throw new BackeError('usage', m.doctorResetWithFix);
+          for (const flag of ['discard', 'yes'] as const) {
+            if (opts[flag] === true && !resetting) {
+              throw new BackeError('usage', m.doctorResetOnly(`--${flag}`));
+            }
+          }
           const { ctx } = await engineInput(env);
           // Gefragt wird nur im Terminal; ohne `confirm` lehnt `--fix` mit `usage` ab.
           const tty = env.io.stdinIsTTY && env.io.isTTY;
+          if (resetting) {
+            await doctorReset(env, ctx, opts, tty);
+            return;
+          }
+          const { runLoopDoctor } = await loadLoop();
           const checks = await runLoopDoctor({
             ctx,
             homes: env.homes,

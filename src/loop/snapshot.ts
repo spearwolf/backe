@@ -110,7 +110,7 @@ export function readPaused(db: DatabaseSync): LoopSnapshot['paused'] {
  */
 export function orderScope(
   ctx: ResolvedContext,
-  order: OrderRow,
+  order: Pick<OrderRow, 'kind' | 'ref'>,
   snapshot: BacklogSnapshot,
   all: Map<string, Issue>,
 ): string[] {

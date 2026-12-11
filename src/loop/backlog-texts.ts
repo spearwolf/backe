@@ -587,3 +587,12 @@ export function questionMootText(issue: string): string {
 export function vetoFollowUpText(issue: string): string {
   return `Follow-up after veto: ${issue} is already settled, so the answer to this decision changes nothing there. Follow-up work needs an issue of its own.`;
 }
+
+/** Begründung des Wechsels nach `todo` bei `backe loop doctor --reset` (`backstube.md §2.15`). */
+export const RESET_REASON =
+  'Reset by backe loop doctor: the Backstube hands this issue back; branch and worktree stay unless discarded.';
+
+/** Begründung, mit der eine Entscheidung auf `cancelled` geht, weil ihr Arbeits-Issue zurückgesetzt wird. */
+export function resetMootText(issue: string): string {
+  return `${issue} was reset by backe loop doctor, so this decision no longer blocks anything.`;
+}

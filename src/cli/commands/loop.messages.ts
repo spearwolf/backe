@@ -1,5 +1,8 @@
 import { catalog } from '../../i18n/catalog.ts';
 
+/** `n` mit Einzahl oder Mehrzahl; ohne `many` hängt die Mehrzahl ein `s` an. */
+const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
 export const m = catalog({
   en: {
     description: 'Run and inspect the Backstube',
@@ -8,9 +11,33 @@ export const m = catalog({
     stopDescription: 'Withdraw an order; running phases and merge jobs end normally',
     runDescription: 'Run the Backstube for all orders; never ends by itself',
     initDescription: 'Set up the Backstube without placing an order',
-    doctorDescription: 'Check the setup of the Backstube',
+    doctorDescription:
+      'Check the setup and the state of the Backstube; hand issues back with --reset or --clear',
     doctorFixOption:
-      'Re-create missing or broken merge worktrees, install missing skills, replace outdated ones after confirmation (needs a terminal)',
+      'Re-create missing or broken merge worktrees, install missing skills, replace outdated ones after confirmation (needs a terminal); close runs, merge jobs and a shift that cannot run without an instance',
+    doctorResetOption:
+      'Hand the open issues of this issue (with its sub-issues) or sprint back: todo, no role as assignee, no run state',
+    doctorClearOption: 'Withdraw all orders and hand back every issue the Backstube holds',
+    doctorDiscardOption:
+      'With --reset or --clear: also delete branch, worktree and scratch directory of these issues',
+    doctorYesOption: 'With --reset or --clear: do not ask before writing',
+    doctorResetWithFix: '--reset and --clear cannot be combined with --fix',
+    doctorResetOnly: (flag: string) => `${flag} only applies together with --reset or --clear`,
+    resetOrders: (ids: string) => `Withdraw orders: ${ids}`,
+    resetCancels: (ids: string) => `cancels ${ids}`,
+    resetResidue: (r: { runs: number; jobs: number; failures: number }) =>
+      `state.db: ${count(r.runs, 'run')}, ${count(r.jobs, 'merge job')}, ${count(r.failures, 'round')}`,
+    resetLoose: (runs: number, jobs: number) =>
+      `Also closes ${count(runs, 'other open run')} and drops ${count(jobs, 'other open merge job')}`,
+    resetKeep: 'Branch and worktree stay; the next order builds on the branch',
+    resetDiscard: 'Branch, worktree and scratch directory of these issues are deleted (--discard)',
+    resetConfirm: 'Reset?',
+    resetDone: (issues: number, orders: number) =>
+      `Reset ${count(issues, 'issue')}, withdrew ${count(orders, 'order')}`,
+    resetBranch: (repo: string, branch: string, sha: string) =>
+      `Deleted ${branch} in ${repo}; restore it with git branch ${branch} ${sha}`,
+    resetAborted: 'Nothing changed',
+    resetNothing: 'Nothing to reset',
     targetArg: 'Sprint or issue; without it the sprint of the context',
     projectFlags: '-p, --project <path>',
     projectOption: 'Order the issues of this project',
@@ -132,9 +159,35 @@ export const m = catalog({
     stopDescription: 'Einen Auftrag zurückziehen; laufende Phasen und Merge-Jobs enden regulär',
     runDescription: 'Die Backstube für alle Aufträge betreiben; endet nicht von selbst',
     initDescription: 'Die Backstube ohne Auftrag einrichten',
-    doctorDescription: 'Die Einrichtung der Backstube prüfen',
+    doctorDescription:
+      'Einrichtung und Zustand der Backstube prüfen; Issues mit --reset oder --clear zurückgeben',
     doctorFixOption:
-      'Fehlende oder kaputte Merge-Worktrees neu anlegen, fehlende Skills installieren, veraltete nach Bestätigung ersetzen (braucht ein Terminal)',
+      'Fehlende oder kaputte Merge-Worktrees neu anlegen, fehlende Skills installieren, veraltete nach Bestätigung ersetzen (braucht ein Terminal); Runs, Merge-Jobs und eine Schicht schließen, die ohne Instanz nicht laufen können',
+    doctorResetOption:
+      'Die offenen Issues dieses Issues (samt Sub-Issues) oder Sprints zurückgeben: todo, ohne Rolle als Assignee, ohne Laufzustand',
+    doctorClearOption:
+      'Alle Aufträge zurückziehen und jedes Issue zurückgeben, das die Backstube hält',
+    doctorDiscardOption:
+      'Mit --reset oder --clear: auch Branch, Worktree und Scratch-Verzeichnis dieser Issues löschen',
+    doctorYesOption: 'Mit --reset oder --clear: vor dem Schreiben nicht nachfragen',
+    doctorResetWithFix: '--reset und --clear lassen sich nicht mit --fix verbinden',
+    doctorResetOnly: (flag: string) => `${flag} gilt nur zusammen mit --reset oder --clear`,
+    resetOrders: (ids: string) => `Aufträge zurückziehen: ${ids}`,
+    resetCancels: (ids: string) => `bricht ${ids} ab`,
+    resetResidue: (r: { runs: number; jobs: number; failures: number }) =>
+      `state.db: ${count(r.runs, 'Run', 'Runs')}, ${count(r.jobs, 'Merge-Job', 'Merge-Jobs')}, ${count(r.failures, 'Runde', 'Runden')}`,
+    resetLoose: (runs: number, jobs: number) =>
+      `Schließt außerdem ${count(runs, 'weiteren offenen Run', 'weitere offene Runs')} und verwirft ${count(jobs, 'weiteren offenen Merge-Job', 'weitere offene Merge-Jobs')}`,
+    resetKeep: 'Branch und Worktree bleiben stehen; der nächste Auftrag setzt auf dem Branch auf',
+    resetDiscard:
+      'Branch, Worktree und Scratch-Verzeichnis dieser Issues werden gelöscht (--discard)',
+    resetConfirm: 'Zurücksetzen?',
+    resetDone: (issues: number, orders: number) =>
+      `${count(issues, 'Issue', 'Issues')} zurückgesetzt, ${count(orders, 'Auftrag', 'Aufträge')} zurückgezogen`,
+    resetBranch: (repo: string, branch: string, sha: string) =>
+      `${branch} in ${repo} gelöscht; wiederherstellen mit git branch ${branch} ${sha}`,
+    resetAborted: 'Nichts geändert',
+    resetNothing: 'Nichts zurückzusetzen',
     targetArg: 'Sprint oder Issue; ohne Angabe der Sprint des Kontexts',
     projectFlags: '-p, --project <pfad>',
     projectOption: 'Die Issues dieses Projekts beauftragen',

@@ -28,6 +28,13 @@ export {
   readLoopState,
   readQueues,
 } from './read-model.ts';
+export {
+  type ResetInput,
+  type ResetIssue,
+  type ResetPlan,
+  type ResetResult,
+  runReset,
+} from './reset.ts';
 export { type RevertInput, type RevertResult, requestRevert } from './revert.ts';
 export { tickOnce } from './run-loop.ts';
 export { engineRuntimes } from './runtimes.ts';

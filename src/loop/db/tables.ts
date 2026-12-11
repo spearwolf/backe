@@ -416,6 +416,14 @@ export function listMergeJobs(
   return db.prepare(`SELECT * FROM merge_jobs${sql} ORDER BY id`).all(...params) as MergeJobRow[];
 }
 
+/**
+ * Löscht einen Merge-Job, der nie zu Ende lief (`backstube.md §2.15`); Zeilen in `failures`, die
+ * auf ihn zeigen, räumt der Aufrufer vorher ab.
+ */
+export function deleteMergeJob(db: DatabaseSync, id: number): void {
+  db.prepare('DELETE FROM merge_jobs WHERE id = ?').run(id);
+}
+
 /** Ändert die Spalten des Patches und setzt `updated_at`. */
 export function updateMergeJob(
   db: DatabaseSync,
@@ -470,6 +478,11 @@ export function listFailures(db: DatabaseSync, issue: string | readonly string[]
       .prepare(`SELECT * FROM failures${sql} ORDER BY issue_id, round, id`)
       .all(...params) as FailureRow[];
   });
+}
+
+/** Löscht die Fingerprint-Historie eines Issues (`backe loop doctor --reset`, `backstube.md §2.15`). */
+export function deleteFailures(db: DatabaseSync, issue: string): void {
+  db.prepare('DELETE FROM failures WHERE issue_id = ?').run(issue);
 }
 
 // --- shifts ---------------------------------------------------------------

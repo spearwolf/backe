@@ -1,6 +1,6 @@
 /**
  * `backe loop doctor` (backstube.md §2.13): prüft die Einrichtung aus `backstube.md §2.3.2`
- * jederzeit nach. `--fix` installiert fehlende Skills, ersetzt veraltete nach Bestätigung und legt
+ * jederzeit nach, danach den Zustand (`doctor-state.ts`, `backstube.md §2.15`). `--fix` installiert fehlende Skills, ersetzt veraltete nach Bestätigung und legt
  * fehlende oder kaputte Merge-Worktrees neu an (wegwerfbar, `backstube.md §2.6.2`); dafür öffnet es eine
  * vorhandene `state.db` schreibend und vergisst den `prepare`-Hash des Repos.
  */
@@ -9,6 +9,7 @@ import { constants } from 'node:fs';
 import { access, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import type { LockOptions } from '../context/lock.ts';
 import { type Env, expandPath, findOnPath, type Homes } from '../context/paths.ts';
 import type { ResolvedContext } from '../context/resolve.ts';
 import { BackeError } from '../core/errors.ts';
@@ -25,6 +26,7 @@ import { SCHEMA_VERSION } from './db/schema.ts';
 import { kvDelete, kvGet, listMergeJobs } from './db/tables.ts';
 import { DECISION_FORMAT } from './decision-read.ts';
 import { m } from './doctor.messages.ts';
+import { checkState } from './doctor-state.ts';
 import { targetCheckedOut } from './merge/git.ts';
 import { mergeWorktreePath, resetMergeWorktree } from './merge/worktree.ts';
 import { type LoopPaths, loopPaths } from './paths.ts';
@@ -41,6 +43,8 @@ export type LoopDoctorInput = {
   fix?: boolean;
   /** Ja/Nein-Frage an den Menschen; der Aufrufer reicht sie nur mit Terminal herein. */
   confirm?: (message: string) => Promise<boolean>;
+  /** Wie die Instanz-Prüfung der Engine urteilt (Tests). */
+  lock?: LockOptions;
 };
 
 const message = (error: unknown): string =>
@@ -664,8 +668,9 @@ async function checkNotify(env: Env, cfg: LoopConfig): Promise<DoctorCheck> {
  * Prüft Config, Identitäten, Properties, Datenbank, Harnesses samt Skills, Repos und
  * Meldungskommando der Backstube dieses Backlogs. Ohne gültige Config bleiben Properties und Datenbank, die nicht von
  * ihr abhängen, und eine Warnung nennt, was ausgelassen ist. Das Ergebnis trägt dieselbe Form wie
- * `backe doctor`; die Exit-Code-Regel liefert `doctorFailure` aus `services/doctor.ts`. Die
- * Datenbank liest der Lauf nur: Eine fehlende `state.db` bleibt fehlend.
+ * `backe doctor`; die Exit-Code-Regel liefert `doctorFailure` aus `services/doctor.ts`. Eine
+ * fehlende `state.db` bleibt fehlend. Zuletzt folgen die Befunde am Zustand (`checkState`), stets
+ * als Warnung; mit `--fix` schließt der Lauf dort, was ohne Instanz nicht mehr laufen kann.
  */
 export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck[]> {
   const fix = input.fix === true;
@@ -702,6 +707,18 @@ export async function runLoopDoctor(input: LoopDoctorInput): Promise<DoctorCheck
     for (const name of Object.keys(cfg.repos))
       checks.push(...(await checkRepo(ctx, cfg, name, paths, fix)));
     checks.push(await checkNotify(env, cfg));
+  }
+  if (cfg !== undefined) {
+    checks.push(
+      ...(await checkState({
+        ctx,
+        homes,
+        cfg,
+        snapshot,
+        fix,
+        ...(input.lock === undefined ? {} : { lock: input.lock }),
+      })),
+    );
   }
   return checks;
 }

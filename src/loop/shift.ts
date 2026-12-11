@@ -26,7 +26,8 @@ export function hasWork(db: DatabaseSync): boolean {
   );
 }
 
-function inTransaction(db: DatabaseSync, body: () => void): void {
+/** `body` in einer Schreibtransaktion; wirft es, bleibt nichts davon stehen. */
+export function inTransaction(db: DatabaseSync, body: () => void): void {
   db.exec('BEGIN IMMEDIATE');
   try {
     body();

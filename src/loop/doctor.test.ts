@@ -147,6 +147,8 @@ test('a complete setup reports ok for every check and no failure', async () => {
     'loop.merge.worktree.webapp',
     'loop.merge.push.webapp',
     'loop.notify',
+    // Ohne `state.db` genau eine Zeile zum Zustand (`backstube.md §2.15`).
+    'loop.state',
   ]);
   expect(doctorFailure(checks)).toBeUndefined();
   // Rückfragen nur über das Backlog (`backstube.md §3.31`): keine Prüfung auf tmux oder Remote Control.
