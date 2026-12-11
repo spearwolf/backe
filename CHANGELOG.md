@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/spearwolf/backe/compare/v0.12.0...v0.13.0) (2026-12-11)
+
+
+### Neu
+
+* **loop:** backe loop doctor prüft den Zustand, repariert ihn und gibt Issues zurück (backstube.md §2.13, §2.15) ([4bfcb23](https://github.com/spearwolf/backe/commit/4bfcb23e24dd42587426d2d849591f4645bc9331))
+
 ## [0.12.0](https://github.com/spearwolf/backe/compare/v0.11.0...v0.12.0) (2026-12-10)
 
 
