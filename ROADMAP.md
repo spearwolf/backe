@@ -14,16 +14,14 @@ Offene Entscheidungen in BS §4.1.
 
 ## Offene Entscheidungen
 
-| Frage                                        | Proposal      | Stand                             |
-| -------------------------------------------- | ------------- | --------------------------------- |
-| Sandboxing der Agents                        | BS §4.1       | Vorschlag lokal, Container später |
-| Kontext aus zusätzlichen Verzeichnissen      | BS §4.1       | zu prüfen                         |
-| Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                      |
-| Modell je Phase und für die Triage           | BS §4.1       | nach Messung im Betrieb           |
-| `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK    |
-| Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf       |
-| Mehrere Triage-Sessions                      | RF §4.2       | Vorschlag: vorerst eine           |
-| Wert von `questions.live_wait_min`           | RF §4.2       | Default 120                       |
+| Frage                                        | Proposal      | Stand                          |
+| -------------------------------------------- | ------------- | ------------------------------ |
+| Startwert für `limits.plan_tasks`            | BS §4.1       | Vorschlag 15                   |
+| Modell je Phase und für die Triage           | BS §4.1       | nach Messung im Betrieb        |
+| `.backe/backlog.jsonc` aus der UI bearbeiten | UI §4.1, §4.2 | erst mit einer Operation in BK |
+| Fehlertexte in der UI-Sprache                | UI §4.1       | erst mit Messages je Aufruf    |
+| Mehrere Triage-Sessions                      | RF §4.2       | Vorschlag: vorerst eine        |
+| Wert von `questions.live_wait_min`           | RF §4.2       | Default 120                    |
 
 ## Später — mit Bedingung
 
@@ -67,5 +65,6 @@ Offene Entscheidungen in BS §4.1.
 - `revert` im Tab Loop (UI §4.3)
 - `next` mit `--prop`-Filter (BS §4.2)
 - Weitere Harnesses über ACP, Kosten je Issue (BS §4.2)
+- Optionales Sandboxing der Agents (BS §4.2)
 - CI als Verify, Container je Worktree (BS §4.2)
 - Rückfrage-Sessions über Remote Control (BS §4.2)
