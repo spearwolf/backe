@@ -67,6 +67,20 @@ export function setTriageAttempts(db: DatabaseSync, question: string, attempts: 
 const WRITES = ['edit', 'delete', 'move'];
 
 /**
+ * Lese-Vorgabe der Triage, wenn der Harness keine eigene Allowlist hat: lesen und suchen überall,
+ * lesendes git (den Rest sperrt im Modus `repo` die Sperrliste), Writes nur über MCP.
+ */
+const TRIAGE_ALLOW = ['read', 'search', 'think', 'fetch', 'execute:git *', 'mcp:*'];
+
+/**
+ * Die Allowlist der Triage: aus `*` die Lese-Vorgabe, sonst die eigene Liste des Harness ohne
+ * schreibende Rechte. Sie arbeitet im Verzeichnis des Workers, der auf ihre Antwort wartet.
+ */
+function triageAllow(allow: readonly string[]): string[] {
+  return allow.includes('*') ? [...TRIAGE_ALLOW] : allow.filter((kind) => !WRITES.includes(kind));
+}
+
+/**
  * Arbeitsverzeichnis der Triage: das des fragenden Issues aus seinem jüngsten Run, solange es
  * steht, im Modus `repo` (git nur lesend); sonst ein Scratch-Verzeichnis je erster Frage.
  */
@@ -153,7 +167,7 @@ export async function startTriage(
       mode,
       addDirs: [],
       ...parts,
-      allow: parts.allow.filter((kind) => !WRITES.includes(kind)),
+      allow: triageAllow(parts.allow),
       // Im Modus `auto` gäbe es keine Anfrage, an der die Allowlist ein Schreiben ablehnen könnte.
       ...(deps.cfg.harnesses[harness]?.mode === AUTO_MODE ? { permissionMode: 'default' } : {}),
     });

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { BackeError } from '../core/errors.ts';
 import { LoopConfigSchema } from './config.ts';
-import { defaultAllow } from './runtime/allow.ts';
+import { DEFAULT_ALLOW } from './runtime/allow.ts';
 import {
   backeMcpServer,
   defaultBackeCommand,
@@ -333,44 +333,15 @@ describe('sessionParts', () => {
     expect(parts.mcpServers[0]?.env.BACKE_HOME).toBe('/h');
   });
 
-  test('without allow the default with the verify commands of the main repo', async () => {
-    const parts = await sessionParts({
-      ...base,
-      harness: 'plain',
-      cwd: dir,
-      repo: 'webapp',
-      mode: 'worktree',
-    });
-    expect(parts.allow).toEqual(defaultAllow(['pnpm test'], 'worktree'));
-  });
-
-  test('the default also lists prepare.run, a compound command as its parts, and in repo read-only git', async () => {
-    const prepared = LoopConfigSchema.parse({
-      human: 'spw',
-      harnesses: { plain: { runtime: 'acp', command: ['agent'] } },
-      repos: {
-        webapp: { verify: ['pnpm lint && pnpm test'], prepare: { run: ['pnpm install'] } },
-      },
-    });
-    const at = (mode: 'worktree' | 'repo') =>
-      sessionParts({ ...base, cfg: prepared, harness: 'plain', cwd: dir, repo: 'webapp', mode });
-    const commands = ['execute:pnpm lint', 'execute:pnpm test', 'execute:pnpm install'];
-    expect((await at('worktree')).allow).toEqual(
-      expect.arrayContaining(['execute:git *', ...commands]),
-    );
-    const repo = (await at('repo')).allow;
-    expect(repo).toEqual(expect.arrayContaining(['edit', 'execute:git status*', ...commands]));
-    expect(repo).not.toContain('execute:git *');
-  });
-
-  test('in scratch, without a repo or with an unknown repo the default without verify', async () => {
+  test('without allow everything but the blocklist, in every mode and without a repo', async () => {
     for (const where of [
+      { repo: 'webapp', mode: 'worktree' as const },
+      { repo: 'webapp', mode: 'repo' as const },
       { repo: 'webapp', mode: 'scratch' as const },
       { mode: 'worktree' as const },
-      { repo: 'unknown', mode: 'worktree' as const },
     ]) {
       const parts = await sessionParts({ ...base, harness: 'plain', cwd: dir, ...where });
-      expect(parts.allow).toEqual(defaultAllow([], where.mode));
+      expect(parts.allow).toEqual(DEFAULT_ALLOW);
     }
   });
 
@@ -383,7 +354,7 @@ describe('sessionParts', () => {
   test('an unknown harness gets the default allow and no project servers', async () => {
     await mcpJson({ mcpServers: { db: { command: '/opt/db' } } });
     const parts = await sessionParts({ ...base, harness: 'gone', cwd: dir, mode: 'worktree' });
-    expect(parts.allow).toEqual(defaultAllow([], 'worktree'));
+    expect(parts.allow).toEqual(DEFAULT_ALLOW);
     expect(parts.mcpServers.map((s) => s.name)).toEqual(['backe']);
   });
 });

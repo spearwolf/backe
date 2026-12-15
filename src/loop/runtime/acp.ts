@@ -486,12 +486,7 @@ export class AcpRuntime implements HarnessRuntime {
 
   private permission(s: Session, params: unknown) {
     const view = viewOf(params);
-    const decision = decide(view, {
-      allow: s.spec.allow,
-      cwd: s.spec.cwd,
-      addDirs: s.spec.addDirs,
-      mode: s.spec.mode,
-    });
+    const decision = decide(view, { allow: s.spec.allow, mode: s.spec.mode });
     if (!decision.allow) {
       this.report({
         run: s.spec.run,

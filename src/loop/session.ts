@@ -9,7 +9,7 @@ import { type Env, envValue, findOnPath } from '../context/paths.ts';
 import { readConfigText } from '../context/user-config.ts';
 import { BackeError, schemaError } from '../core/errors.ts';
 import type { LoopConfig } from './config.ts';
-import { defaultAllow } from './runtime/allow.ts';
+import { DEFAULT_ALLOW } from './runtime/allow.ts';
 import type { McpServerSpec, SessionMode, SpawnSpec } from './runtime/types.ts';
 import { m } from './session.messages.ts';
 
@@ -159,9 +159,9 @@ export async function projectMcpServers(cwd: string, env: Env): Promise<McpServe
 }
 
 /**
- * Env, MCP-Server, Allowlist und Sperrlisten-Hook eines Starts. Die Allowlist ist `harnesses.<h>.allow`, sonst die
- * Vorgabe für `mode` mit den `verify`- und `prepare.run`-Kommandos des Haupt-Repos; in `scratch`
- * und ohne Repo ohne diese. Projekt-Server nur mit `harnesses.<h>.project_mcp`, nach `backe mcp`.
+ * Env, MCP-Server, Allowlist und Sperrlisten-Hook eines Starts. Die Allowlist ist
+ * `harnesses.<h>.allow`, sonst alles außer der Sperrliste. Projekt-Server nur mit
+ * `harnesses.<h>.project_mcp`, nach `backe mcp`.
  */
 export async function sessionParts(i: {
   cfg: LoopConfig;
@@ -195,7 +195,7 @@ export async function sessionParts(i: {
       ...(home === undefined ? {} : { backeHome: home }),
     }),
     mcpServers: [backe, ...project],
-    allow: allowFor(i.cfg, i.harness, i.repo, i.mode),
+    allow: allowFor(i.cfg, i.harness),
     ...(harness?.mode === AUTO_MODE && i.run !== undefined
       ? { guard: guardCommand(i.backe, i.mode, i.run) }
       : {}),
@@ -228,18 +228,7 @@ export function guardCommand(backe: BackeLaunch, mode: SessionMode, run: string)
     .join(' ');
 }
 
-/**
- * Die Allowlist eines Starts: `harnesses.<h>.allow`, sonst die Vorgabe für `mode` mit den
- * `verify`- und `prepare.run`-Kommandos des Haupt-Repos; in `scratch` und ohne Repo ohne diese.
- */
-export function allowFor(
-  cfg: LoopConfig,
-  harness: string,
-  repoName: string | undefined,
-  mode: SessionMode,
-): string[] {
-  const own = cfg.harnesses[harness]?.allow;
-  if (own !== undefined) return own;
-  const repo = repoName === undefined || mode === 'scratch' ? undefined : cfg.repos[repoName];
-  return defaultAllow([...(repo?.verify ?? []), ...(repo?.prepare?.run ?? [])], mode);
+/** Die Allowlist eines Starts: `harnesses.<h>.allow`, sonst alles außer der Sperrliste. */
+export function allowFor(cfg: LoopConfig, harness: string): string[] {
+  return cfg.harnesses[harness]?.allow ?? [...DEFAULT_ALLOW];
 }

@@ -59,14 +59,17 @@ const hold = (c = cfg(), i = issue(), denials: Denial[] = [denied('npm test')]) 
     order: undefined,
   });
 
+/** Eine eigene, schmale Allowlist: Nur sie lehnt etwas ab, die Vorgabe erlaubt alles außer der Sperrliste. */
+const narrow = cfg(['execute:npm run lint']);
+
 test('a failed phase whose run hit the allowlist hangs there while the allowlist still rejects', () => {
-  expect(hold()).toEqual(['npm test']);
+  expect(hold(narrow)).toEqual(['npm test']);
 });
 
 test('once the allowlist a start would use allows every rejected request, nothing holds', () => {
   expect(hold(cfg(['execute:npm test']))).toBeUndefined();
-  // Die Vorgabe aus `verify` erlaubt `npm run lint`, also auch eine Ablehnung davon nicht mehr.
-  expect(hold(cfg(), issue(), [denied('npm run lint')])).toBeUndefined();
+  // Ohne eigenes `allow` erlaubt die Vorgabe jede Anfrage außerhalb der Sperrliste.
+  expect(hold(cfg())).toBeUndefined();
 });
 
 test('only rejections for not being listed count, and only on a failed phase with that run', () => {
@@ -86,7 +89,7 @@ test('only rejections for not being listed count, and only on a failed phase wit
 
 test('a request without a command is named by its kind, each only once', () => {
   expect(
-    hold(cfg(), issue(), [
+    hold(narrow, issue(), [
       denied('npm test'),
       denied('npm test'),
       { view: { kind: 'fetch', paths: [] }, reason: 'not_listed' },

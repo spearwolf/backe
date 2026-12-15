@@ -62,7 +62,7 @@ import type { Notice } from './notify.ts';
 import type { OrderReport } from './order-end.ts';
 import { withdrawOrder } from './orders.ts';
 import { planTick } from './plan.ts';
-import { defaultAllow } from './runtime/allow.ts';
+import { DEFAULT_ALLOW } from './runtime/allow.ts';
 import type { HarnessRuntime, SpawnSpec } from './runtime/types.ts';
 import { buildSnapshot, readPaused } from './snapshot.ts';
 import { BUILTIN_WORKFLOWS, backstubeView, resolveStart } from './workflows.ts';
@@ -756,7 +756,7 @@ describe('start_phase', () => {
       ]);
     });
 
-    test('without allow the default with verify of the main repo; project servers with project_mcp', async () => {
+    test('without allow everything but the blocklist; project servers with project_mcp', async () => {
       await heldIssue();
       const { workdirs } = await workdir(PROJECT);
       const d = deps({ cfg: cfgWith({ project_mcp: true }), workdirs });
@@ -764,7 +764,7 @@ describe('start_phase', () => {
       await runAll(await plan(d), d);
 
       const spec = f.runtime.spawned[0];
-      expect(spec?.allow).toEqual(defaultAllow(['pnpm test'], 'repo'));
+      expect(spec?.allow).toEqual(DEFAULT_ALLOW);
       expect(spec?.mcpServers.map((s) => [s.name, s.command])).toEqual([
         ['backe', [...d.backe.command, 'mcp', '--backlog', d.backe.backlog]],
         ['db', ['/opt/db']],

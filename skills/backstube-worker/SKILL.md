@@ -61,16 +61,11 @@ the end of this phase.
 
 ## 3. Working directory and git
 
-- Work only in the working directory the session started in, plus the extra directories it was
-  given for reading.
+- Write only in the working directory the session started in. Read wherever you need to; the
+  extra directories the session was given are other repos' clones: read them, never write there.
 - In mode `worktree`, commit your work to the branch that is checked out before you finish the
   phase; only commits reach the merge. Stage explicit paths (`git add <path> …`), never
-  `git add -A` or `git add .`.
-- Commit with `git commit -m '<message>'` in single quotes; several lines are fine inside them.
-  Never put a message with backticks or `$` in double quotes: that counts as a substitution and
-  is rejected. A message that contains a single quote goes into a file inside the worktree and
-  is committed with `git commit -F <file>`; remove the file afterwards with `git clean -f <file>`.
-  The message file is never committed. No heredoc and no `$(…)` in any command.
+  `git add -A` or `git add .`. A message file for `git commit -F <file>` is never committed.
 - Never `git push`, never switch or create branches, never touch the target branch. Never
   `git stash` and never change remotes or the git config: stash, remotes and config belong to
   the clone and are shared by every session.
@@ -78,11 +73,8 @@ the end of this phase.
   `diff`, `log`, `show`, `rev-parse`, `ls-files`, `blame`). No commits, no staging, no branch
   switches, no resets. Edit files and leave the changes uncommitted. In mode `scratch` there is
   no repo to commit to.
-- Run plain commands, one at a time: no pipes, no `&&` or `;` chains and no `cd … &&`. The
-  session already runs in the right directory. If a compound command is rejected, run its parts
-  as separate plain commands; that is the one allowed re-form. Any other rejected permission is
-  final for that command: do not retry it in another form. If it blocks the phase, end the phase
-  as failed (5.) and name the command in the comment.
+- A rejected permission is final for that command: do not retry it in another form. If it
+  blocks the phase, end the phase as failed (5.) and name the command in the comment.
 
 ## 4. Finish with one batch
 

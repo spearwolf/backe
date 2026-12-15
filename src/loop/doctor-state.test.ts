@@ -1,4 +1,4 @@
-import { rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { type LoopFixture, loopFixture } from '../../test/helpers/loop.ts';
 import type { DoctorCheck } from '../services/doctor.ts';
 import { createIssue, moveIssue } from '../services/issues.ts';
@@ -240,6 +240,12 @@ describe('checkState: Befunde', () => {
       'skipped',
     );
 
+    // Ablehnen kann nur eine eigene Allowlist, die Vorgabe erlaubt alles außer der Sperrliste.
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(
+      f.paths.config,
+      JSON.stringify({ ...raw, harnesses: { fake: { ...raw.harnesses.fake, allow: ['read'] } } }),
+    );
     const check = byId(await state(), `loop.state.issue.${id}`);
 
     expect(check.status).toBe('warn');

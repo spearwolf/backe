@@ -64,10 +64,8 @@ export function allowlistHold(i: {
   if ('hold' in plan || 'reset' in plan) return undefined;
   const repo = repoOf(i.issue, i.order, i.cfg, i.workflows);
   const mode = repo === undefined ? 'scratch' : (i.workflows.get(plan.workflow)?.cwd ?? 'worktree');
-  const allow = allowFor(i.cfg, plan.harness, repo, mode);
-  const still = denials.filter(
-    (d) => !decide(d.view, { allow, cwd: i.run?.cwd ?? '', addDirs: [], mode }).allow,
-  );
+  const allow = allowFor(i.cfg, plan.harness);
+  const still = denials.filter((d) => !decide(d.view, { allow, mode }).allow);
   if (still.length === 0) return undefined;
   return [...new Set(still.map((d) => d.view.command ?? d.view.kind))];
 }

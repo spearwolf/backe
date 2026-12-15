@@ -11,16 +11,12 @@ export type PermissionView = {
   mcp?: { server: string; tool: string };
 };
 
-export type AllowInput = {
-  allow: readonly string[];
-  cwd: string;
-  addDirs: readonly string[];
-  mode: SessionMode;
-};
+export type AllowInput = { allow: readonly string[]; mode: SessionMode };
 
-export type Decision =
-  | { allow: true }
-  | { allow: false; reason: 'denylist' | 'not_listed' | 'outside_workdir' };
+export type Decision = { allow: true } | { allow: false; reason: 'denylist' | 'not_listed' };
+
+/** Allowlist ohne `harnesses.<name>.allow`: alles außer der Sperrliste (`backstube.md §2.11.2`). */
+export const DEFAULT_ALLOW: readonly string[] = ['*'];
 
 /**
  * Regel der festen Sperrliste für ein normalisiertes Teilkommando. `program` ist der Basename des
@@ -167,10 +163,6 @@ const GIT_OPTIONS_WITH_VALUE = new Set([
   '--super-prefix',
   '--config-env',
 ]);
-
-/** Kinds, die auf Pfaden arbeiten, und die Wurzeln, unter denen sie gelten. */
-const READ_KINDS = new Set(['read', 'search']);
-const WRITE_KINDS = new Set(['edit', 'delete', 'move']);
 
 /** Wie `SAFE_REDIRECT`, aber unmittelbar hinter einem Wort (`git status>/dev/null`). */
 const SAFE_REDIRECT_IN_TOKEN = /^>[ \t]*\/dev\/null(?=\s|$|[;&|])/;
@@ -423,11 +415,6 @@ function violates(rule: DenyRule, tokens: readonly string[]): boolean {
   );
 }
 
-function isUnder(root: string, target: string): boolean {
-  const base = root.endsWith(path.sep) ? root : root + path.sep;
-  return target === root || target.startsWith(base);
-}
-
 /** Das erste Teilkommando, das die feste Sperrliste für `mode` sperrt. */
 function barred(parts: readonly Part[], mode: SessionMode): Part | undefined {
   const rules = mode === 'repo' ? [...DENY, ...DENY_REPO] : DENY;
@@ -444,36 +431,21 @@ export function blocked(command: string, mode: SessionMode): string | undefined 
   return barred(parse(command.trim()).parts, mode)?.tokens.join(' ');
 }
 
-/** Entscheidet über eine Anfrage: erst Sperrliste, dann Pfadregeln, dann die Allowlist. */
+/**
+ * Entscheidet über eine Anfrage: erst die Sperrliste, dann die Allowlist. `*` erlaubt alles, was
+ * die Sperrliste durchlässt; `mcp:<muster>` passt auf den Servernamen.
+ */
 export function decide(view: PermissionView, input: AllowInput): Decision {
-  const { allow, cwd, addDirs } = input;
+  const { allow } = input;
   const command =
     view.kind === 'execute' && view.command !== undefined ? view.command.trim() : undefined;
   const parsed = command === undefined ? { parts: [], unsafe: true } : parse(command);
 
   if (barred(parsed.parts, input.mode) !== undefined) return { allow: false, reason: 'denylist' };
-
-  const roots = READ_KINDS.has(view.kind)
-    ? [cwd, ...addDirs]
-    : WRITE_KINDS.has(view.kind)
-      ? [cwd]
-      : undefined;
-  if (roots) {
-    const resolvedRoots = roots.map((r) => path.resolve(r));
-    // Ohne erkennbaren Pfad ist eine Schreibanfrage nicht prüfbar.
-    if (WRITE_KINDS.has(view.kind) && !view.paths.some(Boolean)) {
-      return { allow: false, reason: 'outside_workdir' };
-    }
-    for (const p of view.paths.filter(Boolean)) {
-      if (p.startsWith('~')) return { allow: false, reason: 'outside_workdir' };
-      const target = path.resolve(cwd, p);
-      if (!resolvedRoots.some((r) => isUnder(r, target)))
-        return { allow: false, reason: 'outside_workdir' };
-    }
-  }
+  if (allow.includes('*')) return { allow: true };
 
   if (view.mcp) {
-    return allow.includes(`mcp:${view.mcp.server}`)
+    return matchesAny(allow, 'mcp:', view.mcp.server)
       ? { allow: true }
       : { allow: false, reason: 'not_listed' };
   }
@@ -491,48 +463,6 @@ export function decide(view: PermissionView, input: AllowInput): Decision {
     return listed ? { allow: true } : { allow: false, reason: 'not_listed' };
   }
   return allow.includes(view.kind) ? { allow: true } : { allow: false, reason: 'not_listed' };
-}
-
-/** Nur lesende git-Subkommandos: die Vorgabe im Clone des Menschen (Modus `repo`). */
-const READ_ONLY_GIT = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame'];
-
-/**
- * Vorgabe ohne `allow`. Dazu je Kommando aus `commands` (`verify` und `prepare.run` des
- * Haupt-Repos) jedes Teilkommando in Normalform, so wie `decide` es prüft, als `execute:<teil>`
- * und `execute:<teil> *`: `pnpm lint && pnpm test` ergibt Muster für `pnpm lint` und `pnpm test`.
- * Im Modus `repo` statt `execute:git *` nur lesendes git.
- */
-export function defaultAllow(commands: readonly string[], mode: SessionMode): string[] {
-  const git =
-    mode === 'repo' ? READ_ONLY_GIT.map((sub) => `execute:git ${sub}*`) : ['execute:git *'];
-  const parts = commands.flatMap((c) =>
-    parse(c.trim())
-      .parts.map((part) => part.tokens.join(' '))
-      .filter((part) => part !== ''),
-  );
-  return [
-    ...new Set([
-      'read',
-      'search',
-      'edit',
-      'think',
-      ...git,
-      'mcp:backe',
-      ...parts.flatMap(withTestAlias).flatMap((part) => [`execute:${part}`, `execute:${part} *`]),
-    ]),
-  ];
-}
-
-/**
- * Zu `<pm> run test` auch die Kurzform `<pm> test` und umgekehrt: Bei npm, pnpm und yarn ruft sie
- * dasselbe Skript, und ein Worker nimmt meist die Kurzform. `bun test` ist dagegen Buns eigener
- * Test-Runner und bleibt außen vor.
- */
-function withTestAlias(part: string): string[] {
-  const m = /^(npm|pnpm|yarn)( run)? test( .*)?$/.exec(part);
-  if (m === null) return [part];
-  const [, pm, run, rest = ''] = m;
-  return [part, run === undefined ? `${pm} run test${rest}` : `${pm} test${rest}`];
 }
 
 /** Wählt die einmalige Option; nie eine `*_always`-Option, sonst wird abgebrochen. */

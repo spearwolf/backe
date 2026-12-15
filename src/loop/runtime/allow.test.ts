@@ -1,96 +1,77 @@
 import {
   answer,
   blocked,
+  DEFAULT_ALLOW,
   DENY,
   decide,
-  defaultAllow,
   type PermissionView,
   viewOf,
 } from './allow.ts';
 import type { SessionMode } from './types.ts';
 
-const cwd = '/work/wt';
-const addDir = '/work/other';
-const input = (allow: readonly string[], mode: SessionMode = 'worktree') => ({
-  allow,
-  cwd,
-  addDirs: [addDir],
-  mode,
-});
-const defaults = defaultAllow(['pnpm test'], 'worktree');
+const input = (allow: readonly string[], mode: SessionMode = 'worktree') => ({ allow, mode });
+/** Eine schmale Liste, wie sie ein Mensch in `harnesses.<name>.allow` schreibt. */
+const narrow = [
+  'read',
+  'search',
+  'edit',
+  'think',
+  'execute:git *',
+  'mcp:backe',
+  'execute:pnpm test',
+  'execute:pnpm test *',
+];
 const ok = { allow: true } as const;
-const no = (reason: 'denylist' | 'not_listed' | 'outside_workdir') => ({ allow: false, reason });
+const no = (reason: 'denylist' | 'not_listed') => ({ allow: false, reason });
 
-describe('defaultAllow', () => {
-  it('liefert die Vorgabe samt verify-Kommandos', () => {
-    expect(defaultAllow(['pnpm test'], 'worktree')).toEqual([
-      'read',
-      'search',
-      'edit',
-      'think',
-      'execute:git *',
-      'mcp:backe',
-      'execute:pnpm test',
-      'execute:pnpm test *',
-      'execute:pnpm run test',
-      'execute:pnpm run test *',
-    ]);
-    expect(defaultAllow([], 'worktree')).toHaveLength(6);
+describe('Vorgabe ohne allow (backstube.md §2.11.2)', () => {
+  const exec = (command: string): PermissionView => ({ kind: 'execute', command, paths: [] });
+
+  it('ist alles außer der Sperrliste', () => {
+    expect(DEFAULT_ALLOW).toEqual(['*']);
   });
-  it('erlaubt zu `<pm> run test` die Kurzform `<pm> test` und umgekehrt (npm, pnpm, yarn)', () => {
-    const allowed = (verify: string, command: string) =>
-      decide(
-        { kind: 'execute', command, paths: [] },
-        input(defaultAllow([verify], 'worktree'), 'worktree'),
-      ).allow;
-    expect(allowed('npm run test', 'npm test')).toBe(true);
-    expect(allowed('npm run test', 'npm test -- --watch')).toBe(true);
-    expect(allowed('pnpm test', 'pnpm run test')).toBe(true);
-    expect(allowed('yarn run test', 'yarn test')).toBe(true);
-    // `bun test` ist Buns eigener Test-Runner, nicht das Skript `test`.
-    expect(allowed('bun run test', 'bun test')).toBe(false);
-    expect(allowed('npm run lint', 'npm lint')).toBe(false);
+
+  it.each<[string, PermissionView, ReturnType<typeof no> | typeof ok]>([
+    ['rm -rf', exec('rm -rf ~'), ok],
+    ['Substitution', exec('git log $(rm x)'), ok],
+    ['Umleitung in Datei', exec('git log > ~/x'), ok],
+    ['Heredoc', exec("cat <<'EOF'\nx\nEOF"), ok],
+    ['Pipe', exec('git status | grep x'), ok],
+    ['PATH umbiegen', exec('PATH=/x git status'), ok],
+    ['fetch', { kind: 'fetch', paths: [] }, ok],
+    ['delete außerhalb des Worktrees', { kind: 'delete', paths: ['/etc/x'] }, ok],
+    ['edit in Home', { kind: 'edit', paths: ['~/.bashrc'] }, ok],
+    ['anderer MCP-Server', { kind: 'other', paths: [], mcp: { server: 'db', tool: 'q' } }, ok],
+    ['other ohne mcp', { kind: 'other', paths: [] }, ok],
+    ['git push', exec('git push'), no('denylist')],
+    ['Push in einer Substitution', exec('echo $(git push)'), no('denylist')],
+  ])('%s', (_n, view, expected) => {
+    expect(decide(view, input(DEFAULT_ALLOW))).toEqual(expected);
   });
-  it('zerlegt Kommandos mit Operatoren in ihre Teile, in Normalform und ohne Dubletten', () => {
-    expect(
-      defaultAllow(['pnpm lint && pnpm test', 'CI=1  pnpm test', 'pnpm i; make'], 'scratch').slice(
-        6,
-      ),
-    ).toEqual([
-      'execute:pnpm lint',
-      'execute:pnpm lint *',
-      'execute:pnpm test',
-      'execute:pnpm test *',
-      'execute:pnpm run test',
-      'execute:pnpm run test *',
-      'execute:pnpm i',
-      'execute:pnpm i *',
-      'execute:make',
-      'execute:make *',
-    ]);
+
+  it('sperrt im Modus repo weiter schreibendes git', () => {
+    const repo = input(DEFAULT_ALLOW, 'repo');
+    expect(decide(exec('git commit -m x'), repo)).toEqual(no('denylist'));
+    expect(decide(exec('git status'), repo)).toEqual(ok);
+    expect(decide({ kind: 'edit', paths: ['/work/wt/a.ts'] }, repo)).toEqual(ok);
   });
-  it('im Modus repo nur lesendes git statt git *', () => {
-    const repo = defaultAllow([], 'repo');
-    expect(repo).not.toContain('execute:git *');
-    expect(repo).toEqual(
-      expect.arrayContaining([
-        'edit',
-        'execute:git status*',
-        'execute:git diff*',
-        'execute:git log*',
-        'execute:git show*',
-        'execute:git rev-parse*',
-        'execute:git ls-files*',
-        'execute:git blame*',
-      ]),
-    );
+
+  it('mcp: mit Muster passt auf Servernamen', () => {
+    const mcp = (server: string): PermissionView => ({
+      kind: 'other',
+      paths: [],
+      mcp: { server, tool: 'x' },
+    });
+    expect(decide(mcp('db'), input(['mcp:*']))).toEqual(ok);
+    expect(decide(mcp('backe'), input(['mcp:b*']))).toEqual(ok);
+    expect(decide(mcp('db'), input(['mcp:b*']))).toEqual(no('not_listed'));
   });
-  it('DENY sperrt Branch-Wechsel und Push, aber weder sudo noch Verzeichnis-Optionen', () => {
+
+  it('DENY sperrt Branch-Wechsel und Push, aber nicht sudo', () => {
     expect(DENY.map((r) => r.program)).not.toContain('sudo');
     expect(DENY.flatMap((r) => r.subcommands ?? [])).toEqual(
       expect.arrayContaining(['push', 'checkout', 'switch']),
     );
-    expect(DENY.flatMap((r) => r.options ?? [])).toEqual([]);
   });
 });
 
@@ -124,23 +105,19 @@ describe('decide', () => {
     ['Leerraum wird getrimmt', exec('  git status  '), ok],
     ['edit unter cwd', withPaths('edit', '/work/wt/src/a.ts'), ok],
     ['edit relativ', withPaths('edit', 'src/a.ts'), ok],
-    ['edit in Home', withPaths('edit', '/home/x/.bashrc'), no('outside_workdir')],
-    ['edit mit .. heraus', withPaths('edit', '/work/wt/../x/a.ts'), no('outside_workdir')],
-    [
-      'edit im Nachbarn mit gleichem Präfix',
-      withPaths('edit', '/work/wt2/a.ts'),
-      no('outside_workdir'),
-    ],
-    ['edit in addDir', withPaths('edit', '/work/other/a.ts'), no('outside_workdir')],
+    ['edit in Home', withPaths('edit', '/home/x/.bashrc'), ok],
+    ['edit mit .. heraus', withPaths('edit', '/work/wt/../x/a.ts'), ok],
+    ['edit im Nachbarn mit gleichem Präfix', withPaths('edit', '/work/wt2/a.ts'), ok],
+    ['edit in addDir', withPaths('edit', '/work/other/a.ts'), ok],
     ['read in addDir', withPaths('read', '/work/other/a.ts'), ok],
     ['read in cwd selbst', withPaths('read', '/work/wt'), ok],
-    ['search außerhalb', withPaths('search', '/etc'), no('outside_workdir')],
-    ['ein Pfad draußen genügt', withPaths('edit', '/work/wt/a', '/etc/x'), no('outside_workdir')],
-    ['edit ohne Pfade', withPaths('edit'), no('outside_workdir')],
+    ['search außerhalb', withPaths('search', '/etc'), ok],
+    ['ein Pfad draußen genügt', withPaths('edit', '/work/wt/a', '/etc/x'), ok],
+    ['edit ohne Pfade', withPaths('edit'), ok],
     ['read ohne Pfade', withPaths('read'), ok],
-    ['edit mit leerem Pfad', withPaths('edit', ''), no('outside_workdir')],
-    ['edit mit Tilde', withPaths('edit', '~/.bashrc'), no('outside_workdir')],
-    ['read mit Tilde', withPaths('read', '~/x'), no('outside_workdir')],
+    ['edit mit leerem Pfad', withPaths('edit', ''), ok],
+    ['edit mit Tilde', withPaths('edit', '~/.bashrc'), ok],
+    ['read mit Tilde', withPaths('read', '~/x'), ok],
     ['pnpm testx nicht über verify', exec('pnpm testx'), no('not_listed')],
     ['pnpm test:e2e nicht über verify', exec('pnpm test:e2e'), no('not_listed')],
     ['pnpm test ohne Argumente', exec('pnpm test'), ok],
@@ -276,13 +253,13 @@ describe('decide', () => {
     ],
     ['other ohne mcp', { kind: 'other', paths: [] }, no('not_listed')],
   ])('%s', (_n, view, expected) => {
-    expect(decide(view, input(defaults))).toEqual(expected);
+    expect(decide(view, input(narrow))).toEqual(expected);
   });
 
-  it('delete und move gelten nur unter cwd, wenn gelistet', () => {
+  it('delete und move gelten überall, wenn gelistet', () => {
     const i = input(['delete', 'move']);
     expect(decide(withPaths('delete', '/work/wt/a'), i)).toEqual(ok);
-    expect(decide(withPaths('move', '/work/other/a'), i)).toEqual(no('outside_workdir'));
+    expect(decide(withPaths('move', '/work/other/a'), i)).toEqual(ok);
   });
 
   it('Regex-Metazeichen im Muster gelten wörtlich', () => {
@@ -411,11 +388,11 @@ describe('decide: Modus repo', () => {
     ['git rev-parse', 'git rev-parse HEAD', true],
     ['git ls-files', 'git ls-files', true],
     ['git blame', 'git blame x', true],
-    ['git grep steht nicht in der Vorgabe', 'git grep x', 'not_listed'],
+    ['git grep', 'git grep x', true],
     ['git commit', 'git commit -m x', false],
-    ['git branch listet', 'git branch', 'not_listed'],
+    ['git branch listet', 'git branch', true],
   ])('Vorgabe im Modus repo: %s', (_n, command, expected) => {
-    const decision = decide(exec(command), input(defaultAllow([], 'repo'), 'repo'));
+    const decision = decide(exec(command), input(DEFAULT_ALLOW, 'repo'));
     expect(decision).toEqual(
       expected === true ? ok : expected === false ? no('denylist') : no('not_listed'),
     );
@@ -435,7 +412,7 @@ describe('decide: Modus repo', () => {
 
   it('edit bleibt im Modus repo in der Vorgabe', () => {
     const view: PermissionView = { kind: 'edit', paths: ['/work/wt/a.ts'] };
-    expect(decide(view, input(defaultAllow([], 'repo'), 'repo'))).toEqual(ok);
+    expect(decide(view, input(DEFAULT_ALLOW, 'repo'))).toEqual(ok);
   });
 });
 
@@ -526,12 +503,12 @@ describe('viewOf', () => {
   });
 
   it('malformed Params werden abgelehnt', () => {
-    expect(decide(viewOf(undefined), input(defaults))).toEqual(no('not_listed'));
+    expect(decide(viewOf(undefined), input(narrow))).toEqual(no('not_listed'));
   });
 
   it('MCP-Aufruf mit kind other wird über den Server erlaubt', () => {
     const v = viewOf({ toolCall: { kind: 'other', name: 'mcp__backe__batch' } });
-    expect(decide(v, input(defaults))).toEqual(ok);
+    expect(decide(v, input(narrow))).toEqual(ok);
   });
 });
 

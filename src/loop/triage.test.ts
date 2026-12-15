@@ -227,10 +227,8 @@ describe('start_triage', () => {
     // Die Triage fragt nie per Elicitation (`rueckfragen.md §2.2`).
     expect(spec).not.toHaveProperty('elicitation');
     expect(spec?.env).not.toHaveProperty('BACKE_LOOP_PORT_BASE');
-    expect(spec?.allow).toEqual(expect.arrayContaining(['read', 'search', 'mcp:backe']));
-    for (const write of ['edit', 'delete', 'move', 'execute:git *']) {
-      expect(spec?.allow).not.toContain(write);
-    }
+    // Ohne eigenes `allow` liest die Triage überall und schreibt nur über `backe mcp`.
+    expect(spec?.allow).toEqual(['read', 'search', 'think', 'fetch', 'execute:git *', 'mcp:*']);
     const run = listRuns(f.db, { issues: [q1] })[0];
     expect(run).toMatchObject({ phase: 'triage', slot: 'bs-triage', status: 'running', cwd });
     expect(run?.handle).not.toBeNull();
@@ -293,6 +291,25 @@ describe('start_triage', () => {
     expect(spec).toMatchObject({ permissionMode: 'default' });
     expect(spec).not.toHaveProperty('guard');
     expect(spec?.allow).not.toContain('edit');
+  });
+
+  test('an own allow of the harness loses its writing kinds for the triage', async () => {
+    const [asker, q1] = await bundle();
+    const cfg = LoopConfigSchema.parse({
+      ...f.cfg,
+      harnesses: {
+        fake: { runtime: 'acp', command: ['fake'], allow: ['read', 'edit', 'move', 'execute:x'] },
+      },
+    });
+    const a: Action = {
+      rule: '3.5',
+      kind: 'start_triage',
+      issue: q1,
+      questions: [q1],
+      askedBy: asker,
+    };
+    await executeAction(a, deps({ cfg }));
+    expect(f.runtime.spawned[0]?.allow).toEqual(['read', 'execute:x']);
   });
 
   test('without a working directory of the asking issue it starts in scratch', async () => {

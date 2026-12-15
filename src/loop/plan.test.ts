@@ -124,7 +124,10 @@ describe('2.1 human first', () => {
     const i = held(A, { status: 'failed', phase: 'build', attempts: 1 });
     const r = run(A, { status: 'failed', ended_at: RECENT });
     const s = snapshot({ issues: [i], runs: [r], live: [], denials: { [r.id]: ['npm test'] } });
-    expect(forIssue(plan(s), A)).toEqual([]);
+    const narrow = planConfig({
+      harnesses: { fake: { runtime: 'acp', command: ['fake'], allow: ['read'] } },
+    });
+    expect(forIssue(plan(s, narrow), A)).toEqual([]);
     const allowing = planConfig({
       harnesses: { fake: { runtime: 'acp', command: ['fake'], allow: ['execute:npm test'] } },
     });
@@ -2142,7 +2145,10 @@ describe('2.11 end of an order (backstube.md §2.3.3)', () => {
     const i = held(A, { status: 'failed', phase: 'build' }, { title: 'Fix it' });
     const r = run(A, { status: 'failed', ended_at: RECENT });
     const s = snapshot({ issues: [i], runs: [r], live: [], denials: { [r.id]: ['npm test'] } });
-    expect(ends(plan(s))).toMatchObject([
+    const narrow = planConfig({
+      harnesses: { fake: { runtime: 'acp', command: ['fake'], allow: ['read'] } },
+    });
+    expect(ends(plan(s, narrow))).toMatchObject([
       {
         kind: 'order_stuck',
         hanging: [

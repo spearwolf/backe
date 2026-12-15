@@ -432,6 +432,12 @@ describe('readLoopState', () => {
   });
 
   test('allowlist: a failed phase whose last run hit the allowlist, with the requests', async () => {
+    // Ablehnen kann nur eine eigene Allowlist, die Vorgabe erlaubt alles außer der Sperrliste.
+    const raw = JSON.parse(await readFile(f.paths.config, 'utf8'));
+    await writeFile(
+      f.paths.config,
+      JSON.stringify({ ...raw, harnesses: { fake: { ...raw.harnesses.fake, allow: ['read'] } } }),
+    );
     const id = await f.issue({
       title: 'w',
       state: 'in_progress',
