@@ -1282,8 +1282,8 @@ async function startPhase(s: Start, a: Action, deps: EngineDeps): Promise<StartR
       phase,
       harness: s.plan.harness,
       cwd: prepared.cwd,
-      ...(prepared.repo === undefined ? {} : { repo: prepared.repo }),
       mode,
+      addDirs: prepared.addDirs,
       run: run.id,
     });
     const backstube = await deps.as('backstube');

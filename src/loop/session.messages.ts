@@ -7,6 +7,8 @@ export const m = catalog({
     noMergeWorktree: (repo: string) =>
       `project repo '${repo}' has no merge worktree and no port range`,
     mcpJsonSyntax: (file: string, detail: string) => `${file}: invalid JSON: ${detail}`,
+    mcpJsonVar: (file: string, server: string, name: string) =>
+      `${file}: server '${server}' uses \${${name}}, which is not set and has no default`,
   },
   de: {
     noPortRange: (identity: string) =>
@@ -14,5 +16,7 @@ export const m = catalog({
     noMergeWorktree: (repo: string) =>
       `Project-Repo »${repo}« hat keinen Merge-Worktree und keinen Port-Bereich`,
     mcpJsonSyntax: (file: string, detail: string) => `${file}: ungültiges JSON: ${detail}`,
+    mcpJsonVar: (file: string, server: string, name: string) =>
+      `${file}: Server »${server}« nutzt \${${name}}, das nicht gesetzt ist und keinen Default hat`,
   },
 });

@@ -131,10 +131,23 @@ async function absoluteCommand(command: string, cwd: string, env: Env): Promise<
   return (await findOnPath(env, command)) ?? command;
 }
 
+/** `${VAR}` und `${VAR:-default}`, wie Claude Code sie in `.mcp.json` expandiert. */
+const MCP_VAR = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+
+/** Expandiert `MCP_VAR` aus `env`; eine Variable ohne Wert und ohne Default ist `validation`. */
+function expandVars(value: string, env: Env, file: string, server: string): string {
+  return value.replace(MCP_VAR, (_all, name: string, fallback: string | undefined) => {
+    const found = envValue(env, name) ?? fallback;
+    if (found === undefined) throw new BackeError('validation', m.mcpJsonVar(file, server, name));
+    return found;
+  });
+}
+
 /**
  * Die stdio-Einträge aus `<cwd>/.mcp.json` (`mcpServers.<name>.{command,args,env}`), in ihrer
- * Reihenfolge. HTTP- und SSE-Einträge bleiben dem Harness, ein Eintrag `backe` gehört
- * `backe mcp`. Ohne Datei keine; Syntax- und Schemafehler als `validation`.
+ * Reihenfolge, mit `${VAR}` und `${VAR:-default}` aus `env`. HTTP- und SSE-Einträge bleiben dem
+ * Harness, ein Eintrag `backe` gehört `backe mcp`. Ohne Datei keine; Syntax- und Schemafehler
+ * sowie eine Variable ohne Wert und Default als `validation`.
  */
 export async function projectMcpServers(cwd: string, env: Env): Promise<McpServerSpec[]> {
   const file = join(cwd, '.mcp.json');
@@ -152,8 +165,13 @@ export async function projectMcpServers(cwd: string, env: Env): Promise<McpServe
   for (const [name, entry] of Object.entries(parsed.data.mcpServers)) {
     if (name === 'backe' || entry.command === undefined) continue;
     if (entry.type !== undefined && entry.type !== 'stdio') continue;
-    const command = await absoluteCommand(entry.command, cwd, env);
-    servers.push({ name, command: [command, ...entry.args], env: entry.env });
+    const expand = (value: string) => expandVars(value, env, file, name);
+    const command = await absoluteCommand(expand(entry.command), cwd, env);
+    servers.push({
+      name,
+      command: [command, ...entry.args.map(expand)],
+      env: Object.fromEntries(Object.entries(entry.env).map(([k, v]) => [k, expand(v)])),
+    });
   }
   return servers;
 }
@@ -171,8 +189,9 @@ export async function sessionParts(i: {
   phase: string;
   harness: string;
   cwd: string;
-  repo?: string;
   mode: SessionMode;
+  /** Zusätzliche Verzeichnisse der Session (§2.8 Punkt 6): Ihre MCP-Server und `CLAUDE.md` kommen mit. */
+  addDirs?: readonly string[];
   /** Run der Session; mit ihm bekommt ein Harness im Modus `auto` die Sperrliste als Hook. */
   run?: string;
 }): Promise<Pick<SpawnSpec, 'env' | 'mcpServers' | 'allow' | 'guard'>> {
@@ -184,17 +203,28 @@ export async function sessionParts(i: {
     env: i.backe.env,
     backeHome: i.backe.backeHome,
   });
-  const project = harness?.project_mcp === true ? await projectMcpServers(i.cwd, i.backe.env) : [];
+  const servers = [backe];
+  // Die Projekt-Server lädt Claude Code im Arbeitsverzeichnis selbst, die der Neben-Verzeichnisse nicht.
+  const dirs = [...(harness?.project_mcp === true ? [i.cwd] : []), ...(i.addDirs ?? [])];
+  for (const dir of dirs) {
+    for (const server of await projectMcpServers(dir, i.backe.env)) {
+      if (!servers.some((s) => s.name === server.name)) servers.push(server);
+    }
+  }
   const home = ownHome(i.backe.env, i.backe.backeHome);
   return {
-    env: sessionEnv({
-      cfg: i.cfg,
-      slot: i.slot,
-      issue: i.issue,
-      phase: i.phase,
-      ...(home === undefined ? {} : { backeHome: home }),
-    }),
-    mcpServers: [backe, ...project],
+    env: {
+      ...sessionEnv({
+        cfg: i.cfg,
+        slot: i.slot,
+        issue: i.issue,
+        phase: i.phase,
+        ...(home === undefined ? {} : { backeHome: home }),
+      }),
+      // Sonst lädt Claude Code aus `--add-dir` nur die Skills, nicht die `CLAUDE.md`.
+      ...(i.addDirs?.length ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}),
+    },
+    mcpServers: servers,
     allow: allowFor(i.cfg, i.harness),
     ...(harness?.mode === AUTO_MODE && i.run !== undefined
       ? { guard: guardCommand(i.backe, i.mode, i.run) }

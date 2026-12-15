@@ -228,6 +228,30 @@ describe('projectMcpServers', () => {
     ]);
   });
 
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: `${VAR}` steht hier wörtlich in `.mcp.json`
+  test('expands ${VAR} and ${VAR:-default} in command, args and env from the engine env', async () => {
+    await mcpJson({
+      mcpServers: {
+        db: {
+          command: '${TOOLS}/db',
+          args: ['--key', '${KEY:-none}', 'x${TOOLS}y'],
+          env: { T: '${TOKEN}' },
+        },
+      },
+    });
+    expect(await projectMcpServers(dir, { TOOLS: '/opt', TOKEN: 't' })).toEqual([
+      { name: 'db', command: ['/opt/db', '--key', 'none', 'x/opty'], env: { T: 't' } },
+    ]);
+  });
+
+  test('a ${VAR} without value and without default is a validation error naming it', async () => {
+    await mcpJson({ mcpServers: { db: { command: '/opt/db', env: { T: '${TOKEN}' } } } });
+    const error = await rejection(projectMcpServers(dir, {}));
+    expect(error.code).toBe('validation');
+    expect(error.message).toContain('TOKEN');
+  });
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: `${VAR}` steht hier wörtlich in `.mcp.json`
+
   test('broken JSON is a validation error naming the file', async () => {
     await mcpJson('{ "mcpServers": ');
     const error = await rejection(projectMcpServers(dir, {}));
@@ -261,7 +285,6 @@ describe('sessionParts', () => {
       ...base,
       harness: 'listed',
       cwd: dir,
-      repo: 'webapp',
       mode: 'worktree',
     });
     expect(parts.allow).toEqual(['read']);
@@ -315,7 +338,6 @@ describe('sessionParts', () => {
       cfg: empty,
       harness: 'none',
       cwd: dir,
-      repo: 'webapp',
       mode: 'worktree',
     });
     expect(parts.allow).toEqual([]);
@@ -333,14 +355,9 @@ describe('sessionParts', () => {
     expect(parts.mcpServers[0]?.env.BACKE_HOME).toBe('/h');
   });
 
-  test('without allow everything but the blocklist, in every mode and without a repo', async () => {
-    for (const where of [
-      { repo: 'webapp', mode: 'worktree' as const },
-      { repo: 'webapp', mode: 'repo' as const },
-      { repo: 'webapp', mode: 'scratch' as const },
-      { mode: 'worktree' as const },
-    ]) {
-      const parts = await sessionParts({ ...base, harness: 'plain', cwd: dir, ...where });
+  test('without allow everything but the blocklist, in every mode', async () => {
+    for (const mode of ['worktree', 'repo', 'scratch'] as const) {
+      const parts = await sessionParts({ ...base, harness: 'plain', cwd: dir, mode });
       expect(parts.allow).toEqual(DEFAULT_ALLOW);
     }
   });
@@ -349,6 +366,48 @@ describe('sessionParts', () => {
     await mcpJson({ mcpServers: { db: { command: '/opt/db' } } });
     const parts = await sessionParts({ ...base, harness: 'project', cwd: dir, mode: 'worktree' });
     expect(parts.mcpServers.map((s) => s.name)).toEqual(['backe', 'db']);
+  });
+
+  /** Ein Neben-Verzeichnis mit eigener `.mcp.json`. */
+  async function side(servers: Record<string, unknown>): Promise<string> {
+    const path = join(dir, 'side');
+    await mkdir(path);
+    await writeFile(join(path, '.mcp.json'), JSON.stringify({ mcpServers: servers }));
+    return path;
+  }
+
+  test('extra directories bring their stdio servers, after the project servers, each name once', async () => {
+    await mcpJson({ mcpServers: { db: { command: '/opt/db' } } });
+    const addDirs = [
+      await side({ db: { command: '/opt/side-db' }, tool: { command: '/opt/tool' } }),
+    ];
+    const parts = await sessionParts({
+      ...base,
+      harness: 'project',
+      cwd: dir,
+      mode: 'worktree',
+      addDirs,
+    });
+    expect(parts.mcpServers.map((s) => [s.name, s.command[0]])).toEqual([
+      ['backe', '/usr/bin/node'],
+      ['db', '/opt/db'],
+      ['tool', '/opt/tool'],
+    ]);
+  });
+
+  test('extra directories bring their servers without project_mcp and their CLAUDE.md via the env', async () => {
+    const addDirs = [await side({ tool: { command: '/opt/tool' } })];
+    const parts = await sessionParts({
+      ...base,
+      harness: 'plain',
+      cwd: dir,
+      mode: 'worktree',
+      addDirs,
+    });
+    expect(parts.mcpServers.map((s) => s.name)).toEqual(['backe', 'tool']);
+    expect(parts.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD).toBe('1');
+    const none = await sessionParts({ ...base, harness: 'plain', cwd: dir, mode: 'worktree' });
+    expect(none.env).not.toHaveProperty('CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD');
   });
 
   test('an unknown harness gets the default allow and no project servers', async () => {

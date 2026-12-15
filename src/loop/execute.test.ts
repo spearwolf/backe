@@ -731,6 +731,25 @@ describe('start_phase', () => {
 
     const PROJECT = JSON.stringify({ mcpServers: { db: { command: '/opt/db' } } });
 
+    test('the extra directories bring their MCP servers and, via the env, their CLAUDE.md', async () => {
+      await heldIssue();
+      const { cwd, workdirs } = await workdir(PROJECT);
+      const extra = join(f.b.homes.home, 'extra');
+      await mkdir(extra, { recursive: true });
+      await writeFile(
+        join(extra, '.mcp.json'),
+        JSON.stringify({ mcpServers: { tool: { command: '/opt/tool' } } }),
+      );
+      const prepare = async () => ({ cwd, addDirs: [extra], repo: 'webapp' });
+      const d = deps({ cfg: cfgWith({}), workdirs: { ...workdirs, prepare } });
+
+      await runAll(await plan(d), d);
+
+      const spec = f.runtime.spawned[0];
+      expect(spec?.mcpServers.map((s) => s.name)).toEqual(['backe', 'tool']);
+      expect(spec?.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD).toBe('1');
+    });
+
     test('env, backe mcp as the slot, the allow of the harness and the addDirs of prepare', async () => {
       await heldIssue();
       const { cwd, workdirs } = await workdir(PROJECT);
