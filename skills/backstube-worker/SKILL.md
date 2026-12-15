@@ -208,11 +208,15 @@ you to go back; the review finds it:
 
 ## 7. Never
 
-- claim or change any other issue (except creating questions, 6.),
+- claim or change any other issue,
 - create sub-issues yourself (splitting happens only through a manifest),
 - merge, or push to the target branch (only the merge queue does that),
 - skip a phase of your own, or
 - disable, skip or weaken tests to get a phase through.
+
+You may create new issues: the questions of 6., and follow-ups such as a bug you found on the
+way. A follow-up gets no assignee, no sprint and no parent from this order: whether it joins
+the work is the human's call.
 
 ## Phase intake
 
