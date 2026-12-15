@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.14.0](https://github.com/spearwolf/backe/compare/v0.13.0...v0.14.0) (2026-12-15)
+
+
+### Neu
+
+* **loop:** Allowlist ohne eigene Liste erlaubt alles außer der Sperrliste (backstube.md §2.11.2, §2.10.3, §3.26) ([b35fe36](https://github.com/spearwolf/backe/commit/b35fe36d3e10cadec9b362fe72749c0dcbccd05b))
+* **loop:** Neben-Verzeichnisse bringen MCP-Server und CLAUDE.md mit, ${VAR} in .mcp.json (backstube.md §2.8, §2.11.3) ([cbcd35a](https://github.com/spearwolf/backe/commit/cbcd35ad204e0e46db3dcb559ee8ee13a4010154))
+* **loop:** Sperrliste schützt nur noch Ziel-Branch und geteilten Clone (backstube.md §2.11.2, §3.26) ([555fbd2](https://github.com/spearwolf/backe/commit/555fbd2d45eb23310e56ef2130c4ed83cd2d34c0))
+* **mcp:** issue_delete immer, attachment_add nimmt Dateien von überall (backe.md §2.19, ui.md §2.3.2) ([bbd3156](https://github.com/spearwolf/backe/commit/bbd315683cba49fc3b89d4ee5741314592d23e03))
+
 ## [0.13.0](https://github.com/spearwolf/backe/compare/v0.12.0...v0.13.0) (2026-12-11)
 
 
