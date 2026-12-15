@@ -9,6 +9,11 @@
  * 4. `kill`: Elicitation offen lassen und den Prozess ohne `session/cancel` beenden.
  * 5. `resume-after-kill`, danach `load`: neuer Prozess je mit `session/resume` bzw. `session/load`.
  *
+ * Dazu in einer eigenen Session `subagent`: Die Hauptsession startet per Agent-Tool einen
+ * Subagent im Vordergrund, der `AskUserQuestion` aufrufen soll. Kommt eine Elicitation an, zeigt
+ * `_meta.claudeCode.parentToolUseId` ihres Tool-Calls, ob der Subagent fragte; sonst meldet er,
+ * ob er das Tool überhaupt hat.
+ *
  * Ob der Kontext die Pausen überlebt, zeigt ein Codewort aus dem ersten Prompt. Ausgabe ist eine
  * Tabelle, kein Pass/Fail; die Roh-Protokolle liegen unter den ausgegebenen Pfaden. Aufruf:
  * `node scripts/loop-probes/acp-ask.ts [modeId]` (Default `auto` wie ein Worker, `-` lässt den
@@ -42,7 +47,12 @@ const rows: string[] = [];
 const probes: [string, Probe][] = [];
 
 type Elicitation = { toolCallId?: string; message?: string; requestedSchema?: unknown };
-type ToolCall = { toolCallId?: string; sessionUpdate?: string };
+type ToolCall = {
+  toolCallId?: string;
+  sessionUpdate?: string;
+  rawInput?: unknown;
+  _meta?: { claudeCode?: { toolName?: string; parentToolUseId?: string } };
+};
 
 async function start(name: string): Promise<Probe> {
   const probe = new Probe(repo);
@@ -199,6 +209,47 @@ await setMode(d, sessionId, 'load');
 await prompt(d, sessionId, 'load', `Reply with the code word you were asked to remember only.`);
 d.close();
 await d.exited;
+
+// 6. subagent: eigene Session, damit die Abschnitte davor ihren Kontext behalten
+const e = await start('subagent');
+const sub = await e.request('session/new', setup);
+const subId = (sub.result as { sessionId?: string } | undefined)?.sessionId;
+rows.push(row('subagent: session/new', sub.error ? 'error' : 'ok', sub.error ?? subId));
+if (subId !== undefined) {
+  await setMode(e, subId, 'subagent');
+  let asked: Elicitation | undefined;
+  e.handlers.set('elicitation/create', async (params) => {
+    asked = params as Elicitation;
+    const call = toolCallOf(e, asked.toolCallId) as ToolCall | undefined;
+    const parent = call?._meta?.claudeCode?.parentToolUseId;
+    rows.push(
+      row('subagent: elicitation/create', parent ? 'from subagent' : 'from main session', {
+        toolCallId: asked.toolCallId,
+        parentToolUseId: parent,
+      }),
+    );
+    return { action: 'accept', content: { question_0: 'pear' } };
+  });
+  await prompt(
+    e,
+    subId,
+    'subagent',
+    `Use the Agent tool to start exactly one general-purpose subagent in the foreground (run_in_background false). Do not call AskUserQuestion yourself and do not answer any question yourself. Give the subagent this task, word for word:
+
+First check whether a tool named AskUserQuestion is in your tool list. If it is not, reply with "AskUserQuestion: missing" only. If it is, ${ask('Which fruit should the probe use?', 'Fruit', 'apple', 'pear', 'AskUserQuestion: present; fruit: <answer>')}
+
+When the subagent is done, reply with "subagent: <its reply verbatim>" only.`,
+  );
+  // Der Input kommt gestreamt: je Agent-Call zählt das letzte Update mit `rawInput`.
+  const updates = e.toolCalls as ToolCall[];
+  const agents = updates
+    .filter((u) => u.sessionUpdate === 'tool_call' && u._meta?.claudeCode?.toolName === 'Agent')
+    .map((u) => updates.findLast((v) => v.toolCallId === u.toolCallId && v.rawInput)?.rawInput);
+  rows.push(row('subagent: Agent tool calls', `${agents.length}`, agents));
+  if (asked === undefined) rows.push(row('subagent: elicitation/create', 'none', ''));
+}
+e.close();
+await e.exited;
 
 for (const [name, probe] of probes) {
   rows.push(row(`${name}: unknown agent requests`, `${probe.unknown.length}`, probe.unknown));

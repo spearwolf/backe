@@ -384,6 +384,7 @@ Geprüft am 2026-12-06 mit dem Skript `scripts/loop-probes/acp-ask.ts` gegen den
 - **Parken per `session/cancel`:** Der Adapter zieht die offene Elicitation mit `$/cancel_request` zurück, der Turn endet mit `cancelled`.
 - **Parken per Prozessende:** `SIGTERM` an die Prozessgruppe bei offener Elicitation, ohne `session/cancel`: Der Turn endet ebenfalls mit `cancelled`, der Prozess mit Exit 0.
 - **Fortsetzen:** `session/resume` in einem neuen Prozess, mit `cwd`, `_meta` und `mcpServers` wie bei `session/new`, nimmt die Session nach beiden Arten des Parkens wieder auf; nach dem Prompt mit der Antwort nennt das Modell Antwort, die zuletzt gestellte Frage und ein Codewort aus dem ersten Prompt der Session. `session/load` trägt ebenso und spielt dabei den Verlauf als `session/update` ab.
+- **Subagents fragen nicht:** Ein Subagent, den die Session per Agent-Tool im Vordergrund startet, hat `AskUserQuestion` nicht in seinem Werkzeugsatz, obwohl die Hauptsession es hat; es kommt keine Elicitation (geprüft am 2026-12-15, Abschnitt `subagent` desselben Skripts, Adapter 0.113.0). Rückfragen stellt deshalb nur die Hauptsession; ein Subagent gibt seine offene Frage mit dem Ergebnis zurück.
 
 Damit ist der Rückfallweg aus §2.5 nur für verlorene Sessions, fehlendes `cwd` und Harnesses ohne Wiederaufnahme nötig, nicht für das Parken selbst.
 
@@ -430,7 +431,7 @@ Skills: `backstube-worker` (§1 und »Questions« nach §2.9), `backstube-clarif
 
 ### 4.3 Späterer Ausbau
 
-- **Fragewerkzeug anderer Harnesses:** Liefert OpenCode oder ein weiterer Harness Fragen als Elicitation, gilt dieses Proposal für ihn ohne Änderung; bis dahin der Weg aus §2.9, »Ohne Fragewerkzeug«. Bedingung: Ein solcher Harness läuft für Phasen mit Rückfragen.
+- **Fragewerkzeug anderer Harnesses:** OpenCode liefert Fragen als Elicitation, aber in eigener Form (geprüft am 2026-12-15 mit `scripts/loop-probes/acp-ask-opencode.ts` gegen OpenCode 2.5.1): Das Tool heißt `question` ohne `_meta.claudeCode.toolName`, die Felder heißen `q<n>` und `q<n>_custom`, `message` ist der Titel des Formulars (»Questions«) statt des Fragetexts, und die Frage eines Subagents trägt eine `toolCallId` mit Präfix `<child-session>:` und `_meta["opencode/child-session"]` am Tool-Call. Die Unterscheidung aus §2.2 lehnt sie deshalb heute mit `not_ask_user_question` ab; für OpenCode braucht §2.2 eine zweite Erkennung, bis dahin gilt der Weg aus §2.9, »Ohne Fragewerkzeug«. Subagents fragen in OpenCode nur, wenn die Config es freigibt: Der eingebaute Subagent `general` hat `question: deny`, mit `agent.general.permission.question: allow` kommt seine Frage über die Hauptsession an. Bedingung: Ein solcher Harness läuft für Phasen mit Rückfragen.
 
 ## 5. Tests
 
