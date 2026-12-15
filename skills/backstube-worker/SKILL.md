@@ -71,9 +71,9 @@ the end of this phase.
   is rejected. A message that contains a single quote goes into a file inside the worktree and
   is committed with `git commit -F <file>`; remove the file afterwards with `git clean -f <file>`.
   The message file is never committed. No heredoc and no `$(…)` in any command.
-- Never `git push`, never switch or create branches, never use `git -C`, `--git-dir` or
-  `--work-tree`, never touch the target branch. Never `git stash` and never change remotes:
-  stash and remotes belong to the clone and are shared by every session.
+- Never `git push`, never switch or create branches, never touch the target branch. Never
+  `git stash` and never change remotes or the git config: stash, remotes and config belong to
+  the clone and are shared by every session.
 - In mode `repo` the session works in the human's own clone: git is read-only there (`status`,
   `diff`, `log`, `show`, `rev-parse`, `ls-files`, `blame`). No commits, no staging, no branch
   switches, no resets. Edit files and leave the changes uncommitted. In mode `scratch` there is

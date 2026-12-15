@@ -28,8 +28,6 @@ export type Decision =
  */
 export type DenyRule = {
   program: string;
-  /** Globale git-Optionen (vor dem Subkommando), die allein schon sperren. */
-  options?: readonly string[];
   /** Gesperrte Subkommandos. */
   subcommands?: readonly string[];
   /** Subkommando, gesperrt, sofern sein erstes Argument nicht auf `allowedFirstArg` passt. */
@@ -38,8 +36,6 @@ export type DenyRule = {
   flagged?: { subcommand: string; flags: readonly string[]; valueFlags?: readonly string[] };
   /** Subkommandos, gesperrt, sobald ein Argument einen Doppelpunkt enthält (Refspec, schreibt Refs). */
   refspecs?: readonly string[];
-  /** Subkommando, gesperrt, sobald eines dieser Wörter als Argument steht (`submodule foreach`). */
-  actions?: { subcommand: string; args: readonly string[] };
   /**
    * Subkommando, gesperrt, sobald ein Positionsargument steht, außer mit einem der Flags `unless`
    * (`git branch <name>` legt an, `git branch --list <muster>` listet).
@@ -60,12 +56,11 @@ const BRANCH_VALUE_FLAGS = [
 
 /**
  * Feste Sperrliste: gilt vor jeder Allowlist, damit der Ziel-Branch nie angefasst wird (§2.8
- * Punkt 3), Zustand des Clones, den alle Worktrees teilen (Stash, Remotes), unverändert bleibt und
- * kein git-Subkommando ein beliebiges Programm startet.
+ * Punkt 3) und der Zustand des Clones, den alle Worktrees teilen (Refs, Stash, Remotes, Config),
+ * unverändert bleibt. Sie schützt diesen Vertrag, nicht vor einem Agenten, der sie umgehen will
+ * (`backstube.md §3.32`).
  */
 export const DENY: readonly DenyRule[] = [
-  { program: 'sudo' },
-  { program: 'git', options: ['-C', '--git-dir', '--work-tree'] },
   {
     program: 'git',
     subcommands: [
@@ -99,11 +94,6 @@ export const DENY: readonly DenyRule[] = [
     },
   },
   { program: 'git', refspecs: ['fetch', 'pull'] },
-  // Subkommandos, die ein Kommando aus ihren Argumenten ausführen.
-  { program: 'git', flagged: { subcommand: 'rebase', flags: ['-x', '--exec'] } },
-  { program: 'git', flagged: { subcommand: 'difftool', flags: ['-x', '--extcmd'] } },
-  { program: 'git', actions: { subcommand: 'submodule', args: ['foreach'] } },
-  { program: 'git', actions: { subcommand: 'bisect', args: ['run'] } },
 ];
 
 /**
@@ -161,40 +151,12 @@ export const DENY_REPO: readonly DenyRule[] = [
   },
 ];
 
-/**
- * `-c`- und `--config-env`-Schlüssel, die sperren: Sie lenken git auf andere Konfigurationen oder
- * Hooks um oder lassen es ein Programm starten (Editor, Pager, SSH, Askpass, Proxy, Filter,
- * Diff-Treiber). Für `core.` gilt jeder Schlüssel mit `editor`, `pager`, `ssh` oder `fsmonitor` im
- * Namen.
- */
-const DENY_CONFIG_KEY =
-  /^(alias\.|include\.|includeif\.|core\.hookspath$|core\.\w*(editor|pager|ssh|fsmonitor)\w*$|core\.(askpass|gitproxy)$|sequence\.editor$|diff\.external$|pager\.|filter\.|gpg\.program$|credential\.helper$|.*\.textconv$|diff\..*\.command$|(diff|merge)tool\..*\.cmd$)/i;
-
-/** Umgebungsvariablen, die git auf andere Verzeichnisse, Konfigurationen oder Programme umlenken. */
-const DENY_ENV =
-  /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_EXEC_PATH|GIT_CONFIG.*)$/;
 /** Umgebungsvariablen, die beliebige Programme unterschieben können. */
 const UNSAFE_ENV = /^(PATH|LD_.*|NODE_OPTIONS)$/;
 
 /** Scope-Flags von `git config`, die das lesende Muster nicht ändern. */
 const CONFIG_SCOPES = new Set(['--global', '--local', '--system', '--worktree']);
 
-/** Globale git-Optionen ohne Wert. */
-const GIT_FLAGS = new Set([
-  '-p',
-  '-P',
-  '--paginate',
-  '--no-pager',
-  '--bare',
-  '--no-replace-objects',
-  '--literal-pathspecs',
-  '--glob-pathspecs',
-  '--noglob-pathspecs',
-  '--icase-pathspecs',
-  '--no-optional-locks',
-  '--no-advice',
-  '--exec-path',
-]);
 /** Globale git-Optionen mit Wert (getrennt oder als `--name=wert`). */
 const GIT_OPTIONS_WITH_VALUE = new Set([
   '-c',
@@ -404,28 +366,17 @@ function parse(command: string): Parsed {
   return { parts, unsafe };
 }
 
-type GitCall = { options: string[]; configKeys: string[]; subcommand?: string; args: string[] };
+type GitCall = { subcommand?: string; args: string[] };
 
-/** Liest die globalen Optionen vor dem Subkommando; eine unbekannte Option meldet `unknown`. */
-function parseGit(tokens: readonly string[]): GitCall & { unknown: boolean } {
-  const options: string[] = [];
-  const configKeys: string[] = [];
-  let unknown = false;
+/** Überspringt die globalen Optionen vor dem Subkommando. */
+function parseGit(tokens: readonly string[]): GitCall {
   let i = 1;
   while (i < tokens.length && (tokens[i] ?? '').startsWith('-')) {
     const tok = tokens[i] ?? '';
     const name = tok.split('=')[0] ?? tok;
-    options.push(name);
-    if (GIT_OPTIONS_WITH_VALUE.has(name)) {
-      const value = tok.includes('=') ? tok.slice(name.length + 1) : (tokens[i + 1] ?? '');
-      if (name === '-c' || name === '--config-env') configKeys.push(value);
-      i += tok.includes('=') ? 1 : 2;
-    } else {
-      if (!GIT_FLAGS.has(tok)) unknown = true;
-      i++;
-    }
+    i += GIT_OPTIONS_WITH_VALUE.has(name) && !tok.includes('=') ? 2 : 1;
   }
-  return { options, configKeys, unknown, subcommand: tokens[i], args: tokens.slice(i + 1) };
+  return { subcommand: tokens[i], args: tokens.slice(i + 1) };
 }
 
 function hasFlag(
@@ -448,23 +399,7 @@ function hasFlag(
 
 function violates(rule: DenyRule, tokens: readonly string[]): boolean {
   if (path.basename(tokens[0] ?? '') !== rule.program) return false;
-  if (
-    !rule.options &&
-    !rule.subcommands &&
-    !rule.guarded &&
-    !rule.flagged &&
-    !rule.refspecs &&
-    !rule.actions &&
-    !rule.positional
-  ) {
-    return true;
-  }
   const git = parseGit(tokens);
-  // Unbekannte globale Optionen können Verzeichnisse oder Programme umlenken: fail-closed.
-  if (git.unknown || git.configKeys.some((k) => DENY_CONFIG_KEY.test(k.split('=')[0] ?? k))) {
-    return true;
-  }
-  if (rule.options?.some((o) => git.options.includes(o))) return true;
   if (rule.subcommands?.includes(git.subcommand ?? '')) return true;
   if (rule.guarded && rule.guarded.subcommand === git.subcommand) {
     const first = git.args.find((a) => !CONFIG_SCOPES.has(a)) ?? '';
@@ -473,10 +408,7 @@ function violates(rule: DenyRule, tokens: readonly string[]): boolean {
   if (rule.refspecs?.includes(git.subcommand ?? '') && git.args.some((a) => a.includes(':'))) {
     return true;
   }
-  const { actions, positional: pos } = rule;
-  if (actions && actions.subcommand === git.subcommand) {
-    if (git.args.some((a) => actions.args.includes(a))) return true;
-  }
+  const { positional: pos } = rule;
   if (pos && pos.subcommand === git.subcommand) {
     const { unless, valueFlags } = pos;
     const positional = git.args.some(
@@ -499,11 +431,7 @@ function isUnder(root: string, target: string): boolean {
 /** Das erste Teilkommando, das die feste Sperrliste für `mode` sperrt. */
 function barred(parts: readonly Part[], mode: SessionMode): Part | undefined {
   const rules = mode === 'repo' ? [...DENY, ...DENY_REPO] : DENY;
-  return parts.find(
-    (part) =>
-      part.assignments.some((a) => DENY_ENV.test(a)) ||
-      rules.some((rule) => violates(rule, part.tokens)),
-  );
+  return parts.find((part) => rules.some((rule) => violates(rule, part.tokens)));
 }
 
 /**

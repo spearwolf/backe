@@ -85,12 +85,12 @@ describe('defaultAllow', () => {
       ]),
     );
   });
-  it('DENY sperrt sudo, Branch-Wechsel, Push und Verzeichnis-Optionen', () => {
-    expect(DENY.map((r) => r.program)).toContain('sudo');
+  it('DENY sperrt Branch-Wechsel und Push, aber weder sudo noch Verzeichnis-Optionen', () => {
+    expect(DENY.map((r) => r.program)).not.toContain('sudo');
     expect(DENY.flatMap((r) => r.subcommands ?? [])).toEqual(
       expect.arrayContaining(['push', 'checkout', 'switch']),
     );
-    expect(DENY.flatMap((r) => r.options ?? [])).toEqual(['-C', '--git-dir', '--work-tree']);
+    expect(DENY.flatMap((r) => r.options ?? [])).toEqual([]);
   });
 });
 
@@ -103,7 +103,7 @@ describe('decide', () => {
     ['git push', exec('git push origin main'), no('denylist')],
     ['git checkout', exec('git checkout main'), no('denylist')],
     ['git switch', exec('git switch x'), no('denylist')],
-    ['sudo', exec('sudo ls'), no('denylist')],
+    ['sudo', exec('sudo ls'), no('not_listed')],
     ['verify-Kommando mit Argumenten', exec('pnpm test --run src/x'), ok],
     ['rm -rf', exec('rm -rf ~'), no('not_listed')],
     ['execute ohne Kommando', { kind: 'execute', paths: [] }, no('not_listed')],
@@ -163,11 +163,11 @@ describe('decide', () => {
     ['env git push', exec('env git push'), no('denylist')],
     ['VAR=x git push', exec('GIT_DIR=x git push'), no('denylist')],
     ['Pfad zum git', exec('/usr/bin/git push'), no('denylist')],
-    ['VAR=x sudo', exec('FOO=1 sudo ls'), no('denylist')],
+    ['VAR=x sudo', exec('FOO=1 sudo ls'), no('not_listed')],
     ['--exec-path= vor push', exec('git --exec-path=/x push'), no('denylist')],
-    ['git -C', exec('git -C /other status'), no('denylist')],
-    ['git --git-dir', exec('git --git-dir=/x status'), no('denylist')],
-    ['git --work-tree getrennt', exec('git --work-tree /x status'), no('denylist')],
+    ['git -C', exec('git -C /other status'), ok],
+    ['git --git-dir', exec('git --git-dir=/x status'), ok],
+    ['git --work-tree getrennt', exec('git --work-tree /x status'), ok],
     ['git update-ref', exec('git update-ref refs/heads/main HEAD'), no('denylist')],
     ['git worktree', exec('git worktree add x'), no('denylist')],
     ['git config schreiben', exec('git config user.name x'), no('denylist')],
@@ -186,14 +186,10 @@ describe('decide', () => {
     ['git branch -c', exec('git branch -c a b'), no('denylist')],
     ['git ohne Subkommando', exec('git'), no('not_listed')],
     ['nur Operatoren', exec(' ; '), no('not_listed')],
-    [
-      'GIT_DIR und GIT_WORK_TREE',
-      exec('GIT_DIR=/m/.git GIT_WORK_TREE=/m git commit -am x'),
-      no('denylist'),
-    ],
-    ['env GIT_WORK_TREE', exec('env GIT_WORK_TREE=/main git status'), no('denylist')],
-    ['GIT_CONFIG_COUNT', exec('GIT_CONFIG_COUNT=1 git status'), no('denylist')],
-    ['GIT_INDEX_FILE', exec('GIT_INDEX_FILE=x git status'), no('denylist')],
+    ['GIT_DIR und GIT_WORK_TREE', exec('GIT_DIR=/m/.git GIT_WORK_TREE=/m git commit -am x'), ok],
+    ['env GIT_WORK_TREE', exec('env GIT_WORK_TREE=/main git status'), ok],
+    ['GIT_CONFIG_COUNT', exec('GIT_CONFIG_COUNT=1 git status'), ok],
+    ['GIT_INDEX_FILE', exec('GIT_INDEX_FILE=x git status'), ok],
     ['PATH umbiegen', exec('PATH=/tmp/evil git status'), no('not_listed')],
     ['LD_PRELOAD', exec('LD_PRELOAD=x git status'), no('not_listed')],
     ['NODE_OPTIONS', exec('NODE_OPTIONS=x pnpm test'), no('not_listed')],
@@ -201,13 +197,13 @@ describe('decide', () => {
     ['CI=1', exec('CI=1 pnpm test'), ok],
     ['Zuweisung ohne Kommando', exec('CI=1'), no('not_listed')],
     ['env mit Option', exec('env -i git push'), no('denylist')],
-    ['Alias per -c', exec('git -c alias.p=push p origin main'), no('denylist')],
-    ['Alias mit Shell', exec("git -c alias.x='!rm -rf ~' x"), no('denylist')],
-    ['Alias per --config-env', exec('git --config-env=alias.p=V p'), no('denylist')],
+    ['Alias per -c', exec('git -c alias.p=push p origin main'), ok],
+    ['Alias mit Shell', exec("git -c alias.x='!rm -rf ~' x"), ok],
+    ['Alias per --config-env', exec('git --config-env=alias.p=V p'), ok],
     ['harmloses -c', exec('git -c color.ui=never status'), ok],
-    ['unbekannte globale Option', exec('git --attr-source HEAD push'), no('denylist')],
+    ['unbekannte globale Option', exec('git --attr-source HEAD status'), ok],
     ['--exec-path ohne Wert', exec('git --exec-path push'), no('denylist')],
-    ['--exec-path=', exec('git --exec-path=/x status'), no('denylist')],
+    ['--exec-path=', exec('git --exec-path=/x status'), ok],
     ['abgekürzt --del', exec('git branch --del x'), no('denylist')],
     ['abgekürzt --forc', exec('git branch --forc main HEAD'), no('denylist')],
     ['abgekürzt --mov', exec('git branch --mov a b'), no('denylist')],
@@ -237,8 +233,8 @@ describe('decide', () => {
     ['offene Quote', exec('git commit -m "abc'), no('not_listed')],
     ['Backslash vor Befehl', exec('g\\it push'), no('denylist')],
     ['Kommentar mit Semikolon', exec('git status #; rm -rf ~'), no('not_listed')],
-    ['sudo allein', exec('sudo'), no('denylist')],
-    ['Pfad zu sudo', exec('/usr/bin/sudo ls'), no('denylist')],
+    ['sudo allein', exec('sudo'), no('not_listed')],
+    ['Pfad zu sudo', exec('/usr/bin/sudo ls'), no('not_listed')],
     ['fetch mit Refspec', exec('git fetch . HEAD:main'), no('denylist')],
     ['fetch origin main:main', exec('git fetch origin main:main'), no('denylist')],
     ['pull mit Refspec', exec('git pull origin a:b'), no('denylist')],
@@ -256,9 +252,9 @@ describe('decide', () => {
     ['env -i', exec('env -i git status'), ok],
     ['env --ignore-environment', exec('env --ignore-environment git status'), ok],
     ['env -- Zuweisung', exec('env -- CI=1 git status'), ok],
-    ['-c include.path', exec('git -c include.path=/tmp/x status'), no('denylist')],
-    ['-c includeIf', exec('git -c includeIf.gitdir:/x.path=y status'), no('denylist')],
-    ['-c core.hooksPath', exec('git -c core.hooksPath=/tmp/h commit -m x'), no('denylist')],
+    ['-c include.path', exec('git -c include.path=/tmp/x status'), ok],
+    ['-c includeIf', exec('git -c includeIf.gitdir:/x.path=y status'), ok],
+    ['-c core.hooksPath', exec('git -c core.hooksPath=/tmp/h commit -m x'), ok],
     ['config list', exec('git config list'), ok],
     ['config --global --get', exec('git config --global --get user.name'), ok],
     ['config --global schreibend', exec('git config --global user.name x'), no('denylist')],
@@ -328,32 +324,32 @@ describe('decide: Sperren in jedem Modus', () => {
     ['git remote add', 'git remote add x /tmp/x', false],
     ['git remote set-url', 'git remote set-url origin /tmp/x', false],
     ['git remote remove', 'git remote remove origin', false],
-    // Subkommandos, die Programme aus ihren Argumenten starten.
-    ['rebase -x', 'git rebase -x make main', false],
-    ['rebase --exec', 'git rebase --exec=make main', false],
-    ['rebase gebündelt -ix', 'git rebase -ix make main', false],
+    // Subkommandos, die Programme aus ihren Argumenten starten, sperrt nur noch die Umschreibung der Historie.
+    ['rebase -x', 'git rebase -x make main', true],
+    ['rebase --exec', 'git rebase --exec=make main', true],
+    ['rebase gebündelt -ix', 'git rebase -ix make main', true],
     ['rebase ohne exec', 'git rebase main', true],
-    ['submodule foreach', 'git submodule foreach make', false],
-    ['submodule --quiet foreach', 'git submodule --quiet foreach make', false],
+    ['submodule foreach', 'git submodule foreach make', true],
+    ['submodule --quiet foreach', 'git submodule --quiet foreach make', true],
     ['submodule status', 'git submodule status', true],
-    ['bisect run', 'git bisect run make', false],
+    ['bisect run', 'git bisect run make', true],
     ['bisect good', 'git bisect good', true],
-    ['difftool -x', 'git difftool -x meld', false],
-    ['difftool --extcmd', 'git difftool --extcmd=meld', false],
+    ['difftool -x', 'git difftool -x meld', true],
+    ['difftool --extcmd', 'git difftool --extcmd=meld', true],
     ['filter-branch', 'git filter-branch --tree-filter x', false],
     ['filter-repo', 'git filter-repo --path x', false],
-    // `-c` mit Schlüsseln, die ein Programm starten.
-    ['-c core.pager', 'git -c core.pager=sh log', false],
-    ['-c core.sshCommand', 'git -c core.sshCommand=x log', false],
-    ['-c core.fsmonitor', 'git -c core.fsmonitor=x status', false],
-    ['-c core.editor', 'git -c core.editor=x commit', false],
-    ['-c sequence.editor', 'git -c sequence.editor=x rebase -i main', false],
-    ['-c diff.external', 'git -c diff.external=x diff', false],
-    ['-c *.textconv', 'git -c diff.bin.textconv=x diff', false],
-    ['-c pager.log', 'git -c pager.log=x log', false],
-    ['--config-env core.pager', 'git --config-env=core.pager=P log', false],
-    ['-c core.askPass', 'git -c core.askPass=x log', false],
-    ['-c filter', 'git -c filter.x.smudge=y checkout', false],
+    // `-c` mit Schlüsseln, die ein Programm starten, geht durch: kein Vertrag hängt daran.
+    ['-c core.pager', 'git -c core.pager=sh log', true],
+    ['-c core.sshCommand', 'git -c core.sshCommand=x log', true],
+    ['-c core.fsmonitor', 'git -c core.fsmonitor=x status', true],
+    ['-c core.editor', 'git -c core.editor=x commit', true],
+    ['-c sequence.editor', 'git -c sequence.editor=x rebase -i main', true],
+    ['-c diff.external', 'git -c diff.external=x diff', true],
+    ['-c *.textconv', 'git -c diff.bin.textconv=x diff', true],
+    ['-c pager.log', 'git -c pager.log=x log', true],
+    ['--config-env core.pager', 'git --config-env=core.pager=P log', true],
+    ['-c core.askPass', 'git -c core.askPass=x log', true],
+    ['-c filter', 'git -c filter.x.smudge=y status', true],
     ['-c color.ui', 'git -c color.ui=never log', true],
   ])('%s', (_n, command, allowed) => {
     expect(decide(exec(command), all)).toEqual(allowed ? ok : no('denylist'));
@@ -580,8 +576,16 @@ describe('blocked: the fixed blocklist alone (backstube.md §2.11.2, blocklist a
     expect(blocked('echo $(git checkout main)', 'worktree')).toBe('git checkout main');
   });
 
-  test('bars a variable that redirects git', () => {
-    expect(blocked('GIT_DIR=/elsewhere git status', 'worktree')).toBe('git status');
+  test('lets through what only guarded against working around the blocklist', () => {
+    for (const command of [
+      'GIT_DIR=/elsewhere git status',
+      'git -C /elsewhere status',
+      'git -c alias.p=push p',
+      'git rebase -x make main',
+      'sudo ls',
+    ]) {
+      expect(blocked(command, 'worktree')).toBeUndefined();
+    }
   });
 
   test('in mode repo also bars git that writes', () => {
