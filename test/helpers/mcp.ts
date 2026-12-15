@@ -62,7 +62,6 @@ export async function connectServer(server: McpServer): Promise<McpConnection> {
 export async function connectMcp(
   b: TestBacklog,
   opts: {
-    allowDelete?: boolean;
     /** Arbeitsverzeichnis des Servers; sonst die Arbeitskopie des Backlogs. */
     cwd?: string;
     deps?: McpDeps;
@@ -75,7 +74,6 @@ export async function connectMcp(
     cwd: opts.cwd ?? b.root,
     env: b.env,
     flags: opts.flags ?? { as: b.handle },
-    allowDelete: opts.allowDelete ?? false,
     ...(opts.deps === undefined ? {} : { deps: opts.deps }),
     ...(opts.skillsDir === undefined ? {} : { skillsDir: opts.skillsDir }),
     ...(opts.stderr === undefined ? {} : { stderr: opts.stderr }),

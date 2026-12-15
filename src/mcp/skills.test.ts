@@ -91,7 +91,7 @@ describe('the skill matches the tool catalog and the state model', () => {
   const codeSpans = async () => [...(await text).matchAll(/`([^`\n]+)`/g)].map((m) => m[1] ?? '');
 
   test('every tool it names is registered for mcp', async () => {
-    const tools = new Set(toolsFor('mcp', { allowDelete: false }).map((t) => t.name));
+    const tools = new Set(toolsFor('mcp').map((t) => t.name));
     const nouns = /^(issue|comment|attachment|context|project|sprint|repo|sync)_[a-z_]+$/;
     const named = (await codeSpans()).filter((s) => nouns.test(s) || s === 'batch');
     expect(named.length).toBeGreaterThan(10);

@@ -19,7 +19,6 @@ export type McpOptions = {
   cwd: string;
   env: Env;
   flags: { backlog?: string; as?: string };
-  allowDelete: boolean;
   deps?: McpDeps;
   /** Ordner mit dem Skill `backe`; Default `skills/` des Pakets (backe.md §2.20). */
   skillsDir?: string;
@@ -57,7 +56,7 @@ export async function prepareMcp(opts: McpOptions): Promise<ResolvedContext> {
 export type BackeMcp = { build(): McpServer; close(): Promise<void> };
 
 function registerTools(server: McpServer, env: ToolEnv): void {
-  for (const def of toolsFor('mcp', { allowDelete: env.allowDelete })) {
+  for (const def of toolsFor('mcp')) {
     registerTool(server, env, def);
   }
   registerIssueResource(server, env);
@@ -72,7 +71,6 @@ export async function createBackeMcp(opts: McpOptions, start: ResolvedContext): 
   const env: ToolEnv = {
     context: () => resolve(opts),
     cwd: opts.cwd,
-    allowDelete: opts.allowDelete,
     surface: 'mcp',
     ...(opts.deps === undefined ? {} : { deps: opts.deps }),
     queue: writeQueue(),

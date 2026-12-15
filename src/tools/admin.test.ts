@@ -33,7 +33,6 @@ const defOf = (name: string) => {
 
 const envOf = (b: TestBacklog): ToolEnv => ({
   context: () => b.context(),
-  allowDelete: true,
   surface: 'ui',
   queue: writeQueue(),
   pending: pendingStarts(),

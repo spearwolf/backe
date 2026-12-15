@@ -237,21 +237,12 @@ async function rejected(m: Mcp, b: Backlog, op: Record<string, unknown>): Promis
   expect(await revParse(b.root, 'HEAD')).toBe(head);
 }
 
-test('batch rejects issue.delete without allowDelete and takes it with', async () => {
-  await withMcp(async (m, b) => {
+test('batch takes issue.delete (backe.md §3.10: an agent deletes like any member)', () =>
+  withMcp(async (m) => {
     const id = await create(m);
-    await rejected(m, b, { op: 'issue.delete', id });
-    expect(await readFile(join(b.root, issueFile(id)), 'utf8')).toContain(id);
-  });
-  await withMcp(
-    async (m) => {
-      const id = await create(m);
-      const r = await m.call('batch', { ops: [{ op: 'issue.delete', id }] });
-      expect(r).toMatchObject({ ok: { ops: 1 } });
-    },
-    { allowDelete: true },
-  );
-});
+    const r = await m.call('batch', { ops: [{ op: 'issue.delete', id }] });
+    expect(r).toMatchObject({ ok: { ops: 1 } });
+  }));
 
 test('batch rejects user, project, repo and removing ops before touching the backlog', () =>
   withMcp(async (m, b) => {
@@ -268,24 +259,15 @@ test('batch rejects user, project, repo and removing ops before touching the bac
     expect((r as { error: { message: string } }).error.message).not.toContain('MCP mode');
   }));
 
-test('issue_delete exists only with allowDelete', async () => {
-  await withMcp(async (m) => {
+test('issue_delete is always offered', () =>
+  withMcp(async (m) => {
     const names = (await m.client.listTools()).tools.map((t) => t.name);
-    expect(names).not.toContain('issue_delete');
-    expect(names).toContain('issue_create');
-  });
-  await withMcp(
-    async (m) => {
-      const names = (await m.client.listTools()).tools.map((t) => t.name);
-      expect(names).toContain('issue_delete');
-      const id = await create(m);
-      const r = await m.call('issue_delete', { id });
-      if (!('ok' in r)) throw new Error(JSON.stringify(r));
-      expect(r.ok.op.op).toBe('issue.delete');
-    },
-    { allowDelete: true },
-  );
-});
+    expect(names).toContain('issue_delete');
+    const id = await create(m);
+    const r = await m.call('issue_delete', { id });
+    if (!('ok' in r)) throw new Error(JSON.stringify(r));
+    expect(r.ok.op.op).toBe('issue.delete');
+  }));
 
 test('attachment_add reads path relative to the server cwd', () =>
   withMcp(async (m, b) => {
@@ -310,27 +292,19 @@ test('attachment_add reads files in subdirectories of the server cwd', () =>
     }
   }));
 
-test('attachment_add refuses files outside the server cwd, also through symlinks', () =>
+test('attachment_add takes files outside the server cwd, also through symlinks', () =>
   withMcp(async (m, b) => {
     const outside = await tempDir();
-    const secret = join(outside, 'geheim.txt');
-    await writeFile(secret, 'geheim\n');
-    await symlink(secret, join(b.root, 'link.txt'));
+    const shot = join(outside, 'screenshot.txt');
+    await writeFile(shot, 'pixel\n');
+    await symlink(shot, join(b.root, 'link.txt'));
     const id = await create(m);
-    const head = await revParse(b.root, 'HEAD');
-    const climb = relative(b.root, secret);
-    for (const path of [secret, climb, 'link.txt']) {
-      const r = await m.call('attachment_add', { id, name: 'x', path });
-      expect(r).toEqual({
-        error: {
-          code: 'validation',
-          message: `File '${path}' is outside the working directory`,
-          hint: 'pass the content as text or json',
-        },
-      });
-    }
+    const climb = relative(b.root, shot);
     expect(climb.startsWith('..')).toBe(true);
-    expect(await revParse(b.root, 'HEAD')).toBe(head);
+    for (const [i, path] of [shot, climb, 'link.txt'].entries()) {
+      const r = await m.call('attachment_add', { id, name: `shot-${i}`, path });
+      expect(r).toMatchObject({ ok: { op: { op: 'attach.add' } } });
+    }
   }));
 
 test('attachment_add takes text, json and url sources', () =>
@@ -387,48 +361,45 @@ test('issue_rank counts top: false as no position', () =>
   }));
 
 test('every optional parameter reaches its service', () =>
-  withMcp(
-    async (m, b) => {
-      const parent = await create(m, 'Eltern');
-      const dep = await create(m, 'Dep');
-      const r = await m.call('issue_create', {
-        title: 'Voll',
-        body: 'Text',
-        state: 'todo',
-        assignee: 'me',
-        depends_on: [dep],
-        parent,
-        props: { n: 1 },
-      });
-      if (!('ok' in r)) throw new Error(JSON.stringify(r));
-      const id = r.ok.id as string;
-      const file = await readFile(join(b.root, issueFile(id)), 'utf8');
-      expect(file).toContain(`parent: ${parent}`);
-      expect(file).toContain('assignee: spw');
-      const upd = await m.call('issue_update', {
-        id,
-        title: 'Neu',
-        body: 'Anderer Text',
-        add_deps: [parent],
-        rm_deps: [dep],
-        add_projects: [],
-        rm_projects: [],
-        add_sprints: [],
-        rm_sprints: [],
-        parent: null,
-      });
-      expect(upd).toMatchObject({ ok: { op: { op: 'issue.edit' } } });
-      expect(await m.call('issue_rank', { id, bottom: true })).toHaveProperty('ok');
-      expect(await m.call('issue_rank', { id, after: dep })).toMatchObject({
-        error: { code: 'validation' },
-      });
-      expect(await m.call('issue_move', { id, to: 'cancelled', force: true })).toHaveProperty('ok');
-      expect(await m.call('issue_reopen', { id, to: 'todo', reason: 'doch' })).toHaveProperty('ok');
-      const del = await m.call('issue_delete', { id: parent, force: true, children: 'orphan' });
-      expect(del).toMatchObject({ ok: { op: { op: 'issue.delete' } } });
-    },
-    { allowDelete: true },
-  ));
+  withMcp(async (m, b) => {
+    const parent = await create(m, 'Eltern');
+    const dep = await create(m, 'Dep');
+    const r = await m.call('issue_create', {
+      title: 'Voll',
+      body: 'Text',
+      state: 'todo',
+      assignee: 'me',
+      depends_on: [dep],
+      parent,
+      props: { n: 1 },
+    });
+    if (!('ok' in r)) throw new Error(JSON.stringify(r));
+    const id = r.ok.id as string;
+    const file = await readFile(join(b.root, issueFile(id)), 'utf8');
+    expect(file).toContain(`parent: ${parent}`);
+    expect(file).toContain('assignee: spw');
+    const upd = await m.call('issue_update', {
+      id,
+      title: 'Neu',
+      body: 'Anderer Text',
+      add_deps: [parent],
+      rm_deps: [dep],
+      add_projects: [],
+      rm_projects: [],
+      add_sprints: [],
+      rm_sprints: [],
+      parent: null,
+    });
+    expect(upd).toMatchObject({ ok: { op: { op: 'issue.edit' } } });
+    expect(await m.call('issue_rank', { id, bottom: true })).toHaveProperty('ok');
+    expect(await m.call('issue_rank', { id, after: dep })).toMatchObject({
+      error: { code: 'validation' },
+    });
+    expect(await m.call('issue_move', { id, to: 'cancelled', force: true })).toHaveProperty('ok');
+    expect(await m.call('issue_reopen', { id, to: 'todo', reason: 'doch' })).toHaveProperty('ok');
+    const del = await m.call('issue_delete', { id: parent, force: true, children: 'orphan' });
+    expect(del).toMatchObject({ ok: { op: { op: 'issue.delete' } } });
+  }));
 
 const decision = {
   options: [

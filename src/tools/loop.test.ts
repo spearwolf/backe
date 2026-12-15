@@ -19,7 +19,6 @@ test('the emergency brake does not wait behind a pending backlog write', async (
   const ctx = await f.b.context();
   const env: ToolEnv = {
     context: async () => ctx,
-    allowDelete: false,
     surface: 'ui',
     queue: writeQueue(),
     pending: pendingStarts(),

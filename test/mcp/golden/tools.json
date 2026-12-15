@@ -276,7 +276,7 @@
   },
   {
     "name": "issue_delete",
-    "description": "Delete an issue permanently (like backe issue delete); only with --allow-delete",
+    "description": "Delete an issue permanently (like backe issue delete)",
     "inputSchema": {
       "type": "object",
       "properties": {

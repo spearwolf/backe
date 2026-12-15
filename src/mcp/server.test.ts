@@ -83,6 +83,7 @@ test('the server reports its identity and the instructions', async () => {
         'context_get',
         'issue_create',
         'issue_decide',
+        'issue_delete',
         'issue_get',
         'issue_claim',
         'issue_list',
@@ -176,7 +177,6 @@ test('prepareMcp returns the resolved context of a writer', async () => {
     cwd: b.root,
     env: b.env,
     flags: { as: b.handle },
-    allowDelete: false,
   });
   expect(ctx.user.value).toBe('spw');
   expect(ctx.backlog.workingCopy).toBe(b.root);
@@ -188,7 +188,7 @@ test('prepareMcp rejects a missing key', async () => {
     { path: ['identities', 'acme', 'spw'], value: undefined },
   ]);
   const err = await catchErrAsync(() =>
-    prepareMcp({ cwd: b.root, env: b.env, flags: { as: b.handle }, allowDelete: false }),
+    prepareMcp({ cwd: b.root, env: b.env, flags: { as: b.handle } }),
   );
   expect(err.code).toBe('usage');
   expect(err.hint).toContain('identities.acme.spw');
@@ -201,7 +201,7 @@ test.each([
 ])('build is side-effect free (pull_interval $pullInterval)', async ({ pullInterval, timers }) => {
   const b = await testBacklog();
   if (pullInterval !== undefined) await setPullInterval(b, pullInterval);
-  const opts = { cwd: b.root, env: b.env, flags: { as: b.handle }, allowDelete: false };
+  const opts = { cwd: b.root, env: b.env, flags: { as: b.handle } };
   const head = await revParse(b.root, 'HEAD');
   const config = await readFile(userConfigPath(b.homes.backeHome), 'utf8');
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -223,7 +223,7 @@ test.each([
 
 test('build returns independent servers over the same backlog', async () => {
   const b = await testBacklog();
-  const opts = { cwd: b.root, env: b.env, flags: { as: b.handle }, allowDelete: false };
+  const opts = { cwd: b.root, env: b.env, flags: { as: b.handle } };
   const mcp = await createBackeMcp(opts, await prepareMcp(opts));
   const first = mcp.build();
   const second = mcp.build();

@@ -83,7 +83,7 @@ const FULL: { [K in UiToolName]: Required<ToolArgs[K]> } = {
 
 describe('client tool args', () => {
   test.each(Object.keys(FULL))('%s args fit the catalog schema', (name) => {
-    const def = toolsFor('ui', { allowDelete: true }).find((t) => t.name === name);
+    const def = toolsFor('ui').find((t) => t.name === name);
     expect(def, `${name} is a ui tool`).toBeDefined();
     expect(def?.input.safeParse(FULL[name as UiToolName]).success).toBe(true);
   });

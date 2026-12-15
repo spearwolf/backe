@@ -52,8 +52,8 @@ export type AttachmentInput = {
 };
 
 /**
- * `base`: Basis relativer Pfade. `confine`: nur Dateien, die physisch in `base` liegen (MCP,
- * backe.md §2.19). `maxBytes`/`lfs`: `attachments.*` der Backlog-Config; `null` heißt ohne Grenze.
+ * `base`: Basis relativer Pfade. `confine`: nur Dateien, die physisch in `base` liegen (Uploads
+ * der UI, ui.md §2.15). `maxBytes`/`lfs`: `attachments.*` der Backlog-Config; `null` heißt ohne Grenze.
  */
 export type AttachmentLoadOptions = {
   base: string;

@@ -43,7 +43,7 @@ function nextLine(stream: PassThrough): Promise<string> {
 
 async function setup() {
   const b = await testBacklog();
-  const opts = { cwd: b.root, env: b.env, flags: { as: b.handle }, allowDelete: false };
+  const opts = { cwd: b.root, env: b.env, flags: { as: b.handle } };
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const stderr: string[] = [];

@@ -148,8 +148,7 @@ Client entry (the generic `mcpServers` format):
 ```
 
 With Claude Code: `claude mcp add backe -- backe mcp`. Pass `--as <handle>` or
-`-B <backlog>` after `mcp` to pin identity or backlog; `--allow-delete`
-additionally registers `issue_delete`. The tool list (`issue_list`,
+`-B <backlog>` after `mcp` to pin identity or backlog. The tool list (`issue_list`,
 `issue_claim`, `issue_next`, `sync_now`, …) is in §2.19 of
 [`docs/proposals/backe.md`](docs/proposals/backe.md).
 

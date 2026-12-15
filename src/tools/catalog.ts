@@ -19,13 +19,9 @@ export const TOOLS: readonly ToolDef[] = [
   ...LOOP_TOOLS,
 ];
 
-/** Die Tools einer Tür; `allowDelete` öffnet in MCP die Tools mit `gate: 'allowDelete'`. */
-export function toolsFor(surface: ToolSurface, opts: { allowDelete: boolean }): ToolDef[] {
-  return TOOLS.filter(
-    (t) =>
-      t.surfaces.includes(surface) &&
-      (surface !== 'mcp' || t.gate !== 'allowDelete' || opts.allowDelete),
-  );
+/** Die Tools einer Tür. */
+export function toolsFor(surface: ToolSurface): ToolDef[] {
+  return TOOLS.filter((t) => t.surfaces.includes(surface));
 }
 
 /**

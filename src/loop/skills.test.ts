@@ -28,7 +28,7 @@ describe('the packaged skills', () => {
 
   test.each(LOOP_SKILLS)('%s names only tools that backe mcp registers', async (name) => {
     const text = await readFile(join(pkg, name, 'SKILL.md'), 'utf8');
-    const tools = new Set(toolsFor('mcp', { allowDelete: false }).map((t) => t.name));
+    const tools = new Set(toolsFor('mcp').map((t) => t.name));
     const nouns = /^(issue|comment|attachment|context|project|sprint|repo|sync)_[a-z_]+$/;
     const named = [...text.matchAll(/`([^`\n]+)`/g)]
       .map((m) => m[1] ?? '')

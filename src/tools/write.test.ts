@@ -15,7 +15,6 @@ test('attachment_add refuses a path when the adapter has no working directory', 
   // Wie `backe ui`: ohne `cwd`, Uploads kommen als Bytes, nie als Pfad auf dem Server.
   const env: ToolEnv = {
     context: () => b.context(),
-    allowDelete: true,
     surface: 'ui',
     queue: writeQueue(),
     pending: pendingStarts(),
@@ -30,12 +29,12 @@ test('attachment_add refuses a path when the adapter has no working directory', 
 });
 
 test('batch names the mcp door in mcp', () => {
-  const err = catchErr(() => rejectBatchOps([{ op: 'project.create' }], false, 'mcp'));
+  const err = catchErr(() => rejectBatchOps([{ op: 'project.create' }], 'mcp'));
   expect(err.message).toBe("line 1: 'project.create' is not available in MCP mode");
 });
 
 test('batch names backe ui in the ui', () => {
-  const err = catchErr(() => rejectBatchOps([{ op: 'project.create' }], false, 'ui'));
+  const err = catchErr(() => rejectBatchOps([{ op: 'project.create' }], 'ui'));
   expect(err.message).toBe("line 1: 'project.create' is not available in backe ui");
 });
 
@@ -45,7 +44,6 @@ test('tool errors speak german under de', async () => {
     const b = await testBacklog();
     const env: ToolEnv = {
       context: () => b.context(),
-      allowDelete: true,
       surface: 'ui',
       queue: writeQueue(),
       pending: pendingStarts(),

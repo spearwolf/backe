@@ -12,11 +12,11 @@ afterAll(() => setLocale('de'));
 
 test('tool schemas match the snapshot', async () => {
   const b = await testBacklog();
-  const m = await connectMcp(b, { allowDelete: true });
+  const m = await connectMcp(b);
   try {
     const { tools } = await m.client.listTools();
     const sorted = [...tools].sort((x, y) => (x.name < y.name ? -1 : 1));
-    expect(sorted.map((t) => t.name)).toEqual([...SPEC_TOOLS, 'issue_delete'].sort());
+    expect(sorted.map((t) => t.name)).toEqual([...SPEC_TOOLS].sort());
     await expect(`${JSON.stringify(sorted, null, 2)}\n`).toMatchFileSnapshot('golden/tools.json');
   } finally {
     await m.close();

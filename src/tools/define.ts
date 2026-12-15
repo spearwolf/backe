@@ -22,8 +22,6 @@ export type ToolDef<S extends z.ZodObject = z.ZodObject> = {
   /** Prüft die Argumente vor allem anderen; scheitert es, wird weder aufgelöst noch synchronisiert. */
   check?: (args: z.infer<S>) => void;
   surfaces: readonly ToolSurface[];
-  /** Nur MCP: das Tool gibt es dort nur mit `--allow-delete`. */
-  gate?: 'allowDelete';
   run(ctx: ResolvedContext, args: z.infer<S>, env: ToolEnv): Promise<unknown>;
 };
 

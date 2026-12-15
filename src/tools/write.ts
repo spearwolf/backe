@@ -123,14 +123,14 @@ async function attachSource(
     base: cwd ?? '',
     home: ctx.homes.home,
     ...(await attachmentLimits(ctx)),
-    confine: true,
+    confine: false,
   });
 }
 
 /**
- * Operationen, die `batch` im MCP-Modus annimmt: dieselben Writes wie die Einzel-Tools, dazu
- * `issue.delete` nur mit `--allow-delete`. Alles andere (Projekte, Sprints, Repos, User, Löschen
- * von Kommentaren und Anhängen) bleibt dem CLI vorbehalten (backe.md §2.19).
+ * Operationen, die `batch` im MCP-Modus annimmt: dieselben Writes wie die Einzel-Tools. Alles
+ * andere (Projekte, Sprints, Repos, User, Löschen von Kommentaren und Anhängen) bleibt dem CLI
+ * vorbehalten (backe.md §2.19).
  */
 const BATCH_OPS: ReadonlySet<string> = new Set([
   'issue.create',
@@ -140,6 +140,7 @@ const BATCH_OPS: ReadonlySet<string> = new Set([
   'issue.resume',
   'issue.reopen',
   'issue.rank',
+  'issue.delete',
   'comment.add',
   'attach.add',
 ]);
@@ -159,13 +160,12 @@ function withoutAnswerTime(o: Record<string, unknown>): Record<string, unknown> 
  */
 export function rejectBatchOps(
   ops: readonly Record<string, unknown>[],
-  allowDelete: boolean,
   surface: ToolSurface,
 ): void {
   ops.forEach((o, i) => {
     const op = o.op;
     if (typeof op !== 'string') return;
-    if (BATCH_OPS.has(op) || (allowDelete && op === 'issue.delete')) return;
+    if (BATCH_OPS.has(op)) return;
     const line = i + 1;
     throw new BackeError('validation', m.opNotAvailable(line, op, surface), {
       details: { line },
@@ -344,8 +344,7 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
   }),
   tool({
     name: 'issue_delete',
-    description: 'Delete an issue permanently (like backe issue delete); only with --allow-delete',
-    gate: 'allowDelete',
+    description: 'Delete an issue permanently (like backe issue delete)',
     input: z.strictObject({
       id: z.string(),
       force: z.boolean().optional(),
@@ -398,7 +397,7 @@ export const WRITE_TOOLS: readonly ToolDef[] = [
       if (a.ops.length === 0) {
         throw new BackeError('usage', m.batchEmpty);
       }
-      rejectBatchOps(a.ops, env.allowDelete, env.surface);
+      rejectBatchOps(a.ops, env.surface);
       const text = a.ops.map((o) => JSON.stringify(withoutAnswerTime(o))).join('\n');
       return batchJson(await runBatch(ctx, text, env.deps?.write));
     },

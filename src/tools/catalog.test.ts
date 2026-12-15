@@ -3,15 +3,12 @@ import { TOOLS, toolsFor } from './catalog.ts';
 
 const names = (defs: readonly { name: string }[]) => defs.map((t) => t.name).sort();
 
-test('mcp surface lists exactly the spec tools', () => {
-  expect(names(toolsFor('mcp', { allowDelete: false }))).toEqual([...SPEC_TOOLS].sort());
-  expect(names(toolsFor('mcp', { allowDelete: true }))).toEqual(
-    [...SPEC_TOOLS, 'issue_delete'].sort(),
-  );
+test('mcp surface lists exactly the spec tools, issue_delete included', () => {
+  expect(names(toolsFor('mcp'))).toEqual([...SPEC_TOOLS].sort());
 });
 
-test('ui surface gets issue_delete without a gate', () => {
-  expect(names(toolsFor('ui', { allowDelete: false }))).toContain('issue_delete');
+test('ui surface gets issue_delete', () => {
+  expect(names(toolsFor('ui'))).toContain('issue_delete');
 });
 
 test('ui surface lists the spec tools plus the admin tools', () => {
@@ -37,13 +34,11 @@ test('ui surface lists the spec tools plus the admin tools', () => {
     'loop_pause',
     'loop_resume',
   ];
-  expect(names(toolsFor('ui', { allowDelete: true }))).toEqual(
-    [...SPEC_TOOLS, 'issue_delete', ...admin].sort(),
-  );
+  expect(names(toolsFor('ui'))).toEqual([...SPEC_TOOLS, ...admin].sort());
 });
 
 test('ui-only tools never reach mcp', () => {
-  const mcp = names(toolsFor('mcp', { allowDelete: true }));
+  const mcp = names(toolsFor('mcp'));
   for (const t of TOOLS.filter((d) => !d.surfaces.includes('mcp'))) {
     expect(mcp).not.toContain(t.name);
   }

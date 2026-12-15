@@ -34,7 +34,6 @@ export class UiTools {
           requireWriter(ctx);
           return ctx;
         },
-        allowDelete: true,
         surface: 'ui',
         ...(this.#deps === undefined ? {} : { deps: this.#deps }),
         queue: writeQueue(),

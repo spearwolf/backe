@@ -33,7 +33,7 @@ const MEDIA_TYPE: Readonly<Record<WriteRoute['kind'], string>> = {
 
 /** Die Tools der UI-Tür nach Name; in der UI braucht `issue_delete` kein Freischalten. */
 const UI_TOOLS: ReadonlyMap<string, ToolDef> = new Map(
-  toolsFor('ui', { allowDelete: true }).map((def) => [def.name, def]),
+  toolsFor('ui').map((def) => [def.name, def]),
 );
 
 /**

@@ -111,7 +111,7 @@ Alle Endpunkte liegen unter `/api` und verlangen das Sitzungs-Cookie (§2.15). J
 | `user_add`, `user_create_agent`, `user_revoke_key`, `user_rm` | die gleichnamigen `user`-Befehle |
 | `loop_pause`, `loop_resume` | `backe loop pause`, `backe loop resume` mit `repo?` (BS §2.6.5); Ergebnis `{paused}` wie `--format json`, ohne `commit`, denn der Pause-Zustand liegt in der Datenbank der Backstube, nicht im Backlog. Sie verlangen Schreibrecht wie jedes Tool, laufen aber neben der Write-Warteschlange: Die Notbremse wartet nie hinter Writes ins Backlog |
 
-Außer `issue_delete`, das MCP mit `--allow-delete` registriert, gibt es diese Tools nur in der UI. Für alle Tools gilt:
+Außer `issue_delete`, das auch MCP anbietet, gibt es diese Tools nur in der UI. Für alle Tools gilt:
 
 - **Schreibrecht:** Jeder Tool-Aufruf verlangt eine schreibende Identität (§2.1 »Identität«), auch der eines lesenden Tools — wie MCP, das ohne sie gar nicht startet. Gelesen wird über die Endpunkte aus §2.3.1. Ohne Schreibrecht: 400 `usage` wie im CLI.
 - **Reihenfolge der Prüfungen:** Nach Sitzung, `Host` und `Origin` (§2.15) prüft der Server erst den Medientyp, dann den Tool-Namen, dann liest er den Body, dann prüft er das Schema; erst danach löst er Kontext und Identität auf. Eine abgelehnte Anfrage liest so keinen Body, ein unbekanntes Tool löst keinen Kontext auf.

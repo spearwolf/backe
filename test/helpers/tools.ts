@@ -1,4 +1,4 @@
-/** Die Tools der Tabelle in backe.md §2.19; `issue_delete` kommt nur mit `--allow-delete` dazu. */
+/** Die Tools der Tabelle in backe.md §2.19. */
 export const SPEC_TOOLS = [
   'context_get',
   'issue_list',
@@ -19,6 +19,7 @@ export const SPEC_TOOLS = [
   'sprint_get',
   'repo_locate',
   'issue_rank',
+  'issue_delete',
   'batch',
   'sync_now',
 ] as const;
